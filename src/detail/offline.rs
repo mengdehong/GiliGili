@@ -1,3 +1,4 @@
+use media_core::playlist::{EndBehavior, Playlist};
 use std::{path::PathBuf, time::Duration};
 
 use giligili::{
@@ -8,7 +9,6 @@ use giligili::{
     },
     history::ResumePoint,
     offline::{Entry, Key, Kind, Metadata, State, UpdateKind},
-    playlist::{EndBehavior, Playlist},
 };
 use gpui_kit::{
     Context, Div, Entity, Stateful, Subscription, Window,

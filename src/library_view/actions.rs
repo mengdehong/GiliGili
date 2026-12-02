@@ -1,3 +1,4 @@
+use media_core::playlist::{Order, Playlist};
 use std::{num::NonZeroU64, time::Duration};
 
 use giligili::{
@@ -6,7 +7,6 @@ use giligili::{
         favorites::Folder,
         list::{HistoryKey, List, ListItem, ListKey, WatchLaterCleanup, WatchLaterTransfer},
     },
-    playlist::{Order, Playlist},
 };
 use gpui_kit::{Context, PromptLevel, Task, Window};
 

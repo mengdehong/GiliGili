@@ -1,3 +1,4 @@
+use media_core::playlist::{EndBehavior, Order, Playlist};
 use std::{collections::HashSet, num::{NonZeroU32, NonZeroU64}, time::Duration};
 
 use gpui_kit::{Context, Div, FontWeight, Task, Window, div, prelude::*, px, rgb};
@@ -7,7 +8,6 @@ use giligili::{
         Episode, VideoDetail,
         links::{Bvid, VideoId, VideoLink},
     },
-    playlist::{EndBehavior, Order, Playlist},
 };
 
 use crate::{

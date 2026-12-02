@@ -1,3 +1,4 @@
+use media_core::playlist::Order;
 mod feed;
 
 pub(crate) use feed::{HomeFeed, HomeFeeds, local_blocks, related_videos};
@@ -10,7 +11,6 @@ use giligili::{
         links::{VideoId, VideoLink},
     },
     history::HistoryStore,
-    playlist::Order,
 };
 use gpui_kit::{
     Context, Div, ScrollEvent, Stateful, Window,

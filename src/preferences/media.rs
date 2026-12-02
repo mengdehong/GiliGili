@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use giligili::bilibili::streams::{AudioQuality, Codec, LiveQuality, VideoQuality};
-use giligili::playlist::EndBehavior;
+use media_core::playlist::EndBehavior;
 
 use crate::playback::{Buffer, HardwareDecode, OutputOptions, SuperResolution, VideoSync, Volume};
 

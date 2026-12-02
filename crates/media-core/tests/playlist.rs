@@ -1,4 +1,4 @@
-use giligili::playlist::{EndBehavior, Order, Playlist};
+use media_core::playlist::{EndBehavior, Order, Playlist};
 
 #[test]
 fn rejects_an_invalid_start_or_selection() {

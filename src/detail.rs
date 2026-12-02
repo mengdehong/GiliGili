@@ -1,3 +1,4 @@
+use media_core::playlist::Playlist;
 mod cast;
 pub(crate) mod danmaku;
 mod episodes;
@@ -49,7 +50,6 @@ use giligili::{
         streams::StreamOptions,
     },
     history::{PlaybackSettings, PlayerOptions, ResumePoint, VideoOptions},
-    playlist::Playlist,
 };
 
 use crate::{

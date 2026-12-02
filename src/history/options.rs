@@ -2,7 +2,7 @@ use rusqlite::{Error, OptionalExtension, Result, types::Type};
 use serde::{Deserialize, Serialize};
 
 use super::{HistoryStore, SubtitleOptions};
-use crate::playlist::EndBehavior;
+use media_core::playlist::EndBehavior;
 
 pub const DEFAULT_RATES: &[u16] = &[50, 75, 100, 125, 150, 175, 200, 250, 300];
 

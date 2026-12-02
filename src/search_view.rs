@@ -1,3 +1,4 @@
+use media_core::playlist::{Order, Playlist};
 mod filters;
 mod render;
 
@@ -17,7 +18,6 @@ use giligili::{
         search::{Category, SearchItem, SearchPage},
     },
     history::{HistoryStore, SearchHint},
-    playlist::{Order, Playlist},
 };
 
 use crate::{

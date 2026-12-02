@@ -1,3 +1,4 @@
+use media_core::playlist::Playlist;
 mod account_view;
 mod article_view;
 mod backup;
@@ -83,7 +84,6 @@ use giligili::{
     },
     history::HistoryStore,
     offline::Key,
-    playlist::Playlist,
 };
 use navigation::{Destination, History, HomeTab, Page, Route};
 use live_view::LiveView;
@@ -880,7 +880,7 @@ impl MainView {
 
     fn open_cached(&mut self, key: Key, entries: Vec<Key>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = entries.iter().position(|entry| entry == &key) else { return };
-        let Some(playlist) = Playlist::new(entries, index, giligili::playlist::Order::Forward) else { return };
+        let Some(playlist) = Playlist::new(entries, index, media_core::playlist::Order::Forward) else { return };
         self.leave_current(window, cx);
         let detail = cx.new(|cx| {
             let mut detail = DetailView::offline(playlist, self.timer.clone(), window, cx);

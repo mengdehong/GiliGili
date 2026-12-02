@@ -1,3 +1,4 @@
+use media_core::playlist::EndBehavior;
 use gpui_kit::{
     AnyElement, Context, Div,
     component::{checkbox::Checkbox, input::Input},
@@ -8,7 +9,6 @@ use gpui_kit::{
 
 use giligili::{
     history::{DEFAULT_RATES, HoldRate, PictureFit, PlayerOptions, ProgressStyle, VideoOptions},
-    playlist::EndBehavior,
 };
 
 use crate::{LocalHistory, playback::Command, ui};

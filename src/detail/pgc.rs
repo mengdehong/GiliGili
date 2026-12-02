@@ -1,3 +1,4 @@
+use media_core::playlist::{EndBehavior, Order, Playlist};
 use std::{num::NonZeroU64, time::Duration};
 
 use giligili::{
@@ -7,7 +8,6 @@ use giligili::{
         messages::{ShareCard, ShareSource},
         pgc::{FollowStatus, PlaybackEpisode, Season, SeasonEpisode, SeasonKind, SeasonLink},
     },
-    playlist::{EndBehavior, Order, Playlist},
 };
 use gpui_kit::{
     AnyElement, Context, Div, FontWeight, ObjectFit, ScrollHandle, Task, Window, div, prelude::*,

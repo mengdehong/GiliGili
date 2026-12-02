@@ -1,3 +1,4 @@
+use media_core::playlist::{Order, Playlist};
 mod render;
 
 use std::{collections::BTreeSet, num::NonZeroU64, path::PathBuf, rc::Rc};
@@ -16,7 +17,6 @@ use giligili::{
         pgc_browse::BrowseKind,
         video::VideoAccount,
     },
-    playlist::{Order, Playlist},
 };
 use gpui_kit::{
     Context, Entity, EventEmitter, PathPromptOptions, ScrollHandle, Subscription, Task, Window,

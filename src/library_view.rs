@@ -12,7 +12,7 @@ use giligili::bilibili::{
         Cursor, HistoryCategory, HistoryKey, List, ListKey, ListPage, Progress, WatchLaterQuery,
     },
 };
-use giligili::playlist::Playlist;
+use media_core::playlist::Playlist;
 use gpui_kit::{
     Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
     base::input::{InputEvent, InputState},

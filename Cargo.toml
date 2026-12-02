@@ -1,12 +1,17 @@
-[package]
-name = "giligili"
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100.0"
-description = "A native Bilibili desktop client"
 publish = false
 
-[dependencies]
+[workspace.dependencies]
+adapter = { path = "crates/adapter" }
+app-core = { path = "crates/app-core" }
+app-ui = { path = "crates/app-ui" }
 async-channel = "2"
 async-process = "2.5"
 base64 = "0.22.1"
@@ -16,20 +21,33 @@ crc32fast = "1.5"
 dirs = "5"
 flate2 = "1"
 futures-util = { version = "0.3", features = ["sink"] }
+gio-unix = "0.22.11"
+glow = "0.17"
 gpui-kit = "0.12.0"
+hmac = "0.12"
 html5ever = "0.27"
+http = "1"
+http-body-util = "0.1"
 httpdate = "1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 if-addrs = "0.15"
-hmac = "0.12"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 indexmap = "2"
+interprocess = { version = "2.4.11", features = ["tokio"] }
+khronos-egl = { version = "6", features = ["dynamic"] }
+ksni = { version = "0.3.8", default-features = false, features = ["async-io"] }
 libmpv2 = "7.0.1"
 libmpv2-sys = "4.0.1"
 markup5ever_rcdom = "0.3"
 md-5 = "0.10.6"
+media-core = { path = "crates/media-core" }
+media-mpv = { path = "crates/media-mpv" }
+mpris-server = "0.11"
+notify-rust = "4.19"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSView", "NSWindow"] }
 oxicast = "0.0.5"
+platform = { path = "crates/platform" }
 prost = "0.14.4"
 qrcode = { version = "0.15", default-features = false, features = ["image"] }
 quick-xml = "0.41"
@@ -39,6 +57,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["blocking"
 resvg = { version = "0.49.0", default-features = false }
 roxmltree = "0.21"
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "fallible_uint"] }
+rustix = { version = "1.1", features = ["fs", "process"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -46,48 +65,116 @@ sha1 = "0.10"
 sha2 = "0.10"
 smallvec = "1"
 socket2 = "0.6"
+souvlaki = { version = "0.9.3", default-features = false }
+storage = { path = "crates/storage" }
 tao = { version = "0.38.0", default-features = false, features = ["rwh_06", "x11"] }
 tempfile = "3.27"
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 tokio-tungstenite = { version = "0.29", features = ["native-tls"] }
+tray-icon = { version = "0.27.0", default-features = false }
 ureq = { version = "3.5.2", default-features = false, features = ["gzip", "json", "multipart", "native-tls-no-default"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
-wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }
-zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
-
-[dev-dependencies]
-http-body-util = "0.1"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-gio-unix = "0.22.11"
-glow = "0.17"
-khronos-egl = { version = "6", features = ["dynamic"] }
-ksni = { version = "0.3.8", default-features = false, features = ["async-io"] }
-mpris-server = "0.11"
-notify-rust = "4.19"
 wayland-backend = { version = "0.3.17", features = ["client_system", "dlopen"] }
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+winreg = "0.56"
+wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }
 x11rb = { version = "0.13.2", features = ["randr"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+
+[package]
+name = "giligili"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.0"
+description = "A native Bilibili desktop client"
+publish = false
+
+[dependencies]
+media-core.workspace = true
+async-channel.workspace = true
+async-process.workspace = true
+base64.workspace = true
+chrono.workspace = true
+cosmic-text.workspace = true
+crc32fast.workspace = true
+dirs.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+gpui-kit.workspace = true
+html5ever.workspace = true
+httpdate.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+if-addrs.workspace = true
+hmac.workspace = true
+image.workspace = true
+indexmap.workspace = true
+libmpv2.workspace = true
+libmpv2-sys.workspace = true
+markup5ever_rcdom.workspace = true
+md-5.workspace = true
+oxicast.workspace = true
+prost.workspace = true
+qrcode.workspace = true
+quick-xml.workspace = true
+raw-window-handle.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+resvg.workspace = true
+roxmltree.workspace = true
+rusqlite.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+smallvec.workspace = true
+socket2.workspace = true
+tao.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+ureq.workspace = true
+url.workspace = true
+uuid.workspace = true
+wry.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gio-unix.workspace = true
+glow.workspace = true
+khronos-egl.workspace = true
+ksni.workspace = true
+mpris-server.workspace = true
+notify-rust.workspace = true
+wayland-backend.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+x11rb.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
-interprocess = { version = "2.4.11", features = ["tokio"] }
+interprocess.workspace = true
 tokio = { version = "1", features = ["io-util"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSView", "NSWindow"] }
+objc2-app-kit.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-souvlaki = { version = "0.9.3", default-features = false }
-tray-icon = { version = "0.27.0", default-features = false }
+souvlaki.workspace = true
+tray-icon.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", features = ["fs", "process"] }
+rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-winreg = "0.56"
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+winreg.workspace = true
+windows-sys.workspace = true
 
 [profile.dev]
 debug = "line-tables-only"

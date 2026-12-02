@@ -1,3 +1,4 @@
+use media_core::playlist::{Order, Playlist};
 mod account;
 mod actions;
 mod render;
@@ -19,7 +20,6 @@ use giligili::{
         },
         links::{Bvid, VideoId, VideoLink},
     },
-    playlist::{Order, Playlist},
 };
 use gpui_kit::{Context, Task, Window};
 
