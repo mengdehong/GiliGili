@@ -58,7 +58,7 @@ mod linux {
     use wry::{NewWindowResponse, PermissionResponse, WebViewBuilder};
 
     use super::WebAddress;
-    use crate::APP_NAME;
+    use crate::{APP_ID, APP_NAME};
 
     const WINDOW_ARG: &str = "--web-page-window";
 
@@ -83,8 +83,9 @@ mod linux {
 
         use rustix::process::{Signal, getpid, getppid, set_parent_process_death_signal};
 
-        let mut command = std::process::Command::new(env::current_exe()?);
+        let mut command = std::process::Command::new("/proc/self/exe");
         command
+            .arg0(APP_ID)
             .arg(WINDOW_ARG)
             .arg(address.0.as_str())
             .stdin(Stdio::null());
