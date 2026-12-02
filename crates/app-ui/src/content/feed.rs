@@ -105,14 +105,30 @@ enum Status {
 struct FeedState {
     cards: Vec<Card>,
     next: Option<u32>,
+    loaded_cursors: HashSet<u32>,
     retained: Option<Range<usize>>,
     selected: Option<VideoId>,
     status: Status,
 }
 
 impl FeedState {
+    fn ready_cursor(&self) -> Option<u32> {
+        match self.status {
+            Status::Ready => self.next,
+            _ => None,
+        }
+    }
+
     fn accept(&mut self, page: CardPage, operation: LoadKind, retain: bool) {
-        self.next = page.next;
+        match operation {
+            LoadKind::More(cursor) => {
+                self.loaded_cursors.insert(cursor);
+            }
+            _ => self.loaded_cursors.clear(),
+        }
+        self.next = page
+            .next
+            .filter(|cursor| !self.loaded_cursors.contains(cursor));
         self.status = Status::Ready;
         let mut seen = HashSet::new();
         if matches!(operation, LoadKind::More(_)) {
@@ -474,6 +490,28 @@ impl MainView {
         cx.notify();
     }
 
+    fn append_home_feed(
+        &self,
+        page: &Rc<PageState>,
+        feed: Feed,
+        cursor: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let Route::List(Page::Home(tab), active) = self.history.current() else {
+            return;
+        };
+        if !Rc::ptr_eq(active, page) {
+            return;
+        }
+        let home = page.feed().borrow();
+        let ready = home.current(*tab) == Some(feed)
+            && home.lists.get(&feed).and_then(FeedState::ready_cursor) == Some(cursor);
+        drop(home);
+        if ready {
+            Self::load_home_feed(page, feed, LoadKind::More(cursor), cx);
+        }
+    }
+
     fn load_home_feed(page: &Rc<PageState>, feed: Feed, operation: LoadKind, cx: &mut Context<Self>) {
         let target = Rc::downgrade(page);
         let api = crate::application(cx);
@@ -543,6 +581,7 @@ impl MainView {
                 FeedState {
                     cards: Vec::new(),
                     next: None,
+                    loaded_cursors: HashSet::new(),
                     retained: None,
                     selected: None,
                     status,
@@ -729,4 +768,33 @@ pub(crate) fn related_videos(
                 .flatten()
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repeated_cursor_stops_pagination_until_refresh() {
+        let mut state = FeedState {
+            cards: Vec::new(),
+            next: None,
+            loaded_cursors: HashSet::new(),
+            retained: None,
+            selected: None,
+            status: Status::Ready,
+        };
+        let page = |next| CardPage {
+            cards: Vec::new(),
+            next: Some(next),
+        };
+
+        state.accept(page(1), LoadKind::Initial, false);
+        state.accept(page(2), LoadKind::More(1), false);
+        assert_eq!(state.ready_cursor(), Some(2));
+        state.accept(page(1), LoadKind::More(2), false);
+        assert_eq!(state.ready_cursor(), None);
+        state.accept(page(1), LoadKind::Refresh(2), false);
+        assert_eq!(state.ready_cursor(), Some(1));
+    }
 }

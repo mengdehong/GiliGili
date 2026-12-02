@@ -28,7 +28,7 @@ use crate::{
     ui::{self, Load, Palette},
 };
 
-use super::{CardFocus, Feed, LoadKind, Popular, Start, Status, actions::Feedback};
+use super::{CardFocus, Feed, Popular, Start, Status, actions::Feedback};
 
 impl MainView {
     pub(crate) fn feed_contents(
@@ -377,7 +377,6 @@ impl MainView {
         let Some(state) = home.lists.get(&feed) else {
             return body;
         };
-        let loading = matches!(state.status, Status::Loading { .. });
         let visible = |range: &[Card]| {
             range
                 .iter()
@@ -464,17 +463,29 @@ impl MainView {
             }
             Status::Ready => {}
         }
-        if let Some(next) = state.next {
-            body = body.child(
-                div().flex().justify_center().child(
-                    Button::new("feed-load-more")
-                        .label("加载更多")
-                        .disabled(loading)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            Self::load_home_feed(view.feed_page(), feed, LoadKind::More(next), cx)
-                        })),
-                ),
-            );
+        if let Some(cursor) = state.ready_cursor() {
+            let page = Rc::downgrade(self.feed_page());
+            let view = cx.weak_entity();
+            let threshold = px(24. * self.settings.scale());
+            body = body.on_children_prepainted(move |children, window, cx| {
+                let viewport = window.content_mask().bounds;
+                if viewport.size.height <= px(0.)
+                    || children
+                        .last()
+                        .is_some_and(|bounds| bounds.bottom() > viewport.bottom() + threshold)
+                {
+                    return;
+                }
+                let page = page.clone();
+                let view = view.clone();
+                window.defer(cx, move |_, cx| {
+                    if let Some(page) = page.upgrade() {
+                        let _ = view.update(cx, |view, cx| {
+                            view.append_home_feed(&page, feed, cursor, cx);
+                        });
+                    }
+                });
+            });
         }
         body
     }
