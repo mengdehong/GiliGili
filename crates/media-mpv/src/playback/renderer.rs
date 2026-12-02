@@ -34,7 +34,9 @@ impl<'mpv> Renderer<'mpv> {
         super_resolution: SuperResolution,
     ) -> Result<Self, String> {
         #[cfg(target_os = "linux")]
-        let gpu = gpu::GpuRenderer::new(mpv).ok().map(Box::new);
+        let gpu = gpu::GpuRenderer::new(mpv, hardware_decode)
+            .ok()
+            .map(Box::new);
         #[cfg(target_os = "linux")]
         let output = match gpu {
             Some(renderer) => Output::Gpu(renderer),

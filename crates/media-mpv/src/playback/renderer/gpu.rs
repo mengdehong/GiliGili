@@ -1,8 +1,9 @@
 use std::{
+    collections::{BTreeMap, btree_map::Entry},
     ffi::{CStr, CString, c_char, c_void},
     fs::{self, File, OpenOptions},
     os::{fd::AsRawFd, unix::ffi::OsStrExt},
-    path::Path,
+    path::{Path, PathBuf},
     ptr,
     sync::{Mutex, OnceLock},
 };
@@ -14,12 +15,13 @@ use libmpv2::Mpv;
 use libmpv2_sys as sys;
 use tempfile::TempDir;
 
-use media_core::playback::SuperResolution;
+use media_core::playback::{HardwareDecode, SuperResolution};
 
 use super::{RenderContext, check, end_param, fit, orient, param, render_image};
 
 type Egl = egl::DynamicInstance<egl::EGL1_5>;
 
+const PLATFORM_WAYLAND_KHR: egl::Enum = 0x31d8;
 const PLATFORM_SURFACELESS_MESA: egl::Enum = 0x31dd;
 const DEVICE_EXT: egl::Int = 0x322c;
 const DRM_RENDER_NODE_FILE_EXT: egl::Int = 0x3377;
@@ -27,7 +29,8 @@ const EFFICIENCY_SHADER: &str = "Anime4K_Upscale_CNN_x2_S.glsl";
 const QUALITY_SHADER: &str = "Anime4K_Upscale_CNN_x2_M.glsl";
 
 static EGL: OnceLock<Result<Egl, String>> = OnceLock::new();
-static DISPLAY_USERS: Mutex<usize> = Mutex::new(0);
+static DISPLAY_USERS: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
+static SURFACELESS_RENDER_NODE: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 pub(super) struct GpuRenderer<'mpv> {
     context: RenderContext<'mpv>,
@@ -43,25 +46,28 @@ pub(super) struct GpuRenderer<'mpv> {
 }
 
 impl<'mpv> GpuRenderer<'mpv> {
-    pub(super) fn new(mpv: &'mpv Mpv) -> Result<Self, String> {
-        let egl = EglContext::new()?;
-        let gl = unsafe {
-            glow::Context::from_loader_function(|name| {
-                egl.display
-                    .api
-                    .get_proc_address(name)
-                    .map_or(ptr::null(), |address| address as *const _)
-            })
-        };
-        let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) }.to_ascii_lowercase();
-        if ["llvmpipe", "softpipe", "swrast", "software", "swiftshader"]
-            .iter()
-            .any(|name| renderer.contains(name))
+    pub(super) fn new(mpv: &'mpv Mpv, hardware_decode: HardwareDecode) -> Result<Self, String> {
+        let (egl, framebuffer) = if !dri_prime_requested()
+            && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty())
         {
-            return Err("OpenGL 硬件加速不可用".into());
+            Self::open_framebuffer(EglPlatform::Wayland)
+                .or_else(|_| Self::open_framebuffer(EglPlatform::Surfaceless))?
+        } else {
+            Self::open_framebuffer(EglPlatform::Surfaceless)?
+        };
+        if hardware_decode == HardwareDecode::Auto
+            && egl.surface.is_none()
+            && let Some(path) = SURFACELESS_RENDER_NODE
+                .get_or_init(|| Display::open(PLATFORM_SURFACELESS_MESA).ok()?.render_node())
+                .as_deref()
+                .and_then(Path::to_str)
+        {
+            let _ = mpv.set_property("vaapi-device", path);
         }
-        let framebuffer = Framebuffer::new(gl)?;
-        let render_node = egl.display.render_node();
+        let render_node = egl
+            .display
+            .render_node()
+            .and_then(|path| OpenOptions::new().read(true).write(true).open(path).ok());
         let mut drm = sys::mpv_opengl_drm_params_v2 {
             fd: -1,
             crtc_id: -1,
@@ -96,6 +102,26 @@ impl<'mpv> GpuRenderer<'mpv> {
             _render_node: render_node,
             _egl: egl,
         })
+    }
+
+    fn open_framebuffer(platform: EglPlatform) -> Result<(EglContext, Framebuffer), String> {
+        let egl = EglContext::open(platform)?;
+        let gl = unsafe {
+            glow::Context::from_loader_function(|name| {
+                egl.display
+                    .api
+                    .get_proc_address(name)
+                    .map_or(ptr::null(), |address| address as *const _)
+            })
+        };
+        let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) }.to_ascii_lowercase();
+        if ["llvmpipe", "softpipe", "swrast", "software", "swiftshader"]
+            .iter()
+            .any(|name| renderer.contains(name))
+        {
+            return Err("OpenGL 硬件加速不可用".into());
+        }
+        Ok((egl, Framebuffer::new(gl)?))
     }
 
     pub(super) fn set_super_resolution(&mut self, mode: SuperResolution) -> Result<(), String> {
@@ -343,35 +369,42 @@ impl Drop for Framebuffer {
     }
 }
 
+fn dri_prime_requested() -> bool {
+    std::env::var_os("DRI_PRIME").is_some_and(|value| !value.is_empty() && value != "0")
+}
+
+enum EglPlatform {
+    Wayland,
+    Surfaceless,
+}
+
 struct Display {
     api: &'static Egl,
     handle: egl::Display,
 }
 
 impl Display {
-    fn open() -> Result<Self, String> {
+    fn open(platform: egl::Enum) -> Result<Self, String> {
         let api = EGL
             .get_or_init(|| unsafe { Egl::load_required() }.map_err(|error| error.to_string()))
             .as_ref()
             .map_err(Clone::clone)?;
-        let handle = unsafe {
-            api.get_platform_display(
-                PLATFORM_SURFACELESS_MESA,
-                ptr::null_mut(),
-                &[egl::ATTRIB_NONE],
-            )
-        }
-        .map_err(|error| error.to_string())?;
         let mut users = DISPLAY_USERS.lock().unwrap();
-        if *users == 0 {
-            api.initialize(handle).map_err(|error| error.to_string())?;
+        let handle =
+            unsafe { api.get_platform_display(platform, ptr::null_mut(), &[egl::ATTRIB_NONE]) }
+                .map_err(|error| error.to_string())?;
+        match users.entry(handle.as_ptr() as usize) {
+            Entry::Occupied(mut users) => *users.get_mut() += 1,
+            Entry::Vacant(users) => {
+                api.initialize(handle).map_err(|error| error.to_string())?;
+                users.insert(1);
+            }
         }
-        *users += 1;
         Ok(Self { api, handle })
     }
 
-    fn render_node(&self) -> Option<File> {
-        if std::env::var_os("DRI_PRIME").is_some_and(|value| !value.is_empty() && value != "0") {
+    fn render_node(&self) -> Option<PathBuf> {
+        if dri_prime_requested() {
             return None;
         }
         type QueryDisplay =
@@ -392,20 +425,19 @@ impl Display {
             return None;
         }
         let node = unsafe { CStr::from_ptr(node) };
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(std::ffi::OsStr::from_bytes(node.to_bytes()))
-            .ok()
+        Some(std::ffi::OsStr::from_bytes(node.to_bytes()).into())
     }
 }
 
 impl Drop for Display {
     fn drop(&mut self) {
         let mut users = DISPLAY_USERS.lock().unwrap();
-        *users -= 1;
-        if *users == 0 {
+        let key = self.handle.as_ptr() as usize;
+        let count = users.get_mut(&key).unwrap();
+        *count -= 1;
+        if *count == 0 {
             let _ = self.api.terminate(self.handle);
+            users.remove(&key);
         }
     }
 }
@@ -417,9 +449,13 @@ struct EglContext {
 }
 
 impl EglContext {
-    fn new() -> Result<Self, String> {
+    fn open(platform: EglPlatform) -> Result<Self, String> {
+        let (platform, surface_type) = match platform {
+            EglPlatform::Wayland => (PLATFORM_WAYLAND_KHR, egl::WINDOW_BIT),
+            EglPlatform::Surfaceless => (PLATFORM_SURFACELESS_MESA, egl::PBUFFER_BIT),
+        };
         let mut state = Self {
-            display: Display::open()?,
+            display: Display::open(platform)?,
             surface: None,
             context: None,
         };
@@ -431,7 +467,7 @@ impl EglContext {
                 handle,
                 &[
                     egl::SURFACE_TYPE,
-                    egl::PBUFFER_BIT,
+                    surface_type,
                     egl::RENDERABLE_TYPE,
                     egl::OPENGL_BIT,
                     egl::RED_SIZE,
@@ -447,10 +483,16 @@ impl EglContext {
             )
             .map_err(|error| error.to_string())?
             .ok_or("EGL 没有可用的 OpenGL 配置")?;
-        state.surface = Some(
-            api.create_pbuffer_surface(handle, config, &[egl::WIDTH, 1, egl::HEIGHT, 1, egl::NONE])
+        if surface_type == egl::PBUFFER_BIT {
+            state.surface = Some(
+                api.create_pbuffer_surface(
+                    handle,
+                    config,
+                    &[egl::WIDTH, 1, egl::HEIGHT, 1, egl::NONE],
+                )
                 .map_err(|error| error.to_string())?,
-        );
+            );
+        }
         state.context = Some(
             api.create_context(
                 handle,
