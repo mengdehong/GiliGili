@@ -51,14 +51,23 @@ impl Screen {
 
 impl Placement {
     pub(super) fn load() -> Option<Self> {
-        let path = path()?;
-        let result = fs::read(path)
-            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).map_err(io::Error::from));
-        match result {
-            Ok(state) => Some(state),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        let bytes = match fs::read(path()?) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
             Err(error) => {
-                eprintln!("无法读取窗口位置：{error}");
+                eprintln!("无法读取窗口位置：{:?}", error.kind());
+                return None;
+            }
+        };
+        match serde_json::from_slice(&bytes) {
+            Ok(state) => Some(state),
+            Err(error) => {
+                eprintln!(
+                    "无法读取窗口位置：JSON {:?}, 行 {}, 列 {}",
+                    error.classify(),
+                    error.line(),
+                    error.column()
+                );
                 None
             }
         }
