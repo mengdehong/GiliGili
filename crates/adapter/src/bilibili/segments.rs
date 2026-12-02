@@ -217,7 +217,9 @@ fn request_error(error: HttpError) -> RequestError {
         HttpError::StatusCode(429) => "提交过于频繁，请稍后再试（HTTP 429）。".into(),
         HttpError::StatusCode(code) => format!("空降助手返回 HTTP {code}。"),
         HttpError::Timeout => "请求空降助手超时。".into(),
-        HttpError::InvalidResponse => "空降助手返回的数据格式有误。".into(),
+        HttpError::InvalidResponse | HttpError::InvalidJson { .. } => {
+            "空降助手返回的数据格式有误。".into()
+        }
         _ => "无法完成对空降助手的请求。".into(),
     })
 }

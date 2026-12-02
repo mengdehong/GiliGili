@@ -1,6 +1,13 @@
-use crate::{RequestError, links::LinkTarget};
+use std::num::{NonZeroU32, NonZeroU64};
+
+use chrono::{DateTime, Days, NaiveDate, TimeZone};
 use http::HeaderValue;
-use std::num::NonZeroU64;
+
+use crate::{
+    Application, RequestError,
+    accounts::{AccountScope, Purpose, account_cookie},
+    links::LinkTarget,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Category {
@@ -110,10 +117,55 @@ pub struct Filters {
     pub order: Option<ContentSort>,
     pub duration: Option<VideoDuration>,
     pub video_region: Option<VideoRegion>,
-    pub published: Option<(u64, u64)>,
+    pub published: Option<PublishedRange>,
     pub user_kind: Option<UserKind>,
     pub user_sort: Option<UserSort>,
     pub article_region: Option<ArticleRegion>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PublishedRange {
+    begin: u64,
+    end: u64,
+}
+
+impl PublishedRange {
+    pub fn for_local_dates(
+        start: NaiveDate,
+        end: NaiveDate,
+        timezone: &impl TimeZone,
+    ) -> Option<Self> {
+        if start > end {
+            return None;
+        }
+        let begin = timezone
+            .from_local_datetime(&start.and_hms_opt(0, 0, 0)?)
+            .earliest()?
+            .timestamp()
+            .try_into()
+            .ok()?;
+        let end = timezone
+            .from_local_datetime(&end.and_hms_opt(23, 59, 59)?)
+            .latest()?
+            .timestamp()
+            .try_into()
+            .ok()?;
+        (begin <= end).then_some(Self { begin, end })
+    }
+
+    pub fn recent_local_days<Tz: TimeZone>(now: DateTime<Tz>, days: u64) -> Option<Self> {
+        let end = now.date_naive();
+        let start = end.checked_sub_days(Days::new(days.checked_sub(1)?))?;
+        Self::for_local_dates(start, end, &now.timezone())
+    }
+
+    pub fn begin_unix_seconds(self) -> u64 {
+        self.begin
+    }
+
+    pub fn inclusive_end_unix_seconds(self) -> u64 {
+        self.end
+    }
 }
 
 pub struct SearchItem {
@@ -136,7 +188,7 @@ pub trait Search {
         keyword: &str,
         category: Category,
         filters: Filters,
-        page: u32,
+        page: NonZeroU32,
         cookie: Option<&HeaderValue>,
     ) -> Result<SearchPage, RequestError>;
 
@@ -151,4 +203,48 @@ pub trait Search {
     fn search_discovery(&self, cookie: Option<&HeaderValue>) -> Result<Vec<String>, RequestError>;
 
     fn search_default(&self, cookie: Option<&HeaderValue>) -> Result<Option<String>, RequestError>;
+}
+
+impl Application {
+    pub fn search_cookie(&self, anonymous: bool) -> Result<Option<HeaderValue>, RequestError> {
+        if anonymous {
+            return Ok(None);
+        }
+        let (session, buvid) = self
+            .read_account(Purpose::Recommendations, AccountScope::IncludeGuest)
+            .and_then(|account| account.require_saved("所选账号已退出，请重试。"))
+            .map_err(|error| RequestError::Retryable(format!("无法读取搜索账号。{error}")))?;
+        Ok(account_cookie(session.as_ref(), buvid.as_ref()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::FixedOffset;
+
+    use super::*;
+
+    #[test]
+    fn recent_intervals_include_today_through_its_last_local_second() {
+        let timezone = FixedOffset::east_opt(8 * 3_600).unwrap();
+        let now = timezone.with_ymd_and_hms(2026, 12, 2, 1, 58, 3).unwrap();
+        for (days, begin) in [(1, 1_796_140_800), (7, 1_795_622_400), (180, 1_780_675_200)] {
+            let range = PublishedRange::recent_local_days(now, days).unwrap();
+            assert_eq!(range.begin_unix_seconds(), begin);
+            assert_eq!(range.inclusive_end_unix_seconds(), 1_796_227_199);
+        }
+        assert!(PublishedRange::recent_local_days(now, 0).is_none());
+    }
+
+    #[test]
+    fn custom_publication_bounds_accept_one_day_and_reject_reversed_or_pre_epoch_dates() {
+        let timezone = FixedOffset::east_opt(8 * 3_600).unwrap();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+        let range = PublishedRange::for_local_dates(day, day, &timezone).unwrap();
+        assert_eq!(range.begin_unix_seconds(), 1_796_140_800);
+        assert_eq!(range.inclusive_end_unix_seconds(), 1_796_227_199);
+        assert!(PublishedRange::for_local_dates(day.succ_opt().unwrap(), day, &timezone).is_none());
+        let epoch_day = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
+        assert!(PublishedRange::for_local_dates(epoch_day, day, &timezone).is_none());
+    }
 }

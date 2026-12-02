@@ -1,5 +1,5 @@
 use app_core::accounts::LoginTarget;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, num::NonZeroU32, path::PathBuf};
 
 use app_core::{
     RequestError,
@@ -183,14 +183,15 @@ impl CommentsView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    api.search().search(
-                        &term,
-                        Category::User,
-                        Filters::default(),
-                        1,
-                        cookie.as_ref(),
-                    )
-                    .map(|page| page.items)
+                    api.search()
+                        .search(
+                            &term,
+                            Category::User,
+                            Filters::default(),
+                            NonZeroU32::MIN,
+                            cookie.as_ref(),
+                        )
+                        .map(|page| page.items)
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {

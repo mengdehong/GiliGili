@@ -29,7 +29,27 @@ pub(super) enum HttpError {
     StatusCode(u16),
     Timeout,
     InvalidResponse,
+    InvalidJson {
+        category: serde_json::error::Category,
+        line: usize,
+        column: usize,
+    },
     Transport,
+}
+
+impl HttpError {
+    pub(super) fn diagnostic(&self) -> String {
+        match self {
+            Self::InvalidJson {
+                category,
+                line,
+                column,
+            } => {
+                format!("JSON {category:?} at line {line}, column {column}")
+            }
+            _ => format!("{self:?}"),
+        }
+    }
 }
 
 impl fmt::Display for HttpError {
@@ -37,7 +57,9 @@ impl fmt::Display for HttpError {
         match self {
             Self::StatusCode(code) => write!(f, "请求返回 HTTP {code}。"),
             Self::Timeout => f.write_str("网络请求超时。"),
-            Self::InvalidResponse => f.write_str("返回的数据超过大小限制或格式有误。"),
+            Self::InvalidResponse | Self::InvalidJson { .. } => {
+                f.write_str("返回的数据超过大小限制或格式有误。")
+            }
             Self::Transport => f.write_str("无法完成网络请求。"),
         }
     }
@@ -72,8 +94,12 @@ impl From<io::Error> for HttpError {
 }
 
 impl From<serde_json::Error> for HttpError {
-    fn from(_: serde_json::Error) -> Self {
-        Self::InvalidResponse
+    fn from(error: serde_json::Error) -> Self {
+        Self::InvalidJson {
+            category: error.classify(),
+            line: error.line(),
+            column: error.column(),
+        }
     }
 }
 

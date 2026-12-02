@@ -1,4 +1,4 @@
-use chrono::{DateTime, Days, Local, NaiveDate, TimeZone};
+use chrono::{Local, NaiveDate};
 
 use gpui_kit::{
     App, Context, Div, Entity, SharedString, Subscription, Window,
@@ -15,7 +15,8 @@ use gpui_kit::{
 
 use app_core::search::UserSort as UserSortOrder;
 use app_core::search::{
-    ArticleRegion, Category, ContentSort, Filters, UserKind, VideoDuration, VideoRegion,
+    ArticleRegion, Category, ContentSort, Filters, PublishedRange, UserKind, VideoDuration,
+    VideoRegion,
 };
 
 use super::SearchView;
@@ -191,8 +192,8 @@ impl SearchFilters {
                 subscriptions.push(cx.subscribe_in(
                     &picker,
                     window,
-                    |view, _, _: &SelectEvent<_>, window, cx| {
-                        view.reload_results(window, cx);
+                    |view, _, _: &SelectEvent<_>, _, cx| {
+                        view.reload_results(cx);
                     },
                 ));
                 picker
@@ -221,7 +222,7 @@ impl SearchFilters {
                         picker.set_selected_value(&Default, window, cx);
                     });
                 }
-                view.reload_results(window, cx);
+                view.reload_results(cx);
             },
         ));
         Self {
@@ -231,7 +232,7 @@ impl SearchFilters {
         }
     }
 
-    pub(super) fn filters(&self, category: Category, cx: &App) -> Result<Filters, &'static str> {
+    pub(super) fn read(&self, category: Category, cx: &App) -> Result<Filters, &'static str> {
         let mut filters = Filters::default();
         for (picker, (group, _, _)) in self.pickers.iter().zip(FILTERS) {
             if *group != category {
@@ -243,8 +244,10 @@ impl SearchFilters {
                 Duration(duration) => filters.duration = Some(duration),
                 VideoZone(zone) => filters.video_region = Some(zone),
                 Recent(days) => {
-                    filters.published =
-                        Some(recent_range(Local::now(), days).ok_or("系统日期无效。")?);
+                    filters.published = Some(
+                        PublishedRange::recent_local_days(Local::now(), days)
+                            .ok_or("系统日期无效。")?,
+                    );
                 }
                 DateRange => {
                     filters.published = Some(self.date_range(cx).ok_or("请选择完整的日期区间。")?);
@@ -257,7 +260,7 @@ impl SearchFilters {
         Ok(filters)
     }
 
-    fn date_range(&self, cx: &App) -> Option<(u64, u64)> {
+    fn date_range(&self, cx: &App) -> Option<PublishedRange> {
         let dates = self.dates.read(cx).date();
         let start = dates.start()?;
         let end = dates.end()?;
@@ -271,7 +274,7 @@ impl SearchFilters {
             end.month().try_into().ok()?,
             end.day().try_into().ok()?,
         )?;
-        date_bounds(start, end, &Local)
+        PublishedRange::for_local_dates(start, end, &Local)
     }
 
     pub(super) fn render(&self, category: Category, cx: &App) -> Div {
@@ -295,37 +298,5 @@ impl SearchFilters {
             }
         }
         row
-    }
-}
-
-fn recent_range<Tz: TimeZone>(now: DateTime<Tz>, days: u64) -> Option<(u64, u64)> {
-    let end = now.date_naive();
-    let start = end.checked_sub_days(Days::new(days - 1))?;
-    date_bounds(start, end, &now.timezone())
-}
-
-fn date_bounds(start: NaiveDate, end: NaiveDate, timezone: &impl TimeZone) -> Option<(u64, u64)> {
-    let start = timezone
-        .from_local_datetime(&start.and_hms_opt(0, 0, 0)?)
-        .earliest()?
-        .timestamp();
-    let end = timezone
-        .from_local_datetime(&end.and_hms_opt(23, 59, 59)?)
-        .latest()?
-        .timestamp();
-    Some((start.try_into().ok()?, end.try_into().ok()?))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recent_intervals_include_today_and_end_at_local_midnight() {
-        let timezone = chrono::FixedOffset::east_opt(8 * 3_600).unwrap();
-        let now = timezone.with_ymd_and_hms(2026, 12, 2, 1, 58, 3).unwrap();
-        assert_eq!(recent_range(now, 1), Some((1_796_140_800, 1_796_227_199)));
-        assert_eq!(recent_range(now, 7), Some((1_795_622_400, 1_796_227_199)));
-        assert_eq!(recent_range(now, 180), Some((1_780_675_200, 1_796_227_199)));
     }
 }

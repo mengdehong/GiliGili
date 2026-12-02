@@ -3,17 +3,19 @@ use media_core::playlist::{Order, Playlist};
 mod filters;
 mod render;
 
-use std::{num::NonZeroU64, time::Duration};
+use std::{
+    num::{NonZeroU32, NonZeroU64},
+    time::Duration,
+};
 
 use gpui_kit::{
     AppContext, Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
     base::input::{InputEvent, InputState},
 };
-use http::HeaderValue;
 
 use app_core::history::History as HistoryRepository;
 use app_core::{
-    Application, Episode, RequestError,
+    Episode, RequestError,
     accounts::Purpose,
     history::SearchHint,
     links::{CommentAnchor, LinkTarget, VideoLink},
@@ -21,10 +23,7 @@ use app_core::{
 };
 
 use crate::{
-    Incognito, LocalHistory,
-    account_view::AccountChanges,
-    content::CardGrid,
-    ui::{Load, Palette},
+    Incognito, LocalHistory, account_view::AccountChanges, content::CardGrid, ui::Palette,
 };
 use filters::SearchFilters;
 
@@ -44,9 +43,61 @@ pub(crate) enum OpenContent {
 
 struct Results {
     keyword: String,
-    page: u32,
-    data: Load<SearchPage>,
+    page: NonZeroU32,
+    state: ResultsState,
+}
+
+enum ResultsState {
+    Loading { _task: Task<()> },
+    Ready(ReadyResults),
+    InvalidFilters(&'static str),
+    Failed(RequestError),
+}
+
+struct ReadyResults {
+    page: SearchPage,
     selected_video: Option<usize>,
+}
+
+impl Results {
+    fn previous_page(&self) -> Option<NonZeroU32> {
+        NonZeroU32::new(self.page.get() - 1)
+    }
+
+    fn has_next(&self) -> bool {
+        matches!(&self.state, ResultsState::Ready(ready) if ready.page.has_next)
+    }
+}
+
+impl ReadyResults {
+    fn visible_items<'a>(
+        &'a self,
+        history: Option<&'a History>,
+    ) -> impl Iterator<Item = (usize, &'a SearchItem)> + Clone {
+        self.page
+            .items
+            .iter()
+            .enumerate()
+            .filter(move |(_, item)| history.is_none_or(|history| history.shows(item)))
+    }
+
+    fn video_entries<'a>(
+        &'a self,
+        history: Option<&'a History>,
+    ) -> impl Iterator<Item = (usize, Episode)> + 'a {
+        self.visible_items(history).filter_map(|(row, item)| {
+            let LinkTarget::Video(link) = &item.target else {
+                return None;
+            };
+            Some((
+                row,
+                Episode {
+                    link: link.clone(),
+                    title: item.title.clone(),
+                },
+            ))
+        })
+    }
 }
 
 #[derive(Default)]
@@ -81,6 +132,11 @@ impl History {
                 .collect(),
         })
     }
+
+    fn shows(&self, item: &SearchItem) -> bool {
+        item.uid
+            .is_none_or(|uid| !self.blocked.contains(&uid) && !self.local_blocks.contains(&uid))
+    }
 }
 
 pub struct SearchView {
@@ -89,7 +145,6 @@ pub struct SearchView {
     category: Category,
     filters: SearchFilters,
     results: Option<Results>,
-    results_request: Option<Task<()>>,
     link_request: Option<Task<()>>,
     hints: [Hint; SearchHint::ALL.len()],
     options_open: bool,
@@ -121,7 +176,6 @@ impl SearchView {
             category: Category::default(),
             filters: SearchFilters::new(window, cx),
             results: None,
-            results_request: None,
             link_request: None,
             hints: Default::default(),
             options_open: false,
@@ -181,7 +235,7 @@ impl SearchView {
         let input = self.input.read(cx).value();
         self.load_suggestions(input.trim(), window, cx);
         if let Some(results) = &self.results {
-            self.load_page(results.keyword.clone(), 1, cx);
+            self.load_page(results.keyword.clone(), NonZeroU32::MIN, cx);
         }
         cx.notify();
     }
@@ -252,7 +306,6 @@ impl SearchView {
         let term = input.trim();
         if term.is_empty() {
             self.results = None;
-            self.results_request.take();
             self.scroll.set_offset(Default::default());
         } else {
             self.load_suggestions(term, window, cx);
@@ -265,83 +318,70 @@ impl SearchView {
         if !cx.global::<Incognito>().is_enabled() {
             self.change_history(|store| store.record_search(&keyword), cx);
         }
-        self.load_page(keyword, 1, cx);
+        self.load_page(keyword, NonZeroU32::MIN, cx);
     }
 
-    fn reload_results(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.change_page(1, cx);
+    fn select_category(&mut self, category: Category, cx: &mut Context<Self>) {
+        if self.category != category {
+            self.category = category;
+            self.reload_results(cx);
+        }
     }
 
-    fn change_page(&mut self, page: u32, cx: &mut Context<Self>) {
+    fn reload_results(&mut self, cx: &mut Context<Self>) {
+        self.change_page(NonZeroU32::MIN, cx);
+    }
+
+    fn change_page(&mut self, page: NonZeroU32, cx: &mut Context<Self>) {
         self.clear_input_feedback(cx);
         if let Some(results) = &self.results {
             self.load_page(results.keyword.clone(), page, cx);
         }
     }
 
-    fn load_page(&mut self, keyword: String, page: u32, cx: &mut Context<Self>) {
-        self.results_request.take();
+    fn load_page(&mut self, keyword: String, page: NonZeroU32, cx: &mut Context<Self>) {
         self.scroll.set_offset(Default::default());
         let category = self.category;
-        let filters = self.filters.filters(category, cx);
+        let state = match self.filters.read(category, cx) {
+            Ok(filters) => {
+                let api = crate::application(cx);
+                let anonymous = cx.global::<Incognito>().is_enabled();
+                let term = keyword.clone();
+                ResultsState::Loading {
+                    _task: cx.spawn(async move |view, cx| {
+                        let result = cx
+                            .background_executor()
+                            .spawn(async move {
+                                let cookie = api.search_cookie(anonymous)?;
+                                api.search()
+                                    .search(&term, category, filters, page, cookie.as_ref())
+                            })
+                            .await;
+                        let _ = view.update(cx, |view, cx| {
+                            if let Some(Results { state, .. }) = &mut view.results
+                                && matches!(state, ResultsState::Loading { .. })
+                            {
+                                *state = match result {
+                                    Ok(page) => ResultsState::Ready(ReadyResults {
+                                        page,
+                                        selected_video: None,
+                                    }),
+                                    Err(error) => ResultsState::Failed(error),
+                                };
+                                cx.notify();
+                            }
+                        });
+                    }),
+                }
+            }
+            Err(message) => ResultsState::InvalidFilters(message),
+        };
         self.results = Some(Results {
-            keyword: keyword.clone(),
+            keyword,
             page,
-            selected_video: None,
-            data: match filters {
-                Ok(_) => Load::Loading,
-                Err(message) => Load::Failed(RequestError::Unavailable(message.into())),
-            },
+            state,
         });
         cx.notify();
-        let Ok(filters) = filters else { return };
-        let api = crate::application(cx);
-        let anonymous = cx.global::<Incognito>().is_enabled();
-        self.results_request = Some(cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let cookie = search_cookie(&api, anonymous)?;
-                    api.search()
-                        .search(&keyword, category, filters, page, cookie.as_ref())
-                })
-                .await;
-            let _ = view.update(cx, |view, cx| {
-                if let Some(results) = &mut view.results {
-                    results.data = result.into();
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
-    fn result_visible(&self, item: &SearchItem) -> bool {
-        self.history.as_ref().map_or(true, |history| {
-            item.uid.is_none_or(|uid| {
-                !history.blocked.contains(&uid) && !history.local_blocks.contains(&uid)
-            })
-        })
-    }
-
-    fn video_entries<'a>(
-        &'a self,
-        page: &'a SearchPage,
-    ) -> impl Iterator<Item = (usize, Episode)> + 'a {
-        page.items.iter().enumerate().filter_map(|(row, item)| {
-            if let LinkTarget::Video(link) = &item.target
-                && self.result_visible(item)
-            {
-                Some((
-                    row,
-                    Episode {
-                        link: link.clone(),
-                        title: item.title.clone(),
-                    },
-                ))
-            } else {
-                None
-            }
-        })
     }
 
     fn open_result(
@@ -352,35 +392,35 @@ impl SearchView {
         cx: &mut Context<Self>,
     ) {
         let Some(Results {
-            data: Load::Ready(page),
+            state: ResultsState::Ready(ready),
             ..
-        }) = &self.results
+        }) = &mut self.results
         else {
             return;
         };
-        let Some(item) = page
-            .items
-            .get(index)
-            .filter(|item| item.target == *target && self.result_visible(item))
-        else {
+        let history = self.history.as_ref().ok();
+        let Some(item) = ready.page.items.get(index).filter(|item| {
+            item.target == *target && history.is_none_or(|history| history.shows(item))
+        }) else {
             return;
         };
         let target = item.target.clone();
         let playlist = if matches!(target, LinkTarget::Video(_)) {
-            let mut selected = 0;
-            let entries = self
-                .video_entries(page)
+            let mut selected = None;
+            let entries = ready
+                .video_entries(history)
                 .enumerate()
                 .map(|(position, (row, episode))| {
                     if row == index {
-                        selected = position;
+                        selected = Some(position);
                     }
                     episode
                 })
                 .collect();
-            if let Some(results) = &mut self.results {
-                results.selected_video = Some(index);
-            }
+            let Some(selected) = selected else {
+                return;
+            };
+            ready.selected_video = Some(index);
             Playlist::new(entries, selected, Order::Forward)
         } else {
             None
@@ -390,15 +430,17 @@ impl SearchView {
 
     fn play_results(&mut self, action: ListAction, cx: &mut Context<Self>) {
         let Some(Results {
-            data: Load::Ready(page),
-            selected_video,
+            state: ResultsState::Ready(ready),
             ..
-        }) = &self.results
+        }) = &mut self.results
         else {
             return;
         };
-        let (rows, entries): (Vec<_>, Vec<_>) = self.video_entries(page).unzip();
-        let selected = selected_video.and_then(|row| rows.iter().position(|entry| *entry == row));
+        let (rows, entries): (Vec<_>, Vec<_>) =
+            ready.video_entries(self.history.as_ref().ok()).unzip();
+        let selected = ready
+            .selected_video
+            .and_then(|row| rows.iter().position(|entry| *entry == row));
         let history = cx.global::<LocalHistory>().store().ok();
         let reverse_from_first = history
             .and_then(|store| store.player_options().ok())
@@ -414,9 +456,7 @@ impl SearchView {
             return;
         };
         if let Some(playlist) = Playlist::new(entries, index, order) {
-            if let Some(results) = &mut self.results {
-                results.selected_video = rows.get(index).copied();
-            }
+            ready.selected_video = rows.get(index).copied();
             self.clear_input_feedback(cx);
             cx.emit(OpenContent::Video {
                 link: playlist.current().playback_link(from_beginning),
@@ -510,7 +550,7 @@ impl SearchView {
             }
             let response = executor
                 .spawn(async move {
-                    let cookie = search_cookie(&api, anonymous)?;
+                    let cookie = api.search_cookie(anonymous)?;
                     let cookie = cookie.as_ref();
                     match hint {
                         SearchHint::Suggestions => {
@@ -620,21 +660,4 @@ fn numeric_uid(term: &str) -> Option<NonZeroU64> {
 
 fn looks_like_url(term: &str) -> bool {
     term.contains("://") || term.starts_with("//") || term.starts_with("www.")
-}
-
-fn search_cookie(api: &Application, anonymous: bool) -> Result<Option<HeaderValue>, RequestError> {
-    if anonymous {
-        return Ok(None);
-    }
-    let (session, buvid) = api
-        .read_account(
-            Purpose::Recommendations,
-            app_core::accounts::AccountScope::IncludeGuest,
-        )
-        .and_then(|account| account.require_saved("所选账号已退出，请重试。"))
-        .map_err(|error| RequestError::Retryable(format!("无法读取搜索账号。{error}")))?;
-    Ok(app_core::accounts::account_cookie(
-        session.as_ref(),
-        buvid.as_ref(),
-    ))
 }

@@ -8,15 +8,15 @@ use serde::Deserialize;
 use ureq::http::{HeaderValue, header};
 use url::{Url, form_urlencoded};
 
-use crate::bilibili::network::ResponseRead;
 use super::{API, Api, Envelope, RequestError, SITE, api_error, http_error};
+use crate::bilibili::network::{HttpError, ResponseRead};
 
 impl Api {
     pub(super) fn sign_wbi_query(
         &self,
         params: impl IntoIterator<Item = (&'static str, String)>,
         cookie: Option<&HeaderValue>,
-    ) -> Result<BTreeMap<&'static str, String>, RequestError> {
+    ) -> Result<BTreeMap<&'static str, String>, WbiError> {
         let mut nav = self
             .transport
             .get(format!("{API}/x/web-interface/nav"))
@@ -28,29 +28,63 @@ impl Api {
         }
         let response: Envelope<Nav> = nav
             .call()
-            .map_err(http_error)?
+            .map_err(WbiError::Http)?
             .read_json()
-            .map_err(http_error)?;
+            .map_err(WbiError::Http)?;
         if !matches!(response.code, 0 | -101) {
-            return Err(api_error(response.code, response.message));
+            return Err(WbiError::Rejected(response.code, response.message));
         }
         let images = response
             .data
-            .ok_or_else(missing_keys)?
-            .wbi_img
-            .ok_or_else(missing_keys)?;
+            .and_then(|data| data.wbi_img)
+            .ok_or(WbiError::MissingKeys)?;
         let mut keys = String::with_capacity(64);
         for image in [images.img_url, images.sub_url] {
-            let url = Url::parse(&image).map_err(|_| missing_keys())?;
+            let url = Url::parse(&image).map_err(|_| WbiError::MissingKeys)?;
             let key = url
                 .path_segments()
                 .and_then(|mut segments| segments.next_back())
                 .and_then(|name| name.strip_suffix(".png"))
                 .filter(|key| key.len() == 32 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
-                .ok_or_else(missing_keys)?;
+                .ok_or(WbiError::MissingKeys)?;
             keys.push_str(key);
         }
-        Ok(signed_query(params, keys.as_bytes(), unix_time()?))
+        Ok(signed_query(
+            params,
+            keys.as_bytes(),
+            unix_time().map_err(WbiError::Clock)?,
+        ))
+    }
+}
+
+pub(super) enum WbiError {
+    Http(HttpError),
+    Rejected(i32, Option<String>),
+    MissingKeys,
+    Clock(RequestError),
+}
+
+impl WbiError {
+    pub(super) fn diagnostic(&self) -> String {
+        match self {
+            Self::Http(error) => error.diagnostic(),
+            Self::Rejected(code, _) => format!("API code {code}"),
+            Self::MissingKeys => "missing or invalid signing keys".into(),
+            Self::Clock(_) => "invalid system time".into(),
+        }
+    }
+}
+
+impl From<WbiError> for RequestError {
+    fn from(error: WbiError) -> Self {
+        match error {
+            WbiError::Http(error) => http_error(error),
+            WbiError::Rejected(code, message) => api_error(code, message),
+            WbiError::MissingKeys => {
+                Self::InvalidResponse("哔哩哔哩未返回请求签名所需的数据。".into())
+            }
+            WbiError::Clock(error) => error,
+        }
     }
 }
 
@@ -63,10 +97,6 @@ struct Nav {
 struct Images {
     img_url: String,
     sub_url: String,
-}
-
-fn missing_keys() -> RequestError {
-    RequestError::Retryable("哔哩哔哩未返回请求签名所需的数据。".into())
 }
 
 fn signed_query(

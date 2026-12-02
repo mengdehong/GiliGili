@@ -102,12 +102,14 @@ impl LiveClient {
         &self,
         params: impl IntoIterator<Item = (&'static str, String)>,
     ) -> Result<Fields, RequestError> {
-        self.api.sign_wbi_query(
-            params
-                .into_iter()
-                .chain([("web_location", WEB_LOCATION.into())]),
-            self.cookie.as_ref(),
-        )
+        self.api
+            .sign_wbi_query(
+                params
+                    .into_iter()
+                    .chain([("web_location", WEB_LOCATION.into())]),
+                self.cookie.as_ref(),
+            )
+            .map_err(Into::into)
     }
 
     fn csrf(&self) -> Result<&str, RequestError> {

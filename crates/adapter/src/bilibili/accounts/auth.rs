@@ -269,7 +269,7 @@ fn http_error(error: HttpError) -> AuthError {
         HttpError::StatusCode(401) => AuthError::Expired,
         HttpError::StatusCode(412 | 429) => AuthError::RiskControl,
         HttpError::StatusCode(status) => AuthError::Http(status),
-        HttpError::InvalidResponse => AuthError::InvalidResponse,
+        HttpError::InvalidResponse | HttpError::InvalidJson { .. } => AuthError::InvalidResponse,
         _ => AuthError::Network,
     }
 }

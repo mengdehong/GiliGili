@@ -1,8 +1,12 @@
-use app_core::search::{
-    ArticleRegion, Category, ContentSort, Filters, Search, SearchItem, SearchPage, UserKind,
-    UserSort, VideoDuration, VideoRegion,
+use std::num::{NonZeroU32, NonZeroU64};
+
+use app_core::{
+    article::ArticleSource,
+    search::{
+        ArticleRegion, Category, ContentSort, Filters, PublishedRange, Search, SearchItem,
+        SearchPage, UserKind, UserSort, VideoDuration, VideoRegion,
+    },
 };
-use std::num::NonZeroU64;
 
 use serde::{
     Deserialize,
@@ -15,11 +19,10 @@ use ureq::http::{HeaderValue, header};
 
 use url::Url;
 
-use crate::bilibili::network::{HttpError, ResponseRead};
-
 use super::{
     API, Api, Envelope, RequestError, api_error, cover_url, http_error,
-    links::{Bvid, LinkTarget},
+    links::{Bvid, LinkTarget, VideoId, VideoLink},
+    network::{HttpError, ResponseRead},
 };
 
 const SEARCH_SITE: &str = "https://search.bilibili.com";
@@ -31,7 +34,7 @@ impl Api {
         query: &[(&str, &str)],
         referer: &str,
         cookie: Option<&HeaderValue>,
-    ) -> Result<Option<T>, RequestError> {
+    ) -> Result<Option<T>, SearchResponseError> {
         let mut request = self
             .transport
             .get(url)
@@ -44,16 +47,13 @@ impl Api {
             request = request.header(header::COOKIE, cookie);
         }
 
-        let mut response = request.call().map_err(|error| match error {
-            HttpError::StatusCode(412 | 429) => risk_error(),
-            _ => http_error(error),
-        })?;
+        let mut response = request.call().map_err(SearchResponseError::Http)?;
         if !response.status().is_success() {
-            return Err(http_error(HttpError::StatusCode(
+            return Err(SearchResponseError::Http(HttpError::StatusCode(
                 response.status().as_u16(),
             )));
         }
-        let envelope = response.read_json().map_err(http_error)?;
+        let envelope = response.read_json().map_err(SearchResponseError::Http)?;
         decode(envelope)
     }
 }
@@ -64,7 +64,7 @@ impl Search for Api {
         keyword: &str,
         category: Category,
         filters: Filters,
-        page: u32,
+        page: NonZeroU32,
         cookie: Option<&HeaderValue>,
     ) -> Result<SearchPage, RequestError> {
         let user_sort = filters.user_sort.map(user_sort);
@@ -89,7 +89,6 @@ impl Search for Api {
         } else {
             "/x/web-interface/wbi/search/type"
         };
-        let page = page.max(1);
         let mut query = vec![
             ("keyword", keyword.to_owned()),
             ("page", page.to_string()),
@@ -108,8 +107,16 @@ impl Search for Api {
             Category::All => &[
                 ("duration", duration),
                 ("tids", region),
-                ("pubtime_begin_s", filters.published.map(|(begin, _)| begin)),
-                ("pubtime_end_s", filters.published.map(|(_, end)| end)),
+                (
+                    "pubtime_begin_s",
+                    filters.published.map(PublishedRange::begin_unix_seconds),
+                ),
+                (
+                    "pubtime_end_s",
+                    filters
+                        .published
+                        .map(PublishedRange::inclusive_end_unix_seconds),
+                ),
             ][..],
             Category::User => &[
                 ("user_type", filters.user_kind.map(user_kind)),
@@ -127,13 +134,26 @@ impl Search for Api {
         let mut referer =
             Url::parse(&format!("{SEARCH_SITE}/{search_type}")).expect("valid search referrer");
         referer.query_pairs_mut().append_pair("keyword", keyword);
-        let query = self.sign_wbi_query(query, cookie)?;
+        let query = self.sign_wbi_query(query, cookie).map_err(|error| {
+            eprintln!(
+                "Bilibili search {search_type} page {page}, signing: {}",
+                error.diagnostic()
+            );
+            RequestError::from(error)
+        })?;
         let mut url = Url::parse(&format!("{API}{endpoint}")).expect("valid search API URL");
         url.query_pairs_mut().extend_pairs(query);
         let data: Results = self
-            .search_data(url.as_str(), &[], referer.as_str(), cookie)?
+            .search_data(url.as_str(), &[], referer.as_str(), cookie)
+            .map_err(|error| {
+                eprintln!(
+                    "Bilibili search {search_type} page {page}, results: {}",
+                    error.diagnostic()
+                );
+                RequestError::from(error)
+            })?
             .unwrap_or_default();
-        Ok(data.into_page(page))
+        Ok(data.into_page(page.get()))
     }
 
     fn search_suggestions(
@@ -303,21 +323,48 @@ fn user_sort(value: UserSort) -> (&'static str, u64) {
 
 fn decode<T: DeserializeOwned>(
     envelope: Envelope<Box<RawValue>>,
-) -> Result<Option<T>, RequestError> {
-    match envelope.code {
-        0 => {}
-        -352 | -412 | -429 | -509 | -799 => return Err(risk_error()),
-        code => return Err(api_error(code, envelope.message)),
+) -> Result<Option<T>, SearchResponseError> {
+    if envelope.code != 0 {
+        return Err(SearchResponseError::Api(envelope.code, envelope.message));
     }
     let Some(data) = envelope.data else {
         return Ok(None);
     };
-    let payload: Payload<T> =
-        serde_json::from_str(data.get()).map_err(|error| http_error(error.into()))?;
+    let payload: Payload<T> = serde_json::from_str(data.get())
+        .map_err(|error| SearchResponseError::Http(error.into()))?;
     if payload.v_voucher.is_some() {
-        return Err(risk_error());
+        return Err(SearchResponseError::Voucher);
     }
     Ok(Some(payload.content))
+}
+
+#[derive(Debug)]
+enum SearchResponseError {
+    Http(HttpError),
+    Api(i32, Option<String>),
+    Voucher,
+}
+
+impl SearchResponseError {
+    fn diagnostic(&self) -> String {
+        match self {
+            Self::Http(error) => error.diagnostic(),
+            Self::Api(code, _) => format!("API code {code}"),
+            Self::Voucher => "risk-control voucher".into(),
+        }
+    }
+}
+
+impl From<SearchResponseError> for RequestError {
+    fn from(error: SearchResponseError) -> Self {
+        match error {
+            SearchResponseError::Http(HttpError::StatusCode(412 | 429))
+            | SearchResponseError::Api(-352 | -412 | -429 | -509 | -799, _)
+            | SearchResponseError::Voucher => risk_error(),
+            SearchResponseError::Http(error) => http_error(error),
+            SearchResponseError::Api(code, message) => api_error(code, message),
+        }
+    }
 }
 
 fn risk_error() -> RequestError {
@@ -437,7 +484,7 @@ enum Entry {
 
 impl Entry {
     fn into_item(self) -> Option<SearchItem> {
-        let (url, title, subtitle, cover, uid) = match self {
+        let (target, title, subtitle, cover, uid) = match self {
             Self::Video {
                 bvid,
                 title,
@@ -446,10 +493,11 @@ impl Entry {
                 pic,
                 mid,
             } => (
-                format!(
-                    "https://www.bilibili.com/video/{}",
-                    Bvid::parse(bvid.as_deref()?)?
-                ),
+                LinkTarget::Video(VideoLink {
+                    id: VideoId::Bv(Bvid::parse(bvid.as_deref()?)?),
+                    part: None,
+                    start: None,
+                }),
                 title,
                 [author, duration],
                 pic.as_deref().and_then(search_cover),
@@ -462,10 +510,10 @@ impl Entry {
                 index_show,
                 cover,
             } => (
-                format!(
+                LinkTarget::parse(&format!(
                     "https://www.bilibili.com/bangumi/play/ss{}",
                     NonZeroU64::new(season_id?)?
-                ),
+                ))?,
                 title,
                 [season_type_name, index_show],
                 cover.as_deref().and_then(search_cover),
@@ -480,7 +528,10 @@ impl Entry {
                 pic,
                 uid,
             } => (
-                format!("https://live.bilibili.com/{}", NonZeroU64::new(roomid?)?),
+                LinkTarget::parse(&format!(
+                    "https://live.bilibili.com/{}",
+                    NonZeroU64::new(roomid?)?
+                ))?,
                 title,
                 [uname, cate_name],
                 cover
@@ -498,7 +549,7 @@ impl Entry {
             } => {
                 let uid = NonZeroU64::new(mid?)?;
                 (
-                    format!("https://space.bilibili.com/{uid}"),
+                    LinkTarget::Page(LinkTarget::user_home(uid)),
                     uname,
                     [
                         fans.map(|fans| format!("{fans} 粉丝")),
@@ -516,7 +567,7 @@ impl Entry {
                 image_urls,
                 mid,
             } => (
-                format!("https://www.bilibili.com/read/cv{}", NonZeroU64::new(id?)?),
+                LinkTarget::Page(ArticleSource::Read(NonZeroU64::new(id?)?).url()),
                 title,
                 [author, category_name],
                 image_urls
@@ -527,7 +578,6 @@ impl Entry {
             ),
             Self::Ignored => return None,
         };
-        let target = LinkTarget::parse(&url)?;
         let author = matches!(target, LinkTarget::Video(_))
             .then(|| subtitle[0].as_deref().and_then(nonempty))
             .flatten();
@@ -647,4 +697,42 @@ fn entity(name: &str) -> Option<char> {
             char::from_u32(code)?
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_results_and_malformed_or_rejected_responses_are_distinct() {
+        let decode_results = |input| decode::<Results>(serde_json::from_str(input).unwrap());
+        let page = decode_results(r#"{"code":0,"data":{"result":[],"numPages":2,"next":1}}"#)
+            .unwrap()
+            .unwrap()
+            .into_page(1);
+        assert!(page.items.is_empty());
+        assert!(page.has_next);
+        assert!(
+            decode_results(r#"{"code":0,"data":null}"#)
+                .unwrap()
+                .is_none()
+        );
+
+        let malformed = decode_results(r#"{"code":0,"data":{"result":{}}}"#)
+            .err()
+            .unwrap();
+        assert!(matches!(
+            RequestError::from(malformed),
+            RequestError::InvalidResponse(_)
+        ));
+        for input in [
+            r#"{"code":-412,"data":null}"#,
+            r#"{"code":0,"data":{"v_voucher":{}}}"#,
+        ] {
+            let rejected = decode_results(input).err().unwrap();
+            let error = RequestError::from(rejected);
+            assert!(matches!(error, RequestError::Retryable(_)));
+            assert_eq!(error.to_string(), "哔哩哔哩搜索触发了风控，请稍后重试。");
+        }
+    }
 }

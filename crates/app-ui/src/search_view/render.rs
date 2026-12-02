@@ -7,7 +7,6 @@ use gpui_kit::{
 };
 
 use app_core::{
-    RequestError,
     history::SearchHint,
     links::{FavoriteFolderLink, LinkTarget, SpaceLink},
     search::{Category, SearchItem},
@@ -16,11 +15,11 @@ use app_core::{
 use crate::{
     content::list_playback_buttons,
     gallery::{VideoCardMenu, VideoCreator},
-    ui::{self, Load},
+    ui,
 };
 use url::Url;
 
-use super::{Results, SearchView, numeric_uid};
+use super::{Results, ResultsState, SearchView, numeric_uid};
 
 impl Render for SearchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -271,13 +270,11 @@ impl SearchView {
                     category == self.category,
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
-                    if view.category != category {
-                        view.category = category;
-                        view.change_page(1, cx);
-                    }
+                    view.select_category(category, cx);
                 }))
             }));
-        let (body, next) = self.results_body(results, cx);
+        let previous = results.previous_page().is_some();
+        let next = results.has_next();
         div()
             .flex()
             .flex_col()
@@ -291,8 +288,8 @@ impl SearchView {
             )
             .child(tabs)
             .child(self.filters.render(self.category, cx))
-            .child(body)
-            .when(results.page > 1 || next, |panel| {
+            .child(self.results_body(results, cx))
+            .when(previous || next, |panel| {
                 panel.child(
                     div()
                         .flex()
@@ -300,109 +297,112 @@ impl SearchView {
                         .justify_center()
                         .gap_3()
                         .py_2()
-                        .when(results.page > 1, |row| {
+                        .when(previous, |row| {
                             row.child(
-                                ui::button("previous-search-page", "上一页", false).on_click(
-                                    cx.listener(|view, _, _, cx| {
-                                        if let Some(results) = &view.results {
-                                            view.change_page(results.page - 1, cx);
+                                ui::button("previous-search-page", "上一页", false)
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        if let Some(page) =
+                                            view.results.as_ref().and_then(Results::previous_page)
+                                        {
+                                            view.change_page(page, cx);
                                         }
-                                    }),
-                                ),
+                                    })),
                             )
                         })
                         .child(self.note(format!("第 {} 页", results.page)))
                         .when(next, |row| {
-                            row.child(ui::button("next-search-page", "下一页", false).on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    if let Some(results) = &view.results {
-                                        view.change_page(results.page.saturating_add(1), cx);
-                                    }
-                                }),
-                            ))
+                            row.child(
+                                ui::button("next-search-page", "下一页", false)
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        if let Some(results) = &view.results {
+                                            view.change_page(results.page.saturating_add(1), cx);
+                                        }
+                                    })),
+                            )
                         }),
                 )
             })
     }
 
-    fn results_body(&self, results: &Results, cx: &Context<Self>) -> (AnyElement, bool) {
-        match &results.data {
-            Load::Loading => (
-                ui::notice(self.palette, "正在搜索…", None).into_any_element(),
-                false,
-            ),
-            Load::Failed(error) => {
-                let mut url = Url::parse("https://search.bilibili.com/all")
-                    .expect("search page URL is valid");
-                url.query_pairs_mut()
-                    .append_pair("keyword", &results.keyword);
-                let actions =
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .justify_center()
-                        .gap_2()
-                        .when(matches!(error, RequestError::Retryable(_)), |row| {
-                            row.child(ui::button("retry-search", "重试", true).on_click(
-                                cx.listener(|view, _, _, cx| {
-                                    if let Some(results) = &view.results {
-                                        view.change_page(results.page, cx);
-                                    }
-                                }),
-                            ))
-                        })
-                        .child(
-                            ui::button("open-search-web", "在浏览器中搜索", false)
-                                .on_click(move |_, _, cx| cx.open_url(url.as_str())),
-                        );
-                (
-                    ui::notice(self.palette, "搜索未完成", Some(&error.to_string()))
-                        .child(actions)
-                        .into_any_element(),
-                    false,
-                )
+    fn results_body(&self, results: &Results, cx: &Context<Self>) -> AnyElement {
+        match &results.state {
+            ResultsState::Loading { .. } => {
+                ui::notice(self.palette, "正在搜索…", None).into_any_element()
             }
-            Load::Ready(page) => {
-                let mut items = page
-                    .items
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, item)| self.result_visible(item))
-                    .peekable();
-                let body =
-                    if items.peek().is_none() {
-                        ui::notice(self.palette, "暂无搜索结果", None)
-                    } else {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_3()
-                            .when(
-                                items
-                                    .clone()
-                                    .any(|(_, item)| matches!(item.target, LinkTarget::Video(_))),
-                                |list| {
-                                    list.child(div().flex().flex_wrap().gap_2().children(
-                                        list_playback_buttons(
-                                            false,
-                                            |view: &mut SearchView, action, _, cx| {
-                                                view.play_results(action, cx)
-                                            },
-                                            cx,
-                                        ),
-                                    ))
-                                },
-                            )
-                            .child(
-                                self.grid
-                                    .container()
-                                    .gap_y(px(self.grid.gap))
-                                    .children(items.map(|(index, item)| self.result_row(index, item, cx))),
-                            )
-                    };
-                (body.into_any_element(), page.has_next)
+            ResultsState::InvalidFilters(message) => self
+                .results_error(results, message, false, cx)
+                .into_any_element(),
+            ResultsState::Failed(error) => self
+                .results_error(results, &error.to_string(), error.can_retry(), cx)
+                .into_any_element(),
+            ResultsState::Ready(ready) => {
+                let mut items = ready.visible_items(self.history.as_ref().ok()).peekable();
+                if items.peek().is_none() {
+                    return ui::notice(self.palette, "暂无搜索结果", None).into_any_element();
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .when(
+                        items
+                            .clone()
+                            .any(|(_, item)| matches!(item.target, LinkTarget::Video(_))),
+                        |list| {
+                            list.child(div().flex().flex_wrap().gap_2().children(
+                                list_playback_buttons(
+                                    false,
+                                    |view: &mut SearchView, action, _, cx| {
+                                        view.play_results(action, cx)
+                                    },
+                                    cx,
+                                ),
+                            ))
+                        },
+                    )
+                    .child(
+                        self.grid
+                            .container()
+                            .gap_y(px(self.grid.gap))
+                            .children(items.map(|(index, item)| self.result_row(index, item, cx))),
+                    )
+                    .into_any_element()
             }
         }
+    }
+
+    fn results_error(
+        &self,
+        results: &Results,
+        message: &str,
+        can_retry: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let mut url =
+            Url::parse("https://search.bilibili.com/all").expect("search page URL is valid");
+        url.query_pairs_mut()
+            .append_pair("keyword", &results.keyword);
+        let actions = div()
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .gap_2()
+            .when(can_retry, |row| {
+                row.child(
+                    ui::button("retry-search", "重试", true).on_click(cx.listener(
+                        |view, _, _, cx| {
+                            if let Some(results) = &view.results {
+                                view.change_page(results.page, cx);
+                            }
+                        },
+                    )),
+                )
+            })
+            .child(
+                ui::button("open-search-web", "在浏览器中搜索", false)
+                    .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+            );
+        ui::notice(self.palette, "搜索未完成", Some(message)).child(actions)
     }
 
     fn result_row(&self, index: usize, item: &SearchItem, cx: &Context<Self>) -> impl IntoElement {

@@ -700,7 +700,7 @@ fn http_error(error: HttpError) -> RequestError {
             RequestError::Retryable(format!("哔哩哔哩返回 HTTP {code}。"))
         }
         HttpError::Timeout => RequestError::Retryable("请求哔哩哔哩超时。".into()),
-        HttpError::InvalidResponse => {
+        HttpError::InvalidResponse | HttpError::InvalidJson { .. } => {
             RequestError::InvalidResponse("哔哩哔哩返回的数据不完整或格式有误。".into())
         }
         _ => RequestError::Retryable("无法完成对哔哩哔哩的请求。".into()),
