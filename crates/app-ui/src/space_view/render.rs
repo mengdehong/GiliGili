@@ -114,7 +114,7 @@ impl SpaceView {
                         )
                     }),
             )
-            .children(self.live_info(profile, cx))
+            .children(self.live_info(profile, own, cx))
             .when(self.unavailable_tab, |view| {
                 view.child(self.muted("此用户空间未开放该栏目"))
             })
@@ -159,7 +159,7 @@ impl SpaceView {
                     div()
                         .w_full()
                         .h(px(124.))
-                        .child(ui::cover(Some(banner), ObjectFit::Cover)),
+                        .child(ui::original_image(banner, ObjectFit::Cover)),
                 )
             })
             .child(
@@ -263,11 +263,12 @@ impl SpaceView {
             }))
     }
 
-    fn live_info(&self, profile: &Profile, cx: &Context<Self>) -> Option<Div> {
-        if profile.live.is_none() && profile.reservations.is_empty() {
+    fn live_info(&self, profile: &Profile, own: bool, cx: &Context<Self>) -> Option<Div> {
+        let live = profile.live.as_ref().filter(|_| !own);
+        if live.is_none() && profile.reservations.is_empty() {
             return None;
         }
-        let profile_live = profile.live.as_ref().map(|live| {
+        let profile_live = live.map(|live| {
             let target = LinkTarget::parse(&format!("https://live.bilibili.com/{}", live.room));
             self.flow()
                 .child(self.heading("直播间"))
