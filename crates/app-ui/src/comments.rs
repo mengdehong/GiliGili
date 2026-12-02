@@ -15,7 +15,10 @@ use app_core::{
     history::{BlockedAuthor, SentComment},
     links::CommentAnchor,
 };
-use gpui_kit::{App, Context, EventEmitter, ScrollAnchor, ScrollHandle, Task, Window};
+use gpui_kit::{
+    App, Context, EventEmitter, FocusHandle, Pixels, Point, ScrollAnchor, ScrollHandle, Task,
+    Window,
+};
 use http::HeaderValue;
 use url::Url;
 
@@ -88,6 +91,17 @@ enum Panel {
     Blocked,
 }
 
+struct ReturnToComments {
+    offset: Point<Pixels>,
+    selected: Option<Id>,
+}
+
+struct ThreadButtons {
+    opener: Option<Id>,
+    open: FocusHandle,
+    back: FocusHandle,
+}
+
 pub struct CommentsView {
     api: Application,
     source: Option<Source>,
@@ -104,6 +118,7 @@ pub struct CommentsView {
     scroll: ScrollHandle,
     top: ScrollAnchor,
     selected_anchor: ScrollAnchor,
+    thread_buttons: ThreadButtons,
     composer: Composer,
     expanded: std::collections::HashSet<Id>,
     notice: Option<String>,
@@ -183,6 +198,11 @@ impl CommentsView {
             scroll_to_selected: false,
             top: ScrollAnchor::for_handle(scroll.clone()),
             selected_anchor: ScrollAnchor::for_handle(scroll.clone()),
+            thread_buttons: ThreadButtons {
+                opener: None,
+                open: cx.focus_handle(),
+                back: cx.focus_handle(),
+            },
             composer: Composer::new(scroll.clone(), window, cx),
             scroll,
             expanded: Default::default(),
@@ -370,7 +390,10 @@ impl CommentsView {
                 match result.1 {
                     Some(Ok(row)) => {
                         if let Some(root) = row.root {
-                            view.open_thread(root, Some(ThreadTarget::Link(row.id)), cx);
+                            view.open_thread(
+                                Thread::new(root, Some(ThreadTarget::Link(row.id))),
+                                cx,
+                            );
                         } else {
                             let id = row.id;
                             if !matches!(view.page, Load::Ready(_)) {
@@ -399,23 +422,41 @@ impl CommentsView {
 
     fn open_anchor(&mut self, anchor: CommentAnchor, cx: &mut Context<Self>) {
         if let Some(root) = anchor.root.filter(|root| *root != anchor.id) {
-            self.open_thread(root, Some(ThreadTarget::Link(anchor.id)), cx);
+            self.open_thread(Thread::new(root, Some(ThreadTarget::Link(anchor.id))), cx);
         } else {
             self.panel = Panel::Comments;
             self.fetch_page(true, Some(anchor.id), cx);
         }
     }
 
-    fn open_thread(&mut self, root: Id, target: Option<ThreadTarget>, cx: &mut Context<Self>) {
-        self.panel = Panel::Thread(Box::new(Thread::new(root, target)));
+    fn open_thread_from_list(&mut self, root: Id, window: &mut Window, cx: &mut Context<Self>) {
+        self.thread_buttons.opener = Some(root);
+        let mut thread = Thread::new(root, None);
+        thread.return_to = Some(ReturnToComments {
+            offset: self.scroll.offset(),
+            selected: self.selected,
+        });
+        self.open_thread(thread, cx);
+        self.thread_buttons.back.focus(window, cx);
+        self.scroll_to_top(window, cx);
+    }
+
+    fn open_thread(&mut self, mut thread: Thread, cx: &mut Context<Self>) {
+        if let Panel::Thread(current) = &mut self.panel
+            && current.root == thread.root
+            && thread.return_to.is_none()
+        {
+            thread.return_to = current.return_to.take();
+        }
         if self
             .composer
             .reply
             .as_ref()
-            .is_some_and(|reply| reply.root != root)
+            .is_some_and(|reply| reply.root != thread.root)
         {
             self.composer.reply = None;
         }
+        self.panel = Panel::Thread(Box::new(thread));
         self.selected = None;
         self.scroll_to_selected = false;
         self.notice = None;
@@ -424,7 +465,7 @@ impl CommentsView {
 
     fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.request.take();
-        self.panel = Panel::Comments;
+        let previous = std::mem::replace(&mut self.panel, Panel::Comments);
         self.composer.reply = None;
         self.notice = None;
         self.selected = None;
@@ -432,7 +473,28 @@ impl CommentsView {
         if matches!(self.page, Load::Loading) {
             self.load_page(true, cx);
         }
-        self.scroll_to_top(window, cx);
+        if let Panel::Thread(thread) = previous
+            && let Some(origin) = thread.return_to
+        {
+            self.selected = origin.selected;
+            let scroll = self.scroll.clone();
+            window.on_next_frame(move |window, _| {
+                scroll.set_offset(origin.offset);
+                window.refresh();
+            });
+            if let Load::Ready(page) = &self.page
+                && page.items.iter().any(|row| {
+                    row.id == thread.root
+                        && row.reply_count > 0
+                        && (self.visible(row) || self.selected == Some(row.id))
+                })
+            {
+                self.thread_buttons.open.focus(window, cx);
+            }
+            cx.notify();
+        } else {
+            self.scroll_to_top(window, cx);
+        }
     }
 
     pub(crate) fn dismiss_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -440,7 +502,6 @@ impl CommentsView {
             return false;
         }
         self.close_panel(window, cx);
-        cx.notify();
         true
     }
 

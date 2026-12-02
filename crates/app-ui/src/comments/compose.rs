@@ -502,7 +502,10 @@ impl CommentsView {
                 thread.mode = super::ThreadMode::List;
                 self.select(id);
             } else {
-                self.open_thread(root, Some(ThreadTarget::Posted(Box::new(row))), cx);
+                self.open_thread(
+                    super::Thread::new(root, Some(ThreadTarget::Posted(Box::new(row)))),
+                    cx,
+                );
             }
         } else if matches!(self.panel, Panel::Comments)
             && let Load::Ready(page) = &mut self.page

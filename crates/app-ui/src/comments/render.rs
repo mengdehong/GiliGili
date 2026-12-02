@@ -297,6 +297,7 @@ impl CommentsView {
                 Button::new("all-comments")
                     .ghost()
                     .label("返回全部评论")
+                    .track_focus(&self.thread_buttons.back)
                     .disabled(busy)
                     .on_click(cx.listener(|view, _, window, cx| view.close_panel(window, cx))),
             )
@@ -734,9 +735,11 @@ impl CommentsView {
                         .ghost()
                         .label(format!("查看 {} 条回复", row.reply_count))
                         .disabled(self.work.is_some())
+                        .when(self.thread_buttons.opener == Some(id), |button| {
+                            button.track_focus(&self.thread_buttons.open)
+                        })
                         .on_click(cx.listener(move |view, _, window, cx| {
-                            view.open_thread(id, None, cx);
-                            view.scroll_to_top(window, cx);
+                            view.open_thread_from_list(id, window, cx);
                         })),
                 )
             })

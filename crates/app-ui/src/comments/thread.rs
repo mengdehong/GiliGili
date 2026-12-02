@@ -7,7 +7,7 @@ use std::{
 use app_core::comments::{Comment, Replies, Sort};
 use gpui_kit::Context;
 
-use super::{CommentsView, Id, Panel, append_unique};
+use super::{CommentsView, Id, Panel, ReturnToComments, append_unique};
 use crate::ui::Load;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -30,6 +30,7 @@ enum Selection {
 
 pub(super) struct Thread {
     pub root: Id,
+    pub(super) return_to: Option<ReturnToComments>,
     pub data: Load<Replies>,
     pub sort: Sort,
     pub mode: ThreadMode,
@@ -47,6 +48,7 @@ impl Thread {
     pub fn new(root: Id, target: Option<ThreadTarget>) -> Self {
         Self {
             root,
+            return_to: None,
             data: Load::Loading,
             sort: Sort::New,
             mode: ThreadMode::List,
