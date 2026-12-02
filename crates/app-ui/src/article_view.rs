@@ -24,6 +24,7 @@ use url::Url;
 use crate::{
     OpenSpace, ShareMessage,
     account_view::AccountChanges,
+    comments::{CommentCountChanged, CommentsView},
     dynamics_view::{
         DynamicsView, Reader, Writer,
         compose::{ComposeMode, ComposerEvent, ComposerView, RepostTarget},
@@ -61,6 +62,7 @@ pub(crate) struct ArticleView {
     account_revision: u64,
     reader: Result<Reader, RequestError>,
     page: Read<Reading>,
+    _comment_events: Option<Subscription>,
     work: Option<Task<()>>,
     editor: Option<(Entity<ComposerView>, Subscription)>,
     notice: Option<String>,
@@ -85,6 +87,7 @@ impl ArticleView {
             account_revision: AccountChanges::revision(cx, Purpose::Main),
             reader: Reader::selected(&crate::application(cx)),
             page: Read::Idle,
+            _comment_events: None,
             work: None,
             editor: None,
             notice: None,
@@ -104,6 +107,25 @@ impl ArticleView {
 
     pub(crate) fn deactivate(&mut self) {
         self.active = false;
+    }
+
+    pub(crate) fn track_comments(
+        &mut self,
+        comments: &Entity<CommentsView>,
+        cx: &mut Context<Self>,
+    ) {
+        self._comment_events = Some(cx.subscribe(
+            comments,
+            |view, _, event: &CommentCountChanged, cx| {
+                if let Read::Ready(reading) = &mut view.page
+                    && reading.article.subject == Some(event.subject)
+                    && let Some(count) = &mut reading.article.comments
+                {
+                    *count = event.change.apply(*count);
+                    cx.notify();
+                }
+            },
+        ));
     }
 
     pub(crate) fn account_changed(&mut self, cx: &mut Context<Self>) {
@@ -287,16 +309,15 @@ impl ArticleView {
         let Some(article) = self.article() else {
             return;
         };
-        let share = article.share_card();
         let target = RepostTarget {
             id,
             author: article.author.clone(),
             title: if article.title == "图文" {
-                share.description
+                article.summary.clone()
             } else {
-                share.title
+                article.title.clone()
             },
-            cover: share.cover,
+            cover: article.cover.clone(),
             comment_subject: article.subject.filter(|_| !article.comments_closed),
         };
         let Some(writer) = self.writer(cx) else {
@@ -355,8 +376,7 @@ impl ArticleView {
                     .label("网页打开")
                     .on_click(move |_, window, cx| crate::webview::open(source.url().as_str(), window, cx)),
             )
-            .when_some(self.article(), |bar, article| {
-                let share = article.share_card();
+            .when_some(self.article().and_then(Article::share_card), |bar, share| {
                 bar.child(
                     Button::new("article-share")
                         .secondary()

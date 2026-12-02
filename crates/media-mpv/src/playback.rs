@@ -274,6 +274,7 @@ fn run(
         }
         let video = renderer.is_some();
         let mut stream = StreamState::new(video, candidate.audio.is_some() || !video);
+        reporter.begin_attempt();
         match play_url(
             &mpv,
             &mut renderer,
@@ -365,7 +366,7 @@ fn play_url(
     let mut display_size = None;
     let mut rotation = 0;
     let mut info = None;
-    loop {
+    while !reporter.is_closed() {
         match commands.recv_timeout(FRAME_INTERVAL) {
             Ok(command) => {
                 match command {
@@ -495,6 +496,7 @@ fn play_url(
         };
         reporter.publish(status_update, frame.filter(|_| stream.ready()));
     }
+    Ok(())
 }
 
 fn read_status(mpv: &Mpv) -> (Status, PositionSample) {

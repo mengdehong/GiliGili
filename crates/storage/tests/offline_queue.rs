@@ -69,3 +69,43 @@ fn paused_work_and_active_removal_survive_reopen() -> Result<(), String> {
     assert_eq!(queue.get(&first).unwrap().state, State::Queued);
     Ok(())
 }
+
+#[test]
+fn rechecks_completed_cache_after_media_changes() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempdir()?;
+    let root = directory.path();
+    let mut queue = Queue::open(root)?;
+    let options = Options::Video {
+        video: 80,
+        audio: None,
+        play_info: false,
+    };
+    queue.enqueue(vec![episode(1)], options, root)?;
+    let entry = &queue.entries()[0];
+    let key = entry.key();
+    let folder = entry.directory();
+    std::fs::create_dir_all(&folder)?;
+    let video = folder.join("video-0.mp4");
+    let moved = root.join("moved.mp4");
+    std::fs::write(&video, [0; 4])?;
+    std::fs::write(
+        folder.join("media.json"),
+        br#"{"video":[{"identity":"fixture","size":4,"etag":null,"duration_ms":1000}],"audio":null,"duration_ms":1000}"#,
+    )?;
+    drop(queue);
+    let mut queue = Queue::open(root)?;
+    assert_eq!(queue.get(&key).unwrap().state, State::Complete);
+
+    std::fs::rename(&video, &moved)?;
+    queue.recheck_cached(None);
+    let state = &queue.get(&key).unwrap().state;
+    assert!(
+        matches!(state, State::Failed(_)),
+        "unexpected state: {state:?}"
+    );
+
+    std::fs::rename(&moved, &video)?;
+    queue.recheck_cached(Some(std::slice::from_ref(&key)));
+    assert_eq!(queue.get(&key).unwrap().state, State::Complete);
+    Ok(())
+}

@@ -305,6 +305,7 @@ pub trait QueueStore {
     fn replace(&mut self, entry: Entry) -> Result<(), String>;
     fn progress(&mut self, key: &Key, progress: Progress);
     fn refresh_progress(&mut self, key: &Key);
+    fn recheck_cached(&mut self, keys: Option<&[Key]>) -> bool;
     fn finish_removal(&mut self, key: &Key) -> Result<(), String>;
 }
 

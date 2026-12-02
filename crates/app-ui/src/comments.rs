@@ -15,7 +15,7 @@ use app_core::{
     history::{BlockedAuthor, SentComment},
     links::CommentAnchor,
 };
-use gpui_kit::{App, Context, ScrollAnchor, ScrollHandle, Task, Window};
+use gpui_kit::{App, Context, EventEmitter, ScrollAnchor, ScrollHandle, Task, Window};
 use http::HeaderValue;
 use url::Url;
 
@@ -25,9 +25,29 @@ use crate::{
     ui::{Load, Palette},
 };
 use compose::Composer;
-use thread::{Thread, ThreadMode};
+use thread::{Thread, ThreadMode, ThreadTarget};
 
 type Id = NonZeroU64;
+
+#[derive(Clone, Copy)]
+pub(crate) enum CommentCountChange {
+    Added,
+    Removed(u64),
+}
+
+impl CommentCountChange {
+    pub(crate) fn apply(self, count: u64) -> u64 {
+        match self {
+            Self::Added => count.saturating_add(1),
+            Self::Removed(removed) => count.saturating_sub(removed),
+        }
+    }
+}
+
+pub(crate) struct CommentCountChanged {
+    pub subject: Subject,
+    pub change: CommentCountChange,
+}
 
 #[derive(Clone)]
 struct Reader {
@@ -98,6 +118,8 @@ pub struct CommentsView {
     palette: Palette,
     prefs: CommentPrefs,
 }
+
+impl EventEmitter<CommentCountChanged> for CommentsView {}
 
 impl CommentsView {
     pub fn video(
@@ -348,7 +370,7 @@ impl CommentsView {
                 match result.1 {
                     Some(Ok(row)) => {
                         if let Some(root) = row.root {
-                            view.open_thread(root, Some(row.id), cx);
+                            view.open_thread(root, Some(ThreadTarget::Link(row.id)), cx);
                         } else {
                             let id = row.id;
                             if !matches!(view.page, Load::Ready(_)) {
@@ -377,15 +399,15 @@ impl CommentsView {
 
     fn open_anchor(&mut self, anchor: CommentAnchor, cx: &mut Context<Self>) {
         if let Some(root) = anchor.root.filter(|root| *root != anchor.id) {
-            self.open_thread(root, Some(anchor.id), cx);
+            self.open_thread(root, Some(ThreadTarget::Link(anchor.id)), cx);
         } else {
             self.panel = Panel::Comments;
             self.fetch_page(true, Some(anchor.id), cx);
         }
     }
 
-    fn open_thread(&mut self, root: Id, select: Option<Id>, cx: &mut Context<Self>) {
-        self.panel = Panel::Thread(Box::new(Thread::new(root, select)));
+    fn open_thread(&mut self, root: Id, target: Option<ThreadTarget>, cx: &mut Context<Self>) {
+        self.panel = Panel::Thread(Box::new(Thread::new(root, target)));
         if self
             .composer
             .reply
@@ -594,7 +616,7 @@ impl CommentsView {
             let _ = view.update(cx, |view, cx| {
                 view.work.take();
                 match result {
-                    Ok(()) if view.uid() == uid => view.apply_action(id, action, cx),
+                    Ok(()) if view.uid() == uid => view.apply_action(subject, id, action, cx),
                     Ok(()) => {}
                     Err(error) if matches!(action, Action::Report { .. }) => {
                         view.notice = Some(error.to_string());
@@ -607,7 +629,7 @@ impl CommentsView {
         cx.notify();
     }
 
-    fn apply_action(&mut self, id: Id, action: Action, cx: &mut Context<Self>) {
+    fn apply_action(&mut self, subject: Subject, id: Id, action: Action, cx: &mut Context<Self>) {
         match action {
             Action::Vote { next, .. } => {
                 self.edit_comment(id, |row| {
@@ -622,16 +644,18 @@ impl CommentsView {
             }
             Action::Delete => {
                 self.request.take();
+                let mut removed = 1;
                 if let Load::Ready(page) = &mut self.page {
-                    let before = page.items.len();
-                    page.items.retain(|row| row.id != id);
-                    if page.items.len() < before {
-                        page.total = page.total.map(|total| total.saturating_sub(1));
+                    if let Some(index) = page.items.iter().position(|row| row.id == id) {
+                        removed = page.items.remove(index).reply_count.saturating_add(1);
                     }
                 }
                 let mut parent = None;
                 if let Panel::Thread(thread) = &mut self.panel {
                     if thread.root == id {
+                        if let Load::Ready(replies) = &thread.data {
+                            removed = removed.max(replies.root.reply_count.saturating_add(1));
+                        }
                         self.panel = Panel::Comments;
                     } else if let Load::Ready(replies) = &mut thread.data {
                         replies.items.retain(|row| row.id != id);
@@ -643,6 +667,7 @@ impl CommentsView {
                         row.reply_count = row.reply_count.saturating_sub(1)
                     });
                 }
+                self.change_comment_count(subject, CommentCountChange::Removed(removed), cx);
                 if matches!(self.page, Load::Loading) && matches!(self.panel, Panel::Comments) {
                     self.load_page(true, cx);
                 }
@@ -686,6 +711,20 @@ impl CommentsView {
             }
         }
         cx.notify();
+    }
+
+    fn change_comment_count(
+        &mut self,
+        subject: Subject,
+        change: CommentCountChange,
+        cx: &mut Context<Self>,
+    ) {
+        if self.subject() == Some(subject)
+            && let Load::Ready(page) = &mut self.page
+        {
+            page.total = page.total.map(|total| change.apply(total));
+        }
+        cx.emit(CommentCountChanged { subject, change });
     }
 
     fn edit_comment(&mut self, id: Id, mut edit: impl FnMut(&mut Comment)) {

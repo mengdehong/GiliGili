@@ -1,4 +1,9 @@
-use crate::{RequestError, accounts::Account, comments::Emote};
+use crate::{
+    RequestError,
+    accounts::Account,
+    comments::Emote,
+    dynamics::{AlbumId, Person},
+};
 use std::{
     collections::BTreeMap,
     num::NonZeroU64,
@@ -226,12 +231,13 @@ pub struct ShareCard {
     pub source: ShareSource,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ShareSource {
     Video(NonZeroU64),
     Season(NonZeroU64),
     Dynamic,
     Article(NonZeroU64),
+    Album { id: AlbumId, author: Person },
     Live,
 }
 

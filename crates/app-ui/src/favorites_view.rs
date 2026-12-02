@@ -974,6 +974,7 @@ fn source(
     order: FavoriteOrder,
 ) -> Option<Source> {
     match location {
+        Location::Favorites if keyword.is_empty() => None,
         Location::Favorites => {
             let default = folders
                 .iter()

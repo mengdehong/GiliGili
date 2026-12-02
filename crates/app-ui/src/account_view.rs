@@ -636,7 +636,7 @@ impl AccountView {
 
 impl Render for AccountView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::for_mode(cx.theme().mode);
+        let palette = Palette::current(window, cx);
         let width = window.viewport_size().width;
         let root = div()
             .size_full()

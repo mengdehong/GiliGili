@@ -585,18 +585,13 @@ impl FavoritesView {
                 .info
                 .as_ref()
                 .is_some_and(|info| info.owner.is_some());
-        let mut rows = div().flex().flex_col().gap_2();
+        let rows = div().flex().flex_col().gap_2();
         if matches!(self.location, Location::Favorites)
             && self.keyword.is_empty()
             && self.page == 1
             && !self.folders.is_empty()
         {
-            rows = rows.child(self.folder_rows(cx)).child(
-                div()
-                    .pt_2()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("全部视频收藏"),
-            );
+            return rows.child(self.folder_rows(cx));
         }
         if resources.items.is_empty() {
             return rows.child(self.empty());
@@ -1084,7 +1079,9 @@ impl Render for FavoritesView {
                 }
             }
             controls.push(self.controls(cx).into_any_element());
-            if let Some(resources) = resources {
+            if let Some(resources) = resources
+                && self.source().is_some()
+            {
                 controls.push(self.resources_controls(resources, cx).into_any_element());
                 if let Some(selection) = self.selection(resources, cx) {
                     controls.push(selection.into_any_element());

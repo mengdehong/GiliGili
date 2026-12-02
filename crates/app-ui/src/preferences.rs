@@ -121,20 +121,22 @@ pub enum Appearance {
     System,
     Light,
     Dark,
+    Black,
 }
 
 impl Appearance {
-    pub const ALL: [(Self, &'static str); 3] = [
+    pub const ALL: [(Self, &'static str); 4] = [
         (Self::System, "跟随系统"),
         (Self::Light, "浅色"),
         (Self::Dark, "深色"),
+        (Self::Black, "纯黑"),
     ];
 
     pub fn mode(self, window: &Window) -> ThemeMode {
         match self {
             Self::System => ThemeMode::from(window.appearance()),
             Self::Light => ThemeMode::Light,
-            Self::Dark => ThemeMode::Dark,
+            Self::Dark | Self::Black => ThemeMode::Dark,
         }
     }
 }

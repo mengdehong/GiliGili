@@ -102,13 +102,7 @@ impl Queue {
                 queue.finish_removal(&key)?;
                 continue;
             }
-            let directory = entry.directory();
-            let kind = entry.options.kind();
-            if entry.recover(|| {
-                files::completed(&directory, kind)
-                    .map(|files| files.map(|files| files.duration_ms))
-                    .map_err(|error| format!("无法读取缓存文件。{error}"))
-            }) {
+            if recover_entry(&mut entry) {
                 queue.replace(entry)?;
             }
             queue.refresh_progress(&key);
@@ -206,6 +200,20 @@ impl QueueStore for Queue {
         }
     }
 
+    fn recheck_cached(&mut self, keys: Option<&[Key]>) -> bool {
+        let mut changed = false;
+        for entry in &mut self.entries {
+            if matches!(entry.state, State::Complete | State::Failed(_))
+                && keys.is_none_or(|keys| keys.iter().any(|key| entry.has_key(key)))
+                && recover_entry(entry)
+            {
+                entry.progress = files::progress(&entry.directory()).unwrap_or_default();
+                changed = true;
+            }
+        }
+        changed
+    }
+
     fn finish_removal(&mut self, key: &Key) -> Result<(), String> {
         let Some(entry) = self.get(key) else {
             return Ok(());
@@ -230,6 +238,16 @@ impl QueueStore for Queue {
         self.entries.retain(|entry| !entry.has_key(key));
         Ok(())
     }
+}
+
+fn recover_entry(entry: &mut Entry) -> bool {
+    let directory = entry.directory();
+    let kind = entry.options.kind();
+    entry.recover(|| {
+        files::completed(&directory, kind)
+            .map(|files| files.map(|files| files.duration_ms))
+            .map_err(|error| format!("无法读取缓存文件。{error}"))
+    })
 }
 
 fn database_error(error: rusqlite::Error) -> String {

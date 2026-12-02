@@ -215,7 +215,7 @@ impl Gallery {
                     options,
                     crate::application(cx).catalog().user_agent(),
                 )
-                .map(|(player, updates)| Motion {
+                .map(|(player, mut updates)| Motion {
                     player,
                     frame: cx.new(|_| VideoFrame::contained()),
                     status: Default::default(),

@@ -1,14 +1,11 @@
 use app_core::messages::MessagesSession;
-use std::{collections::BTreeMap, io::Read, num::NonZeroU64};
+use std::{collections::BTreeMap, num::NonZeroU64};
 
-use flate2::bufread::GzDecoder;
 use prost::Message;
-use ureq::http::{HeaderValue, header};
 
 use super::SessionGroup;
-use crate::bilibili::network::{BODY_LIMIT, ResponseRead};
 use crate::bilibili::{
-    RequestError, api_error, http_error, image_url,
+    RequestError, image_url,
     messages::{
         Conversation, ConversationId, Inbox, InboxCursor, InboxEntry, InboxLink, InboxMenu,
         MessagesClient, unavailable,
@@ -16,9 +13,7 @@ use crate::bilibili::{
 };
 use app_core::messages::{InboxOffset, InboxPosition};
 
-const SESSION_RPC: &str = "https://app.bilibili.com/bilibili.app.im.v1.im";
-const APP_UA: &str = "Mozilla/5.0 BiliDroid/8.43.0 (bbcallen@gmail.com) os/android model/android mobi_app/android build/8430300 channel/master innerVer/8430300 osVer/15 network/2";
-const MAX_SESSION_BODY: u64 = 10 * 1024 * 1024;
+const SESSION_RPC: &str = "bilibili.app.im.v1.im";
 
 impl MessagesClient {
     pub(in crate::bilibili::messages::inbox) fn app_inbox(
@@ -56,7 +51,7 @@ impl MessagesClient {
             },
         };
         let (sessions, actions, outside, page) = if group == SessionGroup::MAIN {
-            let response: Main = self.im_rpc("SessionMain", request)?;
+            let response: Main = self.im_rpc(SESSION_RPC, "SessionMain", request)?;
             (
                 response.sessions,
                 response.actions,
@@ -64,7 +59,7 @@ impl MessagesClient {
                 response.page,
             )
         } else {
-            let response: Secondary = self.im_rpc("SessionSecondary", request)?;
+            let response: Secondary = self.im_rpc(SESSION_RPC, "SessionSecondary", request)?;
             (
                 response.sessions,
                 response.actions,
@@ -135,88 +130,7 @@ impl MessagesClient {
         action: &str,
         group: SessionGroup,
     ) -> Result<(), RequestError> {
-        self.im_rpc(action, GroupRequest { group: group.0 })
-    }
-
-    fn im_rpc<T: Message + Default>(
-        &self,
-        action: &str,
-        request: impl Message,
-    ) -> Result<T, RequestError> {
-        let key = self
-            .session
-            .access_key()
-            .ok_or_else(|| unavailable("请重新登录主账号。"))?;
-        let mut authorization = HeaderValue::from_str(&format!("identify_v1 {key}"))
-            .map_err(|_| unavailable("登录凭据无效，请重新登录。"))?;
-        authorization.set_sensitive(true);
-
-        let body = request.encode_to_vec();
-        let mut frame = Vec::with_capacity(5 + body.len());
-        frame.push(0);
-        frame.extend_from_slice(&(body.len() as u32).to_be_bytes());
-        frame.extend_from_slice(&body);
-
-        let mut response = self
-            .api
-            .transport
-            .grpc_post(format!("{SESSION_RPC}/{action}"))
-            .header(header::USER_AGENT, APP_UA)
-            .header(header::AUTHORIZATION, authorization)
-            .header("te", "trailers")
-            .header("env", "prod")
-            .header("app-key", "android64")
-            .header("x-bili-aurora-zone", "sh001")
-            .send(frame)
-            .map_err(http_error)?;
-        let get_header = |name| {
-            response
-                .headers()
-                .get(name)
-                .and_then(|value| value.to_str().ok())
-        };
-        if get_header("grpc-status") != Some("0") {
-            let code = get_header("bili-status-code")
-                .and_then(|code| code.parse::<i32>().ok())
-                .filter(|code| *code != 0);
-            let message = get_header("grpc-message")
-                .filter(|msg| !msg.is_empty())
-                .map(str::to_owned);
-            return Err(code.map_or_else(
-                || RequestError::Retryable("哔哩哔哩未返回会话请求结果。".into()),
-                |code| api_error(code, message),
-            ));
-        }
-
-        let bytes = response.read_bytes(BODY_LIMIT).map_err(http_error)?;
-        if bytes.is_empty() {
-            return Ok(T::default());
-        }
-        let invalid_response =
-            || RequestError::Retryable("哔哩哔哩返回了无法读取的会话请求结果。".into());
-        let (header, data) = bytes
-            .split_first_chunk::<5>()
-            .filter(|(header, data)| {
-                u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize
-                    == data.len()
-            })
-            .ok_or_else(invalid_response)?;
-        match header[0] {
-            0 => T::decode(data),
-            1 => {
-                let mut decoded = Vec::new();
-                GzDecoder::new(data)
-                    .take(MAX_SESSION_BODY + 1)
-                    .read_to_end(&mut decoded)
-                    .map_err(|_| invalid_response())?;
-                if decoded.len() as u64 > MAX_SESSION_BODY {
-                    return Err(invalid_response());
-                }
-                T::decode(decoded.as_slice())
-            }
-            _ => return Err(invalid_response()),
-        }
-        .map_err(|_| invalid_response())
+        self.im_rpc(SESSION_RPC, action, GroupRequest { group: group.0 })
     }
 }
 

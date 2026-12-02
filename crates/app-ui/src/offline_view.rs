@@ -64,11 +64,11 @@ impl CachePage {
                 let tab = page.tab;
                 page.selection
                     .retain(|key| queue.get(key).is_some_and(|entry| tab.includes(entry)));
-                if page
-                    .inspect
-                    .as_ref()
-                    .is_some_and(|key| queue.get(key).is_none())
-                {
+                if page.inspect.as_ref().is_some_and(|key| {
+                    queue
+                        .get(key)
+                        .is_none_or(|entry| entry.state != State::Complete)
+                }) {
                     page.inspect = None;
                 }
                 cx.notify();
@@ -260,6 +260,7 @@ impl MainView {
                             .selected(tab == Tab::Cached)
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.offline().borrow_mut().set_tab(Tab::Cached);
+                                downloads::recheck_cached(None, cx);
                                 cx.notify();
                             })),
                     )
@@ -269,6 +270,7 @@ impl MainView {
                             .selected(tab == Tab::Queue)
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.offline().borrow_mut().show_queue();
+                                downloads::recheck_cached(None, cx);
                                 cx.notify();
                             })),
                     )
@@ -364,7 +366,19 @@ impl MainView {
             let playlist = playlist.to_vec();
             cx.listener(move |view, _, window, cx| {
                 if cached {
-                    view.open_cached(key.clone(), playlist.clone(), window, cx);
+                    downloads::recheck_cached(Some(&playlist), cx);
+                    let entity = downloads::global(cx);
+                    let queue = entity.read(cx);
+                    let entries = playlist
+                        .iter()
+                        .filter(|key| {
+                            queue
+                                .get(key)
+                                .is_some_and(|entry| entry.state == State::Complete)
+                        })
+                        .cloned()
+                        .collect();
+                    view.open_cached(key.clone(), entries, window, cx);
                 } else {
                     downloads::global(cx).update(cx, |queue, cx| queue.activate(&key, cx));
                 }

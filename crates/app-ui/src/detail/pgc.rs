@@ -433,19 +433,9 @@ impl DetailView {
                                 .child(
                                     ui::button("share-season-message", "分享至站内私信", false)
                                         .on_click(share),
-                                )
-                                .children(self.download_button(cx)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .children(self.reaction_buttons(cx)),
+                                ),
                         )
                         .children(season.follow.notice.clone().map(caption))
-                        .children(self.video_feedback())
-                        .children(self.video_panel(cx))
                 })
                 .child(self.description(&work.description, cx)),
         )

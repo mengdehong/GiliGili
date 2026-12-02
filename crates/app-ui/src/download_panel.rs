@@ -422,14 +422,8 @@ impl DownloadPanel {
 }
 
 impl Render for DownloadPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use gpui_kit::component::{ActiveTheme, ThemeMode};
-
-        let palette = if cx.theme().mode == ThemeMode::Dark {
-            Palette::DARK
-        } else {
-            Palette::LIGHT
-        };
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::current(window, cx);
         div()
             .rounded_lg()
             .border_1()

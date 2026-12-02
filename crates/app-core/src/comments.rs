@@ -1,5 +1,6 @@
 use crate::{
     RequestError,
+    dynamics::AlbumId,
     links::{is_main_host, number as path_id, page_path},
 };
 use http::HeaderValue;
@@ -19,6 +20,7 @@ pub struct Subject {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum SubjectKind {
     Video,
+    Album,
     Article,
     Other(u32),
 }
@@ -118,7 +120,9 @@ impl Source {
         let host = url.host_str()?;
         let path = url.path().trim_matches('/');
         if host == "t.bilibili.com" {
-            return path_id(path).map(Self::Dynamic);
+            return path_id(path)
+                .filter(|_| AlbumId::from_url(url).is_none())
+                .map(Self::Dynamic);
         }
         if !is_main_host(host) {
             return None;
