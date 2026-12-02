@@ -103,5 +103,8 @@ storage.workspace = true
 [dev-dependencies]
 serde_json.workspace = true
 
+[patch.crates-io]
+gpui-pre-linux = { git = "https://github.com/ShareX/gpui-pre-linux.git", rev = "4a9e3cc6a11aab14259025462553d487041f4298" }
+
 [profile.dev]
 debug = "line-tables-only"
