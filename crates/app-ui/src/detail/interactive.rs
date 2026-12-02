@@ -305,9 +305,10 @@ impl DetailView {
             ),
             _ => None,
         };
-        let retry = current.failure.as_ref().and_then(|(index, failure)| {
-            matches!(failure, RequestError::Retryable(_)).then_some(*index)
-        });
+        let retry = current
+            .failure
+            .as_ref()
+            .and_then(|(index, failure)| failure.can_retry().then_some(*index));
         let choices = div()
             .flex()
             .flex_wrap()

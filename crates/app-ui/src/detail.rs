@@ -1328,7 +1328,7 @@ impl DetailView {
             },
             Playback::Idle
             | Playback::Failed {
-                error: RequestError::Retryable(_),
+                error: RequestError::Retryable(_) | RequestError::InvalidResponse(_),
                 ..
             } => self.play(window, cx),
             _ => {}
@@ -1504,7 +1504,9 @@ impl Render for DetailView {
         let body =
             match &self.detail {
                 Load::Loading => ui::notice(self.palette, "正在加载详情…", None).into_any_element(),
-                Load::Failed(RequestError::Retryable(message)) => {
+                Load::Failed(
+                    RequestError::Retryable(message) | RequestError::InvalidResponse(message),
+                ) => {
                     ui::notice(self.palette, "详情加载失败", Some(message))
                         .child(ui::button("retry-detail", "重试", true).on_click(
                             cx.listener(|this, _, window, cx| this.fetch_detail(window, cx)),
@@ -1997,7 +1999,7 @@ impl DetailView {
                     .into_any_element()
             }
             Playback::Failed {
-                error: RequestError::Retryable(message),
+                error: RequestError::Retryable(message) | RequestError::InvalidResponse(message),
                 ..
             } => stage
                 .child(

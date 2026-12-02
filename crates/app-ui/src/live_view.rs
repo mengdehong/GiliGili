@@ -599,7 +599,7 @@ impl LiveView {
         cx: &mut Context<Self>,
     ) {
         self.stop_trace();
-        if matches!(error, RequestError::Retryable(_)) && retry < RECONNECT_LIMIT {
+        if error.can_retry() && retry < RECONNECT_LIMIT {
             self.request(paused, retry + 1, window, cx);
         } else {
             self.frame

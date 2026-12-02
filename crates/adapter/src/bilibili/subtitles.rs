@@ -59,7 +59,7 @@ impl Api {
     ) -> Result<String, RequestError> {
         let json = self.subtitle_body(track, referer)?;
         bcc::export_bilibili(&json, SubtitleFormat::WebVtt).map_err(|error| {
-            RequestError::Retryable(format!("哔哩哔哩返回的字幕格式无效（{error}）。"))
+            RequestError::InvalidResponse(format!("哔哩哔哩返回的字幕格式无效（{error}）。"))
         })
     }
 
@@ -95,7 +95,7 @@ impl Api {
             ));
         }
         let body = response.read_bytes(BODY_LIMIT).map_err(http_error)?;
-        let invalid = || RequestError::Retryable("哔哩哔哩返回的字幕列表格式无效。".into());
+        let invalid = || RequestError::InvalidResponse("哔哩哔哩返回的字幕列表格式无效。".into());
         let ([compression, length @ ..], payload) =
             body.split_first_chunk::<5>().ok_or_else(invalid)?;
         if *compression != 0 || u32::from_be_bytes(*length) as usize != payload.len() {

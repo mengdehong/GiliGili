@@ -201,8 +201,9 @@ impl OfflineDownloads for Api {
             let mut response =
                 self.authenticated_response(API, "/x/v2/dm/web/seg.so", &referer, &query, cookie)?;
             let bytes = response.read_bytes(4 * 1024 * 1024).map_err(http_error)?;
-            super::danmaku::decode_segment(&bytes)
-                .map_err(|_| RequestError::Retryable("哔哩哔哩返回的弹幕格式无效。".into()))?;
+            super::danmaku::decode_segment(&bytes).map_err(|_| {
+                RequestError::InvalidResponse("哔哩哔哩返回的弹幕格式无效。".into())
+            })?;
             data.extend(bytes);
         }
         Ok(data)
@@ -498,7 +499,7 @@ impl Api {
         envelope
             .result
             .or(envelope.data)
-            .ok_or_else(|| RequestError::Retryable("哔哩哔哩未返回所需的数据。".into()))
+            .ok_or_else(|| RequestError::InvalidResponse("哔哩哔哩未返回所需的数据。".into()))
     }
 
     pub(super) fn authenticated_response(
@@ -1107,5 +1108,5 @@ pub(super) fn public_https_url(url: &str) -> Option<Url> {
 }
 
 fn missing_data() -> RequestError {
-    RequestError::Retryable("哔哩哔哩未返回所需的缓存数据。".into())
+    RequestError::InvalidResponse("哔哩哔哩未返回所需的缓存数据。".into())
 }

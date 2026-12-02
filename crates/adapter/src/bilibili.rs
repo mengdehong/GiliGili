@@ -353,7 +353,7 @@ impl<T> Envelope<T> {
 
     fn into_data(self) -> Result<T, RequestError> {
         self.checked()?
-            .ok_or_else(|| RequestError::Retryable("哔哩哔哩未返回所需的数据。".into()))
+            .ok_or_else(|| RequestError::InvalidResponse("哔哩哔哩未返回所需的数据。".into()))
     }
 }
 
@@ -701,7 +701,7 @@ fn http_error(error: HttpError) -> RequestError {
         }
         HttpError::Timeout => RequestError::Retryable("请求哔哩哔哩超时。".into()),
         HttpError::InvalidResponse => {
-            RequestError::Retryable("哔哩哔哩返回的数据不完整或格式有误。".into())
+            RequestError::InvalidResponse("哔哩哔哩返回的数据不完整或格式有误。".into())
         }
         _ => RequestError::Retryable("无法完成对哔哩哔哩的请求。".into()),
     }
@@ -741,7 +741,43 @@ fn api_error(code: i32, message: Option<String>) -> RequestError {
 
 #[cfg(test)]
 mod tests {
-    use super::{Detail, RequestError, canonical_bvid, links::VideoLink, original_image_url};
+    use super::{
+        Detail, Envelope, RequestError, canonical_bvid, links::VideoLink, original_image_url,
+    };
+
+    #[test]
+    fn required_data_distinguishes_invalid_responses_from_platform_rejection() {
+        let decode = |json| Envelope::<u64>::decode(serde_json::from_str(json).unwrap());
+        assert_eq!(
+            decode(r#"{"code":0,"data":42}"#)
+                .unwrap()
+                .into_data()
+                .unwrap(),
+            42
+        );
+        assert!(
+            decode(r#"{"code":0,"data":null}"#)
+                .unwrap()
+                .checked()
+                .unwrap()
+                .is_none()
+        );
+        let missing = decode(r#"{"code":0,"data":null}"#)
+            .unwrap()
+            .into_data()
+            .unwrap_err();
+        let malformed = decode(r#"{"code":0,"data":[]}"#).err().unwrap();
+        for error in [missing, malformed] {
+            assert!(matches!(error, RequestError::InvalidResponse(_)));
+            assert!(error.can_retry());
+        }
+        let denied = decode(r#"{"code":-401,"data":[]}"#)
+            .unwrap()
+            .into_data()
+            .unwrap_err();
+        assert!(denied.needs_sign_in());
+        assert!(!denied.can_retry());
+    }
 
     #[test]
     fn uses_the_original_bilibili_image_for_cover_exports() {

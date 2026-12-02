@@ -355,7 +355,7 @@ fn required_data<T>(response: Envelope<T>) -> Result<T, RequestError> {
 }
 
 fn invalid_data() -> RequestError {
-    RequestError::Retryable("哔哩哔哩返回的数据不完整或格式有误。".into())
+    RequestError::InvalidResponse("哔哩哔哩返回的数据不完整或格式有误。".into())
 }
 
 fn report_result(data: Option<Value>) -> Result<(), RequestError> {

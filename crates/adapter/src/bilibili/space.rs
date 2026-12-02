@@ -167,7 +167,7 @@ fn checked<T>(response: Envelope<T>) -> Result<Option<T>, RequestError> {
 }
 
 fn response_data<T>(response: Envelope<T>) -> Result<T, RequestError> {
-    checked(response)?.ok_or_else(|| RequestError::Retryable("哔哩哔哩未返回所需的数据。".into()))
+    response.into_data()
 }
 
 impl SpaceSession for SpaceClient {

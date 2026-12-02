@@ -105,11 +105,16 @@ impl VideoDetail {
 #[derive(Debug)]
 pub enum RequestError {
     Retryable(String),
+    InvalidResponse(String),
     Unavailable(String),
     SignIn(String),
 }
 
 impl RequestError {
+    pub fn can_retry(&self) -> bool {
+        matches!(self, Self::Retryable(_) | Self::InvalidResponse(_))
+    }
+
     pub fn needs_sign_in(&self) -> bool {
         matches!(self, Self::SignIn(_))
     }
@@ -118,9 +123,10 @@ impl RequestError {
 impl fmt::Display for RequestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Retryable(message) | Self::Unavailable(message) | Self::SignIn(message) => {
-                f.write_str(message)
-            }
+            Self::Retryable(message)
+            | Self::InvalidResponse(message)
+            | Self::Unavailable(message)
+            | Self::SignIn(message) => f.write_str(message),
         }
     }
 }

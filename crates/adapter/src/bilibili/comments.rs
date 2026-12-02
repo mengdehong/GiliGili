@@ -413,7 +413,7 @@ fn comment_unavailable() -> RequestError {
 }
 
 fn missing_data() -> RequestError {
-    RequestError::Retryable("哔哩哔哩未返回所需的评论数据。".into())
+    RequestError::InvalidResponse("哔哩哔哩未返回所需的评论数据。".into())
 }
 
 #[cfg(test)]

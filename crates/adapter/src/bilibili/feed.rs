@@ -188,7 +188,7 @@ fn feed_data(mut response: Value) -> Result<Value, RequestError> {
 }
 
 fn missing_data() -> RequestError {
-    RequestError::Retryable("哔哩哔哩未返回所需的列表数据。".into())
+    RequestError::InvalidResponse("哔哩哔哩未返回所需的列表数据。".into())
 }
 
 impl Feeds for Api {
