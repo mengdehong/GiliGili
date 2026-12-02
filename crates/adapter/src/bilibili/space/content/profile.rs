@@ -20,7 +20,33 @@ impl SpaceClient {
         let mut query = Vec::from(APP_PARAMS);
         query.push(("vmid", &mid));
         let data: ProfileData = self.get_app("https://app.bilibili.com/x/v2/space", &query)?;
-        Ok(data.into_profile(uid))
+        let banner = self.profile_banner(uid).unwrap_or_else(|error| {
+            let reason = match error {
+                RequestError::Retryable(_) => "请求失败",
+                RequestError::InvalidResponse(_) => "响应格式错误",
+                RequestError::Unavailable(_) => "横幅不可用",
+                RequestError::SignIn(_) => "需要登录",
+            };
+            eprintln!("无法读取用户空间横幅（UID {uid}）：{reason}");
+            None
+        });
+        Ok(data.into_profile(uid, banner))
+    }
+
+    fn profile_banner(&self, uid: NonZeroU64) -> Result<Option<String>, RequestError> {
+        let data: WebCard = self.get_for(
+            "/x/web-interface/card",
+            LinkTarget::user_home(uid).as_str(),
+            &[("mid", &uid.to_string()), ("photo", "true")],
+        )?;
+        data.space
+            .and_then(|space| space.large_image)
+            .filter(|url| !url.trim().is_empty())
+            .map(|url| {
+                image(Some(url))
+                    .ok_or_else(|| RequestError::InvalidResponse("空间横幅地址无效。".into()))
+            })
+            .transpose()
     }
 
     pub fn medals(&self, uid: NonZeroU64) -> Result<Vec<Medal>, RequestError> {
@@ -42,7 +68,6 @@ impl SpaceClient {
 #[derive(Deserialize)]
 struct ProfileData {
     card: Card,
-    images: Option<HeaderImages>,
     tab2: Option<Vec<NativeTab>>,
     default_tab: Option<String>,
     live: Option<LiveInfo>,
@@ -62,7 +87,7 @@ struct ProfileData {
 }
 
 impl ProfileData {
-    fn into_profile(self, uid: NonZeroU64) -> Profile {
+    fn into_profile(self, uid: NonZeroU64, banner: Option<String>) -> Profile {
         let mut previews = Vec::new();
         push_preview(&mut previews, ContentKind::Videos, self.archive, video);
         push_preview(
@@ -141,7 +166,7 @@ impl ProfileData {
             uid,
             name: self.card.name,
             avatar: image(self.card.face),
-            banner: image(self.images.and_then(|images| images.image)),
+            banner,
             description: self.card.sign.unwrap_or_default(),
             level: self.card.level_info.and_then(|level| level.current_level),
             following: self.card.attention,
@@ -177,9 +202,14 @@ struct Level {
 }
 
 #[derive(Deserialize)]
-struct HeaderImages {
-    #[serde(rename = "imgUrl")]
-    image: Option<String>,
+struct WebCard {
+    space: Option<WebSpaceImages>,
+}
+
+#[derive(Deserialize)]
+struct WebSpaceImages {
+    #[serde(rename = "l_img")]
+    large_image: Option<String>,
 }
 
 #[derive(Deserialize)]
