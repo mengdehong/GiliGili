@@ -1,3 +1,5 @@
+mod password;
+
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -28,10 +30,11 @@ use smallvec::smallvec;
 use crate::{
     application,
     ui::{self, DialogSize, Palette},
-    web_login::{self, Entry},
+    web_login,
 };
 
 use super::{AccountView, button, muted};
+use password::PasswordLogin;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Method {
@@ -54,6 +57,7 @@ impl Method {
 pub(super) struct Login {
     method: Method,
     cookie: Entity<InputState>,
+    password: PasswordLogin,
     qr: QrState<QrImage>,
     polling: Option<Task<()>>,
 }
@@ -73,12 +77,13 @@ impl Login {
                     .placeholder("粘贴 B 站 Cookie")
                     .masked(true)
             }),
+            password: PasswordLogin::new(window, cx),
             qr: QrState::Idle,
             polling: None,
         }
     }
 
-    pub(super) fn cancel_qr(&mut self) {
+    fn cancel_qr(&mut self) {
         self.polling = None;
         self.qr = QrState::Idle;
     }
@@ -160,7 +165,7 @@ impl AccountView {
         );
     }
 
-    fn login_with_web(&mut self, entry: Entry, window: &Window, cx: &mut Context<Self>) {
+    fn login_with_sms(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
@@ -168,7 +173,7 @@ impl AccountView {
         self.notice = None;
         let app = application(cx);
         let task = cx.spawn_in(window, async move |view, cx| {
-            let result = match web_login::authenticate(entry).await {
+            let result = match web_login::authenticate_sms().await {
                 Ok(Some(cookie)) => cx
                     .background_executor()
                     .spawn(async move { app.authentication().import_cookie(&cookie).map(Some) })
@@ -189,11 +194,7 @@ impl AccountView {
                 cx.notify();
             });
         });
-        let hint = match entry {
-            Entry::Password => "请在 B 站登录窗口输入账号和密码。",
-            Entry::Sms => "请在 B 站登录窗口切换到短信标签并输入手机号。",
-        };
-        self.pending = Some((hint, task));
+        self.pending = Some(("请在哔哩哔哩登录窗口切换到短信标签并输入手机号。", task));
         cx.notify();
     }
 
@@ -294,29 +295,37 @@ impl AccountView {
         .detach();
     }
 
+    fn close_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.login.cancel_qr();
+        self.login.password.reset(window, cx);
+        cx.notify();
+    }
+
     pub(super) fn open_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.login.password.reset(window, cx);
         self.login.method = Method::Qr;
         self.start_qr(cx);
         let weak = cx.weak_entity();
         window.open_dialog(cx, move |dialog, window, cx| {
             let body = weak.update(cx, |view, cx| view.render_login(cx)).ok();
             let on_close = weak.clone();
+            let close_button = weak.clone();
             ui::dialog(dialog, window, DialogSize::Medium)
                 .title("登录哔哩哔哩")
                 .close_button(false)
+                .on_ok(|_, _, _| false)
                 .children(body)
-                .footer(
-                    div().flex().justify_end().child(
-                        Button::new("close-login-dialog")
-                            .label("关闭")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                .footer(div().flex().justify_end().child(
+                    Button::new("close-login-dialog").label("关闭").on_click(
+                        move |_, window, cx| {
+                            let _ =
+                                close_button.update(cx, |view, cx| view.close_login(window, cx));
+                            window.close_dialog(cx);
+                        },
                     ),
-                )
-                .on_close(move |_, _, cx| {
-                    let _ = on_close.update(cx, |view, cx| {
-                        view.login.cancel_qr();
-                        cx.notify();
-                    });
+                ))
+                .on_close(move |_, window, cx| {
+                    let _ = on_close.update(cx, |view, cx| view.close_login(window, cx));
                 })
         });
     }
@@ -344,6 +353,9 @@ impl AccountView {
                 if method == view.login.method {
                     return;
                 }
+                if view.login.method == Method::Password {
+                    view.login.password.reset(window, cx);
+                }
                 view.login.method = method;
                 view.notice = None;
                 if method == Method::Qr {
@@ -351,10 +363,15 @@ impl AccountView {
                 } else {
                     view.login.cancel_qr();
                 }
-                if method == Method::Cookie {
-                    view.login
+                match method {
+                    Method::Cookie => view
+                        .login
                         .cookie
-                        .update(cx, |input, cx| input.focus(window, cx));
+                        .update(cx, |input, cx| input.focus(window, cx)),
+                    Method::Password if view.pending.is_none() => {
+                        view.login.password.focus(window, cx)
+                    }
+                    _ => {}
                 }
                 cx.notify();
             }));
@@ -367,7 +384,7 @@ impl AccountView {
                 .child(
                     Alert::warning(
                         "cookie-login-warning",
-                        "Cookie 登录功能受限，只能获取 Web 会话。使用扫码登录即可提交推荐反馈。",
+                        "Cookie 登录功能受限，只能获取 Web 会话。使用扫码或密码登录即可提交推荐反馈。",
                     )
                     .banner()
                     .bg(rgb(palette.warning.tint))
@@ -391,26 +408,16 @@ impl AccountView {
                         cx.listener(|view, _, window, cx| view.login_with_cookie(window, cx)),
                     ),
                 )),
-            Method::Sms | Method::Password => {
-                let sms = self.login.method == Method::Sms;
-                let entry = if sms { Entry::Sms } else { Entry::Password };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(if sms {
-                        "在哔哩哔哩登录窗口输入手机号和验证码。"
-                    } else {
-                        "在哔哩哔哩登录窗口输入账号和密码。"
-                    })
-                    .child(div().flex().justify_end().child(
-                        button("login-in-browser", entry.label(), true, busy).on_click(
-                            cx.listener(move |view, _, window, cx| {
-                                view.login_with_web(entry, window, cx)
-                            }),
-                        ),
-                    ))
-            }
+            Method::Sms => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child("在哔哩哔哩登录窗口输入手机号和验证码。")
+                .child(div().flex().justify_end().child(
+                    button("login-in-browser", "短信登录", true, busy)
+                        .on_click(cx.listener(|view, _, window, cx| view.login_with_sms(window, cx))),
+                )),
+            Method::Password => self.password_form(busy, cx),
         };
         div()
             .flex()
@@ -443,6 +450,12 @@ impl AccountView {
                 self.pending
                     .as_ref()
                     .map(|(status, _)| muted(palette, *status)),
+            )
+            .children(
+                self.login
+                    .password
+                    .status()
+                    .map(|status| muted(palette, status)),
             )
             .children(
                 self.notice

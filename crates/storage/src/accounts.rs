@@ -475,7 +475,7 @@ fn decode_account(mid: String, name: String, method: i32) -> Result<Account, Sto
 
 fn decode_method(method: i32) -> Result<LoginMethod, StoreError> {
     match method {
-        0 => Ok(LoginMethod::Qr),
+        0 => Ok(LoginMethod::App),
         1 => Ok(LoginMethod::Cookie),
         _ => Err(StoreError::InvalidData),
     }
@@ -483,7 +483,7 @@ fn decode_method(method: i32) -> Result<LoginMethod, StoreError> {
 
 fn method_id(method: LoginMethod) -> i32 {
     match method {
-        LoginMethod::Qr => 0,
+        LoginMethod::App => 0,
         LoginMethod::Cookie => 1,
     }
 }
@@ -563,7 +563,7 @@ mod tests {
             Account {
                 mid: u64::MAX.try_into().unwrap(),
                 name: "saved".to_owned(),
-                method: LoginMethod::Qr,
+                method: LoginMethod::App,
             },
             Cookies::parse("SESSDATA=saved-cookie").unwrap(),
             Some("app-token".to_owned()),

@@ -1,9 +1,14 @@
+mod password;
+
 use std::{
     num::NonZeroU64,
     time::{Duration, Instant},
 };
 
-use app_core::accounts::auth::{AuthError, Authentication, QrChallenge, QrPoll};
+use app_core::accounts::auth::{
+    AuthError, Authentication, CaptchaChallenge, CaptchaProof, PasswordCredentials,
+    PasswordOutcome, PhoneChallenge, PhoneVerification, QrChallenge, QrPoll, SmsCode,
+};
 use reqwest::{
     blocking::Response,
     header::{self, HeaderValue},
@@ -20,6 +25,11 @@ const QR_GENERATE: &str = "https://passport.bilibili.com/x/passport-tv-login/qrc
 const QR_POLL: &str = "https://passport.bilibili.com/x/passport-tv-login/qrcode/poll";
 const LOGOUT: &str = "https://passport.bilibili.com/login/exit/v2";
 const QR_VALIDITY: Duration = Duration::from_secs(180);
+
+enum AuthTls {
+    Configured,
+    Verified,
+}
 
 impl Authentication for Api {
     fn begin_qr(&self) -> Result<QrChallenge, AuthError> {
@@ -52,39 +62,41 @@ impl Authentication for Api {
         }
         let mut response =
             self.qr_request(QR_POLL, [("auth_code", challenge.key()), ("local_id", "0")])?;
-        let poll: Envelope<Box<RawValue>> =
-            response.read_json_limited(256 * 1024).map_err(http_error)?;
+        let poll = auth_envelope(&mut response)?;
         if let Some(status) = qr_pending(poll.code)? {
             return Ok(status);
         }
-        let data = poll.data.ok_or(AuthError::InvalidResponse)?;
-        let login: AppLogin =
-            serde_json::from_str(data.get()).map_err(|_| AuthError::InvalidResponse)?;
-        let pairs: Vec<_> = login
-            .cookie_info
-            .cookies
-            .into_iter()
-            .map(|cookie| format!("{}={}", cookie.name, cookie.value))
-            .collect();
-        let cookies = Cookies::from_pairs(pairs.iter().map(String::as_str))
-            .ok_or(AuthError::InvalidResponse)?;
-        let account = self.nav(cookies.header(None), LoginMethod::Qr)?;
-        if account.mid != login.mid {
-            return Err(AuthError::AccountChanged);
-        }
-        if login.access_token.is_empty()
-            || login
-                .access_token
-                .bytes()
-                .any(|byte| !byte.is_ascii_graphic())
-        {
-            return Err(AuthError::InvalidResponse);
-        }
-        Ok(QrPoll::Confirmed(Session::new(
-            account,
-            cookies,
-            Some(login.access_token),
-        )))
+        let login: QrLogin = decode_data(poll.data.as_deref())?;
+        self.verify_app_login(login.token, login.cookie_info, AuthTls::Configured)
+            .map(QrPoll::Confirmed)
+    }
+
+    fn login_with_password(
+        &self,
+        credentials: &PasswordCredentials,
+        captcha: Option<&CaptchaProof>,
+    ) -> Result<PasswordOutcome, AuthError> {
+        self.password_login(credentials, captcha)
+    }
+
+    fn phone_captcha(&self) -> Result<CaptchaChallenge, AuthError> {
+        self.register_phone_captcha()
+    }
+
+    fn send_phone_code(
+        &self,
+        phone: PhoneChallenge,
+        captcha: &CaptchaProof,
+    ) -> Result<PhoneVerification, AuthError> {
+        self.send_password_login_code(phone, captcha)
+    }
+
+    fn verify_phone_code(
+        &self,
+        verification: &PhoneVerification,
+        code: &SmsCode,
+    ) -> Result<Session, AuthError> {
+        self.verify_password_login_code(verification, code)
     }
 
     fn import_cookie(&self, cookie: &str) -> Result<Session, AuthError> {
@@ -97,7 +109,11 @@ impl Authentication for Api {
         session: &Session,
         buvid: Option<&Buvid>,
     ) -> Result<Session, AuthError> {
-        let account = self.nav(session.cookie_header(buvid), session.account().method)?;
+        let account = self.nav(
+            session.cookie_header(buvid),
+            session.account().method,
+            AuthTls::Configured,
+        )?;
         if account.mid != session.account().mid {
             return Err(AuthError::AccountChanged);
         }
@@ -124,7 +140,11 @@ impl Authentication for Api {
     }
 
     fn random_buvid(&self) -> Result<Buvid, AuthError> {
-        let mut response = self.auth_get(&format!("{API}/x/frontend/finger/spi"), &[], None)?;
+        let mut response = self.auth_get(
+            &format!("{API}/x/frontend/finger/spi"),
+            None,
+            AuthTls::Configured,
+        )?;
         let data: Fingerprint = read_data(&mut response)?;
         Buvid::parse(&data.b_3).ok_or(AuthError::InvalidResponse)
     }
@@ -132,13 +152,46 @@ impl Authentication for Api {
 
 impl Api {
     fn verify_cookies(&self, cookies: Cookies, method: LoginMethod) -> Result<Session, AuthError> {
-        let account = self.nav(cookies.header(None), method)?;
+        let account = self.nav(cookies.header(None), method, AuthTls::Configured)?;
         Ok(Session::new(account, cookies, None))
     }
 
-    fn nav(&self, cookie: HeaderValue, method: LoginMethod) -> Result<Account, AuthError> {
+    fn verify_app_login(
+        &self,
+        token: AppToken,
+        cookie_info: AppCookies,
+        tls: AuthTls,
+    ) -> Result<Session, AuthError> {
+        if token.access_token.is_empty()
+            || !token
+                .access_token
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(AuthError::InvalidResponse);
+        }
+        let pairs: Vec<_> = cookie_info
+            .cookies
+            .into_iter()
+            .map(|cookie| format!("{}={}", cookie.name, cookie.value))
+            .collect();
+        let cookies = Cookies::from_pairs(pairs.iter().map(String::as_str))
+            .ok_or(AuthError::InvalidResponse)?;
+        let account = self.nav(cookies.header(None), LoginMethod::App, tls)?;
+        if account.mid != token.mid {
+            return Err(AuthError::AccountChanged);
+        }
+        Ok(Session::new(account, cookies, Some(token.access_token)))
+    }
+
+    fn nav(
+        &self,
+        cookie: HeaderValue,
+        method: LoginMethod,
+        tls: AuthTls,
+    ) -> Result<Account, AuthError> {
         let mut response =
-            self.auth_get(&format!("{API}/x/web-interface/nav"), &[], Some(cookie))?;
+            self.auth_get(&format!("{API}/x/web-interface/nav"), Some(cookie), tls)?;
         let data: Nav = read_data(&mut response)?;
         data.into_account(method)
     }
@@ -146,14 +199,14 @@ impl Api {
     fn auth_get(
         &self,
         url: &str,
-        query: &[(&str, &str)],
         cookie: Option<HeaderValue>,
+        tls: AuthTls,
     ) -> Result<Response, AuthError> {
-        let mut request = self
-            .transport
-            .get(url)
-            .no_redirect()
-            .query_pairs(query.iter().copied())
+        let request = match tls {
+            AuthTls::Configured => self.transport.get(url).no_redirect(),
+            AuthTls::Verified => self.transport.verified_get(url),
+        };
+        let mut request = request
             .header(header::REFERER, SITE)
             .header(header::ACCEPT, "application/json");
         if let Some(cookie) = cookie {
@@ -185,10 +238,16 @@ struct QrData {
 }
 
 #[derive(Deserialize)]
-struct AppLogin {
+struct QrLogin {
+    #[serde(flatten)]
+    token: AppToken,
+    cookie_info: AppCookies,
+}
+
+#[derive(Deserialize)]
+struct AppToken {
     mid: NonZeroU64,
     access_token: String,
-    cookie_info: AppCookies,
 }
 
 #[derive(Deserialize)]
@@ -243,13 +302,20 @@ struct Fingerprint {
 }
 
 fn read_data<T: DeserializeOwned>(response: &mut Response) -> Result<T, AuthError> {
-    let data = read_envelope(response)?.ok_or(AuthError::InvalidResponse)?;
+    decode_data(read_envelope(response)?.as_deref())
+}
+
+fn decode_data<T: DeserializeOwned>(data: Option<&RawValue>) -> Result<T, AuthError> {
+    let data = data.ok_or(AuthError::InvalidResponse)?;
     serde_json::from_str(data.get()).map_err(|_| AuthError::InvalidResponse)
 }
 
+fn auth_envelope(response: &mut Response) -> Result<Envelope<Box<RawValue>>, AuthError> {
+    response.read_json_limited(256 * 1024).map_err(http_error)
+}
+
 fn read_envelope(response: &mut Response) -> Result<Option<Box<RawValue>>, AuthError> {
-    let envelope: Envelope<Box<RawValue>> =
-        response.read_json_limited(256 * 1024).map_err(http_error)?;
+    let envelope = auth_envelope(response)?;
     if envelope.code != 0 {
         return Err(platform_error(envelope.code));
     }
@@ -312,15 +378,15 @@ mod tests {
         let malformed: Nav =
             serde_json::from_str(r#"{"isLogin":true,"mid":0,"uname":"name"}"#).unwrap();
         assert_eq!(
-            malformed.into_account(LoginMethod::Qr),
+            malformed.into_account(LoginMethod::App),
             Err(AuthError::InvalidResponse)
         );
 
         let signed_in: Nav =
             serde_json::from_str(r#"{"isLogin":true,"mid":123,"uname":"name"}"#).unwrap();
-        let account = signed_in.into_account(LoginMethod::Qr).unwrap();
+        let account = signed_in.into_account(LoginMethod::App).unwrap();
         assert_eq!(account.mid.get(), 123);
         assert_eq!(account.name, "name");
-        assert_eq!(account.method, LoginMethod::Qr);
+        assert_eq!(account.method, LoginMethod::App);
     }
 }

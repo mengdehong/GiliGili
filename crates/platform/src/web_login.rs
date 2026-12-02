@@ -1,10 +1,14 @@
+mod captcha;
+
+pub use captcha::verify_captcha;
+
 use std::{
     env,
     io::{self, Write},
     time::Duration,
 };
 
-use async_process::{Command, Stdio};
+use async_process::{Child, Command, Stdio};
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -17,7 +21,7 @@ use wry::{NewWindowResponse, PermissionResponse, WebView, WebViewBuilder, cookie
 
 const LOGIN_URL: &str = "https://passport.bilibili.com/login";
 const PASSPORT_HOST: &str = "passport.bilibili.com";
-const RECOVERY_PATH: &str = "/pc/passport/findPassword";
+pub const PASSWORD_RECOVERY_URL: &str = "https://passport.bilibili.com/pc/passport/findPassword";
 const API_URL: &str = "https://api.bilibili.com/";
 const COOKIE_POLL_INTERVAL: Duration = Duration::from_millis(350);
 const WEBVIEW_ERROR: i32 = 10;
@@ -27,24 +31,15 @@ const RECOVERY_ERROR: i32 = 13;
 
 #[derive(Clone, Copy)]
 pub enum Entry {
-    Password,
     Sms,
+    Captcha,
 }
 
 impl Entry {
-    pub const ALL: [Self; 2] = [Self::Password, Self::Sms];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Password => "密码登录",
-            Self::Sms => "短信登录",
-        }
-    }
-
     fn window_arg(self) -> &'static str {
         match self {
-            Self::Password => "--bilibili-password-login-window",
             Self::Sms => "--bilibili-sms-login-window",
+            Self::Captcha => "--bilibili-captcha-window",
         }
     }
 }
@@ -60,17 +55,17 @@ pub fn window_entry() -> Option<Entry> {
     if args.next().is_some() {
         return None;
     }
-    Entry::ALL
+    [Entry::Sms, Entry::Captcha]
         .into_iter()
         .find(|entry| argument == entry.window_arg())
 }
 
-pub async fn authenticate(entry: Entry) -> Result<Option<String>, String> {
+fn spawn_window(entry: Entry, input: Stdio) -> Result<Child, String> {
     let exe = env::current_exe().map_err(|error| format!("无法找到登录窗口程序：{error}"))?;
     let mut command = Command::new(exe);
     command
         .arg(entry.window_arg())
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
@@ -82,10 +77,13 @@ pub async fn authenticate(entry: Entry) -> Result<Option<String>, String> {
         command.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let child = command
+    command
         .spawn()
-        .map_err(|error| format!("无法打开网页登录窗口：{error}"))?;
-    let result = child
+        .map_err(|error| format!("无法打开验证窗口：{error}"))
+}
+
+pub async fn authenticate_sms() -> Result<Option<String>, String> {
+    let result = spawn_window(Entry::Sms, Stdio::null())?
         .output()
         .await
         .map_err(|error| format!("无法读取网页登录结果：{error}"))?;
@@ -115,13 +113,20 @@ pub fn run_window(entry: Entry) -> i32 {
         return WEBVIEW_VERSION_ERROR;
     }
 
+    match entry {
+        Entry::Sms => run_sms_window(),
+        Entry::Captcha => captcha::run_window(),
+    }
+}
+
+fn run_sms_window() -> i32 {
     let Ok(mut event_loop) =
         std::panic::catch_unwind(|| EventLoopBuilder::<LoginEvent>::with_user_event().build())
     else {
         return WEBVIEW_ERROR;
     };
     let Ok(window) = WindowBuilder::new()
-        .with_title(format!("哔哩哔哩{}", entry.label()))
+        .with_title("哔哩哔哩短信登录")
         .with_inner_size(LogicalSize::new(960, 760))
         .with_min_inner_size(LogicalSize::new(900, 560))
         .build(&event_loop)
@@ -195,7 +200,7 @@ fn build_webview(window: &Window, proxy: EventLoopProxy<LoginEvent>) -> Option<W
         .with_navigation_handler(allowed_navigation)
         .with_new_window_req_handler(move |destination, _| {
             if let Some(url) = secure_url(&destination)
-                .filter(|url| url.host_str() == Some(PASSPORT_HOST) && url.path() == RECOVERY_PATH)
+                .filter(|url| &url[..url::Position::AfterPath] == PASSWORD_RECOVERY_URL)
             {
                 let _ = proxy.send_event(LoginEvent::OpenRecovery(url));
             }

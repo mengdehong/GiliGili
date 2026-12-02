@@ -541,7 +541,7 @@ impl AccountView {
                             .child(ui::badge(
                                 palette,
                                 account.map_or("游客", |account| match account.method {
-                                    LoginMethod::Qr => "扫码登录",
+                                    LoginMethod::App => "App 会话",
                                     LoginMethod::Cookie => "Web 会话",
                                 }),
                                 None,

@@ -107,6 +107,7 @@ impl From<serde_json::Error> for HttpError {
 pub(super) struct Transport {
     redirect: Client,
     direct: Client,
+    verified: Client,
     grpc: Client,
     retry_count: u8,
     retry_delay: Duration,
@@ -114,11 +115,11 @@ pub(super) struct Transport {
 
 impl Transport {
     pub(super) fn new(prefs: &NetworkPrefs) -> Result<Self, String> {
-        let build = |redirect, http2: bool| {
+        let build = |redirect, http2: bool, verify_certificates: bool| {
             let mut builder = Client::builder()
                 .tls_backend_native()
-                .tls_danger_accept_invalid_certs(!prefs.verify_certificates)
-                .tls_danger_accept_invalid_hostnames(!prefs.verify_certificates)
+                .tls_danger_accept_invalid_certs(!verify_certificates)
+                .tls_danger_accept_invalid_hostnames(!verify_certificates)
                 .user_agent(USER_AGENT)
                 .https_only(true)
                 .timeout(REQUEST_TIMEOUT)
@@ -137,15 +138,21 @@ impl Transport {
                 .build()
                 .map_err(|_| "无法初始化网络客户端。".to_owned())
         };
-        let direct = build(Policy::none(), prefs.http2)?;
+        let direct = build(Policy::none(), prefs.http2, prefs.verify_certificates)?;
+        let verified = if prefs.verify_certificates {
+            direct.clone()
+        } else {
+            build(Policy::none(), prefs.http2, true)?
+        };
         let grpc = if prefs.http2 {
-            build(Policy::none(), false)?
+            build(Policy::none(), false, prefs.verify_certificates)?
         } else {
             direct.clone()
         };
         Ok(Self {
-            redirect: build(Policy::limited(10), prefs.http2)?,
+            redirect: build(Policy::limited(10), prefs.http2, prefs.verify_certificates)?,
             direct,
+            verified,
             grpc,
             retry_count: prefs.retry_count.min(NetworkPrefs::MAX_RETRY_COUNT),
             retry_delay: Duration::from_millis(
@@ -160,6 +167,14 @@ impl Transport {
 
     pub(super) fn post(&self, url: impl IntoUrl) -> Request<'_> {
         self.request(Method::POST, url, Route::Direct)
+    }
+
+    pub(super) fn verified_get(&self, url: impl IntoUrl) -> Request<'_> {
+        self.request(Method::GET, url, Route::Verified)
+    }
+
+    pub(super) fn verified_post(&self, url: impl IntoUrl) -> Request<'_> {
+        self.request(Method::POST, url, Route::Verified)
     }
 
     pub(super) fn grpc_post(&self, url: impl IntoUrl) -> Request<'_> {
@@ -181,6 +196,7 @@ impl Transport {
 enum Route {
     FollowRedirects,
     Direct,
+    Verified,
     Grpc,
 }
 
@@ -274,6 +290,7 @@ impl Request<'_> {
         let client = match self.route {
             Route::FollowRedirects if !carries_credentials => &self.transport.redirect,
             Route::FollowRedirects | Route::Direct => &self.transport.direct,
+            Route::Verified => &self.transport.verified,
             Route::Grpc => &self.transport.grpc,
         };
         let attempts = if self.retry {

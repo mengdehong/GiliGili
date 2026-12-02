@@ -12,7 +12,8 @@ pub use auth::{AuthError, QrChallenge, QrPoll};
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoginMethod {
-    Qr,
+    #[serde(rename = "qr")]
+    App,
     Cookie,
 }
 
