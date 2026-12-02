@@ -242,6 +242,7 @@ struct MainView {
     navigation_account: navigation::chrome::NavigationAccount,
     bottom_navigation_focus: FocusHandle,
     history: History,
+    buffered_detail: Option<WeakEntity<DetailView>>,
     last_home_tab: HomeTab,
     home_feeds: HomeFeeds,
     messages: Entity<MessagesView>,
@@ -344,6 +345,7 @@ impl MainView {
         let account_events =
             cx.observe_global_in::<account_view::AccountChanges>(window, |view, window, cx| {
                 view.stop_feed_preview(window, cx);
+                view.release_buffered_detail(Some(window), cx);
                 view.navigation_account.refresh(cx);
                 view.home_accounts_changed(cx);
                 view.refresh_blacklist_account(window, cx);
@@ -390,7 +392,12 @@ impl MainView {
             });
         let quit = cx.on_app_quit(|view, cx| {
             view.close_gallery(None, cx);
-            view.stop_playback(None, cx);
+            view.release_buffered_detail(None, cx);
+            match view.history.current() {
+                Route::Detail { view, .. } => view.update(cx, |view, cx| view.stop(None, cx)),
+                Route::Live { view, .. } => view.update(cx, |view, cx| view.stop(None, cx)),
+                _ => {}
+            }
             let backend = playback_backend(cx);
             cx.background_executor().spawn(async move {
                 backend.wait_for_stopped_players();
@@ -415,6 +422,7 @@ impl MainView {
             navigation_account: navigation::chrome::NavigationAccount::new(cx),
             bottom_navigation_focus: cx.focus_handle(),
             history: History::new(initial_route),
+            buffered_detail: None,
             last_home_tab,
             home_feeds: HomeFeeds::new(cx),
             messages,
@@ -1259,7 +1267,17 @@ impl MainView {
         self.season_request.take();
         self.playback_link_status = None;
         self.timer.update(cx, |timer, cx| timer.finish_waiting(cx));
-        self.stop_playback(Some(window), cx);
+        match self.history.current() {
+            Route::Detail { view, .. } => {
+                if view.update(cx, |view, cx| view.deactivate(window, cx)) {
+                    let buffered = view.downgrade();
+                    self.release_buffered_detail(Some(window), cx);
+                    self.buffered_detail = Some(buffered);
+                }
+            }
+            Route::Live { view, .. } => view.update(cx, |view, cx| view.stop(Some(window), cx)),
+            _ => {}
+        }
         if window.is_fullscreen()
             && matches!(
                 self.history.current(),
@@ -1273,11 +1291,9 @@ impl MainView {
         }
     }
 
-    fn stop_playback(&self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        match self.history.current() {
-            Route::Detail { view, .. } => view.update(cx, |view, cx| view.stop(window, cx)),
-            Route::Live { view, .. } => view.update(cx, |view, cx| view.stop(window, cx)),
-            _ => {}
+    fn release_buffered_detail(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if let Some(view) = self.buffered_detail.take().and_then(|view| view.upgrade()) {
+            view.update(cx, |view, cx| view.release_buffer(window, cx));
         }
     }
 
@@ -1316,6 +1332,7 @@ impl MainView {
     pub(crate) fn prepare_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_feed_preview(window, cx);
         self.leave_current(window, cx);
+        self.release_buffered_detail(Some(window), cx);
     }
 
     pub(crate) fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1387,8 +1404,16 @@ impl MainView {
         {
             return;
         }
-        if self.history.route_at_offset(direction).is_none() {
+        let Some(target) = self.history.route_at_offset(direction) else {
             return;
+        };
+        if let Route::Detail { view, .. } = target
+            && self
+                .buffered_detail
+                .as_ref()
+                .is_some_and(|buffered| view == buffered)
+        {
+            self.buffered_detail = None;
         }
         self.leave_current(window, cx);
         self.history.travel(direction);
@@ -1457,7 +1482,7 @@ impl MainView {
                 detail.set_related_filters(&self.settings.feed.filters);
                 detail.set_media_preferences(self.settings.media.clone(), window, cx);
                 detail.set_segment_preferences(&self.settings.segments, cx);
-                detail.focus(window, cx);
+                detail.activate(window, cx);
             }),
             Route::Live { view, .. } => view.update(cx, |live, cx| {
                 live.activate(self.settings.media.clone(), window, cx)

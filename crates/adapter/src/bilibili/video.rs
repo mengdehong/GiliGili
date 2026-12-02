@@ -163,6 +163,25 @@ impl VideoActions for Api {
             .collect())
     }
 
+    fn video_online_total(&self, bvid: &Bvid, cid: NonZeroU64) -> Result<String, RequestError> {
+        #[derive(Deserialize)]
+        struct OnlineTotal {
+            total: String,
+        }
+
+        let data: OnlineTotal = self.get(
+            "/x/player/online/total",
+            &format!("{SITE}video/{bvid}/"),
+            &[("bvid", bvid.as_str()), ("cid", &cid.to_string())],
+        )?;
+        if data.total.trim().is_empty() {
+            return Err(RequestError::InvalidResponse(
+                "哔哩哔哩返回的同时在看人数为空。".into(),
+            ));
+        }
+        Ok(data.total)
+    }
+
     fn video_relation(
         &self,
         target: &VideoTarget,

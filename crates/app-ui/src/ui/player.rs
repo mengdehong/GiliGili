@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    App, Context, Div, ElementId, SharedString, Task, Window,
+    App, Context, Div, ElementId, Pixels, SharedString, Task, Window,
     base::motion::{Presence, PresenceSample, Transition},
     component::{
         ActiveTheme, Icon, Sizable, Size,
@@ -31,20 +31,45 @@ pub(crate) enum MediaLayout {
 }
 
 impl MediaLayout {
-    pub(crate) fn columns(self, available: f32, scale: f32) -> (f32, Option<f32>) {
+    const SIDEBAR_MIN: f32 = 240.;
+    const SIDEBAR_MAX: f32 = 480.;
+
+    pub(crate) fn columns(
+        self,
+        available: f32,
+        scale: f32,
+        requested: Option<f32>,
+    ) -> (f32, Option<f32>) {
         let width = (available - 2. * INSET * scale).max(1.);
-        let (breakpoint, minimum) = match self {
-            Self::Video => (864., 600.),
-            Self::Live => (704., 440.),
-        };
-        if width < breakpoint * scale {
+        let maximum = self.sidebar_limit(available, scale);
+        if maximum < Self::SIDEBAR_MIN {
             return (width, None);
         }
-        let gap = INSET * scale;
-        let sidebar = (width * 0.28)
-            .clamp(240. * scale, 320. * scale)
-            .min(width - gap - minimum * scale);
-        (width - gap - sidebar, Some(sidebar))
+        let sidebar = requested
+            .unwrap_or_else(|| (width / scale * 0.28).clamp(Self::SIDEBAR_MIN, 320.))
+            .clamp(Self::SIDEBAR_MIN, maximum)
+            * scale;
+        (width - INSET * scale - sidebar, Some(sidebar))
+    }
+
+    pub(crate) fn resize_sidebar(
+        self,
+        available: f32,
+        scale: f32,
+        width: Option<Pixels>,
+        requested: &mut Option<f32>,
+    ) -> bool {
+        let maximum = self.sidebar_limit(available, scale).max(Self::SIDEBAR_MIN);
+        let width = width.map(|width| (f32::from(width) / scale).clamp(Self::SIDEBAR_MIN, maximum));
+        std::mem::replace(requested, width) != width
+    }
+
+    fn sidebar_limit(self, available: f32, scale: f32) -> f32 {
+        let player_minimum = match self {
+            Self::Video => 600.,
+            Self::Live => 440.,
+        };
+        (available / scale - 3. * INSET - player_minimum).min(Self::SIDEBAR_MAX)
     }
 }
 

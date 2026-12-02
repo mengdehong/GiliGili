@@ -8,8 +8,8 @@ use app_core::{
     links::Bvid,
 };
 
-use media_core::playback::{Command, Phase, Status};
 use crate::ui::{self, Load};
+use media_core::playback::{Command, Phase, Start, Status};
 
 use super::{DetailView, Playback};
 
@@ -96,7 +96,7 @@ impl DetailView {
             let cid = current.cid;
             current.prompt = None;
             current.failure = None;
-            self.play_media(bvid, cid, None, window, cx);
+            self.play_media(bvid, cid, Start::default(), window, cx);
             return;
         }
         let start = match &self.detail {
@@ -122,7 +122,16 @@ impl DetailView {
                         let bvid = graph.bvid.clone();
                         view.interaction.current =
                             Some(InteractiveNode::new(graph, node, cid, Variables::default()));
-                        view.play_media(bvid, cid, start, window, cx);
+                        view.play_media(
+                            bvid,
+                            cid,
+                            Start {
+                                position: start,
+                                paused: false,
+                            },
+                            window,
+                            cx,
+                        );
                     }
                     Err(error) => {
                         view.playback = Playback::failed(error);
@@ -256,7 +265,7 @@ impl DetailView {
                             destination.cid,
                             variables,
                         ));
-                        view.play_media(bvid, destination.cid, None, window, cx);
+                        view.play_media(bvid, destination.cid, Start::default(), window, cx);
                     }
                     Err(error) => {
                         if let Some(current) = &mut view.interaction.current {

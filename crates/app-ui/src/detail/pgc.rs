@@ -91,21 +91,6 @@ impl SeasonPlayback {
 }
 
 impl DetailView {
-    pub(crate) fn page_title(&self) -> &'static str {
-        if matches!(self.source, super::DetailSource::File(_)) {
-            return "本地视频";
-        }
-        if self.cached_audio() {
-            return "音频播放";
-        }
-        match self.season.as_ref().map(|season| season.work.kind) {
-            Some(SeasonKind::Anime) => "番剧详情",
-            Some(SeasonKind::Film) => "影视详情",
-            Some(SeasonKind::Course) => "课堂",
-            None => "视频详情",
-        }
-    }
-
     pub(super) fn prepare_season_episode(&mut self, cx: &mut Context<Self>) {
         let season = self.season.as_ref().expect("season playback is selected");
         let detail = season

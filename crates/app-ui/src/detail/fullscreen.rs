@@ -10,7 +10,9 @@ use media_core::playback::{HoldRate, PictureFit, ProgressStyle};
 use crate::ui::{self, player as chrome, theme::player as color};
 use media_core::playback::{Command, Phase};
 
-use super::{DetailView, FullscreenMode, Playback, StartPosition, options::rate_label};
+use super::{
+    DetailView, FullscreenMode, Playback, StartPosition, options::rate_label, video::ActionSite,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HoldTrigger {
@@ -70,6 +72,9 @@ impl DetailView {
             return;
         }
         self.cancel_player_input(cx);
+        if self.tools.panel_open() {
+            self.dismiss_video_panel(window, cx);
+        }
         let active = self.is_player_fullscreen(window);
         let origin = if active {
             self.fullscreen.origin.take()
@@ -311,7 +316,7 @@ impl DetailView {
                                 panel.child(self.seek_editor(cx))
                             })
                             .children(self.video_feedback())
-                            .children(self.video_panel(cx))
+                            .children(self.video_panel(ActionSite::Fullscreen, cx))
                             .children(self.danmaku_panel(cx))
                             .children(self.segment_panel(cx)),
                     )
@@ -356,7 +361,7 @@ impl DetailView {
                 ),
             );
         }
-        overlay
+        overlay.children(self.reaction_confirmation(ActionSite::Fullscreen, cx))
     }
 
     fn interaction_buttons(&self, cx: &Context<Self>) -> Div {
@@ -364,7 +369,7 @@ impl DetailView {
             .flex()
             .flex_wrap()
             .gap_2()
-            .children(self.reaction_buttons(cx))
+            .children(self.reaction_buttons(ActionSite::Fullscreen, cx))
             .child(
                 ui::button("fullscreen-comments", "查看评论", false).on_click(cx.listener(
                     |view, _, window, cx| {

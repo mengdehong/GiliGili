@@ -241,13 +241,19 @@ impl DetailView {
                 }
                 cx.notify();
             }
-            Shortcut::Coin => self.open_coins(cx),
-            Shortcut::Favorite => self.favorite_video(cx),
-            Shortcut::WatchLater => self.add_to_watch_later(cx),
+            Shortcut::Coin => {
+                let origin = self.shortcut_panel_origin(window);
+                self.open_coins(origin, window, cx);
+            }
+            Shortcut::Favorite => {
+                let origin = self.shortcut_panel_origin(window);
+                self.favorite_video(origin, window, cx);
+            }
+            Shortcut::WatchLater => self.add_to_watch_later(window, cx),
             Shortcut::Follow => self.toggle_owner_follow(cx),
             Shortcut::PreviousEpisode => self.step_episode(Direction::Backward, window, cx),
             Shortcut::NextEpisode => self.step_episode(Direction::Forward, window, cx),
-            Shortcut::TripleOrRefresh => self.triple_video(cx),
+            Shortcut::TripleOrRefresh => self.triple_video(window, cx),
             _ => return false,
         }
         if fullscreen && self.is_player_fullscreen(window) {
@@ -360,7 +366,9 @@ impl DetailView {
         } else if self.segment_panel_open() {
             self.close_segment_panel();
         } else if self.tools.panel_open() {
-            self.tools.close_panel();
+            self.dismiss_video_panel(window, cx);
+            self.show_controls(window, cx);
+            return true;
         } else if self.download_panel.is_some() {
             self.download_panel.take();
         } else if self.settings_open {
@@ -371,7 +379,9 @@ impl DetailView {
             self.seek_input.open = false;
         } else if !self.close_cast_panel() {
             if !self.is_player_fullscreen(window) {
-                return false;
+                return self.comments.as_ref().is_some_and(|comments| {
+                    comments.update(cx, |comments, cx| comments.dismiss_panel(window, cx))
+                });
             }
             self.toggle_fullscreen(window, cx);
             return true;

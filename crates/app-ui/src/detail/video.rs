@@ -3,18 +3,21 @@ mod actions;
 mod panels;
 
 use std::{
+    cell::{Cell, OnceCell},
     num::{NonZeroU32, NonZeroU64},
+    rc::Rc,
     time::Duration,
 };
 
 use app_core::{
-    VideoDetail,
+    RequestError, VideoDetail,
     links::{SpaceLink, VideoId, VideoLink},
     video::{Tag, VideoTarget},
 };
 use chrono::{DateTime, Local};
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Div, Entity, FontWeight, Task, div, prelude::*, px, rgb,
+    Animation, AnimationExt, AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle,
+    FontWeight, Task, Window, div, prelude::*, px, rgb,
 };
 
 use crate::{
@@ -26,16 +29,32 @@ use crate::{
 use super::{DetailView, OpenRelated, Playback, SearchText};
 pub(crate) use actions::VideoIdentity;
 use actions::{ActionState, Change};
-use panels::Panel;
+pub(super) use panels::PanelOrigin;
+use panels::{Panel, PanelLayout};
+
+const ONLINE_VIEWERS_REFRESH: Duration = Duration::from_secs(5);
+
+struct OnlineViewers {
+    cid: NonZeroU64,
+    total: Option<String>,
+    _refresh: Task<()>,
+}
 
 #[derive(Default)]
 pub(super) struct VideoTools {
     expanded: bool,
+    online_viewers: Option<OnlineViewers>,
     tags: Option<Load<Vec<Tag>>>,
     tags_request: Option<Task<()>>,
     panel: Option<Panel>,
+    panel_origin: Option<PanelOrigin>,
+    panel_focus: OnceCell<FocusHandle>,
+    panel_close: OnceCell<FocusHandle>,
+    action_buttons: OnceCell<ActionButtons>,
+    fullscreen_buttons: OnceCell<ActionButtons>,
+    action_layout: Rc<Cell<Option<PanelLayout>>>,
     panel_request: Option<Task<()>>,
-    panel_revision: u64,
+    panel_revision: usize,
     cover_request: Option<Task<()>>,
     notice: Option<Result<String, String>>,
     related: Option<Load<Vec<crate::VideoCard>>>,
@@ -52,10 +71,48 @@ impl VideoTools {
         self.panel_revision = self.panel_revision.wrapping_add(1);
         self.panel_request = None;
         self.panel = None;
+        self.panel_origin = None;
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ActionSite {
+    Video,
+    Fullscreen,
+}
+
+struct ActionButtons {
+    more: FocusHandle,
+    share: FocusHandle,
+    coin: FocusHandle,
+    favorite: FocusHandle,
+    folders: FocusHandle,
+}
+
 impl DetailView {
+    fn action_buttons(&self, site: ActionSite, cx: &App) -> &ActionButtons {
+        let buttons = match site {
+            ActionSite::Video => &self.tools.action_buttons,
+            ActionSite::Fullscreen => &self.tools.fullscreen_buttons,
+        };
+        buttons.get_or_init(|| ActionButtons {
+            more: cx.focus_handle(),
+            share: cx.focus_handle(),
+            coin: cx.focus_handle(),
+            favorite: cx.focus_handle(),
+            folders: cx.focus_handle(),
+        })
+    }
+
+    pub(super) fn shortcut_panel_origin(&self, window: &Window) -> PanelOrigin {
+        let site = if self.is_player_fullscreen(window) {
+            ActionSite::Fullscreen
+        } else {
+            ActionSite::Video
+        };
+        PanelOrigin::new(site, &self.focus)
+    }
+
     fn video(&self) -> Option<&VideoDetail> {
         match &self.detail {
             Load::Ready(video) if self.cached.is_none() => Some(&video.detail),
@@ -93,15 +150,19 @@ impl DetailView {
                 .font_weight(FontWeight::MEDIUM)
                 .child(title),
         );
-        let Some(video) = self.video() else {
-            return header.children(
-                self.card
-                    .as_ref()
-                    .map(|card| self.video_caption(&card.owner)),
+        if let Some(video) = self.video() {
+            return header.child(self.video_byline(video, cx));
+        }
+        let owner = self.card.as_ref().map(|card| card.owner.as_str());
+        if matches!(self.detail, Load::Loading) {
+            return header.child(
+                self.video_caption(owner.unwrap_or_default())
+                    .flex()
+                    .items_center()
+                    .min_h(px(32.)),
             );
-        };
-
-        header.child(self.video_byline(video, cx))
+        }
+        header.children(owner.map(|owner| self.video_caption(owner)))
     }
 
     pub(super) fn video_actions(
@@ -110,16 +171,19 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let video = self.video()?;
+        let site = ActionSite::Video;
+        let buttons = self.action_buttons(site, cx);
         let tools = button_row()
-            .children(self.reaction_buttons(cx))
+            .children(self.reaction_buttons(site, cx))
             .children(self.download_button(cx))
             .child(
                 self.video_button(
                     "share-video",
                     "分享",
-                    matches!(self.tools.panel, Some(Panel::Share(_))),
+                    matches!(self.video_panel_at(site), Some(Panel::Share(_))),
                 )
-                .on_click(cx.listener(|view, _, _, cx| view.toggle_share(cx))),
+                .track_focus(&buttons.share)
+                .on_click(cx.listener(|view, _, window, cx| view.toggle_share(window, cx))),
             )
             .children(comments.cloned().map(|comments| {
                 let label =
@@ -133,15 +197,16 @@ impl DetailView {
                 self.video_button(
                     "video-more",
                     "更多",
-                    matches!(self.tools.panel, Some(Panel::More)),
+                    matches!(self.video_panel_at(site), Some(Panel::More)),
                 )
-                .on_click(cx.listener(|view, _, _, cx| {
-                    if matches!(view.tools.panel, Some(Panel::More)) {
-                        view.tools.close_panel();
+                .track_focus(&buttons.more)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    if matches!(view.video_panel_at(site), Some(Panel::More)) {
+                        view.dismiss_video_panel(window, cx);
                     } else {
-                        view.show_video_panel(Panel::More, cx);
+                        let origin = PanelOrigin::new(site, &view.action_buttons(site, cx).more);
+                        view.show_video_panel(Panel::More, Some(origin), window, cx);
                     }
-                    cx.notify();
                 })),
             );
         Some(
@@ -156,27 +221,20 @@ impl DetailView {
                         .border_1()
                         .border_color(rgb(self.palette.accent))
                 }))
-                .child(tools)
-                .children(self.video_feedback())
-                .children(self.video_panel(cx))
+                .child(self.video_panel_region(tools, cx))
                 .when(self.tools.expanded, |header| {
                     header.child(self.expanded_video(video, cx))
                 }),
         )
     }
 
-    pub(super) fn video_feedback(&self) -> impl Iterator<Item = AnyElement> {
-        self.reaction_animation()
-            .into_iter()
-            .chain(self.tools.notice.as_ref().map(|notice| {
-                match notice {
-                    Ok(notice) => self.video_caption(notice),
-                    Err(error) => self
-                        .video_caption(error)
-                        .text_color(rgb(self.palette.accent)),
-                }
-                .into_any_element()
-            }))
+    pub(super) fn video_feedback(&self) -> Option<Div> {
+        Some(match self.tools.notice.as_ref()? {
+            Ok(notice) => self.video_caption(notice),
+            Err(error) => self
+                .video_caption(error)
+                .text_color(rgb(self.palette.danger.ink)),
+        })
     }
 
     fn video_byline(&self, video: &VideoDetail, cx: &Context<Self>) -> Div {
@@ -259,9 +317,17 @@ impl DetailView {
         self.panel_box()
             .child(ids)
             .child(
-                button_row().children(labels.into_iter().filter_map(|(label, value)| {
-                    Some(self.video_caption(&format!("{label} {}", value?)))
-                })),
+                button_row()
+                    .children(labels.into_iter().filter_map(|(label, value)| {
+                        Some(self.video_caption(&format!("{label} {}", value?)))
+                    }))
+                    .children(
+                        self.tools
+                            .online_viewers
+                            .as_ref()
+                            .and_then(|viewers| viewers.total.as_ref())
+                            .map(|total| self.video_caption(&format!("{total}人正在看"))),
+                    ),
             )
             .when(!video.staff.is_empty(), |panel| {
                 panel
@@ -301,6 +367,75 @@ impl DetailView {
                     })),
                 }
             }))
+    }
+
+    pub(super) fn sync_online_viewers(&mut self, visible: bool, cx: &mut Context<Self>) {
+        let selection = match &self.detail {
+            Load::Ready(video) if visible && self.tools.expanded && self.cached.is_none() => self
+                .interaction
+                .active_cid()
+                .or_else(|| video.start.as_ref().ok().map(|start| start.cid))
+                .map(|cid| (&video.detail.bvid, cid)),
+            _ => None,
+        };
+        let Some((bvid, cid)) = selection else {
+            self.tools.online_viewers = None;
+            return;
+        };
+        if self
+            .tools
+            .online_viewers
+            .as_ref()
+            .is_some_and(|viewers| viewers.cid == cid)
+        {
+            return;
+        }
+
+        let bvid = bvid.clone();
+        let api = self.api.clone();
+        self.tools.online_viewers = Some(OnlineViewers {
+            cid,
+            total: None,
+            _refresh: cx.spawn(async move |view, cx| {
+                let executor = cx.background_executor().clone();
+                loop {
+                    let request_bvid = bvid.clone();
+                    let api = api.clone();
+                    let result = executor
+                        .spawn(async move {
+                            api.video_actions().video_online_total(&request_bvid, cid)
+                        })
+                        .await;
+                    match result {
+                        Ok(total) => {
+                            if view
+                                .update(cx, |view, cx| {
+                                    if let Some(viewers) = &mut view.tools.online_viewers
+                                        && viewers.total.as_ref() != Some(&total)
+                                    {
+                                        viewers.total = Some(total);
+                                        cx.notify();
+                                    }
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            let reason = match error {
+                                RequestError::Retryable(_) => "请求失败",
+                                RequestError::InvalidResponse(_) => "响应格式有误",
+                                RequestError::Unavailable(_) => "服务不可用",
+                                RequestError::SignIn(_) => "需要登录",
+                            };
+                            eprintln!("读取 {bvid}（CID {cid}）的在看人数失败。{reason}。");
+                        }
+                    }
+                    executor.timer(ONLINE_VIEWERS_REFRESH).await;
+                }
+            }),
+        });
     }
 
     fn load_video_tags(&mut self, cx: &mut Context<Self>) {
@@ -452,6 +587,23 @@ impl DetailView {
             .border_color(rgb(self.palette.border))
             .bg(rgb(self.palette.surface))
     }
+}
+
+fn fade_in<E: IntoElement + Styled + 'static>(
+    element: E,
+    id: (&'static str, usize),
+    duration: Duration,
+) -> AnyElement {
+    if duration.is_zero() {
+        return element.into_any_element();
+    }
+    element
+        .with_animation(
+            id,
+            Animation::new(duration).with_easing(gpui_kit::base::animation::ease_out_cubic),
+            |element, opacity| element.opacity(opacity),
+        )
+        .into_any_element()
 }
 
 fn button_row() -> Div {

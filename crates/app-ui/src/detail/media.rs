@@ -8,7 +8,7 @@ use app_core::{
     pgc::PlaybackEpisode,
     streams::{AudioTranslation, Selection, StreamCatalog},
 };
-use gpui_kit::{Context, Div, Task, Window, div, prelude::*, rgb};
+use gpui_kit::{Context, Div, Task, Window, div, prelude::*, px, rgb};
 use media_core::source::LocalMedia;
 
 use crate::{
@@ -425,26 +425,39 @@ impl DetailView {
         cx.notify();
     }
 
-    pub(super) fn media_buttons(&self, cx: &Context<Self>) -> Vec<Button> {
-        let mut buttons = Vec::new();
-        if let Some(streams) = &self.media.streams {
-            let label = if self.media.audio_only {
+    pub(super) fn stream_button(&self, compact: bool, cx: &Context<Self>) -> Option<Button> {
+        let streams = self.media.streams.as_ref()?;
+        let (kind, label) = if self.media.audio_only {
+            (
+                "音质",
                 streams
                     .selection
                     .audio
                     .map(|index| streams.catalog.audio[index].label.as_str())
-                    .unwrap_or("音质")
-            } else {
+                    .unwrap_or("音质"),
+            )
+        } else {
+            (
+                "画质",
                 streams.catalog.video[streams.selection.video]
                     .label
-                    .as_str()
-            };
-            buttons.push(
-                ui::button("track-settings", label, false).on_click(cx.listener(
-                    |view, _, window, cx| view.open_media_page(OptionsPage::Media, window, cx),
-                )),
-            );
-        }
+                    .as_str(),
+            )
+        };
+        Some(
+            ui::player::text_button("track-settings", if compact { kind } else { label }, cx)
+                .px_2()
+                .max_w(px(104.))
+                .tooltip(format!("{kind} · {label}"))
+                .aria_expanded(self.settings_open && self.options_page == OptionsPage::Media)
+                .on_click(cx.listener(|view, _, window, cx| {
+                    view.open_media_page(OptionsPage::Media, window, cx);
+                })),
+        )
+    }
+
+    pub(super) fn media_buttons(&self, cx: &Context<Self>) -> Vec<Button> {
+        let mut buttons = Vec::new();
         if !self.cached_audio()
             && matches!(&self.detail, Load::Ready(video) if !video.detail.interactive)
         {

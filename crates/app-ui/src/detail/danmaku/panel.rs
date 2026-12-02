@@ -13,7 +13,7 @@ use gpui_kit::{
 use super::{Fetch, Id, SEGMENT_SECONDS, settings::RuleEditor};
 use crate::{
     detail::{DetailView, Playback, Progress, timestamp},
-    ui::Load,
+    ui::{Load, player},
 };
 
 const REPORT_REASONS: [(i32, &str); 13] = [
@@ -69,52 +69,31 @@ impl DetailView {
         self.danmaku.panel = Panel::Hidden;
     }
 
-    pub(in crate::detail) fn danmaku_controls(&self, cx: &Context<Self>) -> Div {
+    pub(in crate::detail) fn danmaku_toolbar(&self, cx: &Context<Self>) -> Div {
         let state = &self.danmaku;
+        let settings_open = matches!(state.panel, Panel::Settings(_));
         div()
             .flex()
-            .flex_wrap()
             .items_center()
-            .gap_2()
+            .justify_center()
+            .gap_1()
+            .min_w_0()
+            .max_w(px(440.))
             .child(
-                panel_button(
+                player::icon_button(
                     "danmaku-toggle",
-                    if state.prefs.enabled {
-                        "关闭弹幕"
-                    } else {
-                        "开启弹幕"
-                    },
+                    "chat-lines",
+                    self.danmaku_toggle_label(),
+                    cx,
                 )
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.toggle_danmaku(cx);
-                })),
+                .selected(state.prefs.enabled)
+                .toggled(state.prefs.enabled)
+                .on_click(cx.listener(|view, _, _, cx| view.toggle_danmaku(cx))),
             )
-            .when(self.cached.is_none(), |row| {
-                row.child(
-                    panel_button("danmaku-list", "弹幕列表")
-                        .selected(matches!(state.panel, Panel::List(_)))
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            if matches!(view.danmaku.panel, Panel::List(_)) {
-                                view.danmaku.panel = Panel::Hidden;
-                            } else if view.bind_danmaku().is_some() {
-                                view.danmaku.refresh_account(&view.api);
-                                let page = view.danmaku_position().map_or(1, segment_index);
-                                view.open_danmaku_list(page, cx);
-                            }
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    panel_button("danmaku-compose", "发弹幕")
-                        .selected(matches!(state.panel, Panel::Compose))
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.open_danmaku_composer(window, cx)
-                        })),
-                )
-            })
             .child(
-                panel_button("danmaku-settings", "弹幕设置")
-                    .selected(matches!(state.panel, Panel::Settings(_)))
+                player::icon_button("danmaku-settings", "sliders-horizontal", "弹幕设置", cx)
+                    .selected(settings_open)
+                    .aria_expanded(settings_open)
                     .on_click(cx.listener(|view, _, _, cx| {
                         if view.bind_danmaku().is_some() {
                             view.danmaku.panel = match view.danmaku.panel {
@@ -125,6 +104,25 @@ impl DetailView {
                         cx.notify();
                     })),
             )
+            .children(self.inline_danmaku(cx))
+    }
+
+    pub(in crate::detail) fn danmaku_list_button(&self, cx: &Context<Self>) -> Button {
+        crate::ui::button(
+            "danmaku-list",
+            "弹幕列表",
+            matches!(self.danmaku.panel, Panel::List(_)),
+        )
+        .on_click(cx.listener(|view, _, _, cx| {
+            if matches!(view.danmaku.panel, Panel::List(_)) {
+                view.danmaku.panel = Panel::Hidden;
+            } else if view.bind_danmaku().is_some() {
+                view.danmaku.refresh_account(&view.api);
+                let page = view.danmaku_position().map_or(1, segment_index);
+                view.open_danmaku_list(page, cx);
+            }
+            cx.notify();
+        }))
     }
 
     pub(in crate::detail) fn danmaku_panel(&self, cx: &Context<Self>) -> Option<Div> {

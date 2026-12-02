@@ -34,30 +34,37 @@ impl DetailView {
             _ => ("play", "播放"),
         };
         let video = !self.media.audio_only;
-        let danmaku = video && self.source.video_link().is_some();
-        let left_width = 144.;
-        let right_width = if danmaku {
-            176.
-        } else if video {
-            144.
+        let danmaku =
+            (video && self.source.video_link().is_some()).then(|| self.danmaku_toolbar(cx));
+        let stacked = danmaku.is_some() && width < 600.;
+        let quality_label_width = if danmaku.is_some() && !stacked {
+            660.
         } else {
-            112.
+            440.
         };
-        let input_width = (width - left_width - right_width - 48.).min(360.);
+        let (middle, lower) = if stacked {
+            (None, danmaku)
+        } else {
+            (danmaku, None)
+        };
         player::strip(player::VOD_STRIP, fullscreen)
             .px(px(12.))
+            .when(stacked, |strip| {
+                strip
+                    .h(px(player::VOD_STRIP + player::CONTROL_SIZE + 4.))
+                    .pb_1()
+            })
             .child(self.timeline(status, window, cx))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(12.))
+                    .gap_2()
                     .flex_1()
                     .min_h_0()
                     .child(
                         div()
-                            .w(px(left_width))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -71,77 +78,32 @@ impl DetailView {
                             )
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
                                     .text_size(px(12.))
                                     .line_height(px(16.))
-                                    .child(
-                                        div()
-                                            .w(px(49.))
-                                            .text_right()
-                                            .child(display_time(position, status.duration)),
-                                    )
-                                    .child("/")
-                                    .child(
-                                        div()
-                                            .w(px(49.))
-                                            .child(display_time(status.duration, status.duration)),
-                                    ),
+                                    .whitespace_nowrap()
+                                    .child(format!(
+                                        "{} / {}",
+                                        display_time(position, status.duration),
+                                        display_time(status.duration, status.duration)
+                                    )),
                             ),
                     )
-                    .when(
-                        danmaku && self.cached.is_none() && input_width >= 160.,
-                        |row| {
-                            row.children(self.inline_danmaku().map(|input| {
-                                div()
-                                    .flex_1()
-                                    .min_w(px(160.))
-                                    .max_w(px(input_width))
-                                    .child(input)
-                            }))
-                        },
-                    )
-                    .when(
-                        danmaku && self.cached.is_none() && input_width < 160.,
-                        |row| {
-                            row.child(
-                                player::text_button("compact-danmaku", "发弹幕", cx).on_click(
-                                    cx.listener(|view, _, window, cx| {
-                                        view.open_danmaku_composer(window, cx)
-                                    }),
-                                ),
-                            )
-                        },
-                    )
+                    .children(middle.map(|toolbar| toolbar.flex_1()))
                     .child(
                         div()
+                            .flex_none()
                             .flex()
                             .items_center()
-                            .justify_end()
                             .gap_1()
-                            .min_w_0()
-                            .ml_auto()
+                            .children(self.stream_button(width < quality_label_width, cx))
+                            .child(self.speed_menu(cx))
+                            .child(self.settings_button(cx))
                             .child(volume_control::popover(
                                 self.player_volume(),
                                 &self.volume_slider,
                                 Self::toggle_player_mute,
                                 cx,
                             ))
-                            .when(danmaku, |row| {
-                                row.child(
-                                    player::icon_button(
-                                        "toggle-danmaku",
-                                        "chat-lines",
-                                        self.danmaku_toggle_label(),
-                                        cx,
-                                    )
-                                    .on_click(
-                                        cx.listener(|view, _, _, cx| view.toggle_danmaku(cx)),
-                                    ),
-                                )
-                            })
-                            .child(self.speed_menu(cx))
                             .child(self.control_menu(
                                 active.map(|(status, _)| status),
                                 fullscreen,
@@ -152,13 +114,19 @@ impl DetailView {
                             }),
                     ),
             )
+            .children(lower.map(|toolbar| toolbar.w_full().mx_auto()))
     }
 
     fn speed_menu(&self, cx: &Context<Self>) -> impl IntoElement {
         let weak = cx.weak_entity();
         let rates = self.options.rates.clone();
         let selected = self.video_options().rate;
-        player::text_button("speed-menu", rate_label(selected), cx)
+        let label = if selected == 100 {
+            "倍速".into()
+        } else {
+            rate_label(selected)
+        };
+        player::text_button("speed-menu", label, cx)
             .tooltip("播放倍速")
             .w(px(42.))
             .px_0()
@@ -235,7 +203,9 @@ impl DetailView {
                 self.source.video_link().is_some() && !self.media.audio_only,
                 |menu| {
                     menu.child(self.subtitle_button(cx))
-                        .child(self.danmaku_controls(cx))
+                        .when(self.cached.is_none(), |menu| {
+                            menu.child(self.danmaku_list_button(cx))
+                        })
                 },
             )
             .children(self.translation_button(cx))
@@ -269,7 +239,6 @@ impl DetailView {
                     }),
                 ),
             )
-            .child(self.settings_button(cx))
             .when(!fullscreen && !self.media.audio_only, |menu| {
                 menu.child(
                     crate::ui::button("in-app-fullscreen", "应用内全屏", false).on_click(

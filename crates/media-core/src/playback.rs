@@ -206,6 +206,10 @@ mod tests {
 pub enum Command {
     TogglePause,
     SetPaused(bool),
+    Suspend,
+    Resume {
+        paused: bool,
+    },
     SetSpeed(f64),
     SetVolume(u16),
     SetSegmentMute(bool),
@@ -492,7 +496,7 @@ impl Default for PlayerOptions {
             hold_rate: HoldRate::Fixed(200),
             end_behavior: None,
             reverse_from_first: true,
-            autoplay: false,
+            autoplay: true,
             enter_fullscreen: false,
             exit_fullscreen: true,
             show_interactions: true,

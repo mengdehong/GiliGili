@@ -2,7 +2,7 @@ use app_core::messages::{ShareCard, ShareSource};
 use gpui_kit::component::button::Button;
 use gpui_kit::{
     Anchor, App, ClipboardItem, Context, Div, FontWeight, MouseButton, Render, Window,
-    component::{Disableable, popover::Popover, scroll::ScrollableElement},
+    component::{Disableable, popover::Popover},
     div,
     prelude::*,
     px, rgb,
@@ -20,7 +20,11 @@ use crate::{
     },
     preferences::media::{LiveDisplay, MediaChange, SuperChatDisplay},
     shortcuts::{Shortcut, ShortcutBindings},
-    ui::{self, Palette, player, theme::player as color},
+    ui::{
+        self, Palette, player,
+        split::{HandleEdge, horizontal_split_handle},
+        theme::player as color,
+    },
     volume_control,
 };
 
@@ -126,12 +130,14 @@ impl Render for LiveView {
                                 ),
                             )
                         }),
-                );
+                )
+                .into_any_element();
         }
 
         let scale = cx.global::<crate::CurrentSettings>().0.scale();
         let inset = crate::navigation::chrome::INSET * scale;
-        let (player_width, sidebar) = player::MediaLayout::Live.columns(self.width, scale);
+        let layout = player::MediaLayout::Live;
+        let (player_width, sidebar) = layout.columns(self.width, scale, self.chat_width);
         let stage_height = if sidebar.is_some() {
             player_width * 9. / 16.
         } else {
@@ -195,10 +201,27 @@ impl Render for LiveView {
                     .children(self.player_window.notice(palette)),
             )
             .children(self.super_chat_list(cx));
-        root.overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .vertical_scrollbar(&self.scroll)
-            .px(px(inset))
+        let chat = self.chat_panel(
+            sidebar.unwrap_or(player_width),
+            chat_height,
+            sidebar.is_some(),
+            cx,
+        );
+        let chat = chat.when_some(sidebar, |chat, width| {
+            chat.relative().child(horizontal_split_handle(
+                "live-chat-split",
+                px(width),
+                HandleEdge::Leading,
+                window,
+                cx,
+                move |view: &mut Self, width, _, cx| {
+                    if layout.resize_sidebar(view.width, scale, *width, &mut view.chat_width) {
+                        cx.notify();
+                    }
+                },
+            ))
+        });
+        root.px(px(inset))
             .py(px(inset))
             .child(
                 div()
@@ -207,13 +230,10 @@ impl Render for LiveView {
                     .gap(px(inset))
                     .when(sidebar.is_none(), |content| content.flex_col().gap_3())
                     .child(main)
-                    .child(self.chat_panel(
-                        sidebar.unwrap_or(player_width),
-                        chat_height,
-                        sidebar.is_some(),
-                        cx,
-                    )),
+                    .child(chat),
             )
+            .map(|content| ui::scroll_area(&self.scroll, content))
+            .into_any_element()
     }
 }
 

@@ -8,6 +8,7 @@ use gpui_kit::{
     base::input::{InputEvent, InputState},
     component::{
         Disableable, Selectable, Sizable,
+        button::{Button, ButtonVariants},
         color_picker::{ColorPickerState, ColorSelect},
         input::Input,
     },
@@ -16,7 +17,10 @@ use gpui_kit::{
     px, rgb,
 };
 
-use crate::{detail::DetailView, ui::Load};
+use crate::{
+    detail::DetailView,
+    ui::{Load, player, theme::player as color},
+};
 
 use super::{
     Account, Id,
@@ -92,37 +96,48 @@ impl DetailView {
         }
     }
 
-    pub(in crate::detail) fn inline_danmaku(&self) -> Option<Div> {
-        if matches!(self.danmaku.panel, Panel::Compose) {
-            return None;
-        }
+    pub(super) fn inline_danmaku(&self, cx: &Context<Self>) -> Option<Div> {
         let composer = self.danmaku.composer.as_ref()?;
-        let disabled = self.danmaku.uid().is_none() || self.danmaku_position().is_none();
-        let control = div().flex().items_center().h(px(28.)).min_w_0();
-        if disabled {
-            return Some(
-                control
-                    .w_full()
-                    .px_2()
-                    .rounded(px(4.))
-                    .border_1()
-                    .border_color(rgb(crate::ui::theme::player::TRACK))
-                    .text_size(px(12.))
-                    .child(if self.danmaku.uid().is_none() {
-                        "登录后可发弹幕"
-                    } else {
-                        "播放后可发弹幕"
-                    }),
-            );
+        let open = matches!(self.danmaku.panel, Panel::Compose);
+        let row = div().flex_1().min_w_0().flex().items_center().child(
+            player::icon_button("danmaku-compose", "a-large-small", "弹幕样式", cx)
+                .selected(open)
+                .aria_expanded(open)
+                .on_click(cx.listener(|view, _, window, cx| {
+                    view.open_danmaku_composer(window, cx);
+                })),
+        );
+        if open {
+            return Some(row);
         }
+        let unavailable = self.danmaku_unavailable();
+        let input = if let Some(message) = unavailable {
+            div()
+                .px_1()
+                .text_size(px(12.))
+                .truncate()
+                .child(message.to_owned())
+                .into_any_element()
+        } else {
+            Input::new(&composer.input)
+                .accessibility_id("danmaku-input")
+                .small()
+                .w_full()
+                .bg(rgb(color::STRIP))
+                .border_color(rgb(color::STRIP))
+                .text_color(rgb(color::INK))
+                .disabled(self.danmaku.write.is_some())
+                .into_any_element()
+        };
         Some(
-            control.child(
-                Input::new(&composer.input)
-                    .small()
-                    .w_full()
-                    .bg(rgb(crate::ui::theme::player::STRIP))
-                    .border_color(rgb(crate::ui::theme::player::TRACK)),
-            ),
+            row.rounded(px(5.))
+                .border_1()
+                .border_color(rgb(color::TRACK))
+                .bg(rgb(color::STRIP))
+                .pr_1()
+                .gap_1()
+                .child(div().flex_1().min_w_0().child(input))
+                .child(self.danmaku_send_button(unavailable.is_some(), cx)),
         )
     }
 
@@ -184,20 +199,34 @@ impl DetailView {
         }));
     }
 
-    pub(super) fn render_danmaku_composer(&self, composer: &Composer, cx: &Context<Self>) -> Div {
-        let state = &self.danmaku;
-        let busy = state.write.is_some();
-        let availability = if state.has_closed_danmaku() {
+    fn danmaku_unavailable(&self) -> Option<&str> {
+        if self.danmaku.has_closed_danmaku() {
             Some("此分 P 已关闭弹幕。")
-        } else if let Err(error) = &state.account {
+        } else if let Err(error) = &self.danmaku.account {
             Some(error.as_str())
-        } else if state.uid().is_none() {
-            Some("请登录主账号后发送弹幕。")
+        } else if self.danmaku.uid().is_none() {
+            Some("登录后发送")
         } else if self.danmaku_position().is_none() {
-            Some("播放视频后即可发送弹幕。")
+            Some("播放后可发弹幕")
         } else {
             None
-        };
+        }
+    }
+
+    fn danmaku_send_button(&self, unavailable: bool, cx: &Context<Self>) -> Button {
+        let busy = self.danmaku.write.is_some();
+        Button::new("send-danmaku")
+            .label(if busy { "发送中…" } else { "发送" })
+            .small()
+            .primary()
+            .flex_none()
+            .disabled(unavailable || busy)
+            .on_click(cx.listener(|view, _, window, cx| view.send_danmaku(window, cx)))
+    }
+
+    pub(super) fn render_danmaku_composer(&self, composer: &Composer, cx: &Context<Self>) -> Div {
+        let state = &self.danmaku;
+        let unavailable = self.danmaku_unavailable();
         let membership = match &state.membership {
             Some(Load::Ready(true)) => Some(
                 panel_button("danmaku-vip-color", "会员彩色")
@@ -281,17 +310,11 @@ impl DetailView {
                             .accessibility_id("danmaku-input")
                             .flex_1()
                             .min_w_0()
-                            .disabled(busy),
+                            .disabled(state.write.is_some()),
                     )
-                    .child(
-                        panel_button("send-danmaku", if busy { "发送中…" } else { "发送" })
-                            .disabled(availability.is_some() || busy)
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.send_danmaku(window, cx)),
-                            ),
-                    ),
+                    .child(self.danmaku_send_button(unavailable.is_some(), cx)),
             )
-            .children(availability.map(|message| {
+            .children(unavailable.map(|message| {
                 div()
                     .text_sm()
                     .text_color(rgb(self.palette.muted))

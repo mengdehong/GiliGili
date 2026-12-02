@@ -366,8 +366,9 @@ fn play_url(
     let mut display_size = None;
     let mut rotation = 0;
     let mut info = None;
+    let mut poll_interval = FRAME_INTERVAL;
     while !reporter.is_closed() {
-        match commands.recv_timeout(FRAME_INTERVAL) {
+        match commands.recv_timeout(poll_interval) {
             Ok(command) => {
                 match command {
                     Command::Resize(size) => {
@@ -392,7 +393,7 @@ fn play_url(
                     _ => {}
                 }
                 stream.command(&command);
-                control(mpv, command, mute).map_err(stream_error)?;
+                control(mpv, command, mute, &mut poll_interval).map_err(stream_error)?;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 let _ = mpv.command("stop", &[]);
@@ -615,10 +616,23 @@ fn playback_info(mpv: &Mpv, media: &MediaCandidate, audio_only: bool) -> Playbac
     }
 }
 
-fn control(mpv: &Mpv, command: Command, mute: &mut PlayerMute) -> libmpv2::Result<()> {
+fn control(
+    mpv: &Mpv,
+    command: Command,
+    mute: &mut PlayerMute,
+    poll_interval: &mut Duration,
+) -> libmpv2::Result<()> {
     match command {
         Command::TogglePause => mpv.command("cycle", &["pause"]),
         Command::SetPaused(paused) => mpv.set_property("pause", paused),
+        Command::Suspend => {
+            *poll_interval = STATUS_INTERVAL;
+            mpv.set_property("pause", true)
+        }
+        Command::Resume { paused } => {
+            *poll_interval = FRAME_INTERVAL;
+            mpv.set_property("pause", paused)
+        }
         Command::SetSpeed(speed) => mpv.set_property("speed", speed),
         Command::SetVolume(volume) => mpv.set_property("volume", f64::from(volume)),
         Command::SetSegmentMute(muted) => {

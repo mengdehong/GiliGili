@@ -1,5 +1,11 @@
 use gpui_kit::component::button::Button;
-use gpui_kit::{ClickEvent, Context, Div, component::checkbox::Checkbox, div, prelude::*, rgb};
+use gpui_kit::{
+    ClickEvent, Context, Div,
+    component::{Selectable, checkbox::Checkbox},
+    div,
+    prelude::*,
+    rgb,
+};
 
 use app_core::history::PlaybackSettings;
 
@@ -46,7 +52,8 @@ impl DetailView {
     }
 
     pub(super) fn settings_button(&self, cx: &Context<Self>) -> Button {
-        ui::button("playback-settings", "播放设置", self.settings_open)
+        ui::player::icon_button("playback-settings", "settings", "播放设置", cx)
+            .selected(self.settings_open)
             .aria_expanded(self.settings_open)
             .on_click(cx.listener(|view, _, window, cx| {
                 view.settings_open = !view.settings_open;

@@ -8,7 +8,7 @@ use app_core::{
 use gpui_kit::component::button::Button;
 use gpui_kit::{
     ClipboardItem, Context, Div, FontWeight, ObjectFit, Stateful,
-    component::{input::Input, scroll::ScrollableElement},
+    component::input::Input,
     div,
     prelude::*,
     px, rgb,
@@ -48,7 +48,6 @@ impl LiveView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .when(beside, |chat| chat.border_l_1())
             .when(!beside, |chat| chat.border_t_1())
             .border_color(rgb(palette.border))
             .bg(rgb(palette.background))
@@ -56,6 +55,7 @@ impl LiveView {
                 div()
                     .p_2()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_1()
                     .flex_none()
@@ -65,7 +65,7 @@ impl LiveView {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(32.))
                             .text_size(px(16.))
                             .line_height(px(24.))
                             .font_weight(FontWeight::MEDIUM)
@@ -95,19 +95,15 @@ impl LiveView {
                             })),
                     ),
             )
-            .child(
+            .child(ui::scroll_area(
+                &self.chat.scroll,
                 div()
                     .id("live-chat-scroll")
-                    .track_scroll(&self.chat.scroll)
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .vertical_scrollbar(&self.chat.scroll)
                     .px_2()
                     .py_1()
                     .children(empty.then(|| self.chat_caption("等待直播间弹幕…").p_2()))
                     .children(messages.map(|(id, message)| self.chat_row(id, message, cx))),
-            )
+            ))
             .children(state.pane.map(|pane| self.chat_pane(pane, cx)))
             .children(
                 state

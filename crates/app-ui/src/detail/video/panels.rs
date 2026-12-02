@@ -12,7 +12,10 @@ use app_core::{
     messages::{ShareCard, ShareSource},
     video::{AiSummary, CoinAmount, NotePage},
 };
-use gpui_kit::{Context, Div, FontWeight, ObjectFit, div, prelude::*, px, rgb};
+use gpui_kit::{
+    AnyElement, Context, Div, FocusHandle, FontWeight, ObjectFit, Pixels, Stateful, Window,
+    component::ActiveTheme, div, prelude::*, px, rgb,
+};
 
 use crate::{
     LocalHistory, ShareMessage,
@@ -21,7 +24,9 @@ use crate::{
     ui::{self, Load},
 };
 
-use super::{Change, DetailView, OpenRelated, Playback, VideoIdentity, button_row};
+use super::{
+    ActionSite, Change, DetailView, OpenRelated, Playback, VideoIdentity, button_row, fade_in,
+};
 use crate::detail::timestamp;
 
 pub(super) enum Panel {
@@ -51,12 +56,132 @@ pub(super) struct Notes {
     data: Load<NotePage>,
 }
 
+pub(in crate::detail) struct PanelOrigin {
+    pub(super) site: ActionSite,
+    focus: FocusHandle,
+}
+
+impl PanelOrigin {
+    pub(super) fn new(site: ActionSite, focus: &FocusHandle) -> Self {
+        Self {
+            site,
+            focus: focus.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PanelLayout {
+    height: Pixels,
+    bottom: Pixels,
+    scroll_y: Pixels,
+}
+
 impl DetailView {
-    pub(super) fn show_video_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+    pub(super) fn show_video_panel(
+        &mut self,
+        panel: Panel,
+        origin: Option<PanelOrigin>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(origin) = origin.or_else(|| self.tools.panel_origin.take()) else {
+            return;
+        };
         self.tools.close_panel();
         self.tools.panel = Some(panel);
+        self.tools.panel_origin = Some(origin);
         self.tools.notice = None;
+        let focus = self.tools.panel_close.get_or_init(|| cx.focus_handle());
+        window.focus(focus, cx);
         cx.notify();
+    }
+
+    pub(in crate::detail) fn dismiss_video_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let origin = self.tools.panel_origin.take();
+        self.tools.close_panel();
+        if let Some(origin) = origin {
+            window.focus(&origin.focus, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn close_video_panel_after_change(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .tools
+            .panel_focus
+            .get()
+            .is_some_and(|focus| focus.contains_focused(window, cx))
+        {
+            self.dismiss_video_panel(window, cx);
+        } else {
+            self.tools.close_panel();
+        }
+    }
+
+    pub(super) fn video_panel_at(&self, site: ActionSite) -> Option<&Panel> {
+        let origin = self.tools.panel_origin.as_ref()?;
+        self.tools.panel.as_ref().filter(|_| origin.site == site)
+    }
+
+    pub(in crate::detail) fn video_panel_region(
+        &self,
+        buttons: Div,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let site = ActionSite::Video;
+        let layout = self.tools.action_layout.clone();
+        let scroll = self.scroll.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                buttons
+                    .relative()
+                    .children(self.reaction_confirmation(site, cx)),
+            )
+            .children(self.video_feedback())
+            .children(self.video_panel(site, cx))
+            .on_children_prepainted(move |bounds, window, _| {
+                let (Some(first), Some(last)) = (bounds.first(), bounds.last()) else {
+                    return;
+                };
+                let offset = scroll.offset();
+                let current = PanelLayout {
+                    height: last.bottom() - first.top(),
+                    bottom: last.bottom() - offset.y,
+                    scroll_y: offset.y,
+                };
+                let Some(previous) = layout.replace(Some(current)) else {
+                    return;
+                };
+                let height_change = current.height - previous.height;
+                let original_y = if height_change < px(0.) && offset.y == -scroll.max_offset().y {
+                    previous.scroll_y.min(offset.y)
+                } else {
+                    offset.y
+                };
+                let adjustment = original_y - offset.y - height_change;
+                if adjustment != px(0.) && previous.bottom + original_y <= scroll.bounds().top() {
+                    let scroll = scroll.clone();
+                    window.on_next_frame(move |window, _| {
+                        let mut offset = scroll.offset();
+                        offset.y += adjustment;
+                        scroll.set_offset(offset);
+                        window.refresh();
+                    });
+                }
+            })
+            .id("video-actions")
     }
 
     fn request_panel<T: Send + 'static>(
@@ -82,9 +207,13 @@ impl DetailView {
         cx.notify();
     }
 
-    pub(in crate::detail) fn video_panel(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(in crate::detail) fn video_panel(
+        &self,
+        site: ActionSite,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let video = self.video()?;
-        let panel = self.tools.panel.as_ref()?;
+        let panel = self.video_panel_at(site)?;
         let (title, body) = match panel {
             Panel::More => ("更多操作", self.more_video_actions(video, cx)),
             Panel::Report => ("举报视频", self.video_report(video, cx)),
@@ -105,22 +234,28 @@ impl DetailView {
             ),
             Panel::Summary(_) => return None,
         };
-        Some(
-            self.panel_box()
-                .child(
-                    button_row()
-                        .child(div().font_weight(FontWeight::BOLD).child(title))
-                        .child(
-                            self.video_button("close-video-panel", "关闭", false)
-                                .ml_auto()
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.tools.close_panel();
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(body),
-        )
+        let panel = self
+            .panel_box()
+            .child(
+                button_row()
+                    .child(div().font_weight(FontWeight::BOLD).child(title))
+                    .child(
+                        self.video_button("close-video-panel", "关闭", false)
+                            .ml_auto()
+                            .track_focus(self.tools.panel_close.get_or_init(|| cx.focus_handle()))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.dismiss_video_panel(window, cx);
+                            })),
+                    ),
+            )
+            .child(body);
+        let focus = self.tools.panel_focus.get_or_init(|| cx.focus_handle());
+        let duration = cx.theme().motion_tokens().duration_fast;
+        Some(fade_in(
+            panel.id("video-action-panel").track_focus(focus),
+            ("video-panel-entrance", self.tools.panel_revision),
+            duration,
+        ))
     }
 
     fn panel_load<T>(&self, data: &Load<T>, loading: &str, ready: impl FnOnce(&T) -> Div) -> Div {
@@ -139,18 +274,20 @@ impl DetailView {
                 button_row()
                     .child(
                         self.video_button("watch-later", "加入稍后再看", false)
-                            .on_click(cx.listener(|view, _, _, cx| view.add_to_watch_later(cx))),
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.add_to_watch_later(window, cx)
+                            })),
                     )
                     .child(
                         self.video_button("video-notes", "查看笔记", false)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.open_video_notes(NonZeroU32::MIN, cx)
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.open_video_notes(NonZeroU32::MIN, window, cx)
                             })),
                     )
                     .child(
                         self.video_button("report-video", "举报视频", false)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.show_video_panel(Panel::Report, cx);
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.show_video_panel(Panel::Report, None, window, cx);
                             })),
                     )
             }))
@@ -168,7 +305,7 @@ impl DetailView {
             }))
             .children(self.video_prefs.ai_summary.then(|| {
                 self.video_button("video-ai", "AI 总结", false)
-                    .on_click(cx.listener(|view, _, _, cx| view.open_ai_summary(cx)))
+                    .on_click(cx.listener(|view, _, window, cx| view.open_ai_summary(window, cx)))
             }))
     }
 
@@ -177,14 +314,14 @@ impl DetailView {
             .children(video.owner_id.map(|uid| {
                 let name = video.owner.clone();
                 self.video_button("report-video-local-block", "本地屏蔽 UP 主", false)
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                    .on_click(cx.listener(move |view, _, window, cx| {
                         let result = cx.global::<LocalHistory>().store().and_then(|store| {
                             store
                                 .block_author(uid, &name)
                                 .map_err(|error| error.to_string())
                         });
                         if result.is_ok() {
-                            view.tools.close_panel();
+                            view.dismiss_video_panel(window, cx);
                         }
                         view.tools.notice = Some(result.map(|()| "已在本地屏蔽该 UP 主。".into()));
                         cx.notify();
@@ -360,13 +497,20 @@ impl DetailView {
                     .take(usize::from(2_u8.saturating_sub(submitted)))
                     .map(|(amount, label)| {
                         self.video_button(label, label, true).on_click(cx.listener(
-                            move |view, _, _, cx| view.run_video_change(Change::Coin(amount), cx),
+                            move |view, _, window, cx| {
+                                view.run_video_change(Change::Coin(amount), window, cx)
+                            },
                         ))
                     }),
             )
     }
 
-    pub(super) fn open_video_folders(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_video_folders(
+        &mut self,
+        origin: PanelOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.video_busy() {
             return;
         }
@@ -377,7 +521,7 @@ impl DetailView {
             Ok(identity) => identity,
             Err(error) => return self.show_video_error(error, cx),
         };
-        self.show_video_panel(Panel::Folders(Load::Loading), cx);
+        self.show_video_panel(Panel::Folders(Load::Loading), Some(origin), window, cx);
         self.request_panel(
             cx,
             move |api| {
@@ -445,12 +589,14 @@ impl DetailView {
             .child(
                 button_row().child(
                     self.video_button("apply-video-folders", "保存收藏", true)
-                        .on_click(cx.listener(|view, _, _, cx| view.apply_video_folders(cx))),
+                        .on_click(
+                            cx.listener(|view, _, window, cx| view.apply_video_folders(window, cx)),
+                        ),
                 ),
             )
     }
 
-    fn apply_video_folders(&mut self, cx: &mut Context<Self>) {
+    fn apply_video_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Panel::Folders(Load::Ready(selection))) = &self.tools.panel else {
             return;
         };
@@ -467,8 +613,7 @@ impl DetailView {
             }
         }
         if add.is_empty() && remove.is_empty() {
-            self.tools.close_panel();
-            cx.notify();
+            self.dismiss_video_panel(window, cx);
             return;
         }
         self.run_video_change(
@@ -478,21 +623,30 @@ impl DetailView {
                 remove,
                 favorited: !selection.selected.is_empty(),
             },
+            window,
             cx,
         );
     }
 
-    pub(super) fn toggle_share(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.tools.panel, Some(Panel::Share(_))) {
-            self.tools.close_panel();
-            cx.notify();
+    pub(super) fn toggle_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            self.video_panel_at(ActionSite::Video),
+            Some(Panel::Share(_))
+        ) {
+            self.dismiss_video_panel(window, cx);
         } else if let Some(video) = self.video() {
             let part = self.selected_part().filter(|_| video.parts().len() > 1);
+            let origin = PanelOrigin::new(
+                ActionSite::Video,
+                &self.action_buttons(ActionSite::Video, cx).share,
+            );
             self.show_video_panel(
                 Panel::Share(Share {
                     part,
                     at_playhead: false,
                 }),
+                Some(origin),
+                window,
                 cx,
             );
         }
@@ -595,7 +749,7 @@ impl DetailView {
         self.share_link(share.part, time)
     }
 
-    fn open_video_notes(&mut self, page: NonZeroU32, cx: &mut Context<Self>) {
+    fn open_video_notes(&mut self, page: NonZeroU32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(video) = self.video() else { return };
         let Some(target) = video.target() else { return };
         let owner = video.owner_id;
@@ -604,6 +758,8 @@ impl DetailView {
                 page,
                 data: Load::Loading,
             }),
+            None,
+            window,
             cx,
         );
         self.request_panel(
@@ -665,9 +821,9 @@ impl DetailView {
                 .child(
                     button_row().children(page_choices(notes.page, data.has_more).map(
                         |(label, page)| {
-                            self.video_button(label, label, false).on_click(
-                                cx.listener(move |view, _, _, cx| view.open_video_notes(page, cx)),
-                            )
+                            self.video_button(label, label, false).on_click(cx.listener(
+                                move |view, _, window, cx| view.open_video_notes(page, window, cx),
+                            ))
                         },
                     )),
                 )
@@ -678,7 +834,7 @@ impl DetailView {
         }))
     }
 
-    fn open_ai_summary(&mut self, cx: &mut Context<Self>) {
+    fn open_ai_summary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Load::Ready(video) = &self.detail else {
             return;
         };
@@ -686,7 +842,7 @@ impl DetailView {
             return self.show_video_error("此分 P 暂无可用于 AI 总结的视频信息。", cx);
         };
         let (bvid, owner) = (video.detail.bvid.clone(), video.detail.owner_id);
-        self.show_video_panel(Panel::Summary(Load::Loading), cx);
+        self.show_video_panel(Panel::Summary(Load::Loading), None, window, cx);
         self.request_panel(
             cx,
             move |api| {

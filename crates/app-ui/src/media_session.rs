@@ -46,6 +46,33 @@ struct Shared {
     changed: Sender<()>,
 }
 
+impl Shared {
+    fn insert(&self, track: Active, window: &Window, cx: &mut App) {
+        let foreground = {
+            let mut tracks = self.tracks.lock().unwrap();
+            let foreground = tracks.by_focus.is_empty() || window.is_window_active();
+            let index = tracks.by_focus.len() - usize::from(!foreground);
+            tracks.by_focus.insert(index, track);
+            tracks.sync_audio();
+            foreground
+        };
+        if foreground {
+            ensure_backend(window, cx);
+            let _ = self.changed.try_send(());
+        }
+    }
+
+    fn remove(&self, id: u64) -> Option<Active> {
+        let mut tracks = self.tracks.lock().unwrap();
+        let index = tracks.by_focus.iter().position(|track| track.id == id)?;
+        let track = tracks.by_focus.remove(index);
+        track.audio.set_muted(true);
+        tracks.sync_audio();
+        let _ = self.changed.try_send(());
+        Some(track)
+    }
+}
+
 impl Source for Shared {
     fn snapshot(&self) -> Option<Snapshot> {
         self.tracks
@@ -136,6 +163,7 @@ fn ensure_backend(window: &Window, cx: &mut App) {
 pub(crate) struct Track {
     id: u64,
     shared: Shared,
+    suspended: Option<Active>,
     _commands: Task<()>,
 }
 
@@ -161,22 +189,7 @@ impl Track {
             snapshot: None,
             audio: player.audio_gate(),
         };
-        let foreground = {
-            let mut tracks = shared.tracks.lock().unwrap();
-            let foreground = tracks.by_focus.is_empty() || window.is_window_active();
-            let index = if foreground {
-                tracks.by_focus.len()
-            } else {
-                tracks.by_focus.len() - 1
-            };
-            tracks.by_focus.insert(index, track);
-            tracks.sync_audio();
-            foreground
-        };
-        if foreground {
-            ensure_backend(window, cx);
-            let _ = shared.changed.try_send(());
-        }
+        shared.insert(track, window, cx);
         let tracks = shared.tracks.clone();
         let commands = cx.spawn_in(window, async move |view, cx| {
             while let Ok(command) = receiver.recv().await {
@@ -200,7 +213,20 @@ impl Track {
         Self {
             id,
             shared,
+            suspended: None,
             _commands: commands,
+        }
+    }
+
+    pub(crate) fn suspend(&mut self) {
+        if self.suspended.is_none() {
+            self.suspended = self.shared.remove(self.id);
+        }
+    }
+
+    pub(crate) fn resume(&mut self, window: &Window, cx: &mut App) {
+        if let Some(track) = self.suspended.take() {
+            self.shared.insert(track, window, cx);
         }
     }
 
@@ -274,12 +300,6 @@ impl Track {
 
 impl Drop for Track {
     fn drop(&mut self) {
-        let mut tracks = self.shared.tracks.lock().unwrap();
-        if let Some(index) = tracks.by_focus.iter().position(|track| track.id == self.id) {
-            let removed = tracks.by_focus.remove(index);
-            removed.audio.set_muted(true);
-            tracks.sync_audio();
-            let _ = self.shared.changed.try_send(());
-        }
+        self.shared.remove(self.id);
     }
 }

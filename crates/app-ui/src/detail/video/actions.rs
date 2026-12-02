@@ -9,14 +9,17 @@ use app_core::{
     video::{CoinAmount, Relation, VideoAccount, VideoStats, VideoTarget, Vote, VoteAction},
 };
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, Context, FontWeight, Stateful, Task, div, prelude::*, px,
-    rgb,
+    AnyElement, Context, Stateful, Task, Window,
+    component::{ActiveTheme, Icon},
+    div,
+    prelude::*,
+    px, rgb,
 };
 use http::HeaderValue;
 
 use crate::{account_view::AccountChanges, ui::Load};
 
-use super::{DetailView, Panel, button_row, count_label};
+use super::{ActionSite, DetailView, Panel, PanelOrigin, button_row, count_label, fade_in};
 
 pub(crate) struct VideoIdentity {
     session: Session,
@@ -71,9 +74,9 @@ pub(super) struct ActionState {
     account_revision: u64,
     relation_request: Option<Task<()>>,
     change_request: Option<Task<()>>,
-    animation: Option<ReactionAnimation>,
-    animation_id: usize,
-    animation_timer: Option<Task<()>>,
+    confirmation: Option<ReactionConfirmation>,
+    confirmation_id: usize,
+    confirmation_timer: Option<Task<()>>,
 }
 
 impl ActionState {
@@ -126,7 +129,7 @@ impl Change {
         episode: Option<NonZeroU64>,
     ) -> Result<Receipt, RequestError> {
         let mut relation = previous.unwrap_or_default();
-        let mut animation = None;
+        let confirm_reaction = matches!(self, Self::Coin(_) | Self::Triple);
         let mut close_panel = false;
         let notice = match self {
             Self::ToggleLike | Self::ToggleDislike => {
@@ -158,7 +161,6 @@ impl Change {
                     CoinAmount::Two => 2,
                 };
                 relation.coins = relation.coins.saturating_add(coins);
-                animation = Some(AnimationKind::Coin(coins));
                 close_panel = true;
                 format!("已投 {coins} 枚硬币")
             }
@@ -186,15 +188,11 @@ impl Change {
                 .into_iter()
                 .filter_map(|(done, label)| done.then_some(label))
                 .collect();
-                let label = match completed.len() {
-                    0 => "平台未完成三连中的操作。".into(),
+                match completed.len() {
+                    0 => return Err(RequestError::Unavailable("平台未完成三连中的操作。".into())),
                     3 => "已完成一键三连".into(),
                     _ => format!("三连已完成 {}", completed.join("、")),
-                };
-                if !completed.is_empty() {
-                    animation = Some(AnimationKind::Triple(completed));
                 }
-                label
             }
             Self::QuickFavorite(default) => {
                 let folders = api.video_actions().video_folders(target, account)?;
@@ -258,8 +256,11 @@ impl Change {
         };
         Ok(Receipt {
             relation: previous.map(|_| relation),
-            notice,
-            animation,
+            feedback: if confirm_reaction {
+                Feedback::Reaction(notice)
+            } else {
+                Feedback::Inline(notice)
+            },
             close_panel,
         })
     }
@@ -279,19 +280,18 @@ fn episode_relation(
 
 struct Receipt {
     relation: Option<Relation>,
-    notice: String,
-    animation: Option<AnimationKind>,
+    feedback: Feedback,
     close_panel: bool,
 }
 
-enum AnimationKind {
-    Coin(u8),
-    Triple(Vec<&'static str>),
+enum Feedback {
+    Inline(String),
+    Reaction(String),
 }
 
-struct ReactionAnimation {
+struct ReactionConfirmation {
     id: usize,
-    kind: AnimationKind,
+    message: String,
 }
 
 impl DetailView {
@@ -388,7 +388,12 @@ impl DetailView {
         cx.notify();
     }
 
-    pub(super) fn run_video_change(&mut self, change: Change, cx: &mut Context<Self>) {
+    pub(super) fn run_video_change(
+        &mut self,
+        change: Change,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.video_busy() {
             return;
         }
@@ -401,7 +406,7 @@ impl DetailView {
         };
         let mid = identity.mid();
         if !change.from_account(mid) {
-            self.tools.close_panel();
+            self.dismiss_video_panel(window, cx);
             return self.show_video_error("主账号已切换，请重新选择。", cx);
         }
         let previous = match &self.tools.actions.viewer {
@@ -423,14 +428,14 @@ impl DetailView {
         let episode = self.bangumi_episode();
         let account_revision = AccountChanges::revision(cx, Purpose::Main);
         let panel_revision = self.tools.panel_revision;
-        self.tools.actions.change_request = Some(cx.spawn(async move |view, cx| {
+        self.tools.actions.change_request = Some(cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     change.apply(&api, &target, &identity.account(), previous, episode)
                 })
                 .await;
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 view.tools.actions.change_request = None;
                 let same_account = account_revision == AccountChanges::revision(cx, Purpose::Main);
                 match result {
@@ -453,16 +458,21 @@ impl DetailView {
                             view.refresh_video_relation(cx);
                         }
                         if receipt.close_panel && view.tools.panel_revision == panel_revision {
-                            view.tools.close_panel();
+                            view.close_video_panel_after_change(window, cx);
                         }
-                        if let Some(animation) = receipt.animation {
-                            view.animate_reaction(animation, cx);
+                        if same_account {
+                            match receipt.feedback {
+                                Feedback::Reaction(message) => view.confirm_reaction(message, cx),
+                                Feedback::Inline(message) => {
+                                    view.tools.notice = Some(Ok(message));
+                                }
+                            }
                         }
-                        view.tools.notice = Some(Ok(receipt.notice));
                     }
                     Err(error) => {
-                        view.tools.notice = Some(Err(error.to_string()));
-                        if !same_account {
+                        if same_account {
+                            view.tools.notice = Some(Err(error.to_string()));
+                        } else {
                             view.refresh_video_relation(cx);
                         }
                     }
@@ -475,11 +485,13 @@ impl DetailView {
 
     pub(in crate::detail) fn reaction_buttons(
         &self,
+        site: ActionSite,
         cx: &Context<Self>,
     ) -> Option<Stateful<gpui_kit::Div>> {
         let video = self.video()?;
         video.aid()?;
         let relation = self.relation().unwrap_or_default();
+        let buttons = self.action_buttons(site, cx);
         let stats = video.stats.as_ref();
         let disabled =
             |button: gpui_kit::component::button::Button| button.disabled(self.video_busy());
@@ -513,8 +525,8 @@ impl DetailView {
                 .id("video-reactions")
                 .child(
                     disabled(self.video_button("video-like", &like, relation.vote == Vote::Like))
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.run_video_change(Change::ToggleLike, cx)
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.run_video_change(Change::ToggleLike, window, cx)
                         })),
                 )
                 .when(self.season.is_none(), |row| {
@@ -528,8 +540,8 @@ impl DetailView {
                             },
                             relation.vote == Vote::Dislike,
                         ))
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.run_video_change(Change::ToggleDislike, cx);
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.run_video_change(Change::ToggleDislike, window, cx);
                         })),
                     )
                 })
@@ -537,19 +549,31 @@ impl DetailView {
                     disabled(self.video_button(
                         "video-coin",
                         &coin,
-                        matches!(self.tools.panel, Some(Panel::Coins)),
+                        matches!(self.video_panel_at(site), Some(Panel::Coins)),
                     ))
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.open_coins(cx);
+                    .track_focus(&buttons.coin)
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        let origin = PanelOrigin::new(site, &view.action_buttons(site, cx).coin);
+                        view.open_coins(origin, window, cx);
                     })),
                 )
                 .child(
                     disabled(self.video_button("video-favorite", &favorite, relation.favorited))
-                        .on_click(cx.listener(|view, _, _, cx| view.favorite_video(cx))),
+                        .track_focus(&buttons.favorite)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            let origin =
+                                PanelOrigin::new(site, &view.action_buttons(site, cx).favorite);
+                            view.favorite_video(origin, window, cx);
+                        })),
                 )
                 .child(
                     disabled(self.video_button("choose-folders", "选收藏夹", false))
-                        .on_click(cx.listener(|view, _, _, cx| view.open_video_folders(cx))),
+                        .track_focus(&buttons.folders)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            let origin =
+                                PanelOrigin::new(site, &view.action_buttons(site, cx).folders);
+                            view.open_video_folders(origin, window, cx);
+                        })),
                 )
                 .when_some(self.collection_id(), |row, season| {
                     let label = match relation.season_favored {
@@ -563,14 +587,23 @@ impl DetailView {
                             label,
                             relation.season_favored == Some(true),
                         ))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.run_video_change(Change::SeasonSubscription(season), cx);
-                        })),
+                        .on_click(cx.listener(
+                            move |view, _, window, cx| {
+                                view.run_video_change(
+                                    Change::SeasonSubscription(season),
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )),
                     )
                 })
                 .child(
-                    disabled(self.video_button("triple-video", "一键三连", false))
-                        .on_click(cx.listener(|view, _, _, cx| view.triple_video(cx))),
+                    disabled(self.video_button("triple-video", "一键三连", false)).on_click(
+                        cx.listener(|view, _, window, cx| {
+                            view.triple_video(window, cx);
+                        }),
+                    ),
                 )
                 .children(error.map(|error| {
                     button_row()
@@ -585,21 +618,30 @@ impl DetailView {
         )
     }
 
-    pub(in crate::detail) fn open_coins(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::detail) fn open_coins(
+        &mut self,
+        origin: PanelOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.video_target().is_some() && !self.video_busy() {
             match VideoIdentity::required(&self.api) {
-                Ok(_) => self.show_video_panel(Panel::Coins, cx),
+                Ok(_) => self.show_video_panel(Panel::Coins, Some(origin), window, cx),
                 Err(error) => self.show_video_error(error, cx),
             }
         }
     }
 
-    pub(in crate::detail) fn triple_video(&mut self, cx: &mut Context<Self>) {
-        self.run_video_change(Change::Triple, cx);
+    pub(in crate::detail) fn triple_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_video_change(Change::Triple, window, cx);
     }
 
-    pub(in crate::detail) fn add_to_watch_later(&mut self, cx: &mut Context<Self>) {
-        self.run_video_change(Change::WatchLater, cx);
+    pub(in crate::detail) fn add_to_watch_later(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_video_change(Change::WatchLater, window, cx);
     }
 
     pub(in crate::detail) fn toggle_owner_follow(&mut self, cx: &mut Context<Self>) {
@@ -651,7 +693,12 @@ impl DetailView {
         cx.notify();
     }
 
-    pub(in crate::detail) fn favorite_video(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::detail) fn favorite_video(
+        &mut self,
+        origin: PanelOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.video_busy() {
             return;
         }
@@ -659,59 +706,69 @@ impl DetailView {
             match VideoIdentity::required(&self.api) {
                 Ok(identity) => {
                     if let Some(&folder) = self.video_prefs.default_folders.get(&identity.mid()) {
-                        self.run_video_change(Change::QuickFavorite(folder), cx);
+                        self.run_video_change(Change::QuickFavorite(folder), window, cx);
                         return;
                     }
                 }
                 Err(error) => return self.show_video_error(error, cx),
             }
         }
-        self.open_video_folders(cx);
+        self.open_video_folders(origin, window, cx);
     }
 
-    fn animate_reaction(&mut self, kind: AnimationKind, cx: &mut Context<Self>) {
-        const LENGTH: Duration = Duration::from_millis(1100);
+    fn confirm_reaction(&mut self, message: String, cx: &mut Context<Self>) {
+        const HOLD: Duration = Duration::from_millis(1100);
         let action = &mut self.tools.actions;
-        action.animation_id += 1;
-        let id = action.animation_id;
-        action.animation = Some(ReactionAnimation { id, kind });
-        action.animation_timer = Some(cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(LENGTH).await;
+        action.confirmation_id = action.confirmation_id.wrapping_add(1);
+        action.confirmation = Some(ReactionConfirmation {
+            id: action.confirmation_id,
+            message,
+        });
+        action.confirmation_timer = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(HOLD).await;
             let _ = view.update(cx, |view, cx| {
-                view.tools.actions.animation = None;
-                view.tools.actions.animation_timer = None;
+                view.tools.actions.confirmation = None;
+                view.tools.actions.confirmation_timer = None;
                 cx.notify();
             });
         }));
     }
 
-    pub(super) fn reaction_animation(&self) -> Option<AnyElement> {
-        let animation = self.tools.actions.animation.as_ref()?;
-        let labels = match &animation.kind {
-            AnimationKind::Coin(coins) => vec![format!("+{coins} 硬币")],
-            AnimationKind::Triple(actions) => {
-                actions.iter().map(|label| (*label).to_owned()).collect()
-            }
+    pub(in crate::detail) fn reaction_confirmation(
+        &self,
+        site: ActionSite,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let confirmation = self.tools.actions.confirmation.as_ref()?;
+        let duration = cx.theme().motion_tokens().duration_normal;
+        let badge = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(self.palette.border))
+            .bg(rgb(self.palette.surface))
+            .text_color(rgb(self.palette.accent))
+            .text_sm()
+            .child(Icon::empty().path("iconoir/check-circle.svg").size(px(16.)))
+            .child(confirmation.message.clone());
+        let badge = badge.absolute();
+        let strip = crate::ui::player::VOD_STRIP;
+        let badge = if site == ActionSite::Fullscreen {
+            badge
+                .right_3()
+                .bottom(px(strip + crate::ui::player::CONTROL_SIZE + 8.))
+        } else {
+            badge.right_0().bottom_full().mb(px(strip + 8.))
         };
-        let badges = button_row().children(labels.into_iter().map(|label| {
-            div()
-                .px_3()
-                .py_1()
-                .rounded_full()
-                .bg(rgb(self.palette.accent))
-                .text_color(rgb(0xffffff))
-                .font_weight(FontWeight::BOLD)
-                .child(label)
-        }));
-        Some(
-            badges
-                .with_animation(
-                    ("video-action-animation", animation.id),
-                    Animation::new(Duration::from_millis(800)),
-                    |element, delta| element.ml(px(24. * delta)).opacity(1. - 0.65 * delta),
-                )
-                .into_any_element(),
-        )
+        Some(fade_in(
+            badge,
+            ("video-reaction-confirmation", confirmation.id),
+            duration,
+        ))
     }
 }
 
