@@ -1,0 +1,746 @@
+mod compose;
+mod format;
+mod render;
+mod thread;
+
+use std::{num::NonZeroU64, time::Duration};
+
+use giligili::{
+    bilibili::{
+        Api, RequestError,
+        accounts::{Account, Purpose},
+        comments::{
+            Action, Comment, CommentAccount, Content, Page, Pin, Sort, Source, Subject, Vote,
+        },
+        links::CommentAnchor,
+    },
+    history::{BlockedAuthor, SentComment},
+};
+use gpui_kit::{App, Context, ScrollAnchor, ScrollHandle, Task, Window};
+use ureq::http::HeaderValue;
+use url::Url;
+
+use crate::{
+    LocalHistory, account_view,
+    preferences::{CommentPrefs, contains_keyword},
+    ui::{Load, Palette},
+};
+use compose::Composer;
+use thread::{Thread, ThreadMode};
+
+type Id = NonZeroU64;
+
+#[derive(Clone)]
+struct Reader {
+    account: Option<Account>,
+    cookie: Option<HeaderValue>,
+    writer: Option<CommentAccount>,
+}
+
+impl Reader {
+    fn selected() -> Result<Self, RequestError> {
+        let (session, buvid) = account_view::selected_session(Purpose::Main)?;
+        match session {
+            None => Ok(Self {
+                account: None,
+                cookie: buvid.map(|buvid| {
+                    HeaderValue::from_str(&format!("buvid3={}", buvid.as_str()))
+                        .expect("validated buvid")
+                }),
+                writer: None,
+            }),
+            Some(session) => {
+                let cookie = session.cookie_header(buvid.as_ref());
+                let writer = session.csrf().map(|csrf| CommentAccount {
+                    cookie: cookie.clone(),
+                    csrf: csrf.to_owned(),
+                });
+                Ok(Self {
+                    account: Some(session.account().clone()),
+                    cookie: Some(cookie),
+                    writer,
+                })
+            }
+        }
+    }
+}
+
+enum Panel {
+    Comments,
+    Thread(Box<Thread>),
+    Sent { rows: Vec<SentComment>, more: bool },
+    Blocked,
+}
+
+pub struct CommentsView {
+    api: Api,
+    source: Option<Source>,
+    url: Url,
+    content: Load<Content>,
+    page: Load<Page>,
+    panel: Panel,
+    reader: Result<Reader, RequestError>,
+    blocked: Vec<BlockedAuthor>,
+    sort: Sort,
+    opening: Option<CommentAnchor>,
+    selected: Option<Id>,
+    scroll_to_selected: bool,
+    scroll: ScrollHandle,
+    top: ScrollAnchor,
+    selected_anchor: ScrollAnchor,
+    composer: Composer,
+    expanded: std::collections::HashSet<Id>,
+    notice: Option<String>,
+    row_notice: Option<(Id, String)>,
+    emote_hint: Option<(Option<Id>, String)>,
+    episodes_open: bool,
+    download_panel: Option<gpui_kit::Entity<crate::download_panel::DownloadPanel>>,
+    request: Option<Task<()>>,
+    work: Option<Task<()>>,
+    checks: Vec<(Id, Task<()>)>,
+    width: f32,
+    palette: Palette,
+    prefs: CommentPrefs,
+}
+
+impl CommentsView {
+    pub fn video(
+        content: Content,
+        url: Url,
+        anchor: Option<CommentAnchor>,
+        scroll: ScrollHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new(None, url, Load::Ready(content), anchor, scroll, window, cx)
+    }
+
+    pub fn page(source: Source, url: Url, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let anchor = CommentAnchor::parse(&url);
+        Self::new(
+            Some(source),
+            url,
+            Load::Loading,
+            anchor,
+            ScrollHandle::new(),
+            window,
+            cx,
+        )
+    }
+
+    pub fn page_with_content(content: Content, url: Url, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let anchor = CommentAnchor::parse(&url);
+        Self::new(
+            Source::from_url(&url),
+            url,
+            Load::Ready(content),
+            anchor,
+            ScrollHandle::new(),
+            window,
+            cx,
+        )
+    }
+
+    fn new(
+        source: Option<Source>,
+        url: Url,
+        content: Load<Content>,
+        anchor: Option<CommentAnchor>,
+        scroll: ScrollHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self {
+            api: cx.global::<Api>().clone(),
+            source,
+            url,
+            content,
+            page: Load::Loading,
+            panel: Panel::Comments,
+            reader: Reader::selected(),
+            blocked: Vec::new(),
+            sort: Sort::Hot,
+            opening: anchor,
+            selected: None,
+            scroll_to_selected: false,
+            top: ScrollAnchor::for_handle(scroll.clone()),
+            selected_anchor: ScrollAnchor::for_handle(scroll.clone()),
+            composer: Composer::new(scroll.clone(), window, cx),
+            scroll,
+            expanded: Default::default(),
+            notice: None,
+            row_notice: None,
+            emote_hint: None,
+            episodes_open: false,
+            download_panel: None,
+            request: None,
+            work: None,
+            checks: Vec::new(),
+            width: f32::from(window.viewport_size().width),
+            palette: Palette::LIGHT,
+            prefs: CommentPrefs::default(),
+        };
+        view.load_blocked(cx);
+        view.start(cx);
+        view
+    }
+
+    pub fn set_layout(
+        &mut self,
+        width: f32,
+        palette: Palette,
+        prefs: &CommentPrefs,
+        cx: &mut Context<Self>,
+    ) {
+        if self.width != width || self.palette != palette || self.prefs != *prefs {
+            self.width = width;
+            self.palette = palette;
+            self.prefs = prefs.clone();
+            cx.notify();
+        }
+    }
+
+    pub fn subject(&self) -> Option<Subject> {
+        self.content().map(|content| content.subject)
+    }
+
+    pub fn scroll_to_top(&self, window: &mut Window, cx: &mut Context<Self>) {
+        scroll_to(&self.top, window, cx);
+        cx.notify();
+    }
+
+    pub fn activate(&mut self, cx: &mut Context<Self>) {
+        self.load_blocked(cx);
+        self.sync_reader(cx);
+        cx.notify();
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        if let Some(source) = self.source
+            && !matches!(self.content, Load::Ready(_))
+        {
+            self.content = Load::Loading;
+            let api = self.api.clone();
+            let cookie = self.cookie();
+            self.request = Some(cx.spawn(async move |view, cx| {
+                let content = cx
+                    .background_executor()
+                    .spawn(async move { api.comment_content(source, cookie.as_ref()) })
+                    .await;
+                let _ = view.update(cx, |view, cx| {
+                    view.request.take();
+                    view.content = content.into();
+                    if view.content().is_some() {
+                        view.start(cx);
+                    }
+                    cx.notify();
+                });
+            }));
+        } else if let Some(anchor) = self.opening.take() {
+            self.open_anchor(anchor, cx);
+        } else {
+            self.load_page(true, cx);
+        }
+        cx.notify();
+    }
+
+    fn content(&self) -> Option<&Content> {
+        match &self.content {
+            Load::Ready(content) => Some(content),
+            _ => None,
+        }
+    }
+
+    fn cookie(&self) -> Option<HeaderValue> {
+        self.reader
+            .as_ref()
+            .ok()
+            .and_then(|reader| reader.cookie.clone())
+    }
+
+    fn uid(&self) -> Option<Id> {
+        self.account().map(|account| account.mid)
+    }
+
+    fn account(&self) -> Option<&Account> {
+        self.reader.as_ref().ok()?.account.as_ref()
+    }
+
+    fn sync_reader(&mut self, cx: &mut Context<Self>) -> bool {
+        let previous = self.uid();
+        self.reader = Reader::selected();
+        let changed = previous != self.uid();
+        if changed {
+            self.request.take();
+            self.panel = Panel::Comments;
+            self.page = Load::Loading;
+            self.selected = None;
+            self.row_notice = None;
+            self.composer.reset_account();
+            self.start(cx);
+        }
+        changed
+    }
+
+    fn writer(&mut self, cx: &mut Context<Self>) -> Option<CommentAccount> {
+        if self.work.is_some() {
+            return None;
+        }
+        if self.sync_reader(cx) {
+            self.notice = Some("主账号已切换，请确认后再操作。".into());
+            cx.notify();
+            return None;
+        }
+        let writer = match &self.reader {
+            Ok(reader) => match &reader.writer {
+                Some(writer) => return Some(writer.clone()),
+                None if reader.account.is_some() => "主账号的会话缺少验证信息，请重新登录。".into(),
+                None => "请先在「我的」登录并选择主账号。".into(),
+            },
+            Err(error) => error.to_string(),
+        };
+        self.notice = Some(writer);
+        cx.notify();
+        None
+    }
+
+    fn load_page(&mut self, reset: bool, cx: &mut Context<Self>) {
+        self.fetch_page(reset, None, cx);
+    }
+
+    fn fetch_page(&mut self, reset: bool, locate: Option<Id>, cx: &mut Context<Self>) {
+        let Some(subject) = self.subject() else {
+            return;
+        };
+        let offset = if reset {
+            if !matches!(self.page, Load::Ready(_)) {
+                self.page = Load::Loading;
+            }
+            None
+        } else if let Load::Ready(page) = &self.page
+            && let Some(next) = &page.next
+        {
+            Some(next.clone())
+        } else {
+            return;
+        };
+        let api = self.api.clone();
+        let cookie = self.cookie();
+        let sort = self.sort;
+        self.notice = None;
+        self.request = Some(cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let located = locate.map(|id| api.comment_at(subject, id, cookie.as_ref()));
+                    let page = api.comments(subject, sort, offset.as_deref(), cookie.as_ref());
+                    (page, located)
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.request.take();
+                match (result.0, &mut view.page) {
+                    (Ok(page), Load::Ready(current)) if !reset => {
+                        append_unique(&mut current.items, page.items);
+                        current.next = page.next;
+                        current.total = page.total.or(current.total);
+                    }
+                    (Ok(page), _) => view.page = Load::Ready(page),
+                    (Err(error), Load::Ready(_)) => view.notice = Some(error.to_string()),
+                    (Err(error), _) => view.page = Load::Failed(error),
+                }
+                match result.1 {
+                    Some(Ok(row)) => {
+                        if let Some(root) = row.root {
+                            view.open_thread(root, Some(row.id), cx);
+                        } else {
+                            let id = row.id;
+                            if !matches!(view.page, Load::Ready(_)) {
+                                view.page = Load::Ready(Page {
+                                    items: Vec::new(),
+                                    next: None,
+                                    total: None,
+                                });
+                            }
+                            if let Load::Ready(page) = &mut view.page
+                                && !page.items.iter().any(|item| item.id == id)
+                            {
+                                page.items.insert(0, row);
+                            }
+                            view.select(id);
+                        }
+                    }
+                    Some(Err(error)) => view.notice = Some(format!("无法定位评论。{error}")),
+                    None => {}
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn open_anchor(&mut self, anchor: CommentAnchor, cx: &mut Context<Self>) {
+        if let Some(root) = anchor.root.filter(|root| *root != anchor.id) {
+            self.open_thread(root, Some(anchor.id), cx);
+        } else {
+            self.panel = Panel::Comments;
+            self.fetch_page(true, Some(anchor.id), cx);
+        }
+    }
+
+    fn open_thread(&mut self, root: Id, select: Option<Id>, cx: &mut Context<Self>) {
+        self.panel = Panel::Thread(Box::new(Thread::new(root, select)));
+        if self
+            .composer
+            .reply
+            .as_ref()
+            .is_some_and(|reply| reply.root != root)
+        {
+            self.composer.reply = None;
+        }
+        self.selected = None;
+        self.scroll_to_selected = false;
+        self.notice = None;
+        self.load_thread(cx);
+    }
+
+    fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.request.take();
+        self.panel = Panel::Comments;
+        self.composer.reply = None;
+        self.notice = None;
+        self.selected = None;
+        self.scroll_to_selected = false;
+        if matches!(self.page, Load::Loading) {
+            self.load_page(true, cx);
+        }
+        self.scroll_to_top(window, cx);
+    }
+
+    pub(crate) fn dismiss_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if matches!(self.panel, Panel::Comments) {
+            return false;
+        }
+        self.close_panel(window, cx);
+        cx.notify();
+        true
+    }
+
+    fn select(&mut self, id: Id) {
+        self.selected = Some(id);
+        self.scroll_to_selected = true;
+        self.expanded.insert(id);
+    }
+
+    fn load_blocked(&mut self, cx: &Context<Self>) {
+        match cx.global::<LocalHistory>().store().and_then(|store| {
+            store
+                .blocked_authors()
+                .map_err(|error| error.to_string())
+        }) {
+            Ok(blocked) => self.blocked = blocked,
+            Err(error) => self.notice = Some(format!("无法读取已屏蔽作者。{error}")),
+        }
+    }
+
+    fn change_block(&mut self, uid: Id, name: Option<&str>, cx: &mut Context<Self>) -> bool {
+        let result = cx.global::<LocalHistory>().store().and_then(|store| {
+            match name {
+                Some(name) => store.block_author(uid, name),
+                None => store.unblock_author(uid),
+            }
+            .map_err(|error| error.to_string())
+        });
+        let saved = result.is_ok();
+        match result {
+            Ok(()) => {
+                self.load_blocked(cx);
+                if name.is_some() {
+                    self.selected = None;
+                }
+                self.notice = Some(
+                    if name.is_some() {
+                        "已屏蔽作者"
+                    } else {
+                        "已解除屏蔽"
+                    }
+                    .into(),
+                );
+            }
+            Err(error) => self.notice = Some(format!("无法保存屏蔽设置。{error}")),
+        }
+        cx.notify();
+        saved
+    }
+
+    fn visible(&self, row: &Comment) -> bool {
+        if row
+            .author
+            .id
+            .is_some_and(|id| self.blocked.iter().any(|blocked| blocked.uid == id))
+        {
+            return false;
+        }
+        let text = row.message.trim();
+        let keywords = contains_keyword(&self.prefs.keywords, text);
+        let commercial = self.prefs.hide_commercial && row.commercial;
+        let description = self.prefs.hide_description
+            && self.source.is_none()
+            && !text.is_empty()
+            && self.content().is_some_and(|content| {
+                !content.description.trim().is_empty() && text == content.description.trim()
+            });
+        let mention_limit = self.prefs.mention_limit != 0
+            && row.mentions.len() >= usize::from(self.prefs.mention_limit);
+        let mentions_only = self.prefs.hide_mentions_only
+            && row.pictures.is_empty()
+            && row.emotes.is_empty()
+            && row.links.is_empty()
+            && format::only_mentions(text, &row.mentions);
+        !(keywords || commercial || description || mention_limit || mentions_only)
+    }
+
+    fn sent(&mut self, more: bool, cx: &mut Context<Self>) {
+        self.sync_reader(cx);
+        let Some(uid) = self.uid() else {
+            self.notice = Some("请先选择主账号。".into());
+            cx.notify();
+            return;
+        };
+        let offset = match (&self.panel, more) {
+            (Panel::Sent { rows, .. }, true) => u32::try_from(rows.len()).unwrap_or(u32::MAX),
+            _ => 0,
+        };
+        let result = cx.global::<LocalHistory>().store().and_then(|store| {
+            store
+                .sent_comments(uid, offset)
+                .map_err(|error| error.to_string())
+        });
+        match result {
+            Ok(next) => {
+                let more = next.len() == 30;
+                if let Panel::Sent {
+                    rows,
+                    more: has_more,
+                } = &mut self.panel
+                    && offset > 0
+                {
+                    rows.extend(next);
+                    *has_more = more;
+                } else {
+                    self.request.take();
+                    self.panel = Panel::Sent { rows: next, more };
+                }
+            }
+            Err(error) => self.notice = Some(format!("无法读取已发送评论。{error}")),
+        }
+        cx.notify();
+    }
+
+    fn check_visibility(&mut self, anchor: CommentAnchor, automatic: bool, cx: &mut Context<Self>) {
+        let id = anchor.id;
+        if self.checks.iter().any(|(pending, _)| *pending == id) {
+            return;
+        }
+        let Some(subject) = self.subject() else {
+            return;
+        };
+        let api = self.api.clone();
+        self.row_notice = Some((id, "正在用游客身份检查可见性…".into()));
+        let task = cx.spawn(async move |view, cx| {
+            if automatic {
+                cx.background_executor().timer(Duration::from_secs(8)).await;
+            }
+            let result = cx
+                .background_executor()
+                .spawn(async move { guest_visible(&api, subject, anchor) })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.checks.retain(|(pending, _)| *pending != id);
+                view.row_notice = Some((
+                    id,
+                    match result {
+                        Ok(true) => format!("评论 {id} 对游客可见。"),
+                        Ok(false) | Err(RequestError::Unavailable(_)) => {
+                            format!("游客暂时看不到评论 {id}。")
+                        }
+                        Err(error) => format!("无法检查评论 {id}。{error}"),
+                    },
+                ));
+                cx.notify();
+            });
+        });
+        self.checks.push((id, task));
+        cx.notify();
+    }
+
+    fn action(&mut self, id: Id, action: Action, cx: &mut Context<Self>) {
+        let Some(account) = self.writer(cx) else {
+            if let Some(message) = self.notice.take() {
+                self.row_notice = Some((id, message));
+            }
+            return;
+        };
+        let Some(subject) = self.subject() else {
+            return;
+        };
+        let api = self.api.clone();
+        self.row_notice = None;
+        let uid = self.uid();
+        self.work = Some(cx.spawn(async move |view, cx| {
+            let (action, result) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = api.comment_action(subject, id, action.clone(), &account);
+                    (action, result)
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.work.take();
+                match result {
+                    Ok(()) if view.uid() == uid => view.apply_action(id, action, cx),
+                    Ok(()) => {}
+                    Err(error) if matches!(action, Action::Report { .. }) => {
+                        view.notice = Some(error.to_string());
+                    }
+                    Err(error) => view.row_notice = Some((id, error.to_string())),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn apply_action(&mut self, id: Id, action: Action, cx: &mut Context<Self>) {
+        match action {
+            Action::Vote { next, .. } => {
+                self.edit_comment(id, |row| {
+                    row.likes = match (row.vote, next) {
+                        (Vote::Like, Vote::Like) => row.likes,
+                        (Vote::Like, _) => row.likes.saturating_sub(1),
+                        (_, Vote::Like) => row.likes.saturating_add(1),
+                        _ => row.likes,
+                    };
+                    row.vote = next;
+                });
+            }
+            Action::Delete => {
+                self.request.take();
+                if let Load::Ready(page) = &mut self.page {
+                    let before = page.items.len();
+                    page.items.retain(|row| row.id != id);
+                    if page.items.len() < before {
+                        page.total = page.total.map(|total| total.saturating_sub(1));
+                    }
+                }
+                let mut parent = None;
+                if let Panel::Thread(thread) = &mut self.panel {
+                    if thread.root == id {
+                        self.panel = Panel::Comments;
+                    } else if let Load::Ready(replies) = &mut thread.data {
+                        replies.items.retain(|row| row.id != id);
+                        parent = Some(thread.root);
+                    }
+                }
+                if let Some(root) = parent {
+                    self.edit_comment(root, |row| {
+                        row.reply_count = row.reply_count.saturating_sub(1)
+                    });
+                }
+                if matches!(self.page, Load::Loading) && matches!(self.panel, Panel::Comments) {
+                    self.load_page(true, cx);
+                }
+                self.notice = Some("已删除评论。".into());
+            }
+            Action::Pin(pin) => {
+                if let Load::Ready(page) = &mut self.page {
+                    for row in &mut page.items {
+                        if row.pin == Some(Pin::Owner) && (pin || row.id == id) {
+                            row.pin = None;
+                        }
+                    }
+                }
+                self.edit_comment(id, |row| {
+                    if pin {
+                        row.pin = Some(Pin::Owner);
+                    } else if row.pin == Some(Pin::Owner) {
+                        row.pin = None;
+                    }
+                });
+                if let Load::Ready(page) = &mut self.page {
+                    page.items.sort_by_key(|row| match row.pin {
+                        Some(Pin::Owner) => 0,
+                        Some(Pin::Platform) => 1,
+                        None => 2,
+                    });
+                }
+                self.row_notice = Some((
+                    id,
+                    if pin {
+                        "已置顶评论。"
+                    } else {
+                        "已取消置顶。"
+                    }
+                    .into(),
+                ));
+            }
+            Action::Report { .. } => {
+                self.composer.report = None;
+                self.notice = Some("已提交举报。".into());
+            }
+        }
+        cx.notify();
+    }
+
+    fn edit_comment(&mut self, id: Id, mut edit: impl FnMut(&mut Comment)) {
+        if let Load::Ready(page) = &mut self.page
+            && let Some(row) = page.items.iter_mut().find(|row| row.id == id)
+        {
+            edit(row);
+        }
+        if let Panel::Thread(thread) = &mut self.panel
+            && let Load::Ready(replies) = &mut thread.data
+        {
+            if replies.root.id == id {
+                edit(&mut replies.root);
+            } else if let Some(row) = replies.items.iter_mut().find(|row| row.id == id) {
+                edit(row);
+            }
+        }
+    }
+
+    fn link_for(&self, row: &Comment) -> Url {
+        CommentAnchor {
+            id: row.id,
+            root: row.root,
+        }
+        .url(&self.url)
+    }
+}
+
+fn append_unique(current: &mut Vec<Comment>, incoming: Vec<Comment>) {
+    let mut seen: std::collections::HashSet<_> = current.iter().map(|row| row.id).collect();
+    current.extend(incoming.into_iter().filter(|row| seen.insert(row.id)));
+}
+
+fn scroll_to(anchor: &ScrollAnchor, window: &mut Window, cx: &mut App) {
+    anchor.scroll_to(window, cx);
+    window.on_next_frame(|window, _| window.refresh());
+}
+
+fn guest_visible(api: &Api, subject: Subject, anchor: CommentAnchor) -> Result<bool, RequestError> {
+    let Some(root) = anchor.root.filter(|root| *root != anchor.id) else {
+        return api.comment_at(subject, anchor.id, None).map(|_| true);
+    };
+    let mut page = 1;
+    loop {
+        let replies = api.replies(subject, root, page, None)?;
+        if replies.items.iter().any(|row| row.id == anchor.id) {
+            return Ok(true);
+        }
+        let Some(next) = replies.next.filter(|next| *next > page) else {
+            return Ok(false);
+        };
+        page = next;
+    }
+}

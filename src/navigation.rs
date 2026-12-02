@@ -1,0 +1,251 @@
+use std::rc::Rc;
+
+use gpui_kit::{Entity, Subscription, assets::IconName};
+use serde::{Deserialize, Serialize};
+
+use crate::{detail::DetailView, library_view::LibraryView};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Destination {
+    Home,
+    Search,
+    Dynamics,
+    Live,
+    Anime,
+    Messages,
+    Me,
+    Settings,
+}
+
+impl Destination {
+    const MENU: [(Self, &'static str, IconName); 8] = [
+        (Self::Home, "首页", IconName::House),
+        (Self::Search, "搜索", IconName::Search),
+        (Self::Dynamics, "动态", IconName::Activity),
+        (Self::Live, "直播", IconName::Radio),
+        (Self::Anime, "番剧", IconName::Clapperboard),
+        (Self::Messages, "消息", IconName::Bell),
+        (Self::Me, "我的", IconName::CircleUser),
+        (Self::Settings, "设置", IconName::Settings),
+    ];
+
+    pub const ALL: [Self; 8] = [
+        Self::MENU[0].0,
+        Self::MENU[1].0,
+        Self::MENU[2].0,
+        Self::MENU[3].0,
+        Self::MENU[4].0,
+        Self::MENU[5].0,
+        Self::MENU[6].0,
+        Self::MENU[7].0,
+    ];
+
+    pub fn label(self) -> &'static str {
+        Self::MENU[self as usize].1
+    }
+
+    pub fn icon(self) -> IconName {
+        Self::MENU[self as usize].2
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HomeTab {
+    Live,
+    Recommend,
+    #[default]
+    Popular,
+    Ranking,
+    Anime,
+    Film,
+}
+
+impl HomeTab {
+    pub const ALL: [Self; 6] = [
+        Self::Live,
+        Self::Recommend,
+        Self::Popular,
+        Self::Ranking,
+        Self::Anime,
+        Self::Film,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Live => "直播",
+            Self::Recommend => "推荐",
+            Self::Popular => "热门",
+            Self::Ranking => "分区",
+            Self::Anime => "番剧",
+            Self::Film => "影视",
+        }
+    }
+
+    pub fn has_feed(self) -> bool {
+        matches!(self, Self::Recommend | Self::Popular | Self::Ranking)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Library {
+    History,
+    WatchLater,
+    Favorites,
+    Subscriptions,
+    Offline,
+}
+
+impl Library {
+    pub const ALL: [Self; 5] = [
+        Self::History,
+        Self::WatchLater,
+        Self::Favorites,
+        Self::Subscriptions,
+        Self::Offline,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::History => "观看记录",
+            Self::WatchLater => "稍后再看",
+            Self::Favorites => "收藏",
+            Self::Subscriptions => "订阅",
+            Self::Offline => "离线缓存",
+        }
+    }
+
+    pub fn icon(self) -> IconName {
+        match self {
+            Self::History => IconName::ListVideo,
+            Self::WatchLater => IconName::Clock,
+            Self::Favorites => IconName::Star,
+            Self::Subscriptions => IconName::Bookmark,
+            Self::Offline => IconName::Download,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Page {
+    Home(HomeTab),
+    Section(Destination),
+    Offline,
+}
+
+impl Page {
+    pub fn destination(self) -> Destination {
+        match self {
+            Self::Home(_) => Destination::Home,
+            Self::Section(destination) => destination,
+            Self::Offline => Destination::Me,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Offline => Library::Offline.label(),
+            _ => self.destination().label(),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum Route {
+    List(Page, Rc<crate::PageState>),
+    Comments(Entity<crate::comments::CommentsView>),
+    Article {
+        view: Entity<crate::article_view::ArticleView>,
+        _events: Rc<Subscription>,
+    },
+    PgcReviews(Entity<crate::pgc_reviews::PgcReviews>),
+    Dynamics {
+        view: Entity<crate::dynamics_view::DynamicsView>,
+        _events: Rc<Subscription>,
+    },
+    Space {
+        view: Entity<crate::space_view::SpaceView>,
+        _events: Rc<Subscription>,
+    },
+    Library {
+        view: Entity<LibraryView>,
+        _events: Rc<Subscription>,
+    },
+    Favorites {
+        view: Entity<crate::favorites_view::FavoritesView>,
+        _events: Rc<Subscription>,
+    },
+    Detail {
+        view: Entity<DetailView>,
+        _subscriptions: Rc<[Subscription; 5]>,
+    },
+    Live {
+        view: Entity<crate::live_view::LiveView>,
+        _volume: Rc<Subscription>,
+    },
+}
+
+pub struct History {
+    routes: Vec<Route>,
+    current: usize,
+}
+
+impl History {
+    pub fn new(route: Route) -> Self {
+        Self {
+            routes: vec![route],
+            current: 0,
+        }
+    }
+
+    pub fn current(&self) -> &Route {
+        &self.routes[self.current]
+    }
+
+    pub(crate) fn pages(&self) -> impl Iterator<Item = (Page, &crate::PageState)> {
+        self.routes.iter().filter_map(|route| match route {
+            Route::List(page, state) => Some((*page, state.as_ref())),
+            _ => None,
+        })
+    }
+
+    pub fn can_go(&self, direction: isize) -> bool {
+        self.current
+            .checked_add_signed(direction)
+            .is_some_and(|index| index < self.routes.len())
+    }
+
+    pub fn travel(&mut self, direction: isize) -> bool {
+        if !self.can_go(direction) {
+            return false;
+        }
+        self.current = self.current.saturating_add_signed(direction);
+        true
+    }
+
+    pub fn destination(&self) -> Option<Destination> {
+        self.routes[..=self.current]
+            .iter()
+            .rev()
+            .find_map(|route| match route {
+                Route::List(page, _) => Some(page.destination()),
+                Route::Library { .. } => Some(Destination::Me),
+                Route::Live { .. } => Some(Destination::Live),
+                Route::Dynamics { .. } => Some(Destination::Dynamics),
+                Route::Detail { .. }
+                | Route::Comments(_)
+                | Route::Article { .. }
+                | Route::PgcReviews(_)
+                | Route::Space { .. }
+                | Route::Favorites { .. } => None,
+            })
+    }
+
+    pub fn push(&mut self, route: Route) {
+        self.routes.truncate(self.current + 1);
+        self.routes.push(route);
+        self.current += 1;
+    }
+}

@@ -1,0 +1,441 @@
+use std::num::{NonZeroU32, NonZeroU64};
+use std::time::Duration;
+
+use serde::Deserialize;
+use url::Url;
+
+use super::super::links::{Bvid, LinkTarget, VideoId, VideoLink, is_main_host};
+use super::super::{Flag, SITE, cover_url};
+use super::{HistoryCategory, HistoryKey, ListItem, ListKey, Progress};
+
+#[derive(Deserialize)]
+struct Owner {
+    mid: Option<u64>,
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct WatchLater {
+    pub count: Option<u64>,
+    pub list: Option<Vec<WatchLaterEntry>>,
+}
+
+impl WatchLater {
+    pub(super) fn into_items(self) -> Vec<ListItem> {
+        self.list
+            .into_iter()
+            .flatten()
+            .filter_map(WatchLaterEntry::into_item)
+            .collect()
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct WatchLaterEntry {
+    aid: Option<u64>,
+    bvid: Option<String>,
+    title: Option<String>,
+    pic: Option<String>,
+    owner: Option<Owner>,
+    redirect_url: Option<String>,
+    is_pgc: Option<Flag>,
+    is_pugv: Option<Flag>,
+    pgc_label: Option<String>,
+    bangumi: Option<Episode>,
+    cid: Option<u64>,
+    progress: Option<i64>,
+    duration: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Episode {
+    ep_id: Option<u64>,
+}
+
+impl WatchLaterEntry {
+    fn into_item(self) -> Option<ListItem> {
+        let course = self.is_pugv.is_some_and(Flag::enabled);
+        let pgc = self.is_pgc.is_some_and(Flag::enabled)
+            || self.bangumi.is_some()
+            || self.pgc_label.as_ref().is_some_and(|text| !text.is_empty());
+        let target = if course {
+            page_link("cheese/play/ss", self.aid)
+        } else if pgc {
+            page_link(
+                "bangumi/play/ep",
+                self.bangumi.and_then(|episode| episode.ep_id),
+            )
+            .or_else(|| self.redirect_url.as_deref().and_then(LinkTarget::parse))
+        } else {
+            self.redirect_url
+                .as_deref()
+                .and_then(LinkTarget::parse)
+                .or_else(|| video(self.bvid.as_deref(), self.aid))
+        };
+        Some(ListItem {
+            title: title(self.title?)?,
+            owner_id: self.owner.as_ref().and_then(|owner| owner.mid).and_then(NonZeroU64::new),
+            subtitle: self.owner.and_then(|owner| owner.name).unwrap_or_default(),
+            cover: self.pic.as_deref().and_then(cover),
+            target,
+            key: self.aid.and_then(NonZeroU64::new).map(ListKey::WatchLater),
+            progress: progress(self.progress),
+            duration: self.duration.map(Duration::from_secs),
+            queueable: !course && !pgc && self.cid.and_then(NonZeroU64::new).is_some(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq)]
+pub(super) struct HistoryPosition {
+    pub max: u64,
+    pub view_at: u64,
+}
+
+#[derive(Deserialize)]
+pub(super) struct History {
+    cursor: Option<HistoryPosition>,
+    list: Option<Vec<HistoryEntry>>,
+    tab: Option<Vec<HistoryTab>>,
+    has_more: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct HistoryTab {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    name: Option<String>,
+}
+
+impl History {
+    pub(super) fn has_more(&self) -> bool {
+        self.has_more
+            .unwrap_or_else(|| self.list.as_ref().is_some_and(|rows| !rows.is_empty()))
+    }
+
+    pub(super) fn take_categories(&mut self) -> Option<Vec<HistoryCategory>> {
+        Some(
+            self.tab
+                .take()?
+                .into_iter()
+                .filter_map(|tab| {
+                    let kind = title(tab.kind?)?;
+                    (kind != "all").then_some(HistoryCategory {
+                        kind,
+                        name: title(tab.name?)?,
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn next_position(&self) -> Option<HistoryPosition> {
+        let last = self.list.as_ref()?.last()?;
+        self.cursor.or_else(|| {
+            Some(HistoryPosition {
+                max: last.history.as_ref()?.oid?,
+                view_at: last.view_at?,
+            })
+        })
+    }
+
+    pub(super) fn into_items(self) -> Vec<ListItem> {
+        self.list
+            .into_iter()
+            .flatten()
+            .filter_map(HistoryEntry::into_item)
+            .collect()
+    }
+}
+
+#[derive(Deserialize)]
+struct HistoryEntry {
+    title: Option<String>,
+    show_title: Option<String>,
+    author_name: Option<String>,
+    author_mid: Option<u64>,
+    cover: Option<String>,
+    covers: Option<Vec<String>>,
+    uri: Option<String>,
+    history: Option<HistoryContent>,
+    view_at: Option<u64>,
+    kid: Option<u64>,
+    progress: Option<i64>,
+    duration: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct HistoryContent {
+    oid: Option<u64>,
+    epid: Option<u64>,
+    cid: Option<u64>,
+    bvid: Option<String>,
+    business: Option<String>,
+    page: Option<u32>,
+}
+
+impl HistoryEntry {
+    fn into_item(self) -> Option<ListItem> {
+        let progress = progress(self.progress);
+        let key = self.history.as_ref().and_then(|history| {
+            let business = history.business.as_deref()?.trim();
+            if business.is_empty() || business.contains(',') {
+                return None;
+            }
+            Some(ListKey::History(HistoryKey {
+                business: business.to_owned(),
+                kid: NonZeroU64::new(self.kid?)?,
+            }))
+        });
+        let target = self
+            .history
+            .as_ref()
+            .and_then(HistoryContent::target)
+            .or_else(|| self.uri.as_deref().and_then(history_link))
+            .map(|target| history_progress(target, progress));
+        Some(ListItem {
+            title: self
+                .title
+                .and_then(title)
+                .or_else(|| self.show_title.and_then(title))?,
+            owner_id: self.author_mid.and_then(NonZeroU64::new),
+            subtitle: self.author_name.unwrap_or_default(),
+            cover: self.cover.as_deref().and_then(cover).or_else(|| {
+                self.covers
+                    .into_iter()
+                    .flatten()
+                    .find_map(|url| cover(&url))
+            }),
+            target,
+            key,
+            progress,
+            duration: self.duration.map(Duration::from_secs),
+            queueable: false,
+        })
+    }
+}
+
+impl HistoryContent {
+    fn target(&self) -> Option<LinkTarget> {
+        match self.business.as_deref() {
+            Some("archive" | "") | None => {
+                let Some(LinkTarget::Video(mut link)) = video(self.bvid.as_deref(), self.oid)
+                else {
+                    return None;
+                };
+                link.part = self.page.and_then(NonZeroU32::new);
+                Some(LinkTarget::Video(link))
+            }
+            Some("pgc") => page_link("bangumi/play/ep", self.epid),
+            Some("live") => NonZeroU64::new(self.oid?)
+                .and_then(|id| LinkTarget::parse(&format!("https://live.bilibili.com/{id}"))),
+            Some("article") => page_link("read/cv", self.oid),
+            Some("article-list") => page_link("read/cv", self.cid),
+            Some("cheese") => page_link("cheese/play/ep", self.epid),
+            _ => None,
+        }
+    }
+}
+
+fn video(bvid: Option<&str>, aid: Option<u64>) -> Option<LinkTarget> {
+    let id = bvid
+        .and_then(Bvid::parse)
+        .map(VideoId::Bv)
+        .or_else(|| NonZeroU64::new(aid?).map(VideoId::Av))?;
+    Some(LinkTarget::Video(VideoLink {
+        id,
+        part: None,
+        start: None,
+    }))
+}
+
+fn page_link(path: &str, id: Option<u64>) -> Option<LinkTarget> {
+    let id = NonZeroU64::new(id?)?;
+    Url::parse(&format!("{SITE}{path}{id}"))
+        .ok()
+        .map(LinkTarget::Page)
+}
+
+fn progress(raw: Option<i64>) -> Option<Progress> {
+    match raw? {
+        -1 => Some(Progress::Completed),
+        seconds => u64::try_from(seconds)
+            .ok()
+            .map(|seconds| Progress::Elapsed(Duration::from_secs(seconds))),
+    }
+}
+
+fn history_progress(target: LinkTarget, progress: Option<Progress>) -> LinkTarget {
+    let Some(start) = progress.map(Progress::start) else {
+        return target;
+    };
+    match target {
+        LinkTarget::Video(mut link) => {
+            link.start = Some(start);
+            LinkTarget::Video(link)
+        }
+        LinkTarget::Page(mut url) if url.path().starts_with("/cheese/play/") => {
+            url.query_pairs_mut()
+                .append_pair("t", &start.as_secs().to_string());
+            LinkTarget::Page(url)
+        }
+        target => target,
+    }
+}
+
+fn history_link(uri: &str) -> Option<LinkTarget> {
+    if let Some(target) = LinkTarget::parse(uri) {
+        return Some(target);
+    }
+    let url = Url::parse(uri).ok()?;
+    let path = url.path().strip_prefix("/cheese/play/")?;
+    if !is_main_host(url.host_str()?) {
+        return None;
+    }
+    let (prefix, number) = path.split_at_checked(2)?;
+    match prefix {
+        "ep" => page_link("cheese/play/ep", number.parse().ok()),
+        "ss" => page_link("cheese/play/ss", number.parse().ok()),
+        _ => None,
+    }
+}
+
+fn title(raw: String) -> Option<String> {
+    let text = raw.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+fn cover(raw: &str) -> Option<String> {
+    let url = cover_url(raw.trim())?;
+    let host = url.host_str()?;
+    (url.port().is_none() && (host.ends_with(".hdslb.com") || host.ends_with(".biliimg.com")))
+        .then(|| url.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn history_categories_are_read_from_the_response_even_when_the_list_is_empty() {
+        let mut result: History = serde_json::from_value(json!({
+            "list": null,
+            "tab": [
+                {"type": "all", "name": "全部"},
+                {"type": "archive", "name": "视频"},
+                {"type": "new-content", "name": "新内容"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            result.take_categories().unwrap(),
+            vec![
+                HistoryCategory {
+                    kind: "archive".into(),
+                    name: "视频".into()
+                },
+                HistoryCategory {
+                    kind: "new-content".into(),
+                    name: "新内容".into()
+                },
+            ]
+        );
+        assert!(result.into_items().is_empty());
+    }
+
+    #[test]
+    fn history_keeps_the_delete_key_and_resumes_the_recorded_part() {
+        for (raw, expected, start) in [
+            (
+                Some(91),
+                Some(Progress::Elapsed(Duration::from_secs(91))),
+                Some(Duration::from_secs(91)),
+            ),
+            (
+                Some(0),
+                Some(Progress::Elapsed(Duration::ZERO)),
+                Some(Duration::ZERO),
+            ),
+            (Some(-1), Some(Progress::Completed), Some(Duration::ZERO)),
+            (None, None, None),
+        ] {
+            let history: History = serde_json::from_value(json!({
+                "list": [{
+                    "title": "分 P 视频",
+                    "kid": 91,
+                    "progress": raw,
+                    "duration": 220,
+                    "history": {"business": "archive", "oid": 42, "page": 2}
+                }]
+            }))
+            .unwrap();
+            let mut rows = history.into_items();
+            let row = rows.pop().unwrap();
+            assert_eq!(
+                row.key,
+                Some(ListKey::History(HistoryKey {
+                    business: "archive".into(),
+                    kid: NonZeroU64::new(91).unwrap(),
+                }))
+            );
+            assert_eq!(row.progress, expected);
+            assert_eq!(
+                row.target,
+                Some(LinkTarget::Video(VideoLink {
+                    id: VideoId::Av(NonZeroU64::new(42).unwrap()),
+                    part: NonZeroU32::new(2),
+                    start,
+                }))
+            );
+        }
+    }
+
+    #[test]
+    fn history_course_link_carries_the_recorded_start() {
+        let result: History = serde_json::from_value(json!({
+            "list": [{
+                "title": "课程",
+                "progress": 23,
+                "uri": "https://www.bilibili.com/cheese/play/ep42",
+                "history": {"business": "cheese"}
+            }]
+        }))
+        .unwrap();
+        let row = result.into_items().pop().unwrap();
+        assert_eq!(
+            row.target,
+            Some(LinkTarget::Page(
+                Url::parse("https://www.bilibili.com/cheese/play/ep42?t=23").unwrap()
+            ))
+        );
+    }
+
+    #[test]
+    fn watch_later_queue_preserves_playable_upload_order() {
+        let result: WatchLater = serde_json::from_value(json!({
+            "list": [
+                {"title": "已失效", "aid": 41, "cid": 0},
+                {"title": "先播", "aid": 42, "cid": 11},
+                {"title": "番剧", "aid": 43, "cid": 12, "bangumi": {"ep_id": 1}},
+                {"title": "课堂", "aid": 44, "cid": 13, "is_pugv": true},
+                {"title": "后播", "aid": 45, "cid": 14}
+            ]
+        }))
+        .unwrap();
+        let items = result.into_items();
+        assert_eq!(
+            items[0].key,
+            Some(ListKey::WatchLater(NonZeroU64::new(41).unwrap()))
+        );
+        assert!(matches!(items[2].target, Some(LinkTarget::Page(_))));
+        assert!(matches!(items[3].target, Some(LinkTarget::Page(_))));
+        let titles = items
+            .into_iter()
+            .filter_map(ListItem::into_queued_episode)
+            .map(|episode| episode.title)
+            .collect::<Vec<_>>();
+        assert_eq!(titles, ["先播", "后播"]);
+    }
+}

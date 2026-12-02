@@ -1,0 +1,871 @@
+mod actions;
+pub(crate) mod compose;
+mod render;
+
+use std::{collections::HashSet, num::NonZeroU64, time::Duration};
+
+use giligili::bilibili::{
+    Api, RequestError,
+    accounts::{AccountStore, Identity, Purpose, Session},
+    comments::Content as CommentContent,
+    dynamics::{
+        DynamicId, FeedItem, FeedPage, Page, Person, Post, Source, Topic, TopicDetail, TopicSort,
+    },
+    messages::ShareCard,
+};
+use gpui_kit::{
+    AppContext, Context, Entity, EventEmitter, Global, ScrollHandle, Subscription, Task, Window,
+    base::input::{InputEvent, InputState},
+};
+use ureq::http::HeaderValue;
+use url::Url;
+
+use crate::{
+    account_view::{AccountChanges, LoginTarget, login_and_resume},
+    content::local_blocks,
+    preferences::{DynamicsPrefs, contains_keyword},
+    ui::{Load, Palette},
+};
+
+use self::actions::{Panel, plain_text};
+use self::compose::{ComposeMode, ComposerEvent, ComposerView};
+
+#[derive(Clone)]
+pub enum Screen {
+    Feed,
+    User(Person),
+    Post(DynamicId),
+    Topics,
+    Topic(Topic),
+    FoldedTopic { topic: Topic, sort: Option<i32> },
+}
+
+pub enum DynamicsEvent {
+    Open(Screen),
+    SignIn,
+    User(NonZeroU64),
+    Link(Url),
+    Comments(CommentContent, Url),
+    Share(ShareCard),
+}
+
+#[derive(Clone)]
+pub(crate) struct Writer {
+    pub(crate) session: Session,
+    pub(crate) cookie: HeaderValue,
+}
+
+impl Writer {
+    fn uid(&self) -> NonZeroU64 {
+        self.session.account().mid
+    }
+
+    fn csrf(&self) -> Result<&str, RequestError> {
+        self.session
+            .csrf()
+            .ok_or_else(|| RequestError::Unavailable("当前登录缺少操作凭据，请重新登录。".into()))
+    }
+}
+
+pub(crate) struct Reader {
+    pub(crate) writer: Option<Writer>,
+    guest_cookie: Option<HeaderValue>,
+}
+
+impl Reader {
+    pub(crate) fn selected() -> Result<Self, RequestError> {
+        let error = |reason| RequestError::Retryable(format!("无法读取动态账号。{reason}"));
+        let store = AccountStore::open(crate::data_dir().map_err(error)?.join(AccountStore::FILENAME))
+            .map_err(|reason| error(reason.to_string()))?;
+        let identity = store
+            .selected(Purpose::Main)
+            .map_err(|e| error(e.to_string()))?;
+        let buvid = store.buvid(identity).map_err(|e| error(e.to_string()))?;
+        let writer = match identity {
+            Identity::Guest => None,
+            Identity::Saved(id) => {
+                let session = store
+                    .session(id)
+                    .map_err(|e| error(e.to_string()))?
+                    .ok_or_else(|| error("请重新登录主账号。".into()))?;
+                let cookie = session.cookie_header(buvid.as_ref());
+                Some(Writer { session, cookie })
+            }
+        };
+        Ok(Self {
+            guest_cookie: writer.is_none().then_some(buvid).flatten().map(|buvid| {
+                HeaderValue::from_str(&format!("buvid3={}", buvid.as_str()))
+                    .expect("validated buvid")
+            }),
+            writer,
+        })
+    }
+
+    pub(crate) fn cookie(&self) -> Option<&HeaderValue> {
+        self.writer
+            .as_ref()
+            .map(|writer| &writer.cookie)
+            .or(self.guest_cookie.as_ref())
+    }
+}
+
+struct PageError {
+    error: RequestError,
+    append: bool,
+}
+
+struct Pages<T> {
+    rows: Vec<T>,
+    next: Option<String>,
+    loaded: bool,
+    request: Option<Task<()>>,
+    error: Option<PageError>,
+}
+
+impl<T> Default for Pages<T> {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            next: None,
+            loaded: false,
+            request: None,
+            error: None,
+        }
+    }
+}
+
+impl<T> Pages<T> {
+    fn offset(&mut self, append: bool) -> Option<Option<String>> {
+        if append && self.request.is_some() {
+            return None;
+        }
+        let offset = if append {
+            Some(self.next.clone()?)
+        } else {
+            None
+        };
+        self.error = None;
+        self.request.take();
+        Some(offset)
+    }
+
+    fn receive(&mut self, result: Result<Page<T>, RequestError>, offset: Option<&str>) {
+        self.request.take();
+        match result {
+            Ok(Page { items, next }) => {
+                if offset.is_none() {
+                    self.rows.clear();
+                }
+                self.rows.extend(items);
+                self.next = next.filter(|next| Some(next.as_str()) != offset);
+                self.loaded = true;
+            }
+            Err(error) => {
+                self.error = Some(PageError {
+                    error,
+                    append: offset.is_some(),
+                })
+            }
+        }
+    }
+}
+
+struct Listing {
+    source: Source,
+    posts: Pages<FeedItem>,
+    sorts: Vec<TopicSort>,
+}
+
+impl Listing {
+    fn new(source: Source) -> Self {
+        Self {
+            source,
+            posts: Pages::default(),
+            sorts: Vec::new(),
+        }
+    }
+
+    fn receive(&mut self, result: Result<FeedPage, RequestError>, offset: Option<&str>) {
+        let result = result.map(|page| {
+            if !page.sorts.is_empty() {
+                self.sorts = page.sorts;
+            }
+            if let Source::Topic { id, sort: None } = self.source
+                && let Some(sort) = page.default_sort
+            {
+                self.source = Source::Topic {
+                    id,
+                    sort: Some(sort),
+                };
+            }
+            Page {
+                items: page.items,
+                next: page.next,
+            }
+        });
+        self.posts.receive(result, offset);
+        let mut ids = HashSet::new();
+        self.posts.rows.retain(|row| match row {
+            FeedItem::Post(post) => ids.insert(post.id),
+            FeedItem::Folded(_) => true,
+        });
+    }
+}
+
+enum Body {
+    Feed {
+        listing: Listing,
+        person: Option<Person>,
+        followed: Pages<Person>,
+        picker: bool,
+    },
+    User(Person, Listing),
+    Topic {
+        topic: Topic,
+        details: Load<TopicDetail>,
+        listing: Listing,
+    },
+    Folded(Topic, Listing),
+    Post(DynamicId, Load<Box<Post>>),
+    Topics {
+        query: Entity<InputState>,
+        results: Load<Vec<Topic>>,
+    },
+}
+
+impl Body {
+    fn listing_mut(&mut self) -> Option<&mut Listing> {
+        match self {
+            Self::Feed { listing, .. } | Self::Topic { listing, .. } => Some(listing),
+            Self::User(_, listing) | Self::Folded(_, listing) => Some(listing),
+            _ => None,
+        }
+    }
+
+    fn update_posts(&mut self, mut update: impl FnMut(&mut Post)) {
+        if let Some(listing) = self.listing_mut() {
+            for row in &mut listing.posts.rows {
+                if let FeedItem::Post(post) = row {
+                    update(post);
+                }
+            }
+        } else if let Self::Post(_, Load::Ready(post)) = self {
+            update(post);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct DynamicsRevision(u64);
+
+impl Global for DynamicsRevision {}
+
+pub struct DynamicsView {
+    body: Body,
+    api: Api,
+    reader: Result<Reader, RequestError>,
+    account_revision: u64,
+    content_revision: u64,
+    composer: Option<(Entity<ComposerView>, Subscription)>,
+    panel: Option<Panel>,
+    request: Option<Task<()>>,
+    panel_request: Option<Task<()>>,
+    work: Option<Task<()>>,
+    visibility_check: Option<Task<()>>,
+    expanded: HashSet<DynamicId>,
+    menu: Option<DynamicId>,
+    notice: Option<String>,
+    scroll: ScrollHandle,
+    panel_scroll: ScrollHandle,
+    palette: Palette,
+    width: f32,
+    prefs: DynamicsPrefs,
+    blocked_authors: HashSet<NonZeroU64>,
+    emote_hints: bool,
+}
+
+fn allows_post(prefs: &DynamicsPrefs, blocked_authors: &HashSet<NonZeroU64>, post: &Post) -> bool {
+    let blocked = post
+        .author
+        .as_ref()
+        .is_some_and(|author| blocked_authors.contains(&author.id));
+    let commercial = prefs.hide_commercial && post.commercial;
+    let keywords = &prefs.keywords;
+    let keyword = !keywords.is_empty()
+        && (contains_keyword(keywords, &post.title)
+            || contains_keyword(keywords, &plain_text(post))
+            || post
+                .caption
+                .as_ref()
+                .is_some_and(|caption| contains_keyword(keywords, caption))
+            || post
+                .media
+                .as_ref()
+                .is_some_and(|media| contains_keyword(keywords, &media.label)));
+    !blocked
+        && !commercial
+        && !keyword
+        && post
+            .original
+            .as_ref()
+            .is_none_or(|original| allows_post(prefs, blocked_authors, original))
+}
+
+impl EventEmitter<DynamicsEvent> for DynamicsView {}
+
+impl DynamicsView {
+    pub fn new(screen: Screen, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let body = match screen {
+            Screen::Feed => Body::Feed {
+                listing: Listing::new(Source::All),
+                person: None,
+                followed: Pages::default(),
+                picker: false,
+            },
+            Screen::User(person) => {
+                let id = person.id;
+                Body::User(person, Listing::new(Source::User(id)))
+            }
+            Screen::Post(id) => Body::Post(id, Load::Loading),
+            Screen::Topics => {
+                let query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索动态话题"));
+                cx.subscribe(&query, |view, _, event, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. }) {
+                        view.search_topics(cx);
+                    }
+                })
+                .detach();
+                Body::Topics {
+                    query,
+                    results: Load::Loading,
+                }
+            }
+            Screen::Topic(topic) => Body::Topic {
+                listing: Listing::new(Source::Topic {
+                    id: topic.id,
+                    sort: None,
+                }),
+                topic,
+                details: Load::Loading,
+            },
+            Screen::FoldedTopic { topic, sort } => {
+                let listing = Listing::new(Source::FoldedTopic { id: topic.id, sort });
+                Body::Folded(topic, listing)
+            }
+        };
+        Self {
+            body,
+            api: cx.global::<Api>().clone(),
+            reader: Reader::selected(),
+            account_revision: AccountChanges::revision(cx, Purpose::Main),
+            content_revision: Self::revision(cx),
+            composer: None,
+            panel: None,
+            request: None,
+            panel_request: None,
+            work: None,
+            visibility_check: None,
+            expanded: HashSet::new(),
+            menu: None,
+            notice: None,
+            scroll: ScrollHandle::new(),
+            panel_scroll: ScrollHandle::new(),
+            palette: Palette::LIGHT,
+            width: 800.,
+            prefs: DynamicsPrefs::default(),
+            blocked_authors: HashSet::new(),
+            emote_hints: true,
+        }
+    }
+
+    pub fn is_screen(&self, screen: &Screen) -> bool {
+        match (&self.body, screen) {
+            (Body::Feed { .. }, Screen::Feed) | (Body::Topics { .. }, Screen::Topics) => true,
+            (Body::Post(id, _), Screen::Post(next)) => id == next,
+            (Body::User(person, _), Screen::User(next)) => person.id == next.id,
+            (Body::Topic { topic, .. }, Screen::Topic(next)) => topic.id == next.id,
+            (Body::Folded(_, listing), Screen::FoldedTopic { topic, sort }) => {
+                listing.source
+                    == Source::FoldedTopic {
+                        id: topic.id,
+                        sort: *sort,
+                    }
+            }
+            _ => false,
+        }
+    }
+
+    pub fn set_layout(
+        &mut self,
+        width: f32,
+        palette: Palette,
+        prefs: &DynamicsPrefs,
+        emote_hints: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.width == width
+            && self.palette == palette
+            && self.prefs == *prefs
+            && self.emote_hints == emote_hints
+        {
+            return;
+        }
+        self.width = width;
+        self.palette = palette;
+        self.prefs = prefs.clone();
+        self.emote_hints = emote_hints;
+        if let Some((editor, _)) = &self.composer {
+            editor.update(cx, |editor, cx| editor.set_palette(palette, cx));
+        }
+        cx.notify();
+    }
+
+    fn revision(cx: &gpui_kit::App) -> u64 {
+        cx.try_global::<DynamicsRevision>()
+            .map_or(0, |revision| revision.0)
+    }
+
+    fn mark_changed(&mut self, cx: &mut Context<Self>) {
+        self.content_revision = Self::note_change(cx);
+    }
+
+    pub(crate) fn note_change(cx: &mut gpui_kit::App) -> u64 {
+        let revision = Self::revision(cx).wrapping_add(1);
+        cx.set_global(DynamicsRevision(revision));
+        revision
+    }
+
+    pub fn account_changed(&mut self, cx: &mut Context<Self>) {
+        let revision = AccountChanges::revision(cx, Purpose::Main);
+        if self.account_revision == revision {
+            return;
+        }
+        self.account_revision = revision;
+        let previous = self.signed_in().map(Writer::uid);
+        self.reader = Reader::selected();
+        let current = self.signed_in().map(Writer::uid);
+        if current.is_some() && previous == current {
+            cx.notify();
+            return;
+        }
+        self.work.take();
+        self.visibility_check.take();
+        self.notice = None;
+        self.menu = None;
+        self.close_panel();
+        if self
+            .composer
+            .as_ref()
+            .is_some_and(|(editor, _)| {
+                let editor = editor.read(cx);
+                Some(editor.owner()) != current && !editor.is_submitting()
+            })
+        {
+            self.composer.take();
+        }
+        if let Body::Feed {
+            listing,
+            person,
+            followed,
+            picker,
+        } = &mut self.body
+        {
+            *listing = Listing::new(Source::All);
+            *person = None;
+            *followed = Pages::default();
+            *picker = false;
+        }
+        self.refresh(cx);
+    }
+
+    pub(super) fn refresh_local_blocks(&mut self, cx: &Context<Self>) {
+        if let Ok(blocked) = local_blocks(cx) {
+            self.blocked_authors = blocked.into_keys().collect();
+        }
+    }
+
+    fn allows_post(&self, post: &Post) -> bool {
+        allows_post(&self.prefs, &self.blocked_authors, post)
+    }
+
+    pub fn activate(&mut self, cx: &mut Context<Self>) {
+        self.refresh_local_blocks(cx);
+        if self.account_revision != AccountChanges::revision(cx, Purpose::Main) {
+            self.account_changed(cx);
+            return;
+        }
+        let initial = match &mut self.body {
+            Body::Post(_, post) => matches!(post, Load::Loading) && self.request.is_none(),
+            Body::Topics { results, .. } => {
+                matches!(results, Load::Loading) && self.request.is_none()
+            }
+            body => body
+                .listing_mut()
+                .is_some_and(|listing| !listing.posts.loaded && listing.posts.request.is_none()),
+        };
+        let revision = Self::revision(cx);
+        if initial || self.content_revision != revision {
+            self.content_revision = revision;
+            self.refresh(cx);
+        }
+    }
+
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        if let Some((editor, _)) = &self.composer {
+            if !editor.read(cx).is_submitting() {
+                self.composer.take();
+                cx.notify();
+            }
+            return true;
+        }
+        if self.panel.is_some() {
+            if self.work.is_none() {
+                self.close_panel();
+                cx.notify();
+            }
+            return true;
+        }
+        if self.menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    fn cookie(&self) -> Option<HeaderValue> {
+        self.reader.as_ref().ok().and_then(Reader::cookie).cloned()
+    }
+
+    fn signed_in(&self) -> Option<&Writer> {
+        self.reader.as_ref().ok()?.writer.as_ref()
+    }
+
+    fn writer(&self, cx: &mut Context<Self>) -> Option<Writer> {
+        let Some(writer) = self.signed_in() else {
+            cx.emit(DynamicsEvent::SignIn);
+            return None;
+        };
+        Some(writer.clone())
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        let cookie = self.cookie();
+        self.expanded.clear();
+        self.request.take();
+        match &mut self.body {
+            Body::Post(id, state) => {
+                let id = *id;
+                *state = Load::Loading;
+                self.request = Some(cx.spawn(async move |view, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { api.dynamic_detail(id, cookie.as_ref()).map(Box::new) })
+                        .await;
+                    let _ = view.update(cx, |view, cx| {
+                        view.request.take();
+                        view.body = Body::Post(id, result.into());
+                        cx.notify();
+                    });
+                }));
+            }
+            Body::Topic { topic, .. } => {
+                let id = topic.id;
+                self.request = Some(cx.spawn(async move |view, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move { api.dynamic_topic(id, cookie.as_ref()) })
+                        .await;
+                    let _ = view.update(cx, |view, cx| {
+                        view.request.take();
+                        if let Body::Topic { details, .. } = &mut view.body {
+                            *details = result.into();
+                        }
+                        cx.notify();
+                    });
+                }));
+                self.load_feed(false, cx);
+            }
+            Body::Topics { .. } => self.search_topics(cx),
+            _ => self.load_feed(false, cx),
+        }
+        cx.notify();
+    }
+
+    fn load_feed(&mut self, append: bool, cx: &mut Context<Self>) {
+        if matches!(self.body, Body::Feed { .. }) && self.signed_in().is_none() {
+            return;
+        }
+        let api = self.api.clone();
+        let cookie = self.cookie();
+        let Some(listing) = self.body.listing_mut() else {
+            return;
+        };
+        let Some(offset) = listing.posts.offset(append) else {
+            return;
+        };
+        let source = listing.source;
+        let cursor = offset.clone();
+        listing.posts.request = Some(cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { api.dynamic_feed(source, cursor.as_deref(), cookie.as_ref()) })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                if let Some(listing) = view.body.listing_mut() {
+                    listing.receive(result, offset.as_deref());
+                }
+                cx.notify();
+            });
+        }));
+        if !append {
+            self.scroll.set_offset(Default::default());
+        }
+        cx.notify();
+    }
+
+    fn choose_feed(&mut self, source: Source, author: Option<Person>, cx: &mut Context<Self>) {
+        if let Body::Feed {
+            listing,
+            person,
+            picker,
+            ..
+        } = &mut self.body
+        {
+            *picker = false;
+            if listing.source != source {
+                *listing = Listing::new(source);
+                *person = author;
+                self.expanded.clear();
+                self.load_feed(false, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn choose_sort(&mut self, sort: i32, cx: &mut Context<Self>) {
+        if let Body::Topic { listing, topic, .. } = &mut self.body {
+            let source = Source::Topic {
+                id: topic.id,
+                sort: Some(sort),
+            };
+            if listing.source != source {
+                listing.source = source;
+                listing.posts = Pages::default();
+                self.load_feed(false, cx);
+            }
+        }
+    }
+
+    fn toggle_followed(&mut self, cx: &mut Context<Self>) {
+        if self.writer(cx).is_none() {
+            return;
+        }
+        if let Body::Feed {
+            followed, picker, ..
+        } = &mut self.body
+        {
+            *picker = !*picker;
+            if *picker && !followed.loaded && followed.request.is_none() {
+                self.load_followed(false, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn load_followed(&mut self, append: bool, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        let cookie = self.cookie();
+        if let Body::Feed { followed, .. } = &mut self.body
+            && let Some(offset) = followed.offset(append)
+        {
+            let cursor = offset.clone();
+            followed.request = Some(cx.spawn(async move |view, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { api.dynamic_followed(cursor.as_deref(), cookie.as_ref()) })
+                    .await;
+                let _ = view.update(cx, |view, cx| {
+                    if let Body::Feed { followed, .. } = &mut view.body {
+                        followed.receive(result, offset.as_deref());
+                    }
+                    cx.notify();
+                });
+            }));
+            cx.notify();
+        }
+    }
+
+    fn search_topics(&mut self, cx: &mut Context<Self>) {
+        let Body::Topics { query, results } = &mut self.body else {
+            return;
+        };
+        let keyword = query.read(cx).value().trim().to_owned();
+        *results = Load::Loading;
+        let api = self.api.clone();
+        let cookie = self.cookie();
+        self.request = Some(cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    api.dynamic_topics(
+                        (!keyword.is_empty()).then_some(keyword.as_str()),
+                        cookie.as_ref(),
+                    )
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.request.take();
+                if let Body::Topics { results, .. } = &mut view.body {
+                    *results = result.into();
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn own_posts(&self, cx: &mut Context<Self>) {
+        if let Some(writer) = self.writer(cx) {
+            let account = writer.session.account();
+            cx.emit(DynamicsEvent::Open(Screen::User(Person {
+                id: account.mid,
+                name: account.name.clone(),
+                avatar: None,
+            })));
+        }
+    }
+
+    fn open_edit(&mut self, post: Post, window: &mut Window, cx: &mut Context<Self>) {
+        if self.work.is_some() {
+            return;
+        }
+        let Some(writer) = self.writer(cx) else {
+            return;
+        };
+        if post
+            .author
+            .as_ref()
+            .is_none_or(|author| author.id != writer.uid())
+        {
+            return;
+        }
+        let api = self.api.clone();
+        self.notice = Some("正在读取动态原文…".into());
+        self.work = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { api.dynamic_detail(post.id, Some(&writer.cookie)) })
+                .await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.work.take();
+                match result {
+                    Ok(post) if !post.full_text_in_opus => {
+                        view.notice = None;
+                        view.open_editor(ComposeMode::Edit(Box::new(post)), window, cx);
+                    }
+                    Ok(_) => view.notice = Some("暂时无法读取完整正文，编辑未打开。".into()),
+                    Err(error) => view.notice = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn open_editor(&mut self, mode: ComposeMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer.is_some() || self.work.is_some() {
+            return;
+        }
+        let Some(writer) = self.signed_in().cloned() else {
+            match LoginTarget::selected(Purpose::Main) {
+                Ok(target) => login_and_resume(target, window, cx, move |view, window, cx| {
+                    view.open_editor(mode, window, cx);
+                }),
+                Err(error) => {
+                    self.notice = Some(error);
+                    cx.notify();
+                }
+            }
+            return;
+        };
+        let editor = cx.new(|cx| {
+            ComposerView::new(
+                mode,
+                self.api.clone(),
+                writer.session,
+                writer.cookie,
+                Some(self.prefs.check_after_publish),
+                window,
+                cx,
+            )
+        });
+        editor.update(cx, |editor, cx| editor.set_palette(self.palette, cx));
+        let events = cx.subscribe(&editor, |view, _, event: &ComposerEvent, cx| {
+            view.composer.take();
+            match event {
+                ComposerEvent::Cancel => {}
+                ComposerEvent::Published {
+                    id,
+                    check_public,
+                    warning,
+                } => {
+                    view.notice = Some(warning.clone().unwrap_or_else(|| {
+                        if id.is_none() && *check_public {
+                            "动态已提交。哔哩哔哩未返回编号，暂时无法自动检查可见性。".into()
+                        } else {
+                            "已提交动态。".into()
+                        }
+                    }));
+                    view.mark_changed(cx);
+                    view.refresh(cx);
+                    if let Some(id) = id
+                        && *check_public
+                    {
+                        view.check_visibility(*id, Duration::from_secs(5), cx);
+                    }
+                }
+                ComposerEvent::Edited => {
+                    view.notice = Some("已更新动态。".into());
+                    view.mark_changed(cx);
+                    view.refresh(cx);
+                }
+            }
+            cx.notify();
+        });
+        self.menu = None;
+        self.composer = Some((editor, events));
+        cx.notify();
+    }
+
+    fn check_visibility(&mut self, id: DynamicId, delay: Duration, cx: &mut Context<Self>) {
+        let api = self.api.clone();
+        if delay.is_zero() {
+            self.notice = Some("正在以游客身份检查动态…".into());
+        }
+        self.visibility_check = Some(cx.spawn(async move |view, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let result = cx
+                .background_executor()
+                .spawn(async move { api.check_dynamic_visibility(id) })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.visibility_check.take();
+                view.notice = Some(match result {
+                    Ok(true) => "游客可以查看此动态。".into(),
+                    Ok(false) => "游客无法查看此动态。".into(),
+                    Err(error) => format!("无法确认动态可见性。{error}"),
+                });
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn close_panel(&mut self) {
+        self.panel_request.take();
+        self.panel.take();
+    }
+}

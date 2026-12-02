@@ -1,0 +1,380 @@
+use std::{num::NonZeroU64, time::Duration};
+
+use giligili::{
+    bilibili::{
+        Api, RequestError,
+        favorites::Folder,
+        list::{HistoryKey, List, ListItem, ListKey, WatchLaterCleanup, WatchLaterTransfer},
+    },
+    playlist::{Order, Playlist},
+};
+use gpui_kit::{Context, PromptLevel, Task, Window};
+
+use crate::{account_view::AccountChanges, ui::Load};
+
+use super::{LibraryAccount, LibraryEvent, LibraryList, LibraryView};
+
+#[derive(Default)]
+pub(super) struct Actions {
+    work: Option<Task<()>>,
+    status_request: Option<Task<()>>,
+    pub(super) history_status: Option<Load<bool>>,
+    pub(super) notice: Option<String>,
+    pub(super) transfer: Option<TransferFolders>,
+}
+
+impl Actions {
+    pub(super) fn working(&self) -> bool {
+        self.work.is_some()
+    }
+}
+
+pub(super) struct TransferFolders {
+    pub(super) operation: WatchLaterTransfer,
+    pub(super) folders: Vec<Folder>,
+}
+
+pub(super) enum Change {
+    RemoveLater(Vec<NonZeroU64>),
+    ClearLater(WatchLaterCleanup),
+    TransferLater(Vec<NonZeroU64>, Folder, WatchLaterTransfer),
+    RemoveHistory(Vec<HistoryKey>),
+    ClearHistory,
+    PauseHistory(bool),
+}
+
+impl Change {
+    fn confirm(&self) -> Option<(String, &'static str)> {
+        let (title, action) = match self {
+            Self::RemoveLater(aids) => (format!("从稍后再看删除 {} 项？", aids.len()), "删除"),
+            Self::ClearLater(cleanup) => {
+                let title = match cleanup {
+                    WatchLaterCleanup::Invalid => "清空稍后再看中的失效视频？",
+                    WatchLaterCleanup::Completed => "清空稍后再看中已看完的视频？",
+                    WatchLaterCleanup::All => "清空整个稍后再看列表？",
+                };
+                (title.into(), "清空")
+            }
+            Self::TransferLater(aids, folder, WatchLaterTransfer::Move) => (
+                format!("将 {} 项移动到「{}」？", aids.len(), folder.title),
+                "移动",
+            ),
+            Self::RemoveHistory(keys) => (format!("删除 {} 条观看记录？", keys.len()), "删除"),
+            Self::ClearHistory => ("清空账号的全部观看记录？".into(), "清空"),
+            Self::PauseHistory(_) | Self::TransferLater(_, _, WatchLaterTransfer::Copy) => {
+                return None;
+            }
+        };
+        Some((title, action))
+    }
+
+    fn submit(&self, api: &Api, account: &LibraryAccount) -> Result<(), RequestError> {
+        let cookie = &account.cookie;
+        let csrf = account.csrf.as_deref().ok_or_else(|| {
+            RequestError::Unavailable("当前登录缺少操作凭据，请重新登录。".into())
+        })?;
+        match self {
+            Self::RemoveLater(aids) => api.delete_watch_later(cookie, csrf, aids),
+            Self::ClearLater(cleanup) => api.clear_watch_later(cookie, csrf, *cleanup),
+            Self::TransferLater(aids, folder, operation) => {
+                api.transfer_watch_later(cookie, csrf, aids, folder.id, *operation, account.uid)
+            }
+            Self::RemoveHistory(keys) => api.delete_history(cookie, csrf, keys),
+            Self::ClearHistory => api.clear_history(cookie, csrf),
+            Self::PauseHistory(paused) => api.set_history_paused(cookie, csrf, *paused),
+        }
+    }
+
+    fn success(&self) -> &'static str {
+        match self {
+            Self::RemoveLater(_) => "已从稍后再看删除",
+            Self::ClearLater(_) => "已清空稍后再看中的所选内容",
+            Self::TransferLater(_, _, WatchLaterTransfer::Copy) => "已复制到收藏夹",
+            Self::TransferLater(_, _, WatchLaterTransfer::Move) => "已移动到收藏夹",
+            Self::RemoveHistory(_) => "已删除观看记录",
+            Self::ClearHistory => "已清空观看记录",
+            Self::PauseHistory(true) => "已暂停平台观看记录",
+            Self::PauseHistory(false) => "已恢复平台观看记录",
+        }
+    }
+}
+
+impl LibraryView {
+    fn action_account(&mut self, cx: &mut Context<Self>) -> Option<LibraryAccount> {
+        if self.account_revision != AccountChanges::revision(cx, self.list.purpose()) {
+            self.refresh_account(cx);
+            return None;
+        }
+        if self.actions.working() {
+            return None;
+        }
+        self.account.clone()
+    }
+
+    fn run_action<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        request: impl FnOnce(Api) -> Result<T, RequestError> + Send + 'static,
+        complete: impl FnOnce(&mut Self, Result<T, RequestError>, &mut Context<Self>) + 'static,
+    ) {
+        let api = cx.global::<Api>().clone();
+        let revision = self.account_revision;
+        self.actions.notice = None;
+        self.actions.work = Some(cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { request(api) })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                if revision != AccountChanges::revision(cx, view.list.purpose()) {
+                    view.refresh_account(cx);
+                    return;
+                }
+                view.actions.work = None;
+                complete(view, result, cx);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn ensure_history_status(
+        &mut self,
+        account: &LibraryAccount,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.list, LibraryList::History) || self.actions.history_status.is_some() {
+            return;
+        }
+        let api = cx.global::<Api>().clone();
+        let cookie = account.cookie.clone();
+        let revision = self.account_revision;
+        self.actions.history_status = Some(Load::Loading);
+        self.actions.status_request = Some(cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { api.history_paused(&cookie) })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                if revision == AccountChanges::revision(cx, view.list.purpose()) {
+                    view.actions.status_request = None;
+                    view.actions.history_status = Some(result.into());
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(super) fn refresh_history_status(&mut self, cx: &mut Context<Self>) {
+        if let Some(account) = self.action_account(cx) {
+            self.actions.status_request.take();
+            self.actions.history_status = None;
+            self.ensure_history_status(&account, cx);
+        }
+    }
+
+    pub(super) fn toggle_selected(&mut self, key: &ListKey, cx: &mut Context<Self>) {
+        if self.action_account(cx).is_none() {
+            return;
+        }
+        if !self.selected.remove(key) {
+            self.selected.insert(key.clone());
+        }
+        self.actions.transfer = None;
+        cx.notify();
+    }
+
+    fn selected_aids(&self) -> Vec<NonZeroU64> {
+        self.selected
+            .iter()
+            .filter_map(|key| match key {
+                ListKey::WatchLater(aid) => Some(*aid),
+                ListKey::History(_) => None,
+            })
+            .collect()
+    }
+
+    pub(super) fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let change = match self.list {
+            LibraryList::WatchLater => Change::RemoveLater(self.selected_aids()),
+            LibraryList::History => Change::RemoveHistory(
+                self.selected
+                    .iter()
+                    .filter_map(|key| match key {
+                        ListKey::History(key) => Some(key.clone()),
+                        ListKey::WatchLater(_) => None,
+                    })
+                    .collect(),
+            ),
+        };
+        self.change(change, window, cx);
+    }
+
+    pub(super) fn delete_completed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.change(
+            Change::RemoveHistory(self.completed.iter().cloned().collect()),
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn choose_transfer(
+        &mut self,
+        operation: WatchLaterTransfer,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(account) = self.action_account(cx) else {
+            return;
+        };
+        if self.selected.is_empty() {
+            return;
+        }
+        self.actions.transfer = None;
+        self.run_action(
+            cx,
+            move |api| api.favorite_folders(account.uid, &account.cookie),
+            move |view, result, _| match result {
+                Ok(folders) if folders.is_empty() => {
+                    view.actions.notice = Some("当前账号没有收藏夹".into())
+                }
+                Ok(folders) => view.actions.transfer = Some(TransferFolders { operation, folders }),
+                Err(error) => view.actions.notice = Some(format!("无法加载收藏夹。{error}")),
+            },
+        );
+    }
+
+    pub(super) fn transfer_to(
+        &mut self,
+        folder: Folder,
+        operation: WatchLaterTransfer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.change(
+            Change::TransferLater(self.selected_aids(), folder, operation),
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn change(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = self.action_account(cx) else {
+            return;
+        };
+        match &change {
+            Change::RemoveLater(aids) | Change::TransferLater(aids, _, _) if aids.is_empty() => {
+                return;
+            }
+            Change::RemoveHistory(keys) if keys.is_empty() => return,
+            _ => {}
+        }
+        let Some((title, action)) = change.confirm() else {
+            self.submit_change(change, account, cx);
+            return;
+        };
+        let revision = self.account_revision;
+        let answer = window.prompt(PromptLevel::Warning, &title, None, &[action, "取消"], cx);
+        self.actions.work = Some(cx.spawn(async move |view, cx| {
+            let confirmed = answer.await.ok() == Some(0);
+            let _ = view.update(cx, |view, cx| {
+                if revision != AccountChanges::revision(cx, view.list.purpose()) {
+                    view.refresh_account(cx);
+                    return;
+                }
+                view.actions.work = None;
+                if confirmed {
+                    view.submit_change(change, account, cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn submit_change(&mut self, change: Change, account: LibraryAccount, cx: &mut Context<Self>) {
+        let success = change.success();
+        let update_status = matches!(change, Change::PauseHistory(_));
+        let copy = matches!(
+            change,
+            Change::TransferLater(_, _, WatchLaterTransfer::Copy)
+        );
+        self.run_action(
+            cx,
+            move |api| change.submit(&api, &account),
+            move |view, result, cx| {
+                match result {
+                    Ok(()) => {
+                        view.actions.notice = Some(success.into());
+                        if copy {
+                            view.selected.clear();
+                            view.actions.transfer = None;
+                        } else if !update_status {
+                            view.first_page(cx);
+                        }
+                    }
+                    Err(error) => view.actions.notice = Some(format!("操作失败。{error}")),
+                }
+                if update_status {
+                    view.refresh_history_status(cx);
+                }
+            },
+        );
+    }
+
+    pub(super) fn play_all(&mut self, cx: &mut Context<Self>) {
+        let Some(account) = self.action_account(cx) else {
+            return;
+        };
+        let query = self.watch_later;
+        let keyword = self.keyword.clone();
+        self.run_action(
+            cx,
+            move |api| {
+                let mut episodes = Vec::new();
+                let mut cursor = None;
+                loop {
+                    let page = api.content_list(
+                        List::WatchLater(query),
+                        &keyword,
+                        cursor.as_ref(),
+                        &account.cookie,
+                    )?;
+                    episodes.extend(
+                        page.items
+                            .into_iter()
+                            .filter_map(ListItem::into_queued_episode),
+                    );
+                    let Some(next) = page.next else {
+                        break;
+                    };
+                    cursor = Some(next);
+                }
+                Playlist::new(episodes, 0, Order::Forward).ok_or_else(|| {
+                    RequestError::Unavailable("当前列表没有可加入播放队列的普通视频。".into())
+                })
+            },
+            |view, result, cx| match result {
+                Ok(playlist) => cx.emit(LibraryEvent::Playlist(playlist)),
+                Err(error) => view.actions.notice = Some(error.to_string()),
+            },
+        );
+    }
+
+    pub(super) fn open_item(&mut self, action: LibraryEvent, cx: &mut Context<Self>) {
+        if self.action_account(cx).is_some() {
+            cx.emit(action);
+        }
+    }
+}
+
+pub(super) fn time_label(time: Duration) -> String {
+    let seconds = time.as_secs();
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    }
+}

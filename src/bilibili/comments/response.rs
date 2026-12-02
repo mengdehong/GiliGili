@@ -1,0 +1,404 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU64,
+};
+
+use serde::Deserialize;
+use serde_json::Value;
+use url::Url;
+
+use super::{Author, Comment, Content, Emote, Page, Picture, Pin, RequestError, Subject, Vote};
+
+pub(super) fn page(value: &Value, prior_offset: Option<&str>) -> Page {
+    let mut seen = BTreeSet::new();
+    let owner_pins = [&value["top"]["upper"], &value["upper"]["top"]]
+        .into_iter()
+        .map(|value| (value, Some(Pin::Owner)));
+    let platform_pins = [&value["top"]["admin"], &value["top"]["vote"]]
+        .into_iter()
+        .chain(list(&value["top_replies"]))
+        .map(|value| (value, Some(Pin::Platform)));
+    let ordinary = list(&value["replies"]).iter().map(|value| (value, None));
+    let mut items = Vec::new();
+    for (value, pin) in owner_pins.chain(platform_pins).chain(ordinary) {
+        if let Some(mut comment) = reply(value)
+            && seen.insert(comment.id)
+        {
+            comment.pin = comment.pin.or(pin);
+            items.push(comment);
+        }
+    }
+    let cursor = &value["cursor"];
+    let next = text(&cursor["pagination_reply"]["next_offset"])
+        .filter(|offset| cursor["is_end"] != true && Some(*offset) != prior_offset)
+        .map(str::to_owned);
+    Page {
+        items,
+        next,
+        total: number(&cursor["all_count"]),
+    }
+}
+
+pub(super) fn reply(value: &Value) -> Option<Comment> {
+    let id = field_id(value, "rpid", "rpid_str")?;
+    let content = &value["content"];
+    let member = &value["member"];
+    let mentions = list(&content["members"])
+        .iter()
+        .filter_map(|member| {
+            let name = text(&member["uname"])?;
+            let mid = field_id(member, "mid", "mid_str")?;
+            Some((name.to_owned(), mid))
+        })
+        .chain(
+            [&content["at_name_to_mid"], &content["at_name_to_mid_str"]]
+                .into_iter()
+                .flat_map(object_entries)
+                .filter_map(|(name, mid)| Some((name.to_owned(), NonZeroU64::new(number(mid)?)?))),
+        )
+        .collect();
+    let links = object_entries(&content["jump_url"])
+        .filter_map(|(label, data)| {
+            let url = text(&data["pc_url"])
+                .or_else(|| text(&data["url"]))
+                .or_else(|| text(data))?;
+            Some((label.to_owned(), public_url(url)?))
+        })
+        .collect();
+    let message = content["message"].as_str().unwrap_or_default();
+    let commercial = commercial_url(message)
+        || object_entries(&content["jump_url"]).any(|(_, link)| {
+            let extra = &link["extra"];
+            [&link["pc_url"], &link["app_url"], &link["url"], link]
+                .into_iter()
+                .filter_map(Value::as_str)
+                .any(commercial_url)
+                || [link, extra].into_iter().any(|detail| {
+                    number(&detail["goods_cm_control"]) == Some(1)
+                        || number(&detail["goods_item_id"]).is_some_and(|id| id != 0)
+                        || !detail["goods_prefetched_cache"].is_null()
+                })
+        });
+    let emotes = object_entries(&content["emote"])
+        .filter_map(|(token, entry)| Some((token.to_owned(), emote(entry, token)?)))
+        .collect();
+    Some(Comment {
+        id,
+        root: field_id(value, "root", "root_str"),
+        parent: field_id(value, "parent", "parent_str"),
+        author: Author {
+            id: field_id(member, "mid", "mid_str").or_else(|| field_id(value, "mid", "mid_str")),
+            name: text(&member["uname"]).unwrap_or("用户").into(),
+            avatar: asset(&member["avatar"]),
+            level: small_number(&member["level_info"]["current_level"]),
+            vip: number(&member["vip"]["vipStatus"]) == Some(1),
+            verified: number(&member["official_verify"]["type"]).is_some(),
+        },
+        message: message.into(),
+        posted_at: number(&value["ctime"]).unwrap_or_default(),
+        likes: number(&value["like"]).unwrap_or_default(),
+        vote: match number(&value["action"]) {
+            Some(1) => Vote::Like,
+            Some(2) => Vote::Dislike,
+            _ => Vote::None,
+        },
+        reply_count: number(&value["rcount"])
+            .or_else(|| number(&value["count"]))
+            .unwrap_or_default(),
+        pictures: list(&content["pictures"])
+            .iter()
+            .filter_map(|value| picture(value, "img"))
+            .collect(),
+        emotes,
+        mentions,
+        links,
+        folded: value["folder"]["is_folded"] == true
+            || value["reply_control"]["is_folded_reply"] == true,
+        pin: (value["reply_control"]["is_up_top"] == true).then_some(Pin::Owner),
+        author_liked: value["up_action"]["like"] == true,
+        commercial,
+    })
+}
+
+pub(super) fn album(value: &Value, target: Option<NonZeroU64>) -> Result<Content, RequestError> {
+    let sections = list(&value["section"])
+        .iter()
+        .flat_map(|section| list(&section["episodes"]));
+    let mut seen = BTreeSet::new();
+    let episodes: Vec<_> = list(&value["episodes"])
+        .iter()
+        .chain(sections)
+        .filter_map(|episode| {
+            let id = field_id(episode, "ep_id", "ep_id_str")
+                .or_else(|| field_id(episode, "id", "id_str"))?;
+            let oid = field_id(episode, "aid", "aid_str")?;
+            let title = text(&episode["show_title"])
+                .or_else(|| text(&episode["long_title"]))
+                .or_else(|| text(&episode["title"]))
+                .map_or_else(|| format!("分集 {id}"), str::to_owned);
+            seen.insert(id).then_some((id, title, oid))
+        })
+        .collect();
+    let (_, episode, oid) = episodes
+        .iter()
+        .find(|(id, _, _)| target.is_none_or(|target| target == *id))
+        .ok_or_else(|| RequestError::Unavailable("此番剧没有可用的分集评论。".into()))?;
+    let title = text(&value["season_title"])
+        .or_else(|| text(&value["title"]))
+        .unwrap_or("番剧");
+    let title = format!("{title} · {episode}");
+    let oid = *oid;
+    Ok(Content {
+        subject: Subject { kind: 1, oid },
+        title,
+        owner: field_id(&value["up_info"], "mid", "mid_str"),
+        description: text(&value["evaluate"]).unwrap_or_default().into(),
+        episodes: episodes
+            .into_iter()
+            .map(|(id, title, _)| (id, title))
+            .collect(),
+        emotes: BTreeMap::new(),
+    })
+}
+
+pub(super) fn dynamic(html: &str, id: NonZeroU64) -> Result<Content, RequestError> {
+    let (_, state) = html
+        .split_once("window.__INITIAL_STATE__=")
+        .ok_or_else(super::missing_data)?;
+    let state = Value::deserialize(&mut serde_json::Deserializer::from_str(state))
+        .map_err(|_| super::missing_data())?;
+    let detail = &state["detail"];
+    let basic = &detail["basic"];
+    let subject = field_id(basic, "comment_id", "comment_id_str")
+        .zip(small_number(&basic["comment_type"]).filter(|kind| *kind > 0))
+        .filter(|_| field_id(detail, "id", "id_str") == Some(id))
+        .map(|(oid, kind)| Subject { kind, oid })
+        .ok_or_else(|| RequestError::Unavailable("此动态没有可用的评论区。".into()))?;
+    let modules = list(&detail["modules"]);
+    let title = modules
+        .iter()
+        .find_map(|module| text(&module["module_title"]["text"]))
+        .or_else(|| text(&basic["title"]).map(|title| title.trim_end_matches(" - 哔哩哔哩")))
+        .unwrap_or("动态")
+        .into();
+    let mut emotes = BTreeMap::new();
+    let description = modules
+        .iter()
+        .flat_map(|module| list(&module["module_content"]["paragraphs"]))
+        .filter_map(|paragraph| {
+            let nodes = list(&paragraph["text"]["nodes"]);
+            let mut line = String::new();
+            for node in nodes {
+                let rich = &node["rich"];
+                if let Some(word) = node["word"]["words"].as_str() {
+                    line.push_str(word);
+                } else if let Some(token) = text(&rich["orig_text"]).or_else(|| text(&rich["text"]))
+                {
+                    let emoji = &rich["emoji"];
+                    if let Some(url) = asset(&emoji["webp_url"])
+                        .or_else(|| asset(&emoji["gif_url"]))
+                        .or_else(|| asset(&emoji["icon_url"]))
+                    {
+                        emotes.insert(
+                            token.into(),
+                            Emote {
+                                token: token.into(),
+                                url,
+                                label: emote_label(token),
+                            },
+                        );
+                    }
+                    line.push_str(token);
+                }
+            }
+            (!line.is_empty()).then_some(line)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(Content {
+        subject,
+        title,
+        owner: field_id(basic, "uid", "uid_str"),
+        description,
+        episodes: Vec::new(),
+        emotes,
+    })
+}
+
+pub(super) fn article(value: &Value, id: NonZeroU64) -> Content {
+    Content {
+        subject: Subject { kind: 12, oid: id },
+        title: text(&value["title"]).unwrap_or("专栏").into(),
+        owner: field_id(value, "mid", "mid_str"),
+        description: text(&value["summary"]).unwrap_or_default().into(),
+        episodes: Vec::new(),
+        emotes: BTreeMap::new(),
+    }
+}
+
+pub(super) fn emotes(value: &Value) -> Vec<Emote> {
+    let mut seen = BTreeSet::new();
+    list(&value["packages"])
+        .iter()
+        .flat_map(|package| list(&package["emote"]))
+        .filter_map(|entry| emote(entry, text(&entry["text"])?))
+        .filter(|emote| seen.insert(emote.token.clone()))
+        .collect()
+}
+
+pub(super) fn picture(value: &Value, prefix: &str) -> Option<Picture> {
+    let (url, width, height) = if prefix == "image" {
+        (
+            &value["image_url"],
+            &value["image_width"],
+            &value["image_height"],
+        )
+    } else {
+        (&value["img_src"], &value["img_width"], &value["img_height"])
+    };
+    Some(Picture {
+        url: asset(url)?,
+        width: small_number(width).unwrap_or_default(),
+        height: small_number(height).unwrap_or_default(),
+        motion: None,
+    })
+}
+
+fn emote(value: &Value, token: &str) -> Option<Emote> {
+    Some(Emote {
+        token: token.into(),
+        url: asset(&value["url"])?,
+        label: text(&value["jump_title"])
+            .or_else(|| text(&value["meta"]["alias"]))
+            .map_or_else(|| emote_label(token), str::to_owned),
+    })
+}
+
+fn emote_label(token: &str) -> String {
+    token
+        .strip_prefix('[')
+        .and_then(|name| name.strip_suffix(']'))
+        .unwrap_or(token)
+        .into()
+}
+
+pub(super) fn number(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+}
+
+fn small_number(value: &Value) -> Option<u32> {
+    number(value)?.try_into().ok()
+}
+
+pub(super) fn field_id(
+    value: &Value,
+    number_field: &str,
+    string_field: &str,
+) -> Option<NonZeroU64> {
+    number(&value[string_field])
+        .and_then(NonZeroU64::new)
+        .or_else(|| number(&value[number_field]).and_then(NonZeroU64::new))
+}
+
+pub(super) fn list(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+fn object_entries(value: &Value) -> impl Iterator<Item = (&String, &Value)> {
+    value.as_object().into_iter().flatten()
+}
+
+fn text(value: &Value) -> Option<&str> {
+    value.as_str().filter(|value| !value.trim().is_empty())
+}
+
+fn asset(value: &Value) -> Option<String> {
+    let normalized = public_url(text(value)?)?;
+    super::super::https_url(&normalized).map(|url| url.into())
+}
+
+fn public_url(text: &str) -> Option<String> {
+    let mut url = match text.strip_prefix("//") {
+        Some(path) => Url::parse(&format!("https://{path}")),
+        None => Url::parse(text),
+    }
+    .ok()?;
+    if url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    match url.scheme() {
+        "http" => url.set_scheme("https").ok()?,
+        "https" => {}
+        _ => return None,
+    }
+    Some(url.into())
+}
+
+fn commercial_url(text: &str) -> bool {
+    text.contains("//gaoneng.bilibili.com/tetris") || text.contains("//b23.tv/mall-")
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn reads_mentions_from_string_identifier_map() {
+        let comment = reply(&json!({
+            "rpid": 42,
+            "content": {
+                "message": "@用户",
+                "at_name_to_mid_str": { "用户": "9007199254740993" }
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            comment.mentions.get("用户").map(|uid| uid.get()),
+            Some(9007199254740993)
+        );
+    }
+
+    #[test]
+    fn retains_sticky_and_rich_replies_with_mixed_identifier_formats() {
+        let payload = json!({
+            "top_replies": [{ "rpid_str": "9007199254740993", "content": { "message": "置顶" } }],
+            "replies": [
+                { "rpid": 9007199254740993_u64 },
+                {
+                    "rpid": "42",
+                    "member": { "mid": "7", "uname": "测试" },
+                    "folder": { "is_folded": true },
+                    "content": {
+                        "message": "@测试 [doge] 商品",
+                        "at_name_to_mid": { "测试": "7" },
+                        "jump_url": {
+                            "商品": {
+                                "pc_url": "//www.bilibili.com/",
+                                "extra": { "goods_item_id": 9 }
+                            }
+                        },
+                        "pictures": [
+                            { "img_src": "//i0.hdslb.com/image.png", "img_width": "16", "img_height": 32 }
+                        ],
+                        "emote": { "[doge]": { "url": "//i0.hdslb.com/emote.png" } }
+                    }
+                }
+            ],
+            "cursor": { "pagination_reply": { "next_offset": "next" } }
+        });
+        let page = page(&payload, Some("next"));
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].id.get(), 9007199254740993);
+        assert!(page.items[0].pin.is_some());
+        assert_eq!(page.next, None);
+        let item = &page.items[1];
+        assert!(item.folded);
+        assert!(item.commercial);
+        assert_eq!(item.mentions["测试"].get(), 7);
+        assert_eq!(item.links["商品"], "https://www.bilibili.com/");
+        assert_eq!(item.emotes["[doge]"].label, "doge");
+        assert_eq!(item.pictures[0].height, 32);
+    }
+}
