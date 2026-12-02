@@ -13,7 +13,13 @@ use gpui_kit::{
     px, rgb,
 };
 
-use crate::{MainView, PageContent, ui::Palette};
+use crate::{MainView, PageContent, navigation::chrome::INSET, ui::Palette};
+
+const SIDEBAR_LAYOUT_MIN: f32 = 720.;
+const SIDEBAR_DEFAULT: f32 = 176.;
+const SIDEBAR_MIN: f32 = 120.;
+const SIDEBAR_MAX: f32 = 280.;
+const SETTINGS_CONTENT_MIN: f32 = 440.;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Section {
@@ -72,6 +78,7 @@ pub(crate) struct Sections {
     focus: [FocusHandle; Section::ALL.len()],
     compact: Cell<bool>,
     selected: Cell<Section>,
+    requested_sidebar_width: Cell<Option<f32>>,
 }
 
 impl Sections {
@@ -89,6 +96,7 @@ impl Sections {
             focus: Section::ALL.map(|_| cx.focus_handle().tab_stop(true)),
             compact: Cell::new(false),
             selected: Cell::default(),
+            requested_sidebar_width: Cell::default(),
         }
     }
 
@@ -96,16 +104,42 @@ impl Sections {
         self.selected.get()
     }
 
-    pub(crate) fn sidebar(&self, palette: Palette, scale: f32, cx: &Context<MainView>) -> Div {
+    pub(super) fn sidebar_width(&self, available: f32) -> Option<f32> {
+        (available >= SIDEBAR_LAYOUT_MIN).then(|| {
+            Self::clamp_sidebar_width(
+                available,
+                self.requested_sidebar_width.get().unwrap_or(SIDEBAR_DEFAULT),
+            )
+        })
+    }
+
+    pub(super) fn resize_sidebar(&self, width: Option<f32>, available: f32) -> bool {
+        let width = width.map(|width| Self::clamp_sidebar_width(available, width));
+        self.requested_sidebar_width.replace(width) != width
+    }
+
+    fn clamp_sidebar_width(available: f32, width: f32) -> f32 {
+        width.clamp(
+            SIDEBAR_MIN,
+            (available - INSET - SETTINGS_CONTENT_MIN).clamp(SIDEBAR_MIN, SIDEBAR_MAX),
+        )
+    }
+
+    pub(super) fn sidebar(
+        &self,
+        width: f32,
+        palette: Palette,
+        scale: f32,
+        cx: &Context<MainView>,
+    ) -> Div {
         div()
-            .w(px(176. * scale))
+            .relative()
+            .w(px(width * scale))
             .pr(px(12. * scale))
             .flex()
             .flex_col()
             .flex_none()
             .gap_1()
-            .border_r_1()
-            .border_color(rgb(palette.border))
             .children(
                 Section::ALL
                     .into_iter()
@@ -144,10 +178,11 @@ impl Sections {
 
     pub(crate) fn update_layout(
         &self,
-        compact: bool,
+        available: f32,
         window: &mut Window,
         cx: &mut Context<MainView>,
     ) {
+        let compact = self.sidebar_width(available).is_none();
         if self.compact.replace(compact) == compact {
             return;
         }

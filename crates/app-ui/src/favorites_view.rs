@@ -1,17 +1,18 @@
 use media_core::playlist::{Order, Playlist};
 mod render;
+mod reorder;
 
 use std::{collections::BTreeSet, num::NonZeroU64, path::PathBuf, rc::Rc};
 
 use app_core::{
-    Application, Episode, RequestError,
+    Application, Episode, RequestError, VideoCard,
     accounts::Purpose,
     favorites::{
         FavoriteCategory, FavoriteEntryPage, FavoriteOrder, FavoritePage, FavoriteResource,
         FavoriteScope, Folder, FolderDraft, MANUAL_SORT_LIMIT, NoteKind, PAGE_SIZE, ResourceId,
         SubscriptionId, SubscriptionPage, Transfer,
     },
-    links::LinkTarget,
+    links::{LinkTarget, VideoLink},
     pgc::FollowStatus,
     pgc_browse::BrowseKind,
     video::VideoAccount,
@@ -22,6 +23,7 @@ use gpui_kit::{
     prelude::*,
 };
 use http::HeaderValue;
+use reorder::OrderList;
 
 use crate::{
     MainView,
@@ -50,17 +52,6 @@ pub(crate) enum DetailOrigin {
 }
 
 impl Location {
-    fn title(&self) -> &'static str {
-        match self {
-            Self::Favorites
-            | Self::Detail {
-                id: SubscriptionId::Folder(_),
-                ..
-            } => "收藏",
-            Self::Subscriptions | Self::Detail { .. } => "订阅",
-        }
-    }
-
     fn public(&self) -> bool {
         matches!(self, Self::Detail { .. })
     }
@@ -69,6 +60,11 @@ impl Location {
 #[derive(Clone)]
 enum Event {
     Open(LinkTarget),
+    Video {
+        link: VideoLink,
+        card: VideoCard,
+        play_now: bool,
+    },
     Show(Location),
     Playlist(Playlist<Episode>),
     SignIn,
@@ -300,10 +296,10 @@ struct Editor {
 
 enum Panel {
     Editor(Editor),
-    FolderOrder(Vec<Folder>),
+    FolderOrder(OrderList<Folder>),
     ResourceOrder {
         folder: NonZeroU64,
-        items: Vec<FavoriteResource>,
+        order: OrderList<(ResourceId, FavoriteResource)>,
     },
     Share {
         folder: NonZeroU64,
@@ -413,10 +409,6 @@ impl FavoritesView {
         };
         view.load(cx);
         view
-    }
-
-    pub(crate) fn title(&self) -> &'static str {
-        self.location.title()
     }
 
     pub(crate) fn set_layout(&mut self, width: f32, palette: Palette, cx: &mut Context<Self>) {
@@ -872,59 +864,44 @@ impl FavoritesView {
                     Some(MANUAL_SORT_LIMIT),
                 )
             },
-            move |view, mut items, cx| {
-                items.retain(|item| item.id.is_some());
-                if items.len() < 2 {
+            move |view, items, cx| {
+                let order = OrderList::new(
+                    items
+                        .into_iter()
+                        .filter_map(|item| item.id.map(|id| (id, item)))
+                        .collect(),
+                );
+                if order.items.len() < 2 {
                     view.notice = Some("至少需要两项可排序内容。".into());
                     return;
                 }
-                view.panel = Some(Panel::ResourceOrder { folder, items });
+                view.panel = Some(Panel::ResourceOrder { folder, order });
                 view.scroll.set_offset(Default::default());
                 cx.notify();
             },
         );
     }
 
-    fn move_resource(&mut self, index: usize, delta: isize, cx: &mut Context<Self>) {
-        let Some(Panel::ResourceOrder { items, .. }) = &mut self.panel else {
-            return;
-        };
-        let Some(to) = index
-            .checked_add_signed(delta)
-            .filter(|to| *to < items.len())
-        else {
-            return;
-        };
-        items.swap(index, to);
-        cx.notify();
-    }
-
     fn save_resource_order(&mut self, cx: &mut Context<Self>) {
-        let Some(Panel::ResourceOrder { folder, items }) = &self.panel else {
+        let Some(Panel::ResourceOrder { folder, order }) = &self.panel else {
             return;
         };
         let folder = *folder;
-        let desired: Vec<_> = items.iter().filter_map(|item| item.id).collect();
+        let desired: Vec<_> = order.items.iter().map(|(id, _)| *id).collect();
         self.change(cx, "已保存视频顺序。", move |api, account| {
             api.favorites()
                 .sort_favorite_resources(account, folder, &desired)
         });
     }
 
-    fn move_folder(&mut self, index: usize, delta: isize, cx: &mut Context<Self>) {
-        let Some(Panel::FolderOrder(folders)) = &mut self.panel else {
+    fn save_folder_order(&mut self, cx: &mut Context<Self>) {
+        let Some(Panel::FolderOrder(order)) = &self.panel else {
             return;
         };
-        let Some(to) = index
-            .checked_add_signed(delta)
-            .filter(|to| *to < folders.len())
-        else {
-            return;
-        };
-        if !folders[index].is_default() && !folders[to].is_default() {
-            folders.swap(index, to);
-            cx.notify();
-        }
+        let ids: Vec<_> = order.items.iter().map(|folder| folder.id).collect();
+        self.change(cx, "已保存收藏夹顺序。", move |api, account| {
+            api.favorites().sort_favorite_folders(account, &ids)
+        });
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
@@ -1027,7 +1004,20 @@ impl MainView {
                 return;
             }
             match event {
-                Event::Open(target) => view.open_link_target(target, window, cx),
+                Event::Open(target) => {
+                    view.open_link_target(target, view.settings.browser, window, cx)
+                }
+                Event::Video { link, card, play_now } => {
+                    view.open_detail(
+                        link.clone(),
+                        Some(card.clone()),
+                        None,
+                        None,
+                        *play_now,
+                        window,
+                        cx,
+                    );
+                }
                 Event::Show(location) => view.open_favorites(location.clone(), window, cx),
                 Event::Playlist(playlist) => {
                     let link = playlist.current().playback_link(true);

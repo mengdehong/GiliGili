@@ -123,6 +123,7 @@ pub const SUBMISSION_URL: &str = "https://member.bilibili.com/platform/upload/vi
 pub type OwnSpace = Arc<dyn OwnSpaceSession>;
 
 pub trait OwnSpaceSession: Send + Sync {
+    fn avatar(&self) -> Result<Option<String>, RequestError>;
     fn profile(&self) -> Result<Profile, RequestError>;
     fn save_profile(&self, fields: &ProfileFields) -> Result<(), RequestError>;
     fn upload_avatar(&self, path: &Path) -> Result<(), RequestError>;

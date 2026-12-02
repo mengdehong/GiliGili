@@ -20,7 +20,7 @@ impl platform::desktop::DesktopView for MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        Self::open_link_target(self, target, window, cx);
+        Self::open_link_target(self, target, self.settings.browser, window, cx);
     }
 }
 

@@ -131,10 +131,6 @@ impl LibraryView {
         view
     }
 
-    pub fn title(&self) -> &'static str {
-        self.list.label()
-    }
-
     pub fn set_layout(&mut self, width: f32, palette: Palette, cx: &mut Context<Self>) {
         if self.palette != palette || self.width != width {
             self.palette = palette;
@@ -366,7 +362,7 @@ impl MainView {
                         } else if let Some(source) = Source::from_url(url) {
                             view.open_comments(source, url.clone(), window, cx);
                         } else {
-                            view.open_web_page(url.as_str(), window, cx);
+                            Self::open_web_page(url.as_str(), view.settings.browser, window, cx);
                         }
                     }
                 },

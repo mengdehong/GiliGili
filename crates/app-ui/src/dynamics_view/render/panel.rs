@@ -1,4 +1,4 @@
-use app_core::dynamics::DYNAMIC_REPORT_REASONS;
+use app_core::dynamics::{DYNAMIC_REPORT_REASONS, DetailTarget};
 use gpui_kit::{
     Context, Div, ObjectFit,
     component::{
@@ -52,7 +52,9 @@ impl DynamicsView {
                                         .ghost()
                                         .label("查看转发")
                                         .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.emit(DynamicsEvent::Open(Screen::Post(id)))
+                                            cx.emit(DynamicsEvent::Open(Screen::Post(
+                                                DetailTarget::Dynamic(id),
+                                            )))
                                         }))
                                 })),
                         )
@@ -119,7 +121,9 @@ impl DynamicsView {
                                             .ghost()
                                             .label("详情")
                                             .on_click(cx.listener(move |_, _, _, cx| {
-                                                cx.emit(DynamicsEvent::Open(Screen::Post(id)))
+                                                cx.emit(DynamicsEvent::Open(Screen::Post(
+                                                    DetailTarget::Dynamic(id),
+                                                )))
                                             })),
                                     )
                             }))

@@ -26,13 +26,13 @@ pub struct AlbumId(pub NonZeroU64);
 
 impl AlbumId {
     const HOST: &str = "t.bilibili.com";
-    const QUERY_VALUE: &str = "2";
+    pub const QUERY_TYPE: &str = "2";
 
-    pub(crate) fn from_url(url: &Url) -> Option<Self> {
+    pub fn from_url(url: &Url) -> Option<Self> {
         if url.host_str()? != Self::HOST
             || !url
                 .query_pairs()
-                .any(|(key, value)| key == "type" && value == Self::QUERY_VALUE)
+                .any(|(key, value)| key == "type" && value == Self::QUERY_TYPE)
         {
             return None;
         }
@@ -44,10 +44,16 @@ impl AlbumId {
             "https://{}/{}?type={}",
             Self::HOST,
             self.0,
-            Self::QUERY_VALUE
+            Self::QUERY_TYPE
         ))
         .expect("valid numeric album ID")
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DetailTarget {
+    Dynamic(DynamicId),
+    Album(AlbumId),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -218,7 +224,7 @@ pub trait DynamicRead {
 
     fn dynamic_detail(
         &self,
-        id: DynamicId,
+        target: DetailTarget,
         cookie: Option<&HeaderValue>,
     ) -> Result<Post, RequestError>;
 

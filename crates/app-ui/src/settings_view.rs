@@ -27,7 +27,6 @@ use gpui_kit::{
         Disableable, Selectable,
         button::{Button, ButtonVariants},
         input::Input,
-        scroll::ScrollableElement,
     },
     div,
     prelude::*,
@@ -35,7 +34,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    MainView, PageState, account_view,
+    MainView, PageContent, PageState, account_view,
     detail::VideoIdentity,
     navigation::{
         Destination, HomeTab,
@@ -44,7 +43,10 @@ use crate::{
     preferences::{
         Appearance, NavigationLayout, NavigationPrefs, Placement, Settings, parse_keywords,
     },
-    ui::{self, Palette, Read},
+    ui::{
+        self, Palette, Read,
+        split::{HandleEdge, horizontal_split_handle},
+    },
 };
 
 const RESTART: &str = "下次启动生效";
@@ -60,18 +62,16 @@ impl MainView {
         page: &PageState,
         width: f32,
         palette: Palette,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let settings = &self.settings;
         let scale = settings.scale();
         let available = content_width(width, scale);
-        let compact = available < 720.;
-        let reading_width = if compact {
-            available
-        } else {
-            available - 176. - INSET
-        }
-        .min(720.);
+        let sidebar = sections.sidebar_width(available);
+        let reading_width = sidebar
+            .map_or(available, |width| available - width - INSET)
+            .min(720.);
         let query = input.read(cx).value().trim().to_lowercase();
         let filtering = !query.is_empty();
         let selected = sections.selected();
@@ -567,7 +567,7 @@ impl MainView {
             ),
             row(
                 Section::Navigation,
-                "首页滚动时收起顶栏",
+                "首页滚动时隐藏搜索与刷新",
                 IMMEDIATE,
                 self.settings_toggle(
                     "hide-top",
@@ -904,7 +904,7 @@ impl MainView {
                     .cleanable(true)
                     .accessibility_id("settings-search"),
             )
-            .when(compact, |content| {
+            .when(sidebar.is_none(), |content| {
                 content.child(
                     div()
                         .h(px(32. * scale))
@@ -912,16 +912,11 @@ impl MainView {
                         .child(sections.picker()),
                 )
             })
-            .child(
+            .child(ui::scroll_area(
+                scroll,
                 div()
                     .id("settings-options")
-                    .relative()
-                    .min_h_0()
                     .min_w_0()
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .track_scroll(scroll)
-                    .vertical_scrollbar(scroll)
                     .child(
                         div()
                             .pr(px(12. * scale))
@@ -964,7 +959,7 @@ impl MainView {
                                 })
                             })),
                     ),
-            );
+            ));
         div()
             .id("settings")
             .min_w_0()
@@ -974,8 +969,27 @@ impl MainView {
             .px(px(INSET * scale))
             .py(px(INSET * scale))
             .gap(px(INSET * scale))
-            .when(!compact, |layout| {
-                layout.child(sections.sidebar(palette, scale, cx))
+            .when_some(sidebar, |layout, width| {
+                layout.child(sections.sidebar(width, palette, scale, cx).child(
+                    horizontal_split_handle(
+                        "settings-split",
+                        px(width * scale),
+                        HandleEdge::Trailing,
+                        window,
+                        cx,
+                        move |view, width, _, cx| {
+                            if let Some(page) = view.current_page()
+                                && let PageContent::Settings { sections, .. } = &page.content
+                                && sections.resize_sidebar(
+                                    width.map(|width| f32::from(width) / scale),
+                                    available,
+                                )
+                            {
+                                cx.notify();
+                            }
+                        },
+                    ),
+                ))
             })
             .child(content)
     }

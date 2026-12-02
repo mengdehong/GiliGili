@@ -170,7 +170,7 @@ struct Weekly {
     selected: Option<u32>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct AccountRevision {
     main: u64,
     recommendations: u64,
@@ -243,10 +243,10 @@ pub(crate) struct HomeFeeds {
     preview: Option<preview::Preview>,
 }
 
-impl Default for HomeFeeds {
-    fn default() -> Self {
+impl HomeFeeds {
+    pub(crate) fn new(cx: &gpui_kit::App) -> Self {
         Self {
-            account_revision: AccountRevision::default(),
+            account_revision: AccountRevision::read(cx),
             recommendation_uid: None,
             platform_owner: None,
             platform_blocks: HashSet::new(),
@@ -257,9 +257,7 @@ impl Default for HomeFeeds {
             preview: None,
         }
     }
-}
 
-impl HomeFeeds {
     fn allows(&self, prefs: &FeedPrefs, feed: Feed, card: &Card) -> bool {
         let blocked = card.owner_id.is_some_and(|uid| {
             self.platform_blocks.contains(&uid) || self.local_blocks.contains_key(&uid)
@@ -291,6 +289,15 @@ impl PageState {
             PageContent::HomeFeed(state) => state,
             _ => unreachable!(),
         }
+    }
+
+    fn reset_feed(&self, source: Source) {
+        let mut feed = self.feed().borrow_mut();
+        feed.source = source;
+        feed.lists.clear();
+        feed.focus.get_mut().clear();
+        self.resume_focus.take();
+        self.reset_scroll();
     }
 }
 
@@ -409,21 +416,28 @@ impl MainView {
         if self.settings.feed.source != source {
             self.edit_settings(window, cx, |settings| settings.feed.source = source);
         }
-        if self.settings.feed.source == source
-            && let Route::List(Page::Home(HomeTab::Recommend), page) = self.history.current()
-            && page.feed().borrow().source != source
-        {
-            page.feed().borrow_mut().source = source;
-            self.refresh_home_tab(HomeTab::Recommend, cx);
+    }
+
+    pub(crate) fn sync_recommendation_source(&self, cx: &mut Context<Self>) {
+        let Some(page) = self.history.home_page(HomeTab::Recommend) else {
+            return;
+        };
+        let source = self.settings.feed.source;
+        if page.feed().borrow().source == source {
+            return;
+        }
+        page.reset_feed(source);
+        if matches!(
+            self.history.current(),
+            Route::List(Page::Home(HomeTab::Recommend), _)
+        ) {
+            Self::ensure_home_feed(page, HomeTab::Recommend, cx);
         }
     }
 
     fn clear_recommendations(&self) {
-        for (page, state) in self.history.pages() {
-            if page == Page::Home(HomeTab::Recommend) {
-                state.feed().borrow_mut().lists.clear();
-                state.reset_scroll();
-            }
+        if let Some(page) = self.history.home_page(HomeTab::Recommend) {
+            page.reset_feed(self.settings.feed.source);
         }
     }
 
@@ -495,12 +509,9 @@ impl MainView {
         cursor: u32,
         cx: &mut Context<Self>,
     ) {
-        let Route::List(Page::Home(tab), active) = self.history.current() else {
+        let Route::List(Page::Home(tab), _) = self.history.current() else {
             return;
         };
-        if !Rc::ptr_eq(active, page) {
-            return;
-        }
         let home = page.feed().borrow();
         let ready = home.current(*tab) == Some(feed)
             && home.lists.get(&feed).and_then(FeedState::ready_cursor) == Some(cursor);

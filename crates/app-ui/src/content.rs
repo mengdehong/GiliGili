@@ -1,17 +1,17 @@
+use std::rc::{Rc, Weak};
+
 use app_core::list::ListAction;
 mod feed;
+mod grid;
 
 pub(crate) use feed::{HomeFeed, HomeFeeds, local_blocks, related_videos};
+pub(crate) use grid::{BrowseCardLayout, CardGrid};
 
 
 use gpui_kit::{
     Context, Div, ScrollEvent, Window,
     assets::IconName,
-    component::{
-        button::{Button, ButtonVariants},
-        scroll::ScrollableElement,
-        tab::{Tab, TabBar},
-    },
+    component::button::{Button, ButtonVariants},
     div,
     prelude::*,
     px, rgb,
@@ -22,11 +22,18 @@ use crate::{
     library_view::LibraryList,
     navigation::{
         Destination, HomeTab, Library, Page,
-        chrome::{CARD_GAP, INSET},
+        chrome::INSET,
     },
     pgc_browse::BrowseKind,
     ui::{self, Palette},
 };
+
+const MAX_BROWSE_WIDTH: f32 = 1280.;
+
+pub(crate) enum PaginationTrigger {
+    AtBottom,
+    HalfViewportBeforeBottom,
+}
 
 pub(crate) fn list_playback_buttons<T: 'static>(
     reverse: bool,
@@ -45,14 +52,62 @@ pub(crate) fn list_playback_buttons<T: 'static>(
 }
 
 impl MainView {
+    pub(crate) fn active_page(&self, visit: &Weak<PageState>) -> Option<Rc<PageState>> {
+        visit.upgrade().filter(|page| {
+            self.current_page()
+                .is_some_and(|active| Rc::ptr_eq(active, page))
+        })
+    }
+
+    pub(crate) fn on_list_near_bottom(
+        &self,
+        list: Div,
+        trigger: PaginationTrigger,
+        cx: &Context<Self>,
+        append: impl FnOnce(&mut Self, &Rc<PageState>, &mut Context<Self>) + Clone + 'static,
+    ) -> Div {
+        let Some(page) = self.current_page() else {
+            return list;
+        };
+        let visit = Rc::downgrade(page);
+        let view = cx.weak_entity();
+        let bottom_threshold = px(24. * self.settings.scale());
+        list.on_children_prepainted(move |children, window, cx| {
+            let viewport = window.content_mask().bounds;
+            let threshold = match trigger {
+                PaginationTrigger::AtBottom => bottom_threshold,
+                PaginationTrigger::HalfViewportBeforeBottom => {
+                    (viewport.size.height / 2.).max(bottom_threshold)
+                }
+            };
+            if viewport.size.height <= px(0.)
+                || children
+                    .last()
+                    .is_some_and(|bounds| bounds.bottom() > viewport.bottom() + threshold)
+            {
+                return;
+            }
+            let append = append.clone();
+            let visit = visit.clone();
+            let view = view.clone();
+            window.defer(cx, move |_, cx| {
+                let _ = view.update(cx, |view, cx| {
+                    if let Some(page) = view.active_page(&visit) {
+                        append(view, &page, cx);
+                    }
+                });
+            });
+        })
+    }
+
     pub fn page_view(
         &self,
         page: Page,
         state: &PageState,
         width: f32,
         palette: Palette,
-        window: &Window,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let scale = self.settings.scale();
         let inset = INSET * scale;
@@ -62,16 +117,26 @@ impl MainView {
         } = &state.content
         {
             return self
-                .settings_page(input, sections, state, width, palette, cx)
+                .settings_page(input, sections, state, width, palette, window, cx)
                 .into_any_element();
         }
+        let body_width = match page {
+            Page::Home(_) | Page::Section(Destination::Anime | Destination::Live) => {
+                inner.min(MAX_BROWSE_WIDTH * scale)
+            }
+            _ => inner,
+        };
         let body = match page {
             Page::Home(tab) => self
-                .home(tab, inner, palette, window, cx)
+                .home(tab, body_width, palette, window, cx)
                 .into_any_element(),
             Page::Section(Destination::Me) => self.me(inner, palette, cx).into_any_element(),
-            Page::Section(Destination::Anime) => self.pgc_contents(BrowseKind::Anime, inner, palette, cx).into_any_element(),
-            Page::Section(Destination::Live) => self.live_browse_contents(inner, palette, cx).into_any_element(),
+            Page::Section(Destination::Anime) => self
+                .pgc_contents(BrowseKind::Anime, body_width, palette, window, cx)
+                .into_any_element(),
+            Page::Section(Destination::Live) => self
+                .live_browse_contents(body_width, palette, window, cx)
+                .into_any_element(),
             Page::Section(_) => div().into_any_element(),
             Page::Offline => self.offline_page(palette, cx),
         };
@@ -81,20 +146,13 @@ impl MainView {
             .flex_1()
             .min_h_0()
             .children(match page {
-                Page::Home(tab) => Some(self.home_tabs(tab, inner, palette, cx)),
-                _ => None,
-            })
-            .children(match page {
                 Page::Home(tab) => self.feed_status_bar(tab, palette, cx),
                 _ => None,
             })
-            .child(
+            .child(ui::scroll_area(
+                &state.scroll,
                 div()
                     .id(format!("{page:?}"))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&state.scroll)
                     .px(px(inset))
                     .py(px(inset))
                     .when(matches!(page, Page::Home(_)), |scroll| {
@@ -108,52 +166,9 @@ impl MainView {
                             }
                         }))
                     })
-                    .child(div().w_full().max_w(px(inner)).mx_auto().child(body))
-                    .vertical_scrollbar(&state.scroll),
-            )
+                    .child(div().w_full().max_w(px(body_width)).mx_auto().child(body)),
+            ))
             .into_any_element()
-    }
-
-    fn home_tabs(
-        &self,
-        tab: HomeTab,
-        width: f32,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> gpui_kit::Div {
-        let items: Vec<_> = self
-            .launch_navigation
-            .home_tabs
-            .iter()
-            .filter(|entry| entry.visible)
-            .map(|entry| entry.item)
-            .collect();
-        let selected = items
-            .iter()
-            .position(|item| *item == tab)
-            .unwrap_or_default();
-        let scale = self.settings.scale();
-        div()
-            .flex_none()
-            .min_w_0()
-            .px(px(INSET * scale))
-            .border_b_1()
-            .border_color(rgb(palette.border))
-            .child(
-                TabBar::new("home-tabs")
-                    .underline()
-                    .w_full()
-                    .h(px(36. * scale))
-                    .menu(width < 380. * scale)
-                    .selected_index(selected)
-                    .children(items.iter().map(|item| Tab::new().label(item.label())))
-                    .suffix(self.home_feed_actions(tab, cx))
-                    .on_click(cx.listener(move |view, index: &usize, window, cx| {
-                        if let Some(tab) = items.get(*index) {
-                            view.open_page(Page::Home(*tab), window, cx);
-                        }
-                    })),
-            )
     }
 
     fn home(
@@ -168,18 +183,16 @@ impl MainView {
             HomeTab::Recommend | HomeTab::Popular | HomeTab::Ranking => self
                 .feed_contents(tab, width, palette, window, cx)
                 .into_any_element(),
-            HomeTab::Live => self.live_browse_contents(width, palette, cx).into_any_element(),
+            HomeTab::Live => self
+                .live_browse_contents(width, palette, window, cx)
+                .into_any_element(),
             HomeTab::Anime => self
-                .pgc_contents(BrowseKind::Anime, width, palette, cx)
+                .pgc_contents(BrowseKind::Anime, width, palette, window, cx)
                 .into_any_element(),
             HomeTab::Film => self
-                .pgc_contents(BrowseKind::Film, width, palette, cx)
+                .pgc_contents(BrowseKind::Film, width, palette, window, cx)
                 .into_any_element(),
         }
-    }
-
-    fn card_dimensions(&self, width: f32, home: bool) -> CardGrid {
-        card_dimensions(width, &self.settings, home)
     }
 
     fn account_button(&self, cx: &Context<Self>) -> Button {
@@ -192,7 +205,7 @@ impl MainView {
     }
 
     fn me(&self, width: f32, palette: Palette, cx: &Context<Self>) -> impl IntoElement {
-        let grid = self.card_dimensions(width, false);
+        let grid = CardGrid::list(width, &self.settings);
         div().flex().flex_col().gap_3()
             .child(div().flex().flex_wrap().gap_2()
                 .child(Button::new("my-space").icon(IconName::CircleUser).label("我的主页")
@@ -215,44 +228,5 @@ impl MainView {
                             }
                         })))
             })))
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) struct CardGrid {
-    pub(crate) columns: u16,
-    pub(crate) gap: f32,
-    pub(crate) width: f32,
-}
-
-impl CardGrid {
-    pub(crate) fn container(self) -> Div {
-        div().grid().grid_cols(self.columns).w_full().gap_x(px(self.gap))
-    }
-}
-
-pub(crate) fn card_dimensions(
-    width: f32,
-    settings: &crate::preferences::Settings,
-    home: bool,
-) -> CardGrid {
-    let minimum = if home {
-        settings.home_card_width
-    } else {
-        settings.list_card_width
-    };
-    let scale = settings.scale();
-    let gap = CARD_GAP * scale;
-    let columns = if settings.wide_layout {
-        ((width + gap) / (f32::from(minimum) * scale + gap))
-            .floor()
-            .max(1.)
-    } else {
-        1.
-    };
-    CardGrid {
-        columns: columns as u16,
-        gap,
-        width: ((width - gap * (columns - 1.)) / columns).max(1.),
     }
 }

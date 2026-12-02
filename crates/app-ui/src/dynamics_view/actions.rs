@@ -4,8 +4,8 @@ use app_core::{
     Application, RequestError,
     comments::Content,
     dynamics::{
-        Access, DynamicAction, DynamicId, OTHER_REPORT_REASON, Person, Post, Reaction, Segment,
-        Topic, TopicAction, Vote,
+        Access, DetailTarget, DynamicAction, DynamicId, OTHER_REPORT_REASON, Person, Post,
+        Reaction, Segment, Topic, TopicAction, Vote,
     },
     messages::{ShareCard, ShareSource},
 };
@@ -170,7 +170,10 @@ impl DynamicsView {
                 .background_executor()
                 .spawn(async move {
                     ids.into_iter()
-                        .map(|id| api.dynamic_feed().dynamic_detail(id, cookie.as_ref()))
+                        .map(|id| {
+                            api.dynamic_feed()
+                                .dynamic_detail(DetailTarget::Dynamic(id), cookie.as_ref())
+                        })
                         .collect::<Result<Vec<_>, _>>()
                 })
                 .await;
@@ -314,11 +317,12 @@ impl DynamicsView {
                     .rows
                     .retain(|row| !matches!(row, FeedItem::Post(post) if post.id == id));
             }
-            if matches!(&self.body, Body::Post(current, _) if *current == id) {
-                self.body = Body::Post(
-                    id,
-                    Load::Failed(RequestError::Unavailable("动态已删除。".into())),
-                );
+            if let Body::Post(target, post) = &mut self.body
+                && (*target == DetailTarget::Dynamic(id)
+                    || matches!(post, Load::Ready(post) if post.id == id))
+            {
+                self.request.take();
+                *post = Load::Failed(RequestError::Unavailable("动态已删除。".into()));
             }
             return self.status("已删除动态。", cx);
         }
@@ -570,7 +574,10 @@ impl DynamicsView {
                                 if row.full_text_in_opus {
                                     let detail = api
                                         .dynamic_feed()
-                                        .dynamic_detail(row.id, cookie.as_ref())
+                                        .dynamic_detail(
+                                            DetailTarget::Dynamic(row.id),
+                                            cookie.as_ref(),
+                                        )
                                         .map_err(|error| error.to_string())?;
                                     if detail.full_text_in_opus {
                                         return Err("暂时无法读取完整正文。".into());

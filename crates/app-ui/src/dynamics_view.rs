@@ -10,7 +10,8 @@ use app_core::{
     accounts::{Purpose, Session},
     comments::Content as CommentContent,
     dynamics::{
-        DynamicId, FeedItem, FeedPage, Page, Person, Post, Source, Topic, TopicDetail, TopicSort,
+        DetailTarget, DynamicId, FeedItem, FeedPage, Page, Person, Post, Source, Topic,
+        TopicDetail, TopicSort,
     },
     messages::ShareCard,
 };
@@ -35,7 +36,7 @@ use self::compose::{ComposeMode, ComposerEvent, ComposerView};
 pub enum Screen {
     Feed,
     User(Person),
-    Post(DynamicId),
+    Post(DetailTarget),
     Topics,
     Topic(Topic),
     FoldedTopic { topic: Topic, sort: Option<i32> },
@@ -220,7 +221,7 @@ enum Body {
         listing: Listing,
     },
     Folded(Topic, Listing),
-    Post(DynamicId, Load<Box<Post>>),
+    Post(DetailTarget, Load<Box<Post>>),
     Topics {
         query: Entity<InputState>,
         results: Load<Vec<Topic>>,
@@ -320,7 +321,7 @@ impl DynamicsView {
                 let id = person.id;
                 Body::User(person, Listing::new(Source::User(id)))
             }
-            Screen::Post(id) => Body::Post(id, Load::Loading),
+            Screen::Post(target) => Body::Post(target, Load::Loading),
             Screen::Topics => {
                 let query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索动态话题"));
                 cx.subscribe(&query, |view, _, event, cx| {
@@ -375,7 +376,7 @@ impl DynamicsView {
     pub fn is_screen(&self, screen: &Screen) -> bool {
         match (&self.body, screen) {
             (Body::Feed { .. }, Screen::Feed) | (Body::Topics { .. }, Screen::Topics) => true,
-            (Body::Post(id, _), Screen::Post(next)) => id == next,
+            (Body::Post(target, _), Screen::Post(next)) => target == next,
             (Body::User(person, _), Screen::User(next)) => person.id == next.id,
             (Body::Topic { topic, .. }, Screen::Topic(next)) => topic.id == next.id,
             (Body::Folded(_, listing), Screen::FoldedTopic { topic, sort }) => {
@@ -548,17 +549,21 @@ impl DynamicsView {
         self.expanded.clear();
         self.request.take();
         match &mut self.body {
-            Body::Post(id, state) => {
-                let id = *id;
+            Body::Post(target, state) => {
+                let target = *target;
                 *state = Load::Loading;
                 self.request = Some(cx.spawn(async move |view, cx| {
                     let result = cx
                         .background_executor()
-                        .spawn(async move { api.dynamic_feed().dynamic_detail(id, cookie.as_ref()).map(Box::new) })
+                        .spawn(async move {
+                            api.dynamic_feed()
+                                .dynamic_detail(target, cookie.as_ref())
+                                .map(Box::new)
+                        })
                         .await;
                     let _ = view.update(cx, |view, cx| {
                         view.request.take();
-                        view.body = Body::Post(id, result.into());
+                        view.body = Body::Post(target, result.into());
                         cx.notify();
                     });
                 }));
@@ -749,7 +754,10 @@ impl DynamicsView {
         self.work = Some(cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { api.dynamic_feed().dynamic_detail(post.id, Some(&writer.cookie)) })
+                .spawn(async move {
+                    api.dynamic_feed()
+                        .dynamic_detail(DetailTarget::Dynamic(post.id), Some(&writer.cookie))
+                })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.work.take();

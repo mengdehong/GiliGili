@@ -182,6 +182,18 @@ pub struct SearchPage {
     pub has_next: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchDefault {
+    pub label: String,
+    pub action: SearchDefaultAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SearchDefaultAction {
+    Search(String),
+    Open(LinkTarget),
+}
+
 pub trait Search {
     fn search(
         &self,
@@ -202,7 +214,10 @@ pub trait Search {
 
     fn search_discovery(&self, cookie: Option<&HeaderValue>) -> Result<Vec<String>, RequestError>;
 
-    fn search_default(&self, cookie: Option<&HeaderValue>) -> Result<Option<String>, RequestError>;
+    fn search_default(
+        &self,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Option<SearchDefault>, RequestError>;
 }
 
 impl Application {

@@ -3,8 +3,9 @@ use std::num::{NonZeroU32, NonZeroU64};
 use app_core::{
     article::ArticleSource,
     search::{
-        ArticleRegion, Category, ContentSort, Filters, PublishedRange, Search, SearchItem,
-        SearchPage, UserKind, UserSort, VideoDuration, VideoRegion,
+        ArticleRegion, Category, ContentSort, Filters, PublishedRange, Search, SearchDefault,
+        SearchDefaultAction, SearchItem, SearchPage, UserKind, UserSort, VideoDuration,
+        VideoRegion,
     },
 };
 
@@ -221,16 +222,31 @@ impl Search for Api {
         Ok(words(data.list.into_iter().flatten()))
     }
 
-    fn search_default(&self, cookie: Option<&HeaderValue>) -> Result<Option<String>, RequestError> {
-        let data: Option<DefaultWord> = self.search_data(
-            "https://api.bilibili.com/x/web-interface/search/default",
-            &[],
-            SEARCH_SITE,
-            cookie,
-        )?;
-        Ok(data
-            .and_then(|data| data.name.or(data.show_name))
-            .and_then(|word| nonempty(&word)))
+    fn search_default(
+        &self,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Option<SearchDefault>, RequestError> {
+        let data: Option<DefaultWord> = self
+            .search_data(
+                "https://app.bilibili.com/x/v2/search/defaultwords",
+                &[
+                    ("build", "8430300"),
+                    ("channel", "master"),
+                    ("version", "8.43.0"),
+                    ("c_locale", "zh_CN"),
+                    ("mobi_app", "android"),
+                    ("platform", "android"),
+                    ("s_locale", "zh_CN"),
+                    ("from", "1"),
+                ],
+                SEARCH_SITE,
+                cookie,
+            )
+            .map_err(|error| {
+                eprintln!("Bilibili search default word: {}", error.diagnostic());
+                RequestError::from(error)
+            })?;
+        Ok(data.and_then(DefaultWord::into_candidate))
     }
 }
 
@@ -633,8 +649,28 @@ struct Keyword {
 
 #[derive(Deserialize)]
 struct DefaultWord {
-    name: Option<String>,
-    show_name: Option<String>,
+    show: Option<String>,
+    word: Option<String>,
+    uri: Option<String>,
+}
+
+impl DefaultWord {
+    fn into_candidate(self) -> Option<SearchDefault> {
+        let word = self.word.as_deref().and_then(nonempty);
+        let label = self
+            .show
+            .as_deref()
+            .and_then(nonempty)
+            .or_else(|| word.clone())?;
+        let action = self
+            .uri
+            .as_deref()
+            .map(str::trim)
+            .and_then(|uri| LinkTarget::parse_app_url(uri).or_else(|| LinkTarget::from_web(uri)))
+            .map(SearchDefaultAction::Open)
+            .unwrap_or_else(|| SearchDefaultAction::Search(word.unwrap_or_else(|| label.clone())));
+        Some(SearchDefault { label, action })
+    }
 }
 
 fn words(entries: impl Iterator<Item = Keyword>) -> Vec<String> {
@@ -702,6 +738,78 @@ fn entity(name: &str) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn default_candidate(input: &str) -> Option<SearchDefault> {
+        decode::<DefaultWord>(serde_json::from_str(input).unwrap())
+            .unwrap()
+            .and_then(DefaultWord::into_candidate)
+    }
+
+    #[test]
+    fn default_word_keeps_display_label_and_search_query_separate() {
+        assert_eq!(
+            default_candidate(r#"{"code":0,"data":{"show":"动画，点击搜索","word":"动画"}}"#),
+            Some(SearchDefault {
+                label: "动画，点击搜索".into(),
+                action: SearchDefaultAction::Search("动画".into()),
+            })
+        );
+        assert_eq!(
+            default_candidate(r#"{"code":0,"data":{"show":" ","word":" 动画 "}}"#),
+            Some(SearchDefault {
+                label: "动画".into(),
+                action: SearchDefaultAction::Search("动画".into()),
+            })
+        );
+        assert_eq!(default_candidate(r#"{"code":0,"data":{}}"#), None);
+        assert_eq!(default_candidate(r#"{"code":0,"data":null}"#), None);
+    }
+
+    #[test]
+    fn default_word_opens_recognized_links_and_falls_back_to_search() {
+        assert_eq!(
+            default_candidate(
+                r#"{"code":0,"data":{"show":"打开视频","word":"动画","uri":"bilibili://video/203069764"}}"#,
+            ),
+            Some(SearchDefault {
+                label: "打开视频".into(),
+                action: SearchDefaultAction::Open(LinkTarget::Video(VideoLink {
+                    id: VideoId::Av(NonZeroU64::new(203069764).unwrap()),
+                    part: None,
+                    start: None,
+                })),
+            })
+        );
+        assert_eq!(
+            default_candidate(
+                r#"{"code":0,"data":{"show":"打开主页","uri":"https://space.bilibili.com/42"}}"#,
+            ),
+            Some(SearchDefault {
+                label: "打开主页".into(),
+                action: SearchDefaultAction::Open(LinkTarget::Page(LinkTarget::user_home(
+                    NonZeroU64::new(42).unwrap(),
+                ))),
+            })
+        );
+        assert_eq!(
+            default_candidate(
+                r#"{"code":0,"data":{"show":"动画，点击搜索","word":"动画","uri":"https://bilibili.example/video/av42"}}"#,
+            ),
+            Some(SearchDefault {
+                label: "动画，点击搜索".into(),
+                action: SearchDefaultAction::Search("动画".into()),
+            })
+        );
+        assert_eq!(
+            default_candidate(
+                r#"{"code":0,"data":{"show":"动画","uri":"bilibili://search/动画"}}"#,
+            ),
+            Some(SearchDefault {
+                label: "动画".into(),
+                action: SearchDefaultAction::Search("动画".into()),
+            })
+        );
+    }
 
     #[test]
     fn empty_results_and_malformed_or_rejected_responses_are_distinct() {

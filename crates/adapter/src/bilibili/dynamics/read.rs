@@ -8,8 +8,8 @@ use serde_json::Value;
 use ureq::http::{HeaderValue, header};
 
 use super::{
-    DynamicId, FEATURES, FeedPage, Page, Person, Post, REFERER, Reaction, Source, Topic,
-    TopicDetail, Vote, VoteChoice,
+    AlbumId, DetailTarget, DynamicId, FEATURES, FeedPage, Page, Person, Post, REFERER, Reaction,
+    Source, Topic, TopicDetail, Vote, VoteChoice,
 };
 use crate::bilibili::network::{HttpError, ResponseRead};
 use crate::bilibili::{API, Api, Envelope, RequestError, SITE, http_error};
@@ -70,11 +70,10 @@ impl Api {
 
     fn dynamic_detail_response(
         &self,
-        id: DynamicId,
+        target: DetailTarget,
         cookie: Option<&HeaderValue>,
     ) -> Result<Envelope<Value>, RequestError> {
         let mut query = vec![
-            ("id", id.0.to_string()),
             ("timezone_offset", "-480".into()),
             ("features", DETAIL_FEATURES.into()),
             ("gaia_source", "Athena".into()),
@@ -84,6 +83,19 @@ impl Api {
                 r#"{"platform":"web","device":"pc","spmid":"333.1330"}"#.into(),
             ),
         ];
+        let referer = match target {
+            DetailTarget::Dynamic(id) => {
+                query.push(("id", id.0.to_string()));
+                id.url()
+            }
+            DetailTarget::Album(id) => {
+                query.extend([
+                    ("rid", id.0.to_string()),
+                    ("type", AlbumId::QUERY_TYPE.into()),
+                ]);
+                id.url()
+            }
+        };
         if let Some(csrf) = cookie
             .and_then(|cookie| cookie.to_str().ok())
             .and_then(|cookie| {
@@ -95,7 +107,7 @@ impl Api {
         {
             query.push(("csrf", csrf.into()));
         }
-        self.get_envelope(DETAIL, id.url().as_str(), query, cookie)
+        self.get_envelope(DETAIL, referer.as_str(), query, cookie)
     }
 
     fn dynamic_opus(
@@ -234,28 +246,37 @@ impl DynamicRead for Api {
 
     fn dynamic_detail(
         &self,
-        id: DynamicId,
+        target: DetailTarget,
         cookie: Option<&HeaderValue>,
     ) -> Result<Post, RequestError> {
-        let result = self
-            .dynamic_detail_response(id, cookie)
-            .and_then(Envelope::into_data);
-        let data = match result {
+        let data = match self
+            .dynamic_detail_response(target, cookie)
+            .and_then(Envelope::into_data)
+        {
             Ok(data) => data,
             Err(error) => {
-                return self
-                    .dynamic_opus_page(id, cookie)
-                    .and_then(|item| post_from_opus(&item))
-                    .or(Err(error));
+                return match target {
+                    DetailTarget::Dynamic(id) => self
+                        .dynamic_opus_page(id, cookie)
+                        .and_then(|item| post_from_opus(&item))
+                        .or(Err(error)),
+                    DetailTarget::Album(_) => Err(error),
+                };
             }
         };
-        let mut post = post(&data["item"])
-            .filter(|post| post.id == id)
+        let item = &data["item"];
+        let mut post = post(item)
+            .filter(|post| match target {
+                DetailTarget::Dynamic(id) => post.id == id,
+                DetailTarget::Album(id) => {
+                    ident(&item["basic"]["rid_str"]).is_none_or(|rid| rid == id.0)
+                }
+            })
             .ok_or_else(missing_post)?;
         if post.full_text_in_opus {
             let item = self
-                .dynamic_opus(id, cookie)
-                .or_else(|error| self.dynamic_opus_page(id, cookie).or(Err(error)))?;
+                .dynamic_opus(post.id, cookie)
+                .or_else(|error| self.dynamic_opus_page(post.id, cookie).or(Err(error)))?;
             apply_opus(&mut post, &item)?;
         }
         Ok(post)
@@ -268,7 +289,7 @@ impl DynamicRead for Api {
             Ok(None) => return Ok(false),
             _ => {}
         }
-        let result = self.dynamic_detail_response(id, None)?;
+        let result = self.dynamic_detail_response(DetailTarget::Dynamic(id), None)?;
         if result.code == -404 {
             return Ok(false);
         }

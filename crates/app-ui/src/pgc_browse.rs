@@ -18,6 +18,7 @@ use gpui_kit::{
 
 use crate::{
     MainView, PageContent, PageState, PlaybackLink, account_view,
+    content::{BrowseCardLayout, CardGrid, PaginationTrigger},
     detail::VideoIdentity,
     navigation::{Destination, HomeTab, Page, Route},
     ui::{self, AppendPage, Palette, Read},
@@ -68,6 +69,16 @@ pub(crate) struct PgcBrowse {
 }
 
 impl PgcBrowse {
+    fn active_cards(&self) -> &[PgcCard] {
+        match self.mode {
+            Mode::Cards(list) => &self.cards(list).cards,
+            Mode::Schedule => self
+                .schedule
+                .selected_day()
+                .map_or(&[], |day| day.cards.as_slice()),
+        }
+    }
+
     fn cards(&self, list: CardList) -> &PagedCards {
         match list {
             CardList::Recommendations => &self.recommendations,
@@ -103,6 +114,15 @@ struct Index {
 struct Schedule {
     selected: Option<u64>,
     days: Read<Vec<AirDay>>,
+}
+
+impl Schedule {
+    fn selected_day(&self) -> Option<&AirDay> {
+        let Read::Ready(days) = &self.days else {
+            return None;
+        };
+        days.iter().find(|day| Some(day.timestamp) == self.selected)
+    }
 }
 
 #[derive(Default)]
@@ -315,9 +335,11 @@ impl MainView {
         kind: BrowseKind,
         width: f32,
         palette: Palette,
+        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let mode = self.pgc_page().pgc().borrow().mode;
+        let grid = CardGrid::posters(width, &self.settings);
         let modes = [
             Some(Mode::Cards(CardList::Recommendations)),
             Some(Mode::Cards(CardList::Follows)),
@@ -345,13 +367,15 @@ impl MainView {
                 ),
             )
             .child(match mode {
-                Mode::Cards(CardList::Index) => {
-                    self.pgc_index(kind, width, palette, cx).into_any_element()
-                }
-                Mode::Cards(list) => self
-                    .pgc_card_list(kind, list, width, palette, cx)
+                Mode::Cards(CardList::Index) => self
+                    .pgc_index(kind, grid, palette, window, cx)
                     .into_any_element(),
-                Mode::Schedule => self.pgc_schedule(width, palette, cx).into_any_element(),
+                Mode::Cards(list) => self
+                    .pgc_card_list(kind, list, grid, palette, window, cx)
+                    .into_any_element(),
+                Mode::Schedule => self
+                    .pgc_schedule(grid, palette, window, cx)
+                    .into_any_element(),
             })
     }
 
@@ -359,27 +383,30 @@ impl MainView {
         &self,
         kind: BrowseKind,
         list: CardList,
-        width: f32,
+        grid: CardGrid,
         palette: Palette,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let pgc = self.pgc_page().pgc().borrow();
+        let page = self.pgc_page();
+        let pgc = page.pgc().borrow();
         let state = pgc.cards(list);
         let empty = state.cards.is_empty();
-        let load = |label| {
-            ui::button("pgc-load-cards", label, false).on_click(cx.listener(
-                move |view, _, _, cx| Self::load_pgc_cards(view.pgc_page(), kind, list, cx),
-            ))
-        };
         let footer = match &state.status {
-            AppendPage::Loading { .. } => {
+            AppendPage::Available(_) | AppendPage::Loading { .. } if empty => {
                 Some(ui::notice(palette, "正在加载…", None).into_any_element())
             }
-            AppendPage::Failed { error, .. } => Some(
-                ui::notice(palette, "列表加载失败", Some(&error.to_string()))
-                    .child(load("重新加载"))
-                    .into_any_element(),
-            ),
+            AppendPage::Loading { .. } => Some(ui::append_loading(cx).into_any_element()),
+            AppendPage::Failed { error, .. } => {
+                let retry = ui::button("pgc-load-cards", "重新加载", false).on_click(cx.listener(
+                    move |view, _, _, cx| Self::load_pgc_cards(view.pgc_page(), kind, list, cx),
+                ));
+                Some(
+                    ui::notice(palette, "列表加载失败", Some(&error.to_string()))
+                        .child(retry)
+                        .into_any_element(),
+                )
+            }
             AppendPage::LoginRequired => Some(
                 ui::notice(palette, "请登录主账号", None)
                     .child(
@@ -391,7 +418,6 @@ impl MainView {
                     )
                     .into_any_element(),
             ),
-            AppendPage::Available(_) => Some(load("加载更多").into_any_element()),
             AppendPage::Finished if empty => {
                 let label = match list {
                     CardList::Recommendations => "暂无推荐作品",
@@ -403,19 +429,38 @@ impl MainView {
                 };
                 Some(ui::notice(palette, label, None).into_any_element())
             }
-            AppendPage::Finished => None,
+            AppendPage::Available(_) | AppendPage::Finished => None,
         };
-        div()
+        let body = div()
             .flex()
             .flex_col()
             .gap_3()
             .when(!empty, |section| {
-                section.child(self.pgc_grid(&state.cards, width, palette, cx))
+                section.child(self.pgc_grid(grid, palette, window, cx))
             })
-            .children(footer)
+            .children(footer);
+        let Some(next) = state.status.available() else {
+            return body;
+        };
+        self.on_list_near_bottom(body, PaginationTrigger::AtBottom, cx, move |_, page, cx| {
+            let state = page.pgc().borrow();
+            let ready = state.mode == Mode::Cards(list)
+                && state.cards(list).status.available() == Some(next);
+            drop(state);
+            if ready {
+                Self::load_pgc_cards(page, kind, list, cx);
+            }
+        })
     }
 
-    fn pgc_index(&self, kind: BrowseKind, width: f32, palette: Palette, cx: &Context<Self>) -> Div {
+    fn pgc_index(
+        &self,
+        kind: BrowseKind,
+        grid: CardGrid,
+        palette: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let page = self.pgc_page().pgc().borrow();
         let category = page.index_category(kind);
         let filters = match &page.index.filters {
@@ -493,7 +538,7 @@ impl MainView {
             })
             .child(filters)
             .when(matches!(page.index.filters, Read::Ready(_)), |section| {
-                section.child(self.pgc_card_list(kind, CardList::Index, width, palette, cx))
+                section.child(self.pgc_card_list(kind, CardList::Index, grid, palette, window, cx))
             })
     }
 
@@ -518,7 +563,13 @@ impl MainView {
         }
     }
 
-    fn pgc_schedule(&self, width: f32, palette: Palette, cx: &Context<Self>) -> Div {
+    fn pgc_schedule(
+        &self,
+        grid: CardGrid,
+        palette: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let state = &self.pgc_page().pgc().borrow().schedule;
         let refresh = || {
             ui::button("pgc-refresh-schedule", "刷新时间表", false).on_click(
@@ -533,11 +584,8 @@ impl MainView {
                 _ => ui::notice(palette, "正在加载时间表…", None),
             };
         };
-        let contents = match days
-            .iter()
-            .find(|day| Some(day.timestamp) == state.selected)
-        {
-            Some(day) if !day.cards.is_empty() => self.pgc_grid(&day.cards, width, palette, cx),
+        let contents = match state.selected_day() {
+            Some(day) if !day.cards.is_empty() => self.pgc_grid(grid, palette, window, cx),
             Some(_) => ui::notice(palette, "当天暂无更新", None),
             None => ui::notice(palette, "暂无更新日期", None),
         };
@@ -577,84 +625,117 @@ impl MainView {
             .child(contents)
     }
 
-    fn pgc_grid(&self, cards: &[PgcCard], width: f32, palette: Palette, cx: &Context<Self>) -> Div {
+    fn pgc_grid(
+        &self,
+        grid: CardGrid,
+        palette: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let scale = self.settings.scale();
-        let gap = crate::navigation::chrome::CARD_GAP * scale;
-        let columns = ((width + gap) / (144. * scale + gap)).floor().max(1.);
-        let card_width = ((width - gap * (columns - 1.)) / columns).clamp(1., 192. * scale);
+        let layout = BrowseCardLayout::new(grid.width * 4. / 3., scale, window);
+        let page = self.pgc_page();
+        let count = page.pgc().borrow().active_cards().len();
+        let visit = Rc::downgrade(page);
+        let view = cx.weak_entity();
         div()
-            .grid()
-            .grid_cols(columns as u16)
-            .w(px(card_width * columns + gap * (columns - 1.)))
-            .gap_x(px(gap))
-            .gap_y(px(24. * scale))
-            .children(cards.iter().enumerate().map(|(index, card)| {
-                let target = card.target;
-                let poster = div()
-                    .relative()
+            .w_full()
+            .max_w(px(grid.total_width()))
+            .mx_auto()
+            .child(
+                grid.visible_rows(count, layout.height(), scale, window, move |rows, _, cx| {
+                    if rows.is_empty() {
+                        return Vec::new();
+                    }
+                    view.update(cx, |view, cx| {
+                        let Some(page) = view.active_page(&visit) else {
+                            return Vec::new();
+                        };
+                        let state = page.pgc().borrow();
+                        let cards = state.active_cards();
+                        rows.render(|index| {
+                            Self::pgc_card(&page, index, &cards[index], layout, scale, palette, cx)
+                                .into_any_element()
+                        })
+                    })
+                    .unwrap_or_default()
+                }),
+            )
+    }
+
+    fn pgc_card(
+        page: &Rc<PageState>,
+        index: usize,
+        card: &PgcCard,
+        layout: BrowseCardLayout,
+        scale: f32,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> Button {
+        let visit = Rc::downgrade(page);
+        let target = card.target;
+        let poster = div()
+            .relative()
+            .w_full()
+            .h(layout.cover)
+            .child(ui::cover(card.cover.as_ref(), ObjectFit::Cover))
+            .children(card.badge.as_ref().map(|badge| {
+                let vip = badge.contains("会员");
+                let mut badge = ui::badge(
+                    palette,
+                    if vip {
+                        "大会员".into()
+                    } else {
+                        badge.clone()
+                    },
+                    None,
+                    false,
+                );
+                if vip {
+                    badge = badge.text_color(rgb(palette.ink));
+                }
+                div().absolute().top_2().right_2().child(badge)
+            }));
+        Button::new(("pgc-card", index))
+            .ghost()
+            .p_0()
+            .h_auto()
+            .w_full()
+            .min_w_0()
+            .accessibility_label(card.title.clone())
+            .child(
+                div()
                     .w_full()
-                    .h(px(card_width * 4. / 3.))
-                    .child(ui::cover(card.cover.as_ref(), ObjectFit::Cover))
-                    .children(card.badge.as_ref().map(|badge| {
-                        let vip = badge.contains("会员");
-                        let mut badge = ui::badge(
-                            palette,
-                            if vip {
-                                "大会员".into()
-                            } else {
-                                badge.clone()
-                            },
-                            None,
-                            false,
-                        );
-                        if vip {
-                            badge = badge.text_color(rgb(palette.ink));
-                        }
-                        div().absolute().top_2().right_2().child(badge)
-                    }));
-                Button::new(("pgc-card", index))
-                    .ghost()
-                    .p_0()
-                    .h_auto()
-                    .w_full()
-                    .min_w_0()
-                    .accessibility_label(card.title.clone())
+                    .flex()
+                    .flex_col()
+                    .gap(layout.gap)
+                    .child(poster)
                     .child(
                         div()
                             .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6. * scale))
-                            .child(poster)
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h(px(44. * scale))
-                                    .overflow_hidden()
-                                    .text_size(px(14. * scale))
-                                    .line_height(px(22. * scale))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .whitespace_normal()
-                                    .line_clamp(2)
-                                    .child(card.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(12. * scale))
-                                    .line_height(px(18. * scale))
-                                    .text_color(rgb(palette.muted))
-                                    .child(card.details.join(" · ")),
-                            ),
+                            .h(layout.title)
+                            .overflow_hidden()
+                            .text_size(px(14. * scale))
+                            .line_height(layout.title * 0.5)
+                            .font_weight(FontWeight::MEDIUM)
+                            .whitespace_normal()
+                            .line_clamp(2)
+                            .child(card.title.clone()),
                     )
-                    .on_click(cx.listener(move |view, _, window: &mut Window, cx| {
-                        view.open_playback_link(
-                            PlaybackLink::Season(target, None),
-                            None,
-                            window,
-                            cx,
-                        );
-                    }))
+                    .child(
+                        div()
+                            .h(layout.metadata)
+                            .truncate()
+                            .text_size(px(12. * scale))
+                            .line_height(layout.metadata)
+                            .text_color(rgb(palette.muted))
+                            .child(card.details.join(" · ")),
+                    ),
+            )
+            .on_click(cx.listener(move |view, _, window: &mut Window, cx| {
+                if view.active_page(&visit).is_some() {
+                    view.open_playback_link(PlaybackLink::Season(target, None), None, window, cx);
+                }
             }))
     }
 }

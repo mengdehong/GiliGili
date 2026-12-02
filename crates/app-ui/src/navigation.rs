@@ -1,6 +1,6 @@
 pub(crate) mod chrome;
 
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 
 use gpui_kit::{Entity, Subscription, assets::IconName};
 use serde::{Deserialize, Serialize};
@@ -145,13 +145,6 @@ impl Page {
             Self::Offline => Destination::Me,
         }
     }
-
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Offline => Library::Offline.label(),
-            _ => self.destination().label(),
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -192,35 +185,50 @@ pub enum Route {
 pub struct History {
     routes: Vec<Route>,
     current: usize,
+    home_pages: HashMap<HomeTab, Rc<crate::PageState>>,
 }
 
 impl History {
     pub fn new(route: Route) -> Self {
-        Self {
-            routes: vec![route],
+        let mut history = Self {
+            routes: Vec::new(),
             current: 0,
-        }
+            home_pages: HashMap::new(),
+        };
+        history.push(route);
+        history
     }
 
     pub fn current(&self) -> &Route {
         &self.routes[self.current]
     }
 
-    pub(crate) fn pages(&self) -> impl Iterator<Item = (Page, &crate::PageState)> {
-        self.routes.iter().filter_map(|route| match route {
-            Route::List(page, state) => Some((*page, state.as_ref())),
-            _ => None,
-        })
+    pub(crate) fn home_page(&self, tab: HomeTab) -> Option<&Rc<crate::PageState>> {
+        self.home_pages.get(&tab)
     }
 
-    pub fn can_go(&self, direction: isize) -> bool {
-        self.current
-            .checked_add_signed(direction)
-            .is_some_and(|index| index < self.routes.len())
+    pub(crate) fn pages(&self) -> impl Iterator<Item = (Page, &crate::PageState)> {
+        self.routes
+            .iter()
+            .filter_map(|route| match route {
+                Route::List(page, state) if !matches!(page, Page::Home(_)) => {
+                    Some((*page, state.as_ref()))
+                }
+                _ => None,
+            })
+            .chain(
+                self.home_pages
+                    .iter()
+                    .map(|(&tab, state)| (Page::Home(tab), state.as_ref())),
+            )
+    }
+
+    pub fn route_at_offset(&self, direction: isize) -> Option<&Route> {
+        self.routes.get(self.current.checked_add_signed(direction)?)
     }
 
     pub fn travel(&mut self, direction: isize) -> bool {
-        if !self.can_go(direction) {
+        if self.route_at_offset(direction).is_none() {
             return false;
         }
         self.current = self.current.saturating_add_signed(direction);
@@ -246,8 +254,14 @@ impl History {
     }
 
     pub fn push(&mut self, route: Route) {
+        let route = match route {
+            Route::List(page @ Page::Home(tab), state) => {
+                Route::List(page, self.home_pages.entry(tab).or_insert(state).clone())
+            }
+            route => route,
+        };
         self.routes.truncate(self.current + 1);
+        self.current = self.routes.len();
         self.routes.push(route);
-        self.current += 1;
     }
 }

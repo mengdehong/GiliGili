@@ -1,6 +1,7 @@
 use app_core::list::{ListAction, PlaylistStart};
 use media_core::playlist::{Order, Playlist};
 mod filters;
+mod hints;
 mod render;
 
 use std::{
@@ -9,30 +10,33 @@ use std::{
 };
 
 use gpui_kit::{
-    AppContext, Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
+    App, AppContext, Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
     base::input::{InputEvent, InputState},
 };
 
 use app_core::history::History as HistoryRepository;
 use app_core::{
-    Episode, RequestError,
+    Episode, RequestError, VideoCard,
     accounts::Purpose,
     history::SearchHint,
     links::{CommentAnchor, LinkTarget, VideoLink},
-    search::{Category, SearchItem, SearchPage},
+    search::{Category, SearchDefaultAction, SearchItem, SearchPage},
 };
 
 use crate::{
     Incognito, LocalHistory, account_view::AccountChanges, content::CardGrid, ui::Palette,
 };
 use filters::SearchFilters;
+pub(crate) use hints::BrowseHints;
 
 const PLACEHOLDER: &str = "搜索关键词、AV/BV/CV 号或 B 站链接";
 const HISTORY_LIMIT: u32 = 30;
+const SEARCH_WAIT_DELAY: Duration = Duration::from_millis(150);
 
 pub(crate) enum OpenContent {
     Video {
         link: VideoLink,
+        card: Option<VideoCard>,
         playlist: Option<Playlist<Episode>>,
         anchor: Option<CommentAnchor>,
         play_now: bool,
@@ -41,14 +45,41 @@ pub(crate) enum OpenContent {
     CancelPendingPlayback,
 }
 
-struct Results {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SearchAccount {
+    Recommendations(u64),
+    Incognito,
+}
+
+impl SearchAccount {
+    fn current(cx: &App) -> Self {
+        if cx.global::<Incognito>().is_enabled() {
+            Self::Incognito
+        } else {
+            Self::Recommendations(AccountChanges::revision(cx, Purpose::Recommendations))
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct SearchKey {
     keyword: String,
+    category: Category,
     page: NonZeroU32,
+    account: SearchAccount,
+}
+
+struct Results {
+    key: SearchKey,
     state: ResultsState,
 }
 
 enum ResultsState {
-    Loading { _task: Task<()> },
+    Loading {
+        snapshot: Option<ReadyResults>,
+        delay: Option<Task<()>>,
+        _request: Task<()>,
+    },
     Ready(ReadyResults),
     InvalidFilters(&'static str),
     Failed(RequestError),
@@ -61,11 +92,22 @@ struct ReadyResults {
 
 impl Results {
     fn previous_page(&self) -> Option<NonZeroU32> {
-        NonZeroU32::new(self.page.get() - 1)
+        NonZeroU32::new(self.key.page.get() - 1)
+    }
+
+    fn is_loading(&self) -> bool {
+        matches!(self.state, ResultsState::Loading { .. })
     }
 
     fn has_next(&self) -> bool {
-        matches!(&self.state, ResultsState::Ready(ready) if ready.page.has_next)
+        match &self.state {
+            ResultsState::Ready(ready)
+            | ResultsState::Loading {
+                snapshot: Some(ready),
+                ..
+            } => ready.page.has_next,
+            _ => false,
+        }
     }
 }
 
@@ -100,8 +142,22 @@ impl ReadyResults {
     }
 }
 
+fn video_preview(item: &SearchItem) -> Option<VideoCard> {
+    let link = match &item.target {
+        LinkTarget::Video(link) | LinkTarget::VideoComment(link, _) => link,
+        _ => return None,
+    };
+    crate::video_card_preview(
+        link,
+        &item.title,
+        item.author.as_deref().unwrap_or_default(),
+        item.uid,
+        item.cover.as_deref(),
+    )
+}
+
 #[derive(Default)]
-struct Hint {
+struct Suggestions {
     words: Vec<String>,
     request: Option<Task<()>>,
 }
@@ -109,21 +165,17 @@ struct Hint {
 struct History {
     terms: Vec<String>,
     recording: bool,
-    hints_visible: [bool; SearchHint::ALL.len()],
+    suggestions_visible: bool,
     blocked: Vec<NonZeroU64>,
     local_blocks: Vec<NonZeroU64>,
 }
 
 impl History {
     fn read(store: &dyn HistoryRepository) -> app_core::history::HistoryResult<Self> {
-        let mut hints_visible = [true; SearchHint::ALL.len()];
-        for hint in SearchHint::ALL {
-            hints_visible[hint as usize] = store.search_hint_visible(hint)?;
-        }
         Ok(Self {
             terms: store.search_history(HISTORY_LIMIT)?,
             recording: store.search_recording_enabled()?,
-            hints_visible,
+            suggestions_visible: store.search_hint_visible(SearchHint::Suggestions)?,
             blocked: store.search_blocked_users()?,
             local_blocks: store
                 .blocked_authors()?
@@ -146,7 +198,7 @@ pub struct SearchView {
     filters: SearchFilters,
     results: Option<Results>,
     link_request: Option<Task<()>>,
-    hints: [Hint; SearchHint::ALL.len()],
+    suggestions: Suggestions,
     options_open: bool,
     history: Result<History, String>,
     account_revision: u64,
@@ -156,28 +208,29 @@ pub struct SearchView {
     palette: Palette,
     grid: CardGrid,
     _input_events: Subscription,
+    _browse_hints: Subscription,
 }
 
 impl EventEmitter<OpenContent> for SearchView {}
 
 impl SearchView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(PLACEHOLDER));
+        let (input, browse_hints) = BrowseHints::input(PLACEHOLDER, window, cx);
         let block_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入 UID"));
         let input_events =
             cx.subscribe_in(&input, window, |view, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => view.submit(window, cx),
-                InputEvent::Change => view.input_changed(window, cx),
+                InputEvent::Change => view.input_changed(cx),
                 _ => {}
             });
-        let mut view = Self {
+        Self {
             input,
             block_input,
             category: Category::default(),
             filters: SearchFilters::new(window, cx),
             results: None,
             link_request: None,
-            hints: Default::default(),
+            suggestions: Suggestions::default(),
             options_open: false,
             history: cx
                 .global::<LocalHistory>()
@@ -194,9 +247,8 @@ impl SearchView {
                 width: f32::from(window.viewport_size().width),
             },
             _input_events: input_events,
-        };
-        view.load_browse_hints(window, cx);
-        view
+            _browse_hints: browse_hints,
+        }
     }
 
     pub(crate) fn set_layout(
@@ -219,34 +271,36 @@ impl SearchView {
             .global::<LocalHistory>()
             .store()
             .and_then(|store| History::read(store).map_err(|error| error.to_string()));
-        self.refresh_account(window, cx);
+        BrowseHints::entity(cx).clone().update(cx, BrowseHints::refresh);
+        self.refresh_account(cx);
         self.input.update(cx, |input, cx| input.focus(window, cx));
     }
 
-    pub(crate) fn refresh_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_account(&mut self, cx: &mut Context<Self>) {
         let revision = AccountChanges::revision(cx, Purpose::Recommendations);
         if self.account_revision == revision {
             return;
         }
         self.account_revision = revision;
-        self.hints = Default::default();
-        self.refresh_placeholder(window, cx);
-        self.load_browse_hints(window, cx);
+        self.suggestions = Suggestions::default();
         let input = self.input.read(cx).value();
-        self.load_suggestions(input.trim(), window, cx);
+        self.load_suggestions(input.trim(), cx);
         if let Some(results) = &self.results {
-            self.load_page(results.keyword.clone(), NonZeroU32::MIN, cx);
+            self.load_page(results.key.keyword.clone(), NonZeroU32::MIN, cx);
         }
         cx.notify();
     }
 
     pub(crate) fn incognito_changed(&mut self, cx: &mut Context<Self>) {
-        self.hints[SearchHint::Suggestions as usize] = Hint::default();
+        self.suggestions = Suggestions::default();
+        if let Some(results) = &self.results {
+            self.load_page(results.key.keyword.clone(), NonZeroU32::MIN, cx);
+        }
         cx.notify();
     }
 
     fn clear_input_feedback(&mut self, cx: &mut Context<Self>) {
-        self.hints[SearchHint::Suggestions as usize] = Hint::default();
+        self.suggestions = Suggestions::default();
         self.cancel_link_request();
         cx.emit(OpenContent::CancelPendingPlayback);
         self.notice = None;
@@ -285,22 +339,25 @@ impl SearchView {
         let term = input.trim();
         self.clear_input_feedback(cx);
         if let Some(target) = LinkTarget::parse(term) {
-            self.open_target(target, None, false, cx);
+            self.open_target(target, None, None, false, cx);
         } else if looks_like_url(term) {
             self.notice = Some("无法识别这个链接，请粘贴支持的哔哩哔哩内容链接。".into());
         } else if !term.is_empty() {
             self.search_keyword(term.to_owned(), cx);
-        } else if let Some(term) = self.hints[SearchHint::Default as usize]
-            .words
-            .first()
-            .cloned()
+        } else if let Some(action) = BrowseHints::entity(cx)
+            .read(cx)
+            .default_candidate()
+            .map(|candidate| candidate.action.clone())
         {
-            self.search_term(term, window, cx);
+            match action {
+                SearchDefaultAction::Search(term) => self.search_term(term, window, cx),
+                SearchDefaultAction::Open(target) => self.open_target(target, None, None, false, cx),
+            }
         }
         cx.notify();
     }
 
-    fn input_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn input_changed(&mut self, cx: &mut Context<Self>) {
         self.clear_input_feedback(cx);
         let input = self.input.read(cx).value();
         let term = input.trim();
@@ -308,7 +365,7 @@ impl SearchView {
             self.results = None;
             self.scroll.set_offset(Default::default());
         } else {
-            self.load_suggestions(term, window, cx);
+            self.load_suggestions(term, cx);
         }
         cx.notify();
     }
@@ -335,52 +392,81 @@ impl SearchView {
     fn change_page(&mut self, page: NonZeroU32, cx: &mut Context<Self>) {
         self.clear_input_feedback(cx);
         if let Some(results) = &self.results {
-            self.load_page(results.keyword.clone(), page, cx);
+            self.load_page(results.key.keyword.clone(), page, cx);
         }
     }
 
     fn load_page(&mut self, keyword: String, page: NonZeroU32, cx: &mut Context<Self>) {
-        self.scroll.set_offset(Default::default());
         let category = self.category;
-        let state = match self.filters.read(category, cx) {
+        let filters = self.filters.read(category, cx);
+        let account = SearchAccount::current(cx);
+        let key = SearchKey {
+            keyword,
+            category,
+            page,
+            account,
+        };
+        let previous = self.results.take();
+        let snapshot = previous
+            .filter(|previous| filters.is_ok() && key == previous.key)
+            .and_then(|previous| match previous.state {
+                ResultsState::Ready(ready) => Some(ready),
+                ResultsState::Loading { snapshot, .. } => snapshot,
+                _ => None,
+            });
+        if snapshot.is_none() {
+            self.scroll.set_offset(Default::default());
+        }
+        let state = match filters {
             Ok(filters) => {
                 let api = crate::application(cx);
-                let anonymous = cx.global::<Incognito>().is_enabled();
-                let term = keyword.clone();
+                let term = key.keyword.clone();
+                let request = cx.spawn(async move |view, cx| {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let cookie = api.search_cookie(account == SearchAccount::Incognito)?;
+                            api.search()
+                                .search(&term, category, filters, page, cookie.as_ref())
+                        })
+                        .await;
+                    let _ = view.update(cx, |view, cx| {
+                        if let Some(Results { state, .. }) = &mut view.results
+                            && matches!(state, ResultsState::Loading { .. })
+                        {
+                            *state = match result {
+                                Ok(page) => ResultsState::Ready(ReadyResults {
+                                    page,
+                                    selected_video: None,
+                                }),
+                                Err(error) => ResultsState::Failed(error),
+                            };
+                            cx.notify();
+                        }
+                    });
+                });
+                let delay = cx.spawn(async move |view, cx| {
+                    cx.background_executor().timer(SEARCH_WAIT_DELAY).await;
+                    let _ = view.update(cx, |view, cx| {
+                        if let Some(Results {
+                            state: ResultsState::Loading { delay, .. },
+                            ..
+                        }) = &mut view.results
+                        {
+                            delay.take();
+                            cx.notify();
+                        }
+                    });
+                });
                 ResultsState::Loading {
-                    _task: cx.spawn(async move |view, cx| {
-                        let result = cx
-                            .background_executor()
-                            .spawn(async move {
-                                let cookie = api.search_cookie(anonymous)?;
-                                api.search()
-                                    .search(&term, category, filters, page, cookie.as_ref())
-                            })
-                            .await;
-                        let _ = view.update(cx, |view, cx| {
-                            if let Some(Results { state, .. }) = &mut view.results
-                                && matches!(state, ResultsState::Loading { .. })
-                            {
-                                *state = match result {
-                                    Ok(page) => ResultsState::Ready(ReadyResults {
-                                        page,
-                                        selected_video: None,
-                                    }),
-                                    Err(error) => ResultsState::Failed(error),
-                                };
-                                cx.notify();
-                            }
-                        });
-                    }),
+                    snapshot,
+                    delay: Some(delay),
+                    _request: request,
                 }
             }
             Err(message) => ResultsState::InvalidFilters(message),
         };
-        self.results = Some(Results {
-            keyword,
-            page,
-            state,
-        });
+        self.results = Some(Results { key, state });
         cx.notify();
     }
 
@@ -392,18 +478,22 @@ impl SearchView {
         cx: &mut Context<Self>,
     ) {
         let Some(Results {
+            key,
             state: ResultsState::Ready(ready),
-            ..
         }) = &mut self.results
         else {
             return;
         };
+        if key.account != SearchAccount::current(cx) {
+            return;
+        }
         let history = self.history.as_ref().ok();
         let Some(item) = ready.page.items.get(index).filter(|item| {
             item.target == *target && history.is_none_or(|history| history.shows(item))
         }) else {
             return;
         };
+        let card = video_preview(item);
         let target = item.target.clone();
         let playlist = if matches!(target, LinkTarget::Video(_)) {
             let mut selected = None;
@@ -425,17 +515,20 @@ impl SearchView {
         } else {
             None
         };
-        self.open_target(target, playlist, play_now, cx);
+        self.open_target(target, card, playlist, play_now, cx);
     }
 
     fn play_results(&mut self, action: ListAction, cx: &mut Context<Self>) {
         let Some(Results {
+            key,
             state: ResultsState::Ready(ready),
-            ..
         }) = &mut self.results
         else {
             return;
         };
+        if key.account != SearchAccount::current(cx) {
+            return;
+        }
         let (rows, entries): (Vec<_>, Vec<_>) =
             ready.video_entries(self.history.as_ref().ok()).unzip();
         let selected = ready
@@ -457,9 +550,14 @@ impl SearchView {
         };
         if let Some(playlist) = Playlist::new(entries, index, order) {
             ready.selected_video = rows.get(index).copied();
+            let card = ready
+                .selected_video
+                .and_then(|row| ready.page.items.get(row))
+                .and_then(video_preview);
             self.clear_input_feedback(cx);
             cx.emit(OpenContent::Video {
                 link: playlist.current().playback_link(from_beginning),
+                card,
                 playlist: Some(playlist),
                 anchor: None,
                 play_now: true,
@@ -471,6 +569,7 @@ impl SearchView {
     fn open_target(
         &mut self,
         target: LinkTarget,
+        card: Option<VideoCard>,
         playlist: Option<Playlist<Episode>>,
         play_now: bool,
         cx: &mut Context<Self>,
@@ -479,12 +578,14 @@ impl SearchView {
         match target {
             LinkTarget::Video(link) => cx.emit(OpenContent::Video {
                 link,
+                card,
                 playlist,
                 anchor: None,
                 play_now,
             }),
             LinkTarget::VideoComment(link, anchor) => cx.emit(OpenContent::Video {
                 link,
+                card,
                 playlist,
                 anchor: Some(anchor),
                 play_now,
@@ -500,7 +601,7 @@ impl SearchView {
                     let _ = view.update(cx, |view, cx| {
                         view.link_request.take();
                         match target {
-                            Ok(target) => view.open_target(target, None, play_now, cx),
+                            Ok(target) => view.open_target(target, None, None, play_now, cx),
                             Err(error) => {
                                 view.notice = Some(format!("打开短链接失败。{error}"));
                                 cx.notify();
@@ -513,102 +614,58 @@ impl SearchView {
         cx.notify();
     }
 
-    fn hint_visible(&self, hint: SearchHint) -> bool {
-        self.history
-            .as_ref()
-            .map_or(true, |history| history.hints_visible[hint as usize])
-    }
-
-    fn load_suggestions(&mut self, term: &str, window: &Window, cx: &mut Context<Self>) {
-        if !term.is_empty() && !looks_like_url(term) && LinkTarget::parse(term).is_none() {
-            self.load_hint(SearchHint::Suggestions, term.to_owned(), window, cx);
+    fn hint_visible(&self, hint: SearchHint, cx: &App) -> bool {
+        match hint {
+            SearchHint::Suggestions => self
+                .history
+                .as_ref()
+                .map_or(true, |history| history.suggestions_visible),
+            _ => BrowseHints::entity(cx).read(cx).visible(hint),
         }
     }
 
-    fn load_browse_hints(&mut self, window: &Window, cx: &mut Context<Self>) {
-        for hint in [SearchHint::Hot, SearchHint::Discovery, SearchHint::Default] {
-            self.load_hint(hint, String::new(), window, cx);
-        }
-    }
-
-    fn load_hint(
-        &mut self,
-        hint: SearchHint,
-        keyword: String,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.hint_visible(hint) {
+    fn load_suggestions(&mut self, term: &str, cx: &mut Context<Self>) {
+        if term.is_empty()
+            || looks_like_url(term)
+            || LinkTarget::parse(term).is_some()
+            || !self.hint_visible(SearchHint::Suggestions, cx)
+        {
             return;
         }
         let api = crate::application(cx);
         let anonymous = cx.global::<Incognito>().is_enabled();
-        self.hints[hint as usize].request = Some(cx.spawn_in(window, async move |view, cx| {
+        let keyword = term.to_owned();
+        self.suggestions.request = Some(cx.spawn(async move |view, cx| {
             let executor = cx.background_executor();
-            if hint == SearchHint::Suggestions {
-                executor.timer(Duration::from_millis(250)).await;
-            }
+            executor.timer(Duration::from_millis(250)).await;
             let response = executor
                 .spawn(async move {
                     let cookie = api.search_cookie(anonymous)?;
-                    let cookie = cookie.as_ref();
-                    match hint {
-                        SearchHint::Suggestions => {
-                            api.search().search_suggestions(&keyword, cookie)
-                        }
-                        SearchHint::Hot => api.search().search_hot(cookie),
-                        SearchHint::Discovery => api.search().search_discovery(cookie),
-                        SearchHint::Default => api
-                            .search()
-                            .search_default(cookie)
-                            .map(|word| word.into_iter().collect()),
-                    }
+                    api.search().search_suggestions(&keyword, cookie.as_ref())
                 })
                 .await;
-            let _ = view.update_in(cx, |view, window, cx| {
-                view.hints[hint as usize].words = response.unwrap_or_default();
-                if hint == SearchHint::Default {
-                    view.refresh_placeholder(window, cx);
-                }
+            let _ = view.update(cx, |view, cx| {
+                view.suggestions.request.take();
+                view.suggestions.words = response.unwrap_or_default();
                 cx.notify();
             });
         }));
     }
 
-    fn toggle_hint(
-        &mut self,
-        hint: SearchHint,
-        visible: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn toggle_hint(&mut self, hint: SearchHint, visible: bool, cx: &mut Context<Self>) {
         self.change_history(|store| store.set_search_hint_visible(hint, visible), cx);
         if self.notice.is_some() {
             return;
         }
-        self.hints[hint as usize] = Hint::default();
-        if hint == SearchHint::Default {
-            self.refresh_placeholder(window, cx);
-        }
-        if !visible {
-            return;
-        }
         if hint == SearchHint::Suggestions {
-            let input = self.input.read(cx).value();
-            self.load_suggestions(input.trim(), window, cx);
+            self.suggestions = Suggestions::default();
+            if visible {
+                let input = self.input.read(cx).value();
+                self.load_suggestions(input.trim(), cx);
+            }
         } else {
-            self.load_hint(hint, String::new(), window, cx);
+            BrowseHints::entity(cx).clone().update(cx, BrowseHints::refresh);
         }
-    }
-
-    fn refresh_placeholder(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let hint = self.hints[SearchHint::Default as usize]
-            .words
-            .first()
-            .map_or(PLACEHOLDER, String::as_str);
-        self.input.update(cx, |input, cx| {
-            input.set_placeholder(hint.to_owned(), window, cx)
-        });
     }
 
     pub(crate) fn refresh_local_blocks(&mut self, cx: &mut Context<Self>) {

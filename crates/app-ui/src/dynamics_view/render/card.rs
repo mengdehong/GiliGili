@@ -1,7 +1,7 @@
 use std::{borrow::Cow, rc::Rc};
 
 use app_core::{
-    dynamics::{Access, DynamicAction, Post, Segment},
+    dynamics::{Access, DetailTarget, DynamicAction, Post, Segment},
     links::LinkTarget,
 };
 use gpui_kit::{
@@ -66,7 +66,9 @@ impl DynamicsView {
                                 |author| format!("@{} 的动态", author.name),
                             ))
                             .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(DynamicsEvent::Open(Screen::Post(target)));
+                                cx.emit(DynamicsEvent::Open(Screen::Post(DetailTarget::Dynamic(
+                                    target,
+                                ))));
                             })),
                     )
                     .child(self.post_content(original, detail, cx)),
@@ -200,7 +202,7 @@ impl DynamicsView {
                     })
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if open_full {
-                            cx.emit(DynamicsEvent::Open(Screen::Post(id)));
+                            cx.emit(DynamicsEvent::Open(Screen::Post(DetailTarget::Dynamic(id))));
                         } else {
                             if !view.expanded.remove(&id) {
                                 view.expanded.insert(id);
@@ -427,7 +429,7 @@ impl DynamicsView {
                         .ghost()
                         .label("详情")
                         .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(DynamicsEvent::Open(Screen::Post(id)))
+                            cx.emit(DynamicsEvent::Open(Screen::Post(DetailTarget::Dynamic(id))))
                         })),
                 )
             })

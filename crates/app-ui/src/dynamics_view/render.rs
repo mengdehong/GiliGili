@@ -1,4 +1,3 @@
-use gpui_kit::component::scroll::ScrollableElement;
 mod card;
 mod panel;
 
@@ -89,7 +88,8 @@ impl Render for DynamicsView {
                             })),
                     ),
             )
-            .child(
+            .child(ui::scroll_area(
+                scroll,
                 div()
                     .id(if panel.is_some() {
                         "dynamic-panel-scroll"
@@ -97,15 +97,10 @@ impl Render for DynamicsView {
                         "dynamic-feed-scroll"
                     })
                     .w_full()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(scroll)
-                    .vertical_scrollbar(scroll)
                     .px(px(inset))
                     .py_3()
                     .child(content.w_full().max_w(max_width).mx_auto()),
-            )
+            ))
             .into_any_element()
     }
 }

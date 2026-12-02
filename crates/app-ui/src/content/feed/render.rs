@@ -7,14 +7,14 @@ use app_core::{
 };
 use chrono::{DateTime, Local};
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Div, FontWeight, ObjectFit, RenderOnce, Window,
+    Anchor, AnyElement, App, Context, Div, FontWeight, ObjectFit, Pixels, RenderOnce, SharedString,
+    Window,
     assets::IconName,
     component::{
         Disableable, Icon, Selectable, Sizable, Size,
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
         skeleton::Skeleton,
-        spinner::Spinner,
     },
     div,
     prelude::*,
@@ -23,6 +23,7 @@ use gpui_kit::{
 
 use crate::{
     Incognito, MainView,
+    content::{CardGrid, PaginationTrigger},
     gallery::{VideoCardMenu, VideoCreator},
     navigation::{HomeTab, Page},
     ui::{self, Palette, Read},
@@ -39,17 +40,23 @@ impl MainView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
+        let grid = CardGrid::videos(width, &self.settings);
         let controls = match tab {
             HomeTab::Ranking => Some(self.ranking_categories(cx)),
             HomeTab::Popular => Some(self.popular_entries(palette, cx)),
             _ => None,
         };
-        div().flex().flex_col().gap_3().children(controls).children(
-            self.home_feed()
-                .borrow()
-                .current(tab)
-                .map(|feed| self.feed_items(feed, width, palette, window, cx)),
-        )
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .children(controls)
+            .children(
+                self.home_feed()
+                    .borrow()
+                    .current(tab)
+                    .map(|feed| self.feed_items(feed, grid, palette, window, cx)),
+            )
     }
 
     pub(crate) fn home_feed_actions(&self, tab: HomeTab, cx: &Context<Self>) -> Div {
@@ -150,46 +157,64 @@ impl MainView {
 
     fn popular_entries(&self, palette: Palette, cx: &Context<Self>) -> Div {
         let active = self.home_feed().borrow().popular;
-        let controls = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(self.popular_button(Popular::Videos, "综合热门", cx))
-            .child(
-                Button::new("popular-ranking")
-                    .small()
-                    .ghost()
-                    .label("排行榜")
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.open_page(Page::Home(HomeTab::Ranking), window, cx)
-                    })),
-            )
-            .child(self.popular_button(Popular::Weekly, "每周必看", cx))
-            .child(self.popular_button(Popular::Classics, "入站必刷", cx));
+        let entry = |label: &'static str, icon: IconName| {
+            Button::new(label)
+                .large()
+                .ghost()
+                .font_weight(FontWeight::MEDIUM)
+                .icon(icon)
+                .label(label)
+        };
+        let category = |page, label, icon| {
+            let selected = active == page;
+            entry(label, icon)
+                .selected(selected)
+                .when(selected, |button| button.bg(rgb(palette.selection)))
+                .on_click(cx.listener(move |view, _, _, cx| view.select_popular(page, cx)))
+        };
         div()
             .flex()
-            .flex_col()
-            .gap_3()
-            .child(controls)
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(category(Popular::Videos, "综合热门", IconName::Activity))
+                    .child(
+                        entry("排行榜", IconName::SortDescending).on_click(cx.listener(
+                            |view, _, window, cx| {
+                                view.open_page(Page::Home(HomeTab::Ranking), window, cx)
+                            },
+                        )),
+                    )
+                    .child(category(Popular::Weekly, "每周必看", IconName::Calendar))
+                    .child(category(Popular::Classics, "入站必刷", IconName::Star)),
+            )
             .when(active == Popular::Weekly, |bar| {
-                bar.child(self.weekly_controls(palette, cx))
+                bar.child(div().ml_auto().child(self.weekly_controls(palette, cx)))
             })
     }
 
-    fn popular_button(&self, page: Popular, label: &'static str, cx: &Context<Self>) -> Button {
-        Button::new(label)
-            .small()
-            .ghost()
-            .label(label)
-            .selected(self.home_feed().borrow().popular == page)
-            .on_click(cx.listener(move |view, _, _, cx| view.select_popular(page, cx)))
-    }
-
     fn weekly_controls(&self, palette: Palette, cx: &Context<Self>) -> AnyElement {
+        let status = |label| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_sm()
+                .text_color(rgb(palette.muted))
+                .child(label)
+        };
         let retry = || {
-            Button::new("retry-weekly").label("重新加载").on_click(
-                cx.listener(|view, _, _, cx| Self::load_weekly_issues(view.feed_page(), cx)),
-            )
+            Button::new("retry-weekly")
+                .small()
+                .label("重新加载")
+                .on_click(
+                    cx.listener(|view, _, _, cx| Self::load_weekly_issues(view.feed_page(), cx)),
+                )
         };
         let state = self.home_feed().borrow();
         match &state.weekly {
@@ -204,35 +229,41 @@ impl MainView {
                 let view = cx.weak_entity();
                 Button::new("weekly-issue")
                     .label(name)
-                    .icon(IconName::ChevronDown)
+                    .dropdown_caret(true)
                     .accessibility_label("切换每周必看期数")
-                    .dropdown_menu(move |mut menu, _, _| {
-                        menu = menu.scrollable(true).max_h(px(400.));
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                        menu = menu.scrollable(true).max_h(px(267.));
                         for issue in &issues {
                             let number = issue.number;
+                            let label = SharedString::from(issue.name.clone());
+                            let text = label.clone();
                             let view = view.clone();
                             menu = menu.item(
-                                PopupMenuItem::new(issue.name.clone())
-                                    .checked(selected == Some(number))
-                                    .on_click(move |_, _, cx| {
-                                        let _ = view
-                                            .update(cx, |view, cx| view.select_weekly(number, cx));
-                                    }),
+                                PopupMenuItem::element(move |_, _| {
+                                    div()
+                                        .min_w_0()
+                                        .py_2()
+                                        .truncate()
+                                        .text_base()
+                                        .child(text.clone())
+                                })
+                                .accessibility_label(label)
+                                .checked(selected == Some(number))
+                                .on_click(move |_, _, cx| {
+                                    let _ =
+                                        view.update(cx, |view, cx| view.select_weekly(number, cx));
+                                }),
                             );
                         }
                         menu
                     })
                     .into_any_element()
             }
-            Read::Ready(_) => ui::notice(palette, "暂无每周必看", None)
-                .child(retry())
+            Read::Ready(_) => status("暂无每周必看").child(retry()).into_any_element(),
+            Read::Failed(error) => status("期数加载失败")
+                .child(retry().tooltip(error.to_string()))
                 .into_any_element(),
-            Read::Failed(error) => ui::notice(palette, "期数加载失败", Some(&error.to_string()))
-                .child(retry())
-                .into_any_element(),
-            Read::Idle | Read::Loading { .. } => {
-                ui::notice(palette, "正在加载每周必看…", None).into_any_element()
-            }
+            Read::Idle | Read::Loading { .. } => status("正在加载期数…").into_any_element(),
         }
     }
 
@@ -307,7 +338,7 @@ impl MainView {
     fn feed_items(
         &self,
         feed: Feed,
-        width: f32,
+        grid: CardGrid,
         palette: Palette,
         window: &Window,
         cx: &Context<Self>,
@@ -376,65 +407,106 @@ impl MainView {
         let Some(state) = home.lists.get(&feed) else {
             return body;
         };
-        let visible = |range: &[Card]| {
-            range
-                .iter()
-                .any(|card| self.home_feeds.allows(&self.settings.feed, feed, card))
-        };
-        let any = visible(&state.cards);
+        let mut indices: Vec<_> = state
+            .cards
+            .iter()
+            .enumerate()
+            .filter_map(|(index, card)| {
+                self.home_feeds
+                    .allows(&self.settings.feed, feed, card)
+                    .then_some(index)
+            })
+            .collect();
+        let any = !indices.is_empty();
         if any {
+            let scale = self.settings.scale();
+            let card = FeedCardLayout::new(grid.width, scale, window);
+            let cards = |indices: Vec<usize>| {
+                let preview = self.home_feeds.preview.as_ref().and_then(|preview| {
+                    let position = indices.iter().position(|&index| {
+                        matches!(&state.cards[index].target, CardTarget::Video(id) if *id == preview.id)
+                    })?;
+                    Some((position / usize::from(grid.columns), preview.frame.entity_id()))
+                });
+                let view = cx.weak_entity();
+                grid.visible_rows(
+                    indices.len(),
+                    card.height(),
+                    scale,
+                    window,
+                    move |rows, window, cx| {
+                        if let Some((row, frame)) = preview
+                            && !rows.cover_visible(row, card.cover)
+                        {
+                            let view = view.clone();
+                            window.defer(cx, move |window, cx| {
+                                let _ =
+                                    view.update(cx, |view, cx| {
+                                        if view.home_feeds.preview.as_ref().is_some_and(|preview| {
+                                            preview.frame.entity_id() == frame
+                                        }) {
+                                            view.stop_feed_preview(window, cx);
+                                        }
+                                    });
+                            });
+                        }
+                        if rows.is_empty() {
+                            return Vec::new();
+                        }
+                        view.update(cx, |view, cx| {
+                            let home = view.home_feed().borrow();
+                            let state = &home.lists[&feed];
+                            rows.render(|position| {
+                                let index = indices[position];
+                                view.feed_card(
+                                    feed,
+                                    &state.cards[index],
+                                    index,
+                                    card,
+                                    palette,
+                                    window,
+                                    cx,
+                                )
+                            })
+                        })
+                        .unwrap_or_default()
+                    },
+                )
+            };
             let marker = state
                 .retained
                 .as_ref()
-                .filter(|range| {
-                    self.settings.feed.show_marker
-                        && self.settings.feed.keep_on_refresh
-                        && visible(&state.cards[..range.start])
-                        && visible(&state.cards[range.start..range.end])
-                })
-                .map(|range| range.start);
+                .filter(|_| self.settings.feed.show_marker && self.settings.feed.keep_on_refresh)
+                .and_then(|range| {
+                    let split = indices.partition_point(|&index| index < range.start);
+                    (split > 0 && indices.get(split).is_some_and(|&index| index < range.end))
+                        .then_some(split)
+                });
             body = match marker {
-                Some(at) => body
-                    .child(self.card_grid(feed, &state.cards[..at], 0, width, palette, window, cx))
-                    .child(
-                        div()
-                            .text_center()
-                            .py_2()
-                            .text_sm()
-                            .border_y_1()
-                            .border_color(rgb(palette.border))
-                            .text_color(rgb(palette.muted))
-                            .child("上次看到这里"),
-                    )
-                    .child(self.card_grid(
-                        feed,
-                        &state.cards[at..],
-                        at,
-                        width,
-                        palette,
-                        window,
-                        cx,
-                    )),
-                None => {
-                    body.child(self.card_grid(feed, &state.cards, 0, width, palette, window, cx))
+                Some(at) => {
+                    let retained = indices.split_off(at);
+                    body.child(cards(indices))
+                        .child(
+                            div()
+                                .text_center()
+                                .py_2()
+                                .text_sm()
+                                .border_y_1()
+                                .border_color(rgb(palette.border))
+                                .text_color(rgb(palette.muted))
+                                .child("上次看到这里"),
+                        )
+                        .child(cards(retained))
                 }
+                None => body.child(cards(indices)),
             };
         }
         match &state.status {
             Status::Loading { visible: true, .. } if !any => {
-                body = body.child(self.feed_skeleton(width, palette, cx))
+                body = body.child(self.feed_skeleton(grid, palette, cx))
             }
             Status::Loading { visible: true, .. } => {
-                body = body.child(
-                    div()
-                        .flex()
-                        .justify_center()
-                        .items_center()
-                        .gap_2()
-                        .py_2()
-                        .when(!cx.reduce_motion(), |row| row.child(Spinner::new()))
-                        .child("加载中"),
-                );
+                body = body.child(ui::append_loading(cx));
             }
             Status::Loading { visible: false, .. } => {}
             Status::Failed(kind, error) => {
@@ -463,34 +535,19 @@ impl MainView {
             Status::Ready => {}
         }
         if let Some(cursor) = state.ready_cursor() {
-            let page = Rc::downgrade(self.feed_page());
-            let view = cx.weak_entity();
-            let threshold = px(24. * self.settings.scale());
-            body = body.on_children_prepainted(move |children, window, cx| {
-                let viewport = window.content_mask().bounds;
-                if viewport.size.height <= px(0.)
-                    || children
-                        .last()
-                        .is_some_and(|bounds| bounds.bottom() > viewport.bottom() + threshold)
-                {
-                    return;
-                }
-                let page = page.clone();
-                let view = view.clone();
-                window.defer(cx, move |_, cx| {
-                    if let Some(page) = page.upgrade() {
-                        let _ = view.update(cx, |view, cx| {
-                            view.append_home_feed(&page, feed, cursor, cx);
-                        });
-                    }
-                });
-            });
+            body = self.on_list_near_bottom(
+                body,
+                PaginationTrigger::HalfViewportBeforeBottom,
+                cx,
+                move |view, page, cx| {
+                    view.append_home_feed(page, feed, cursor, cx);
+                },
+            );
         }
         body
     }
 
-    fn feed_skeleton(&self, width: f32, palette: Palette, cx: &Context<Self>) -> Div {
-        let grid = self.card_dimensions(width, true);
+    fn feed_skeleton(&self, grid: CardGrid, palette: Palette, cx: &Context<Self>) -> Div {
         let card_width = grid.width;
         let scale = self.settings.scale();
         let placeholder = |width: f32, height: f32| {
@@ -533,39 +590,17 @@ impl MainView {
             })
     }
 
-    fn card_grid(
-        &self,
-        feed: Feed,
-        cards: &[Card],
-        offset: usize,
-        width: f32,
-        palette: Palette,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> Div {
-        let grid = self.card_dimensions(width, true);
-        grid.container()
-            .gap_y(px(24. * self.settings.scale()))
-            .children(cards.iter().enumerate().filter_map(|(index, card)| {
-                self.home_feeds
-                    .allows(&self.settings.feed, feed, card)
-                    .then(|| {
-                        self.feed_card(feed, card, offset + index, grid.width, palette, window, cx)
-                    })
-            }))
-    }
-
     fn feed_card(
         &self,
         feed: Feed,
         card: &Card,
         index: usize,
-        width: f32,
+        layout: FeedCardLayout,
         palette: Palette,
         window: &Window,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let scale = self.settings.scale();
+    ) -> AnyElement {
+        let FeedCardLayout { width, scale, .. } = layout;
         let target = card.target.clone();
         let focus = self
             .home_feed()
@@ -687,7 +722,7 @@ impl MainView {
         let cover = div()
             .relative()
             .w_full()
-            .h(px(width * 9. / 16.))
+            .h(layout.cover)
             .rounded(px(4.))
             .overflow_hidden()
             .child(ui::cover(card.cover.as_ref(), ObjectFit::Cover))
@@ -727,7 +762,7 @@ impl MainView {
                         Button::new("play-card")
                             .ghost()
                             .p_0()
-                            .h_auto()
+                            .h(layout.cover)
                             .w_full()
                             .track_focus(&focus.play)
                             .accessibility_label(format!("播放 {title}"))
@@ -744,9 +779,9 @@ impl MainView {
             .child(
                 div()
                     .id("card-title")
-                    .mt(px(6. * scale))
+                    .mt(layout.title_margin)
                     .w_full()
-                    .h(px(44. * scale))
+                    .h(layout.title)
                     .overflow_hidden()
                     .text_size(px(14. * scale))
                     .text_color(rgb(palette.ink))
@@ -763,7 +798,7 @@ impl MainView {
                     .flex()
                     .items_center()
                     .min_w_0()
-                    .h(px(28. * scale))
+                    .h(layout.metadata)
                     .gap(px(6. * scale))
                     .text_size(px(12. * scale))
                     .line_height(px(18. * scale))
@@ -902,6 +937,33 @@ impl MainView {
                     MenuAction::Incognito,
                 ))
             })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FeedCardLayout {
+    width: f32,
+    scale: f32,
+    cover: Pixels,
+    title_margin: Pixels,
+    title: Pixels,
+    metadata: Pixels,
+}
+
+impl FeedCardLayout {
+    fn new(width: f32, scale: f32, window: &Window) -> Self {
+        Self {
+            width,
+            scale,
+            cover: window.pixel_snap(px(width * 9. / 16.)),
+            title_margin: window.pixel_snap(px(6. * scale)),
+            title: window.pixel_snap(px(44. * scale)),
+            metadata: window.pixel_snap(px(28. * scale)),
+        }
+    }
+
+    fn height(self) -> Pixels {
+        self.cover + self.title_margin + self.title + self.metadata
     }
 }
 

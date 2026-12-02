@@ -2,7 +2,6 @@ use app_core::list::{
     AddedOrder, HistoryCategory, ListItem, ListKey, Progress, WatchLaterCleanup, WatchLaterFilter,
     WatchLaterTransfer,
 };
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::{
     Context, Div, FontWeight, Stateful, Window,
     component::{
@@ -607,18 +606,14 @@ impl Render for LibraryView {
                         .child("正在处理…"),
                 )
             })
-            .child(
+            .child(ui::scroll_area(
+                &self.scroll,
                 div()
                     .id("library-items")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
                     .px(px(inset))
                     .pb(px(inset))
-                    .child(self.body(cx))
-                    .vertical_scrollbar(&self.scroll),
-            )
+                    .child(self.body(cx)),
+            ))
             .when(previous || next, |list| {
                 list.child(
                     div()

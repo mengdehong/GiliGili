@@ -1,4 +1,4 @@
-use app_core::{accounts::auth::Authentication, space::account::*};
+use app_core::{accounts::auth::Authentication, image_url, space::account::*};
 
 use std::{
     fs::File,
@@ -17,7 +17,9 @@ use serde_json::Value;
 
 use super::{SpaceClient, checked, endpoint_url};
 use crate::bilibili::network::ResponseRead;
-use crate::bilibili::{Envelope, RequestError, api_error, http_error, signing::sign_app_query};
+use crate::bilibili::{
+    Envelope, RequestError, SITE, api_error, http_error, signing::sign_app_query,
+};
 
 const ACCOUNT_SETTINGS: &str = "https://account.bilibili.com/account/setting";
 const LOGIN_DEVICES: &str = "https://passport.bilibili.com/x/safecenter/user_login_devices";
@@ -144,6 +146,36 @@ fn privacy_spec(value: PrivacyKey) -> (&'static str, bool) {
 }
 
 impl OwnSpaceSession for OwnSpace {
+    fn avatar(&self) -> Result<Option<String>, RequestError> {
+        #[derive(Deserialize)]
+        struct Avatar {
+            #[serde(rename = "isLogin")]
+            is_login: bool,
+            mid: Option<u64>,
+            face: Option<String>,
+        }
+
+        let owner = self.0.auth()?.account().mid;
+        let avatar: Avatar = self.0.get_for("/x/web-interface/nav", SITE, &[])?;
+        if !avatar.is_login {
+            return Err(RequestError::SignIn("请重新登录主账号。".into()));
+        }
+        if avatar.mid != Some(owner.get()) {
+            return Err(RequestError::InvalidResponse(
+                "头像资料的账号不匹配。".into(),
+            ));
+        }
+        avatar
+            .face
+            .filter(|face| !face.trim().is_empty())
+            .map(|face| {
+                image_url(&face)
+                    .map(|url| url.to_string())
+                    .ok_or_else(|| RequestError::InvalidResponse("头像地址无效。".into()))
+            })
+            .transpose()
+    }
+
     fn profile(&self) -> Result<Profile, RequestError> {
         self.0
             .get_for::<WireProfile>("/x/member/web/account", ACCOUNT_SETTINGS, &[])

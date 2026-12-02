@@ -3,11 +3,11 @@ use app_core::{
         FavoriteEntry, FavoriteEntryTarget, Folder, MANUAL_SORT_LIMIT, Subscription,
         SubscriptionId, Transfer,
     },
+    links::LinkTarget,
     pgc::FollowStatus,
 };
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Div, FontWeight, Window,
+    AnyElement, ClipboardItem, Context, Div, ElementId, FontWeight, Window,
     base::input::InputState,
     component::{
         Disableable, Sizable,
@@ -24,6 +24,7 @@ use gpui_kit::{
 use super::{
     Confirmation, DetailOrigin, Editor, Event, FavoriteOrder, FavoritesView, Location, NoteKind,
     Page, Panel, Resources, Tab,
+    reorder::{Direction, OrderItem, OrderList, OrderRow},
 };
 use crate::{
     gallery::{VideoCardMenu, VideoCreator},
@@ -176,7 +177,8 @@ impl FavoritesView {
                                 < 2,
                         )
                         .on_click(cx.listener(|view, _, _, cx| {
-                            view.panel = Some(Panel::FolderOrder(view.folders.clone()));
+                            view.panel =
+                                Some(Panel::FolderOrder(OrderList::new(view.folders.clone())));
                             view.scroll.set_offset(Default::default());
                             cx.notify();
                         })),
@@ -479,16 +481,30 @@ impl FavoritesView {
 
     fn card(
         &self,
-        id: (&'static str, usize),
+        id: impl Into<ElementId>,
         title: &str,
         subtitle: &str,
         cover: Option<&String>,
         event: Option<Event>,
         creator: Option<VideoCreator>,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
         let accent = self.palette.accent;
         let video = match &event {
+            Some(Event::Video { link, card, .. }) => {
+                let link = link.clone();
+                let card = card.clone();
+                Some(
+                    VideoCardMenu::new(link.clone(), title, cover.map(String::as_str), creator)
+                        .on_play(cx.listener(move |_, _, _, cx| {
+                            cx.emit(Event::Video {
+                                link: link.clone(),
+                                card: card.clone(),
+                                play_now: true,
+                            });
+                        })),
+                )
+            }
             Some(Event::Open(target)) => {
                 VideoCardMenu::from_link(target, title, cover.map(String::as_str), creator)
             }
@@ -597,6 +613,26 @@ impl FavoritesView {
             return rows.child(self.empty());
         }
         rows.children(resources.items.iter().enumerate().map(|(index, item)| {
+            let creator = VideoCreator::known(item.owner_id, &item.subtitle);
+            let event = item.target.as_ref().map(|target| {
+                if let LinkTarget::Video(link) = target
+                    && let Some(card) = crate::video_card_preview(
+                        link,
+                        &item.title,
+                        creator.as_ref().map_or("", |creator| creator.name.as_str()),
+                        item.owner_id,
+                        item.cover.as_deref(),
+                    )
+                {
+                    Event::Video {
+                        link: link.clone(),
+                        card,
+                        play_now: false,
+                    }
+                } else {
+                    Event::Open(target.clone())
+                }
+            });
             self.item(cx)
                 .when_some(item.id.filter(|_| selectable), |row, id| {
                     row.child(
@@ -613,8 +649,8 @@ impl FavoritesView {
                     &item.title,
                     &item.subtitle,
                     item.cover.as_ref(),
-                    item.target.clone().map(Event::Open),
-                    VideoCreator::known(item.owner_id, &item.subtitle),
+                    event,
+                    creator,
                     cx,
                 ))
         }))
@@ -757,59 +793,6 @@ impl FavoritesView {
     }
 
     fn body(&self, cx: &Context<Self>) -> Div {
-        if let Some(panel) = &self.panel {
-            match panel {
-                Panel::FolderOrder(folders) => {
-                    return div().flex().flex_col().gap_2().children(
-                        folders.iter().enumerate().map(|(index, folder)| {
-                            self.item(cx)
-                                .child(self.card(
-                                    ("reorder-favorite-folder", index),
-                                    &folder.title,
-                                    &folder_summary(folder),
-                                    folder.cover.as_ref(),
-                                    None,
-                                    None,
-                                    cx,
-                                ))
-                                .children(self.reorder_buttons(
-                                    index,
-                                    folders.len(),
-                                    |target| !folder.is_default() && !folders[target].is_default(),
-                                    true,
-                                    cx,
-                                ))
-                        }),
-                    );
-                }
-                Panel::ResourceOrder { items, .. } => {
-                    return div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .children(items.iter().enumerate().map(|(index, item)| {
-                            self.item(cx)
-                                .child(self.card(
-                                    ("reorder-favorite-resource", index),
-                                    &item.title,
-                                    &item.subtitle,
-                                    item.cover.as_ref(),
-                                    None,
-                                    None,
-                                    cx,
-                                ))
-                                .children(self.reorder_buttons(
-                                    index,
-                                    items.len(),
-                                    |_| true,
-                                    false,
-                                    cx,
-                                ))
-                        }));
-                }
-                _ => {}
-            }
-        }
         match &self.data {
             Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载…", None),
             Read::Failed(error) if error.needs_sign_in() => {
@@ -858,33 +841,81 @@ impl FavoritesView {
         }
     }
 
-    fn reorder_buttons(
+    fn order_rows(&self, cx: &Context<Self>) -> Option<Vec<OrderRow>> {
+        match self.panel.as_ref()? {
+            Panel::FolderOrder(order) => Some(
+                order
+                    .items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, folder)| {
+                        let card = self.card(
+                            "favorite-order-card",
+                            &folder.title,
+                            &folder_summary(folder),
+                            folder.cover.as_ref(),
+                            None,
+                            None,
+                            cx,
+                        );
+                        self.order_row(order, index, card, cx)
+                    })
+                    .collect(),
+            ),
+            Panel::ResourceOrder { order, .. } => Some(
+                order
+                    .items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (_, item))| {
+                        let card = self.card(
+                            "favorite-order-card",
+                            &item.title,
+                            &item.subtitle,
+                            item.cover.as_ref(),
+                            None,
+                            None,
+                            cx,
+                        );
+                        self.order_row(order, index, card, cx)
+                    })
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    fn order_row<T: OrderItem>(
         &self,
+        order: &OrderList<T>,
         index: usize,
-        length: usize,
-        movable: impl Fn(usize) -> bool,
-        folder: bool,
+        card: AnyElement,
         cx: &Context<Self>,
-    ) -> [Button; 2] {
-        [(-1, "上移"), (1, "下移")].map(|(delta, title)| {
-            Button::new((title, index))
+    ) -> OrderRow {
+        let key = order.items[index].key();
+        let buttons = Direction::ALL.map(|direction| {
+            Button::new(direction.label())
                 .small()
-                .label(title)
-                .disabled(
-                    self.busy()
-                        || index
-                            .checked_add_signed(delta)
-                            .filter(|to| *to < length)
-                            .is_none_or(|to| !movable(to)),
+                .label(direction.label())
+                .disabled(self.busy() || order.destination(index, direction).is_none())
+                .on_click(
+                    cx.listener(move |view, event: &gpui_kit::ClickEvent, _, cx| {
+                        view.move_order_item(key, direction, event.is_keyboard(), cx);
+                    }),
                 )
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    if folder {
-                        view.move_folder(index, delta, cx);
-                    } else {
-                        view.move_resource(index, delta, cx);
-                    }
-                }))
-        })
+        });
+        OrderRow {
+            id: key.element_id(),
+            revision: order.revision,
+            child: self
+                .item(cx)
+                .flex_shrink_0()
+                .bg(rgb(self.palette.background))
+                .block_mouse_except_scroll()
+                .child(card)
+                .children(buttons)
+                .into_any_element(),
+        }
     }
 
     fn editor(&self, editor: &Editor, cx: &Context<Self>) -> Div {
@@ -960,21 +991,13 @@ impl FavoritesView {
         let busy = self.busy();
         let inside = match self.panel.as_ref()? {
             Panel::Editor(editor) => self.editor(editor, cx),
-            Panel::FolderOrder(folders) => {
-                let ids: Vec<_> = folders.iter().map(|folder| folder.id).collect();
-                bar().child(
-                    Button::new("save-favorite-folder-order")
-                        .primary()
-                        .label("保存收藏夹顺序")
-                        .disabled(busy)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            let ids = ids.clone();
-                            view.change(cx, "已保存收藏夹顺序。", move |api, account| {
-                                api.favorites().sort_favorite_folders(account, &ids)
-                            });
-                        })),
-                )
-            }
+            Panel::FolderOrder(_) => bar().child(
+                Button::new("save-favorite-folder-order")
+                    .primary()
+                    .label("保存收藏夹顺序")
+                    .disabled(busy)
+                    .on_click(cx.listener(|view, _, _, cx| view.save_folder_order(cx))),
+            ),
             Panel::ResourceOrder { .. } => bar().child(
                 Button::new("save-favorite-resource-order")
                     .primary()
@@ -1064,6 +1087,14 @@ impl FavoritesView {
 
 impl Render for FavoritesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let reveal = match self.panel.as_mut() {
+            Some(Panel::FolderOrder(order)) => order.take_reveal(),
+            Some(Panel::ResourceOrder { order, .. }) => order.take_reveal(),
+            _ => None,
+        };
+        if let Some(index) = reveal {
+            self.scroll.scroll_to_item(index);
+        }
         let resources = match &self.data {
             Read::Ready(Page::Resources(resources)) => Some(resources),
             _ => None,
@@ -1114,6 +1145,15 @@ impl Render for FavoritesView {
             }
             controls
         };
+        let list = div()
+            .id("favorite-items")
+            .px_3()
+            .pb_3();
+        let list = if let Some(rows) = self.order_rows(cx) {
+            list.flex().flex_col().gap_2().children(rows)
+        } else {
+            list.child(self.body(cx))
+        };
         div()
             .flex_1()
             .min_h_0()
@@ -1135,18 +1175,7 @@ impl Render for FavoritesView {
                         view.child(self.caption("正在处理…"))
                     }),
             )
-            .child(
-                div()
-                    .id("favorite-items")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .vertical_scrollbar(&self.scroll)
-                    .px_3()
-                    .pb_3()
-                    .child(self.body(cx)),
-            )
+            .child(ui::scroll_area(&self.scroll, list))
             .children(self.panel.is_none().then(|| self.pager(cx)).flatten())
     }
 }
