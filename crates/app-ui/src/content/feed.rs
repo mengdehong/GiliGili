@@ -320,6 +320,7 @@ impl MainView {
         };
         if previous.main != revision.main {
             self.home_feeds.actions.summary = None;
+            self.home_feeds.platform_request = None;
             if tab.is_some() {
                 self.refresh_platform_blocks(cx);
             }
@@ -479,6 +480,9 @@ impl MainView {
     }
 
     fn load_weekly_issues(page: &Rc<PageState>, cx: &mut Context<Self>) {
+        if matches!(page.feed().borrow().weekly, Read::Loading { .. }) {
+            return;
+        }
         let target = Rc::downgrade(page);
         let api = crate::application(cx);
         let task = cx.spawn(async move |view, cx| {
@@ -487,14 +491,16 @@ impl MainView {
                 .spawn(async move { api.feeds().weekly_issues() })
                 .await;
             let Some(target) = target.upgrade() else { return };
-            let _ = view.update(cx, |_, cx| {
+            let _ = view.update(cx, |view, cx| {
                 target.feed().borrow_mut().weekly = result
                     .map(|issues| Weekly {
                         selected: issues.first().map(|issue| issue.number),
                         issues,
                     })
                     .into();
-                Self::ensure_home_feed(&target, HomeTab::Popular, cx);
+                if view.current_page().is_some_and(|page| Rc::ptr_eq(page, &target)) {
+                    Self::ensure_home_feed(&target, HomeTab::Popular, cx);
+                }
                 cx.notify();
             });
         });
@@ -522,9 +528,16 @@ impl MainView {
     }
 
     fn load_home_feed(page: &Rc<PageState>, feed: Feed, operation: LoadKind, cx: &mut Context<Self>) {
+        let mut state = page.feed().borrow_mut();
+        if state
+            .lists
+            .get(&feed)
+            .is_some_and(|state| matches!(state.status, Status::Loading { .. }))
+        {
+            return;
+        }
         let target = Rc::downgrade(page);
         let api = crate::application(cx);
-        let mut state = page.feed().borrow_mut();
         state.next_request += 1;
         let id = state.next_request;
         let task = cx.spawn(async move |view, cx| {
@@ -612,10 +625,14 @@ impl MainView {
         if self.home_feeds.platform_owner != reader.uid() {
             self.home_feeds.platform_owner = reader.uid();
             self.home_feeds.platform_blocks.clear();
+            self.home_feeds.platform_request = None;
         }
         if reader.uid().is_none() {
             self.home_feeds.platform_notice = None;
             self.home_feeds.platform_request = None;
+            return;
+        }
+        if self.home_feeds.platform_request.is_some() {
             return;
         }
         let api = crate::application(cx);

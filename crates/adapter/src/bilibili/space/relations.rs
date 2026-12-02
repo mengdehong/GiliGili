@@ -255,7 +255,14 @@ impl SpaceClient {
                         ("spmid", SPACE_LOCATION),
                         ("extend_content", &extend),
                     ],
-                )
+                )?;
+                if matches!(
+                    change,
+                    RelationshipChange::Block | RelationshipChange::Unblock
+                ) {
+                    self.api.blocklists.clear();
+                }
+                Ok(())
             }
             RelationEdit::Special(target, enable) => {
                 self.require_other(owner, target)?;

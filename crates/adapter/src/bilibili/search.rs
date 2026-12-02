@@ -54,7 +54,10 @@ impl Api {
                 response.status().as_u16(),
             )));
         }
-        let envelope = response.read_json().map_err(SearchResponseError::Http)?;
+        let envelope: Envelope<Box<RawValue>> =
+            response.read_json().map_err(SearchResponseError::Http)?;
+        self.transport
+            .observe_api_code(response.url(), envelope.code);
         decode(envelope)
     }
 }
@@ -135,6 +138,8 @@ impl Search for Api {
         let mut referer =
             Url::parse(&format!("{SEARCH_SITE}/{search_type}")).expect("valid search referrer");
         referer.query_pairs_mut().append_pair("keyword", keyword);
+        let mut url = Url::parse(&format!("{API}{endpoint}")).expect("valid search API URL");
+        self.transport.check_cooldown(&url).map_err(http_error)?;
         let query = self.sign_wbi_query(query, cookie).map_err(|error| {
             eprintln!(
                 "Bilibili search {search_type} page {page}, signing: {}",
@@ -142,7 +147,6 @@ impl Search for Api {
             );
             RequestError::from(error)
         })?;
-        let mut url = Url::parse(&format!("{API}{endpoint}")).expect("valid search API URL");
         url.query_pairs_mut().extend_pairs(query);
         let data: Results = self
             .search_data(url.as_str(), &[], referer.as_str(), cookie)

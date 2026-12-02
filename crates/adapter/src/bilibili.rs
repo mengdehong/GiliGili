@@ -27,7 +27,12 @@ pub mod subtitles;
 pub mod timeline;
 pub mod video;
 
-use std::num::{NonZeroU32, NonZeroU64};
+use std::{
+    collections::HashSet,
+    num::{NonZeroU32, NonZeroU64},
+    sync::Arc,
+    time::Duration,
+};
 
 use reqwest::{
     blocking::Response,
@@ -58,7 +63,9 @@ const LIVE_API: &str = "https://api.live.bilibili.com";
 #[derive(Clone)]
 pub(crate) struct Api {
     transport: Transport,
-    cache: std::sync::Arc<dyn ResponseCache>,
+    cache: Arc<dyn ResponseCache>,
+    wbi_keys: Arc<cache::CookieReads<[u8; 64], signing::WbiError>>,
+    blocklists: Arc<cache::CookieReads<HashSet<NonZeroU64>, RequestError>>,
 }
 
 #[derive(Clone, Copy)]
@@ -90,18 +97,20 @@ impl Api {
             .header(header::REFERER, SITE)
             .query_pairs(params)
             .send_form(fields.into_iter().chain([("csrf", csrf.to_owned())]));
-        Envelope::<serde::de::IgnoredAny>::read(response.map_err(http_error)?)?
+        self.read_envelope::<serde::de::IgnoredAny>(response.map_err(http_error)?)?
             .checked()
             .map(|_| ())
     }
 
     pub(crate) fn with_network(
         prefs: &NetworkPrefs,
-        cache: std::sync::Arc<dyn ResponseCache>,
+        cache: Arc<dyn ResponseCache>,
     ) -> Result<Self, String> {
         Ok(Self {
             transport: Transport::new(prefs)?,
             cache,
+            wbi_keys: Arc::new(cache::CookieReads::new(signing::WBI_KEY_TTL)),
+            blocklists: Arc::new(cache::CookieReads::new(Duration::from_secs(60))),
         })
     }
 
@@ -203,6 +212,8 @@ impl Api {
             .map_err(http_error)?;
         let wire = serde_json::from_slice(&bytes).map_err(|error| http_error(error.into()))?;
         let envelope = Envelope::decode(wire)?;
+        self.transport
+            .observe_api_code(response.url(), envelope.code);
         if let Some(expires) = expires
             && envelope.code == 0
             && envelope.data.is_some()
@@ -230,7 +241,17 @@ impl Api {
         cookie: Option<&HeaderValue>,
     ) -> Result<Envelope<T>, RequestError> {
         let request = self.envelope_request(endpoint, referer, query, cookie);
-        Envelope::read(request.call().map_err(http_error)?)
+        self.read_envelope(request.call().map_err(http_error)?)
+    }
+
+    fn read_envelope<T: DeserializeOwned>(
+        &self,
+        response: Response,
+    ) -> Result<Envelope<T>, RequestError> {
+        let url = response.url().clone();
+        let envelope = Envelope::read(response)?;
+        self.transport.observe_api_code(&url, envelope.code);
+        Ok(envelope)
     }
 
     fn envelope_request(
@@ -268,6 +289,8 @@ impl app_core::Catalog for Api {
 
     fn clear_cache(&self) {
         self.cache.clear();
+        self.wbi_keys.clear();
+        self.blocklists.clear();
     }
 
     fn set_cache_max_bytes(&self, max_bytes: u64) {
@@ -689,6 +712,7 @@ fn sized_cover_url(url: &str, width: u16, height: u16) -> Option<Url> {
 
 fn http_error(error: HttpError) -> RequestError {
     match error {
+        HttpError::RateLimited(_) => RequestError::Retryable(error.to_string()),
         HttpError::StatusCode(401) => RequestError::SignIn("请登录或重新登录哔哩哔哩。".into()),
         HttpError::StatusCode(404 | 410 | 451) => {
             RequestError::Unavailable("此内容在哔哩哔哩上不可用。".into())
@@ -716,7 +740,7 @@ fn api_error(code: i32, message: Option<String>) -> RequestError {
         -404 | 62002 | 62004 | 62012 => (false, "此内容在哔哩哔哩上不可用"),
         60004 => (false, "直播间不存在"),
         87008 => (false, "此视频需要付费才能观看"),
-        -352 | -412 | -429 | -509 => (true, "哔哩哔哩限制了访问频率，请稍后重试"),
+        code if network::api_rate_limited(code) => (true, "哔哩哔哩限制了访问频率，请稍后重试"),
         _ => (true, ""),
     };
     let explanation = if explanation.is_empty() {

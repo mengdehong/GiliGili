@@ -32,7 +32,7 @@ use actions::{ActionState, Change};
 pub(super) use panels::PanelOrigin;
 use panels::{Panel, PanelLayout};
 
-const ONLINE_VIEWERS_REFRESH: Duration = Duration::from_secs(5);
+const ONLINE_VIEWERS_REFRESH: Duration = Duration::from_secs(30);
 
 struct OnlineViewers {
     cid: NonZeroU64,

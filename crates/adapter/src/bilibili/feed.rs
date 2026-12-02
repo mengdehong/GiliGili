@@ -10,6 +10,7 @@ use reqwest::{
 };
 use serde::Deserialize;
 use serde_json::Value;
+use url::Url;
 
 use super::{
     API, Api, Envelope, RequestError, SITE,
@@ -119,7 +120,7 @@ impl Api {
         if let Some(buvid) = buvid {
             request = request.header("buvid", buvid.as_str());
         }
-        let data = feed_data(read_response(request.call())?)?;
+        let data = feed_data(self.read_feed_response(request.call())?)?;
         let rows = array(&data["items"])?;
         Ok(Page {
             cards: rows.iter().filter_map(app_card).collect(),
@@ -134,8 +135,10 @@ impl Api {
         referer: &str,
         cookie: Option<&HeaderValue>,
     ) -> Result<Value, RequestError> {
+        let url = feed_url(endpoint);
+        self.transport.check_cooldown(&url).map_err(http_error)?;
         let params = self.sign_wbi_query(params, cookie)?;
-        feed_data(self.feed_get(endpoint, params, referer, cookie)?)
+        feed_data(self.request_feed(url, params, referer, cookie)?)
     }
 
     fn feed_get(
@@ -145,9 +148,19 @@ impl Api {
         referer: &str,
         cookie: Option<&HeaderValue>,
     ) -> Result<Value, RequestError> {
+        self.request_feed(feed_url(endpoint), params, referer, cookie)
+    }
+
+    fn request_feed(
+        &self,
+        url: Url,
+        params: impl IntoIterator<Item = (&'static str, String)>,
+        referer: &str,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Value, RequestError> {
         let mut request = self
             .transport
-            .get(format!("{API}{endpoint}"))
+            .get(url)
             .no_redirect()
             .header(header::REFERER, referer)
             .header(header::ORIGIN, super::WEB_ORIGIN)
@@ -156,15 +169,29 @@ impl Api {
         if let Some(cookie) = cookie {
             request = request.header(header::COOKIE, cookie);
         }
-        read_response(request.call())
+        self.read_feed_response(request.call())
+    }
+
+    fn read_feed_response(
+        &self,
+        response: Result<Response, HttpError>,
+    ) -> Result<Value, RequestError> {
+        let mut response = response.map_err(http_error)?;
+        let data: Value = response.read_json().map_err(http_error)?;
+        if let Some(code) = data["code"]
+            .as_i64()
+            .and_then(|code| i32::try_from(code).ok())
+        {
+            self.transport.observe_api_code(response.url(), code);
+        }
+        Ok(data)
     }
 }
 
-fn read_response(response: Result<Response, HttpError>) -> Result<Value, RequestError> {
-    response
-        .map_err(http_error)?
-        .read_json()
-        .map_err(http_error)
+fn feed_url(endpoint: &str) -> Url {
+    let mut url = Url::parse(API).expect("Bilibili API URL");
+    url.set_path(endpoint);
+    url
 }
 
 fn checked(response: &Value) -> Result<(), RequestError> {

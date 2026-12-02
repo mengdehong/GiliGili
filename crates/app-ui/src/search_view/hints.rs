@@ -39,6 +39,7 @@ impl<T> BrowseHint<T> {
 
 pub(crate) struct BrowseHints {
     account: SearchAccount,
+    browse_opened: bool,
     pub(super) hot: Option<BrowseHint<Vec<String>>>,
     pub(super) discovery: Option<BrowseHint<Vec<String>>>,
     pub(super) default: Option<BrowseHint<Option<SearchDefault>>>,
@@ -52,6 +53,7 @@ impl BrowseHints {
         let hints = cx.new(|cx| {
             let mut hints = Self {
                 account: SearchAccount::current(cx),
+                browse_opened: false,
                 hot: None,
                 discovery: None,
                 default: None,
@@ -131,6 +133,11 @@ impl BrowseHints {
         }
     }
 
+    pub(super) fn open(&mut self, cx: &mut Context<Self>) {
+        self.browse_opened = true;
+        self.refresh(cx);
+    }
+
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         let account = SearchAccount::current(cx);
         let mut changed = self.account != account;
@@ -142,23 +149,25 @@ impl BrowseHints {
         }
 
         changed |= self.sync_hint(
-            SearchHint::Hot,
-            |hints| &mut hints.hot,
-            |search, cookie| search.search_hot(cookie),
-            cx,
-        );
-        changed |= self.sync_hint(
             SearchHint::Default,
             |hints| &mut hints.default,
             |search, cookie| search.search_default(cookie),
             cx,
         );
-        changed |= self.sync_hint(
-            SearchHint::Discovery,
-            |hints| &mut hints.discovery,
-            |search, cookie| search.search_discovery(cookie),
-            cx,
-        );
+        if self.browse_opened {
+            changed |= self.sync_hint(
+                SearchHint::Hot,
+                |hints| &mut hints.hot,
+                |search, cookie| search.search_hot(cookie),
+                cx,
+            );
+            changed |= self.sync_hint(
+                SearchHint::Discovery,
+                |hints| &mut hints.discovery,
+                |search, cookie| search.search_discovery(cookie),
+                cx,
+            );
+        }
         if changed {
             cx.notify();
         }

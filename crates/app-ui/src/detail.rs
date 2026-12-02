@@ -1550,7 +1550,7 @@ impl Render for DetailView {
         self.prepare_inline_danmaku(window, cx);
         self.ensure_related_videos(cx);
         let fullscreen = self.is_player_fullscreen(window);
-        self.sync_online_viewers(!fullscreen, cx);
+        self.sync_online_viewers(!fullscreen && window.visibility().is_visible(), cx);
         let root = div()
             .id("video-detail")
             .track_focus(&self.focus)

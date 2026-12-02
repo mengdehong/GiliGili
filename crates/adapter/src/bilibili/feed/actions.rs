@@ -1,4 +1,4 @@
-use std::{collections::HashSet, num::NonZeroU64};
+use std::{collections::HashSet, num::NonZeroU64, time::Instant};
 
 use app_core::{Catalog, feed::FeedActions, video::VideoInsights};
 use serde_json::json;
@@ -6,7 +6,7 @@ use ureq::http::{HeaderValue, header};
 
 use super::{
     APP, APP_AGENT, Api, AppFeedback, Card, CardTarget, FeedbackKind, FeedbackReason, RequestError,
-    SITE, VideoId, checked, feed_data, read_response,
+    SITE, VideoId, checked, feed_data,
     response::{array, id, uint},
     sign_app_query,
 };
@@ -53,7 +53,7 @@ impl FeedActions for Api {
             .header(header::USER_AGENT, APP_AGENT)
             .query_pairs(sign_app_query(params)?)
             .call();
-        checked(&read_response(response)?)
+        checked(&self.read_feed_response(response)?)
     }
 
     fn web_dislike(
@@ -73,7 +73,7 @@ impl FeedActions for Api {
             .header(header::ACCEPT, "application/json")
             .header(header::USER_AGENT, APP_AGENT)
             .send_form(fields);
-        checked(&read_response(response)?)
+        checked(&self.read_feed_response(response)?)
     }
 
     fn watch_later(
@@ -118,10 +118,44 @@ impl FeedActions for Api {
                     r#"{"platform":"web","device":"pc","spmid":"333.1387"}"#,
                 ),
             ],
-        )
+        )?;
+        self.blocklists.clear();
+        Ok(())
     }
 
     fn blocked_creators(&self, cookie: &HeaderValue) -> Result<HashSet<NonZeroU64>, RequestError> {
+        self.blocklists.get(Some(cookie), Instant::now, || {
+            self.fetch_blocked_creators(cookie)
+        })
+    }
+
+    fn ai_summary(
+        &self,
+        cookie: Option<&HeaderValue>,
+        card: &Card,
+    ) -> Result<AiSummary, RequestError> {
+        let CardTarget::Video(id) = &card.target else {
+            return Err(no_summary());
+        };
+        let (bvid, cid, owner) = match (card.bvid(), card.cid, card.owner_id) {
+            (Some(bvid), Some(cid), Some(owner)) => (bvid, cid, Some(owner)),
+            (bvid, cid, owner) => {
+                let detail = self.detail(id)?;
+                let cid = cid
+                    .or_else(|| detail.parts().first().map(|part| part.cid))
+                    .ok_or_else(no_summary)?;
+                (bvid.unwrap_or(detail.bvid), cid, owner.or(detail.owner_id))
+            }
+        };
+        self.video_ai_summary(&bvid, cid, owner, cookie)
+    }
+}
+
+impl Api {
+    fn fetch_blocked_creators(
+        &self,
+        cookie: &HeaderValue,
+    ) -> Result<HashSet<NonZeroU64>, RequestError> {
         const SIZE: u32 = 50;
         let mut result = HashSet::new();
         for page in 1_u32.. {
@@ -151,26 +185,5 @@ impl FeedActions for Api {
             }
         }
         Ok(result)
-    }
-
-    fn ai_summary(
-        &self,
-        cookie: Option<&HeaderValue>,
-        card: &Card,
-    ) -> Result<AiSummary, RequestError> {
-        let CardTarget::Video(id) = &card.target else {
-            return Err(no_summary());
-        };
-        let (bvid, cid, owner) = match (card.bvid(), card.cid, card.owner_id) {
-            (Some(bvid), Some(cid), Some(owner)) => (bvid, cid, Some(owner)),
-            (bvid, cid, owner) => {
-                let detail = self.detail(id)?;
-                let cid = cid
-                    .or_else(|| detail.parts().first().map(|part| part.cid))
-                    .ok_or_else(no_summary)?;
-                (bvid.unwrap_or(detail.bvid), cid, owner.or(detail.owner_id))
-            }
-        };
-        self.video_ai_summary(&bvid, cid, owner, cookie)
     }
 }

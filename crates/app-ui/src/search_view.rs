@@ -271,7 +271,7 @@ impl SearchView {
             .global::<LocalHistory>()
             .store()
             .and_then(|store| History::read(store).map_err(|error| error.to_string()));
-        BrowseHints::entity(cx).clone().update(cx, BrowseHints::refresh);
+        BrowseHints::entity(cx).clone().update(cx, BrowseHints::open);
         self.refresh_account(cx);
         self.input.update(cx, |input, cx| input.focus(window, cx));
     }

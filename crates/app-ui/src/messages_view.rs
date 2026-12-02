@@ -6,7 +6,11 @@ mod notices;
 mod notification;
 mod settings;
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use app_core::{
     RequestError,
@@ -46,6 +50,8 @@ const NOTICE_TABS: [(NoticeKind, &str, IconName); 4] = [
     (NoticeKind::Like, "收到的赞", IconName::Heart),
     (NoticeKind::System, "系统通知", IconName::Bell),
 ];
+
+const UNREAD_FRESHNESS: Duration = Duration::from_secs(30);
 
 pub(crate) enum MessageEvent {
     SignIn,
@@ -165,7 +171,7 @@ impl MessageLayout {
 pub(crate) struct MessagesView {
     client: Result<MessagesClient, RequestError>,
     revision: u64,
-    unread: Option<UnreadCounts>,
+    unread: Option<(UnreadCounts, Instant)>,
     unread_request: Option<Task<()>>,
     notifications_enabled: bool,
     #[cfg(target_os = "linux")]
@@ -276,7 +282,13 @@ impl MessagesView {
         if self.inbox.needs_load() && matches!(self.screen, Screen::Inbox) {
             self.load_inbox(true, cx);
         }
-        self.refresh_unread(cx);
+        if self.unread_request.is_none()
+            && self
+                .unread
+                .is_none_or(|(_, updated)| updated.elapsed() >= UNREAD_FRESHNESS)
+        {
+            self.refresh_unread(cx);
+        }
     }
 
     pub(crate) fn set_layout(
@@ -313,7 +325,7 @@ impl MessagesView {
     }
 
     pub(crate) fn badge(&self, prefs: MessagePrefs) -> u64 {
-        self.unread
+        self.unread_counts()
             .as_ref()
             .map_or(0, |unread| shown_count(unread, prefs))
     }
@@ -340,11 +352,11 @@ impl MessagesView {
     }
 
     pub(crate) fn unread_counts(&self) -> Option<UnreadCounts> {
-        self.unread
+        self.unread.map(|(counts, _)| counts)
     }
 
     pub(crate) fn set_unread(&mut self, unread: UnreadCounts, cx: &mut Context<Self>) {
-        self.unread = Some(unread);
+        self.unread = Some((unread, Instant::now()));
         cx.emit(MessageEvent::UnreadChanged);
         cx.notify();
     }
@@ -547,8 +559,7 @@ impl Render for MessagesView {
             self.acknowledge_displayed_chat(cx);
         }
         let private_count = self
-            .unread
-            .as_ref()
+            .unread_counts()
             .map_or(0, |counts| counts.conversations);
         let tabs = div()
             .flex()
@@ -571,8 +582,7 @@ impl Render for MessagesView {
                     .filter(|(kind, _, _)| *kind != NoticeKind::Like || !self.prefs.hide_likes)
                     .map(|&(kind, name, icon)| {
                         let count = self
-                            .unread
-                            .as_ref()
+                            .unread_counts()
                             .map_or(0, |counts| counts.for_notice(kind));
                         Button::new(("notice-tab", kind as usize))
                             .label(count_label(name, count))

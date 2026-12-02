@@ -1,4 +1,8 @@
-use std::time::{Duration, Instant, SystemTime};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant, SystemTime},
+};
 
 use app_core::cache::Key;
 pub(super) use app_core::cache::Kind;
@@ -68,4 +72,97 @@ pub(super) fn expiry(response: &Response, url: &Url, kind: Kind) -> Option<Insta
         freshness = freshness.min(expires.duration_since(SystemTime::now()).ok()?);
     }
     (!freshness.is_zero()).then(|| Instant::now() + freshness)
+}
+
+type CredentialDigest = Option<[u8; 32]>;
+type Read<T, E> = Arc<OnceLock<Result<Cached<T>, E>>>;
+
+pub(super) struct CookieReads<T, E> {
+    entries: Mutex<BTreeMap<CredentialDigest, Read<T, E>>>,
+    ttl: Duration,
+}
+
+struct Cached<T> {
+    value: T,
+    expires: Instant,
+}
+
+impl<T: Clone, E: Clone> CookieReads<T, E> {
+    const MAX_SCOPES: usize = 16;
+
+    pub(super) fn new(ttl: Duration) -> Self {
+        Self {
+            entries: Mutex::default(),
+            ttl,
+        }
+    }
+
+    pub(super) fn clear(&self) {
+        self.entries.lock().unwrap().clear();
+    }
+
+    pub(super) fn get(
+        &self,
+        cookie: Option<&header::HeaderValue>,
+        clock: impl Fn() -> Instant,
+        load: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let scope = cookie.map(|cookie| Sha256::digest(cookie.as_bytes()).into());
+        let entry = {
+            let mut entries = self.entries.lock().unwrap();
+            let now = clock();
+            entries.retain(|_, entry| match entry.get() {
+                Some(Ok(cached)) => now < cached.expires,
+                Some(Err(_)) => false,
+                None => true,
+            });
+            let entry = entries.entry(scope).or_default();
+            if let Some(Ok(cached)) = entry.get() {
+                return Ok(cached.value.clone());
+            }
+            Arc::clone(entry)
+        };
+        let result = entry.get_or_init(|| {
+            load().map(|value| Cached {
+                value,
+                expires: clock() + self.ttl,
+            })
+        });
+        let mut entries = self.entries.lock().unwrap();
+        entries.retain(|_, entry| !matches!(entry.get(), Some(Err(_))));
+        if entries.len() > Self::MAX_SCOPES {
+            let mut cached: Vec<_> = entries
+                .iter()
+                .filter_map(|(&scope, entry)| Some((entry.get()?.as_ref().ok()?.expires, scope)))
+                .collect();
+            cached.sort_unstable();
+            let excess = cached.len().saturating_sub(Self::MAX_SCOPES);
+            for (_, scope) in cached.into_iter().take(excess) {
+                entries.remove(&scope);
+            }
+        }
+        result
+            .as_ref()
+            .map(|cached| cached.value.clone())
+            .map_err(Clone::clone)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_started_before_invalidation_does_not_replace_new_data() {
+        let cache = CookieReads::<_, ()>::new(Duration::from_secs(60));
+        let original = cache
+            .get(None, Instant::now, || {
+                cache.clear();
+                assert_eq!(cache.get(None, Instant::now, || Ok(2)), Ok(2));
+                Ok(1)
+            })
+            .unwrap();
+        assert_eq!(original, 1);
+        assert_eq!(cache.get(None, Instant::now, || unreachable!()), Ok(2));
+    }
 }

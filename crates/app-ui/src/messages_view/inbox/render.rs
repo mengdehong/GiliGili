@@ -193,7 +193,9 @@ impl MessagesView {
                 target,
             } => {
                 let unread = match target {
-                    InboxLink::SystemNotices => self.unread.map_or(*unread, |counts| counts.system),
+                    InboxLink::SystemNotices => {
+                        self.unread_counts().map_or(*unread, |counts| counts.system)
+                    }
                     InboxLink::Url(_) => *unread,
                 };
                 (title, avatar.as_ref(), preview, unread, false)

@@ -250,6 +250,11 @@ impl DetailView {
     }
 
     pub fn visibility_changed(&mut self, visibility: WindowVisibility, cx: &mut Context<Self>) {
+        if !visibility.is_visible() {
+            self.sync_online_viewers(false, cx);
+        } else {
+            cx.notify();
+        }
         if self.player_window.in_pip() {
             return;
         }

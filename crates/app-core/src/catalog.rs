@@ -102,7 +102,7 @@ impl VideoDetail {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum RequestError {
     Retryable(String),
     InvalidResponse(String),
