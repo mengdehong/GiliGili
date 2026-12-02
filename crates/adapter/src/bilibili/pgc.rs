@@ -1,0 +1,439 @@
+use std::{collections::HashSet, num::NonZeroU64};
+
+pub(super) use app_core::pgc::*;
+use app_core::video::{Relation, TripleOutcome, VideoAccount, Vote};
+use serde::Deserialize;
+use ureq::http::{HeaderValue, header};
+
+use super::{API, Api, Envelope, Flag, RequestError, http_error, image_url, links::Bvid};
+
+#[derive(Deserialize)]
+struct MediaReview {
+    media: MediaBinding,
+}
+
+#[derive(Deserialize)]
+struct MediaBinding {
+    season_id: NonZeroU64,
+}
+
+#[derive(Deserialize)]
+struct WireFollow {
+    follow: Option<Flag>,
+    follow_status: Option<u8>,
+}
+
+#[derive(Deserialize)]
+struct WireRelation {
+    like: Option<Flag>,
+    favorite: Option<Flag>,
+    coin_number: Option<u8>,
+}
+
+#[derive(Deserialize)]
+struct WireTriple {
+    like: Option<Flag>,
+    favorite: Option<Flag>,
+    coin: Option<Flag>,
+}
+
+#[derive(Deserialize)]
+struct WireSeason {
+    season_id: NonZeroU64,
+    media_id: Option<u64>,
+    title: String,
+    subtitle: Option<String>,
+    season_title: Option<String>,
+    cover: Option<String>,
+    evaluate: Option<String>,
+    brief: Option<SeasonBrief>,
+    up_info: Option<WireOwner>,
+    areas: Option<Vec<Area>>,
+    styles: Option<Vec<String>>,
+    rating: Option<WireRating>,
+    stat: Option<WireStats>,
+    new_ep: Option<NewEpisode>,
+    publish: Option<Publish>,
+    release_info: Option<String>,
+    seasons: Option<Vec<WireSeasonChoice>>,
+    episodes: Option<Vec<WireEpisode>>,
+    section: Option<Vec<WireSection>>,
+    #[serde(rename = "type")]
+    category: Option<u8>,
+}
+
+#[derive(Deserialize)]
+struct Area {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct SeasonBrief {
+    content: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireOwner {
+    uname: Option<String>,
+    mid: Option<NonZeroU64>,
+    brief: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NewEpisode {
+    desc: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Publish {
+    pub_time_show: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireSection {
+    title: Option<String>,
+    episodes: Option<Vec<WireEpisode>>,
+}
+
+#[derive(Deserialize)]
+struct WireEpisode {
+    id: Option<u64>,
+    ep_id: Option<u64>,
+    bvid: Option<String>,
+    aid: Option<u64>,
+    cid: Option<u64>,
+    title: Option<String>,
+    long_title: Option<String>,
+    show_title: Option<String>,
+    cover: Option<String>,
+    duration: Option<u64>,
+    is_view_hide: Option<Flag>,
+    #[serde(alias = "label")]
+    badge: Option<String>,
+    preview_toast: Option<String>,
+}
+
+impl WireSeason {
+    fn into_season(
+        self,
+        link: SeasonLink,
+        requested: Option<NonZeroU64>,
+    ) -> Result<Season, RequestError> {
+        let kind = if link.is_course() {
+            SeasonKind::Course
+        } else if matches!(self.category, Some(2 | 3 | 5 | 7)) {
+            SeasonKind::Film
+        } else {
+            SeasonKind::Anime
+        };
+        let primary = if kind == SeasonKind::Course {
+            "课时"
+        } else {
+            "正片"
+        };
+        let groups = std::iter::once(WireSection {
+            title: Some(primary.to_owned()),
+            episodes: self.episodes,
+        })
+        .chain(self.section.into_iter().flatten());
+        let mut seen = HashSet::new();
+        let sections: Vec<_> = groups
+            .filter_map(|section| {
+                let episodes: Vec<_> = section
+                    .episodes?
+                    .into_iter()
+                    .filter_map(|episode| episode.into_episode(kind))
+                    .filter(|episode| seen.insert(episode.id))
+                    .collect();
+                (!episodes.is_empty()).then(|| EpisodeSection {
+                    title: nonempty(section.title).unwrap_or_else(|| "预告与花絮".into()),
+                    episodes,
+                })
+            })
+            .collect();
+        let selected = sections.iter().enumerate().find_map(|(section, group)| {
+            group
+                .episodes
+                .iter()
+                .position(|episode| match requested {
+                    Some(id) => episode.id == id,
+                    None => episode.bvid.is_some() && episode.cid.is_some(),
+                })
+                .map(|episode| (section, episode))
+        });
+        if requested.is_some() && selected.is_none() {
+            return Err(RequestError::Unavailable("哔哩哔哩未提供所选分集。".into()));
+        }
+        Ok(Season {
+            id: self.season_id,
+            kind,
+            media_id: self.media_id.and_then(NonZeroU64::new),
+            title: nonempty(self.season_title).unwrap_or(self.title),
+            subtitle: nonempty(self.subtitle),
+            description: nonempty(self.evaluate)
+                .or_else(|| self.brief.and_then(|brief| nonempty(brief.content)))
+                .or_else(|| {
+                    self.up_info
+                        .as_ref()
+                        .and_then(|owner| nonempty(owner.brief.clone()))
+                })
+                .unwrap_or_default(),
+            cover: normalized_cover(self.cover),
+            areas: self
+                .areas
+                .unwrap_or_default()
+                .into_iter()
+                .map(|area| area.name)
+                .collect(),
+            styles: self.styles.unwrap_or_default(),
+            rating: self.rating.map(|rating| Rating {
+                score: rating.score,
+                count: rating.count,
+            }),
+            stats: self
+                .stat
+                .map_or_else(SeasonStats::default, |stats| SeasonStats {
+                    views: stats.views,
+                    danmakus: stats.danmakus,
+                    follow_text: stats.follow_text,
+                }),
+            update: self
+                .new_ep
+                .and_then(|episode| nonempty(episode.desc))
+                .or_else(|| nonempty(self.release_info)),
+            published: self
+                .publish
+                .and_then(|publish| nonempty(publish.pub_time_show)),
+            seasons: self
+                .seasons
+                .into_iter()
+                .flatten()
+                .map(|choice| SeasonChoice {
+                    id: choice.season_id,
+                    title: choice.season_title,
+                })
+                .collect(),
+            sections,
+            selected,
+            owner: self.up_info.map(|owner| SeasonOwner {
+                id: owner.mid,
+                name: owner.uname,
+            }),
+        })
+    }
+}
+
+impl WireEpisode {
+    fn into_episode(self, kind: SeasonKind) -> Option<SeasonEpisode> {
+        if self.is_view_hide.is_some_and(Flag::enabled) {
+            return None;
+        }
+        let id = self
+            .id
+            .and_then(NonZeroU64::new)
+            .or_else(|| self.ep_id.and_then(NonZeroU64::new))?;
+        let aid = self.aid.and_then(NonZeroU64::new);
+        let bvid = self
+            .bvid
+            .as_deref()
+            .and_then(Bvid::parse)
+            .or_else(|| aid.and_then(Bvid::from_aid));
+        let duration = self.duration.unwrap_or_default();
+        Some(SeasonEpisode {
+            id,
+            title: nonempty(self.show_title)
+                .or_else(|| nonempty(self.long_title))
+                .or_else(|| nonempty(self.title))
+                .unwrap_or_else(|| format!("分集 {id}")),
+            cover: normalized_cover(self.cover),
+            badge: nonempty(self.badge),
+            preview: nonempty(self.preview_toast),
+            aid,
+            bvid,
+            cid: self.cid.and_then(NonZeroU64::new),
+            duration_ms: if kind == SeasonKind::Course {
+                duration.saturating_mul(1000)
+            } else {
+                duration
+            },
+        })
+    }
+}
+
+fn nonempty(text: Option<String>) -> Option<String> {
+    text.filter(|text| !text.trim().is_empty())
+}
+
+fn normalized_cover(text: Option<String>) -> Option<String> {
+    text.as_deref().and_then(image_url).map(Into::into)
+}
+
+impl Seasons for Api {
+    fn season(
+        &self,
+        link: SeasonLink,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Season, RequestError> {
+        let (key, id, endpoint, episode) = match link {
+            SeasonLink::Media(id) => {
+                let review: MediaReview = self.authenticated_get(
+                    API,
+                    "/pgc/review/user",
+                    &link.address(),
+                    &[("media_id", &id.to_string())],
+                    cookie,
+                )?;
+                return self.season(SeasonLink::Season(review.media.season_id), cookie);
+            }
+            SeasonLink::Season(id) => ("season_id", id, "/pgc/view/web/season", false),
+            SeasonLink::Episode(id) => ("ep_id", id, "/pgc/view/web/season", true),
+            SeasonLink::Course(id) => ("season_id", id, "/pugv/view/web/season", false),
+            SeasonLink::Lesson(id) => ("ep_id", id, "/pugv/view/web/season", true),
+        };
+        let wire: WireSeason = self.authenticated_get(
+            API,
+            endpoint,
+            &link.address(),
+            &[(key, &id.to_string())],
+            cookie,
+        )?;
+        if !episode && wire.season_id != id {
+            return Err(RequestError::Retryable(
+                "哔哩哔哩返回了其他作品的详情。".into(),
+            ));
+        }
+        wire.into_season(link, episode.then_some(id))
+    }
+
+    fn season_follow(
+        &self,
+        season: NonZeroU64,
+        account: &VideoAccount<'_>,
+    ) -> Result<FollowStatus, RequestError> {
+        let status: WireFollow = self.authenticated_get(
+            API,
+            "/pgc/view/web/season/user/status",
+            &SeasonLink::Season(season).address(),
+            &[("season_id", &season.to_string())],
+            Some(account.cookie),
+        )?;
+        Ok(match status.follow_status {
+            Some(1) => FollowStatus::Plan,
+            Some(2) => FollowStatus::Watching,
+            Some(3) => FollowStatus::Finished,
+            _ if status.follow.is_some_and(Flag::enabled) => FollowStatus::Watching,
+            _ => FollowStatus::Unfollowed,
+        })
+    }
+
+    fn set_season_follow(
+        &self,
+        season: NonZeroU64,
+        previous: FollowStatus,
+        next: FollowStatus,
+        account: &VideoAccount<'_>,
+    ) -> Result<(), RequestError> {
+        if previous == next {
+            return Ok(());
+        }
+        let mut fields = vec![("season_id", season.to_string())];
+        let endpoint = match (previous, next) {
+            (_, FollowStatus::Unfollowed) => "/pgc/web/follow/del",
+            (FollowStatus::Unfollowed, _) => "/pgc/web/follow/add",
+            _ => {
+                fields.push(("status", follow_code(next).to_string()));
+                "/pgc/web/follow/status/update"
+            }
+        };
+        self.web_post(
+            endpoint,
+            account.cookie,
+            account.csrf.unwrap_or_default(),
+            fields,
+            [],
+        )
+    }
+
+    fn season_episode_relation(
+        &self,
+        episode: NonZeroU64,
+        account: &VideoAccount<'_>,
+    ) -> Result<Relation, RequestError> {
+        let relation: WireRelation = self
+            .get_envelope(
+                "/pgc/season/episode/community",
+                &SeasonLink::Episode(episode).address(),
+                [("ep_id", episode.to_string())],
+                Some(account.cookie),
+            )?
+            .into_data()?;
+        Ok(Relation {
+            vote: if relation.like.is_some_and(Flag::enabled) {
+                Vote::Like
+            } else {
+                Vote::None
+            },
+            coins: relation.coin_number.unwrap_or_default(),
+            favorited: relation.favorite.is_some_and(Flag::enabled),
+            season_favored: None,
+        })
+    }
+
+    fn triple_season_episode(
+        &self,
+        episode: NonZeroU64,
+        account: &VideoAccount<'_>,
+    ) -> Result<TripleOutcome, RequestError> {
+        let csrf = account
+            .csrf
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                RequestError::Unavailable("当前登录缺少 CSRF 凭据，请重新登录。".into())
+            })?;
+        let response = self
+            .transport
+            .post(format!("{API}/pgc/season/episode/like/triple"))
+            .header(header::COOKIE, account.cookie)
+            .header(header::ORIGIN, super::WEB_ORIGIN)
+            .header(header::REFERER, SeasonLink::Episode(episode).address())
+            .header(header::ACCEPT, "application/json")
+            .send_form([("ep_id", episode.to_string()), ("csrf", csrf.to_owned())])
+            .map_err(http_error)?;
+        let result: WireTriple = Envelope::read(response)?.into_data()?;
+        Ok(TripleOutcome {
+            liked: result.like.is_some_and(Flag::enabled),
+            coined: result.coin.is_some_and(Flag::enabled),
+            favorited: result.favorite.is_some_and(Flag::enabled),
+            coins_added: None,
+        })
+    }
+}
+
+pub(super) fn follow_code(status: FollowStatus) -> u8 {
+    match status {
+        FollowStatus::Unfollowed => 0,
+        FollowStatus::Plan => 1,
+        FollowStatus::Watching => 2,
+        FollowStatus::Finished => 3,
+    }
+}
+
+#[derive(Deserialize)]
+struct WireRating {
+    score: f32,
+    count: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct WireStats {
+    #[serde(alias = "play")]
+    views: Option<u64>,
+    danmakus: Option<u64>,
+    follow_text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireSeasonChoice {
+    season_id: NonZeroU64,
+    season_title: String,
+}

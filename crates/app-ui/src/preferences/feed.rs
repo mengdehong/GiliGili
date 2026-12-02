@@ -1,0 +1,187 @@
+use app_core::feed::{Card, Source};
+use regex::{Regex, RegexBuilder};
+use serde::{Deserialize, Serialize};
+
+use super::contains_keyword;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct FeedPrefs {
+    pub source: Source,
+    pub keep_on_refresh: bool,
+    pub show_marker: bool,
+    pub filters: Filters,
+}
+
+impl Default for FeedPrefs {
+    fn default() -> Self {
+        Self {
+            source: Source::default(),
+            keep_on_refresh: true,
+            show_marker: true,
+            filters: Filters::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Filters {
+    pub titles: Vec<String>,
+    pub title_pattern: Option<TitlePattern>,
+    pub categories: Vec<String>,
+    pub min_seconds: u64,
+    pub min_views: u64,
+    pub min_like_percent: u8,
+    pub exempt_followed: bool,
+    pub apply_to_related: bool,
+}
+
+impl Default for Filters {
+    fn default() -> Self {
+        Self {
+            titles: Vec::new(),
+            title_pattern: None,
+            categories: Vec::new(),
+            min_seconds: 0,
+            min_views: 0,
+            min_like_percent: 0,
+            exempt_followed: true,
+            apply_to_related: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct TitlePattern(Regex);
+
+impl TitlePattern {
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl TryFrom<String> for TitlePattern {
+    type Error = regex::Error;
+
+    fn try_from(pattern: String) -> Result<Self, Self::Error> {
+        RegexBuilder::new(&pattern)
+            .case_insensitive(true)
+            .build()
+            .map(Self)
+    }
+}
+
+impl From<TitlePattern> for String {
+    fn from(pattern: TitlePattern) -> Self {
+        pattern.as_str().to_owned()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Scope {
+    Recommendation(Source),
+    Browse,
+    Related,
+}
+
+impl Filters {
+    pub fn allows(&self, card: &Card, scope: Scope) -> bool {
+        match scope {
+            Scope::Recommendation(_) if card.followed && self.exempt_followed => return true,
+            Scope::Related if !self.apply_to_related => return true,
+            _ => {}
+        }
+
+        let category_filtered = matches!(scope, Scope::Recommendation(Source::App) | Scope::Browse);
+        let duration_filtered = matches!(scope, Scope::Recommendation(_) | Scope::Related);
+        let low_views = card.views.is_some_and(|views| views < self.min_views);
+        let like_filtered = matches!(
+            scope,
+            Scope::Recommendation(Source::Web | Source::Desktop) | Scope::Browse
+        );
+        let low_likes = like_filtered
+            && card.likes.zip(card.views).is_some_and(|(likes, views)| {
+                u128::from(likes) * 100 < u128::from(views) * u128::from(self.min_like_percent)
+            });
+        let title_matches = contains_keyword(&self.titles, &card.title)
+            || self
+                .title_pattern
+                .as_ref()
+                .is_some_and(|pattern| pattern.0.is_match(&card.title));
+        let category_matches = category_filtered
+            && card
+                .category
+                .as_ref()
+                .is_some_and(|category| contains_keyword(&self.categories, category));
+        let too_short = duration_filtered
+            && card
+                .duration
+                .is_some_and(|duration| duration < self.min_seconds);
+        !(title_matches || category_matches || too_short || low_views || low_likes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use app_core::{feed::CardTarget, links::VideoId};
+
+    use super::*;
+    use crate::preferences::parse_keywords;
+
+    #[test]
+    fn filters_titles_and_categories_in_their_respective_scopes() {
+        let card = Card {
+            target: CardTarget::Video(VideoId::Av(1_u64.try_into().unwrap())),
+            title: "GPUI Tutorial 2026".into(),
+            cover: None,
+            owner: String::new(),
+            owner_id: None,
+            aid: None,
+            cid: None,
+            duration: None,
+            views: None,
+            danmaku: None,
+            likes: None,
+            published: None,
+            category: Some("软件·应用".into()),
+            reason: None,
+            badge: None,
+            followed: false,
+            app_feedback: None,
+        };
+        let scopes = [
+            Scope::Recommendation(Source::App),
+            Scope::Recommendation(Source::Web),
+            Scope::Recommendation(Source::Desktop),
+            Scope::Browse,
+            Scope::Related,
+        ];
+        let title_keywords = Filters {
+            titles: parse_keywords("教程， TuTorial"),
+            ..Filters::default()
+        };
+        let title_regex = Filters {
+            title_pattern: Some("^gpui.*[0-9]{4}$".to_owned().try_into().unwrap()),
+            ..Filters::default()
+        };
+        assert!(scopes.iter().all(|scope| !title_keywords.allows(&card, *scope)));
+        assert!(scopes.iter().all(|scope| !title_regex.allows(&card, *scope)));
+
+        let categories = Filters {
+            categories: parse_keywords("软件"),
+            ..Filters::default()
+        };
+        assert_eq!(
+            scopes.map(|scope| categories.allows(&card, scope)),
+            [false, true, true, false, true]
+        );
+
+        let followed = Card { followed: true, ..card };
+        assert!(title_keywords.allows(&followed, Scope::Recommendation(Source::App)));
+        assert!(!title_keywords.allows(&followed, Scope::Browse));
+        let related_disabled = Filters { apply_to_related: false, ..title_keywords };
+        assert!(related_disabled.allows(&followed, Scope::Related));
+    }
+}

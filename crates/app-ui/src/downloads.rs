@@ -1,0 +1,284 @@
+use std::path::PathBuf;
+
+use app_core::{
+    download::Episode,
+    offline::{
+        Entry, Key, Options, QueueStore, RefreshChange, Scheduler, TransferEvent, UpdateKind,
+    },
+};
+use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Global, Task};
+
+
+struct GlobalDownloads(Entity<Downloads>);
+
+impl Global for GlobalDownloads {}
+
+pub fn init(root: Result<PathBuf, String>, cx: &mut App) {
+    let entity = cx.new(|cx| Downloads::open(root, cx));
+    cx.set_global(GlobalDownloads(entity));
+}
+
+pub fn global(cx: &App) -> Entity<Downloads> {
+    cx.global::<GlobalDownloads>().0.clone()
+}
+
+pub fn cache_path(path: Option<&PathBuf>, cx: &App) -> Result<PathBuf, String> {
+    path.cloned()
+        .map_or_else(|| crate::application(cx).offline().default_path(), Ok)
+}
+
+pub struct Refreshed {
+    pub key: Key,
+    pub kind: UpdateKind,
+}
+
+pub struct Downloads {
+    root: Result<PathBuf, String>,
+    queue: Result<Box<dyn QueueStore>, String>,
+    scheduler: Scheduler,
+    transfer: Option<Task<()>>,
+    refresh: Option<Task<()>>,
+    pub notice: Option<String>,
+}
+
+impl EventEmitter<Refreshed> for Downloads {}
+
+impl Downloads {
+    fn open(root: Result<PathBuf, String>, cx: &mut Context<Self>) -> Self {
+        let mut downloads = Self {
+            root,
+            queue: crate::application(cx).offline().open_queue(),
+            scheduler: Scheduler::default(),
+            transfer: None,
+            refresh: None,
+            notice: None,
+        };
+        downloads.start_next(cx);
+        downloads
+    }
+
+    pub fn root(&self) -> Result<&PathBuf, &str> {
+        self.root.as_ref().map_err(String::as_str)
+    }
+
+    pub fn set_root(&mut self, root: Result<PathBuf, String>, cx: &mut Context<Self>) {
+        self.root = root;
+        cx.notify();
+    }
+
+    pub fn entries(&self) -> Result<&[Entry], &str> {
+        self.queue
+            .as_deref()
+            .map(QueueStore::entries)
+            .map_err(String::as_str)
+    }
+
+    pub fn get(&self, key: &Key) -> Option<&Entry> {
+        self.queue.as_deref().ok()?.get(key)
+    }
+
+    pub fn enqueue(
+        &mut self,
+        episodes: Vec<Episode>,
+        options: Options,
+        cx: &mut Context<Self>,
+    ) -> Result<usize, String> {
+        let root = self.root.as_ref().map_err(String::clone)?;
+        let queue = self.queue.as_deref_mut().map_err(|error| error.clone())?;
+        let added = queue.enqueue(episodes, options, root)?;
+        self.start_next(cx);
+        cx.notify();
+        Ok(added)
+    }
+
+    pub fn activate(&mut self, key: &Key, cx: &mut Context<Self>) {
+        let Ok(queue) = self.queue.as_deref_mut() else {
+            return;
+        };
+        match self.scheduler.activate(queue, key) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => self.notice = Some(error),
+        }
+        self.start_next(cx);
+        cx.notify();
+    }
+
+    pub fn remove(&mut self, keys: Vec<Key>, cx: &mut Context<Self>) {
+        if self.refresh.is_some() {
+            return;
+        }
+        let Ok(queue) = self.queue.as_deref_mut() else {
+            return;
+        };
+        for key in keys {
+            if let Err(error) = self.scheduler.remove(queue, &key) {
+                self.notice = Some(error);
+            }
+        }
+        self.start_next(cx);
+        cx.notify();
+    }
+
+    pub fn save_position(
+        &mut self,
+        key: &Key,
+        position_ms: u64,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let queue = self.queue.as_deref_mut().map_err(|error| error.clone())?;
+        if Scheduler::save_position(queue, key, position_ms)? {
+            cx.notify();
+        }
+        Ok(())
+    }
+
+    fn start_next(&mut self, cx: &mut Context<Self>) {
+        let Ok(queue) = self.queue.as_deref_mut() else {
+            return;
+        };
+        let (entry, cancelled) = match self.scheduler.start(queue) {
+            Ok(Some(job)) => job,
+            Ok(None) => return,
+            Err(error) => {
+                self.notice = Some(error);
+                return;
+            }
+        };
+        let key = entry.key();
+        let (sender, receiver) = async_channel::unbounded();
+        let api = crate::application(cx);
+        cx.background_executor()
+            .spawn(async move {
+                let result = api.playback_account()
+                    .map_err(|error| error.to_string())
+                    .and_then(|account| {
+                        api.download_offline(
+                            &entry,
+                            account.cookie.as_ref(),
+                            &cancelled,
+                            |progress| {
+                                let _ = sender.try_send(TransferEvent::Progress(progress));
+                            },
+                        )
+                    });
+                let _ = sender.try_send(TransferEvent::Finished(result));
+            })
+            .detach();
+        let task = cx.spawn(async move |this, cx| {
+            while let Ok(event) = receiver.recv().await {
+                let finished = matches!(event, TransferEvent::Finished(_));
+                if this
+                    .update(cx, |view, cx| view.transfer_event(&key, event, cx))
+                    .is_err()
+                    || finished
+                {
+                    break;
+                }
+            }
+        });
+        self.transfer = Some(task);
+    }
+
+    fn transfer_event(&mut self, key: &Key, event: TransferEvent, cx: &mut Context<Self>) {
+        let Ok(queue) = self.queue.as_deref_mut() else {
+            return;
+        };
+        let finished = matches!(event, TransferEvent::Finished(_));
+        if finished {
+            self.transfer.take();
+        }
+        if let Err(error) = self.scheduler.transfer_event(queue, key, event) {
+            self.notice = Some(error);
+        }
+        if finished {
+            self.start_next(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn refreshing(&self) -> bool {
+        self.refresh.is_some()
+    }
+
+    pub fn refresh(&mut self, keys: &[Key], kinds: &[UpdateKind], cx: &mut Context<Self>) {
+        if self.refreshing() {
+            return;
+        }
+        let Ok(queue) = self.queue.as_deref() else {
+            return;
+        };
+        let items = Scheduler::refresh_entries(queue, keys);
+        if items.is_empty() {
+            return;
+        }
+        let kinds = kinds.to_vec();
+        let api = crate::application(cx);
+        let total = items.len() * kinds.len();
+        self.notice = Some(format!("正在更新缓存资料 · 0 / {total}"));
+        self.refresh = Some(cx.spawn(async move |this, cx| {
+            let (sender, receiver) = async_channel::unbounded();
+            cx.background_executor()
+                .spawn(async move {
+                    let account = api.playback_account().map_err(|error| error.to_string());
+                    for entry in items {
+                        for kind in &kinds {
+                            let result = account.as_ref().map_err(|error| error.clone()).and_then(
+                                |account| {
+                                    api.refresh_offline(&entry, *kind, account.cookie.as_ref())
+                                },
+                            );
+                            if sender.try_send((entry.key(), *kind, result)).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                })
+                .detach();
+            let mut done = 0;
+            let mut failed = 0;
+            let mut first = None;
+            while let Ok((key, kind, result)) = receiver.recv().await {
+                done += 1;
+                if this
+                    .update(cx, |view, cx| {
+                        if let Err(error) = view.finish_refresh(&key, kind, result, cx) {
+                            failed += 1;
+                            first.get_or_insert_with(|| format!("{}：{error}", kind.label()));
+                        }
+                        view.notice = Some(format!("正在更新缓存资料 · {done} / {total}"));
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |view, cx| {
+                view.refresh.take();
+                view.notice = Some(match first {
+                    Some(error) => format!("已更新 {} 项，{failed} 项失败。{error}", done - failed),
+                    None => format!("已更新 {done} 项缓存资料。"),
+                });
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn finish_refresh(
+        &mut self,
+        key: &Key,
+        kind: UpdateKind,
+        result: Result<RefreshChange, String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let queue = self.queue.as_deref_mut().map_err(|error| error.clone())?;
+        Scheduler::record_refresh(queue, key, result?)?;
+        cx.emit(Refreshed {
+            key: key.clone(),
+            kind,
+        });
+        Ok(())
+    }
+}

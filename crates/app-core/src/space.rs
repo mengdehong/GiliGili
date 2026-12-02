@@ -1,0 +1,51 @@
+use crate::{RequestError, favorites::FavoritePage, links::VideoId};
+use std::{num::NonZeroU64, sync::Arc};
+
+pub mod account;
+pub mod content;
+pub mod relations;
+
+use content::{CollectionId, ContentKind, ContentPage, Cursor, Medal, Profile};
+use relations::{FollowGroup, RelationEdit, RelationList, RelationPage, Relationship};
+
+pub type SpaceClient = Arc<dyn SpaceSession>;
+
+pub trait SpaceSession: Send + Sync {
+    fn relationship(
+        &self,
+        owner: NonZeroU64,
+        target: NonZeroU64,
+    ) -> Result<Relationship, RequestError>;
+    fn followed_by(&self, owner: NonZeroU64, target: NonZeroU64) -> Result<bool, RequestError>;
+    fn relation_list(
+        &self,
+        target: &RelationList,
+        page: NonZeroU64,
+    ) -> Result<RelationPage, RequestError>;
+    fn relationship_counts(&self, uid: NonZeroU64) -> Result<(u64, u64), RequestError>;
+    fn follow_groups(&self, owner: NonZeroU64) -> Result<Vec<FollowGroup>, RequestError>;
+    fn edit_relations(&self, owner: NonZeroU64, edit: RelationEdit) -> Result<(), RequestError>;
+    fn content(
+        &self,
+        uid: NonZeroU64,
+        kind: ContentKind,
+        keyword: &str,
+        cursor: Option<&Cursor>,
+    ) -> Result<ContentPage, RequestError>;
+    fn collection(
+        &self,
+        uid: NonZeroU64,
+        id: CollectionId,
+        cursor: Option<&Cursor>,
+    ) -> Result<ContentPage, RequestError>;
+    fn favorite_season(
+        &self,
+        owner: NonZeroU64,
+        id: NonZeroU64,
+        page: u64,
+    ) -> Result<FavoritePage, RequestError>;
+    fn profile(&self, uid: NonZeroU64) -> Result<Profile, RequestError>;
+    fn medals(&self, uid: NonZeroU64) -> Result<Vec<Medal>, RequestError>;
+    fn uid(&self) -> Option<NonZeroU64>;
+    fn add_watch_later(&self, video: &VideoId) -> Result<(), RequestError>;
+}

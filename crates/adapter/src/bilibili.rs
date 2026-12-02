@@ -1,0 +1,919 @@
+pub mod accounts;
+pub mod article;
+mod cache;
+pub mod comments;
+pub mod danmaku;
+pub mod download;
+pub mod dynamics;
+pub mod favorites;
+pub mod feed;
+pub mod interactive;
+pub mod links;
+pub mod list;
+pub mod live_browse;
+pub mod live_events;
+pub mod live_interaction;
+pub mod messages;
+mod network;
+pub mod pgc;
+pub mod pgc_browse;
+pub mod pgc_reviews;
+pub mod search;
+pub mod segments;
+mod signing;
+pub mod space;
+pub mod streams;
+pub mod subtitles;
+pub mod timeline;
+pub mod video;
+
+use std::num::{NonZeroU32, NonZeroU64};
+
+use reqwest::{
+    blocking::Response,
+    header::{self, HeaderValue},
+};
+use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::value::RawValue;
+use url::Url;
+
+use app_core::network::NetworkPrefs;
+pub(crate) use app_core::{
+    Collection, Episode, RequestError, SITE, VideoDetail, VideoPart, bili_image_host, https_url,
+    image_url, original_image_url,
+};
+
+use self::links::{Bvid, VideoId, VideoLink};
+use self::network::{HttpError, Request, ResponseRead, Transport};
+use self::video::{WireStaff, WireVideoStats};
+use app_core::cache::{CacheStats, Kind, ResponseCache};
+
+pub const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+const WEB_ORIGIN: &str = "https://www.bilibili.com";
+const API: &str = "https://api.bilibili.com";
+const LIVE_SITE: &str = "https://live.bilibili.com";
+const LIVE_API: &str = "https://api.live.bilibili.com";
+
+#[derive(Clone)]
+pub(crate) struct Api {
+    transport: Transport,
+    cache: std::sync::Arc<dyn ResponseCache>,
+}
+
+#[derive(Clone, Copy)]
+enum PublicEndpoint {
+    VideoDetail,
+    Popular,
+}
+
+impl Api {
+    pub(super) fn web_post(
+        &self,
+        endpoint: &str,
+        cookie: &HeaderValue,
+        csrf: &str,
+        fields: impl IntoIterator<Item = (&'static str, String)>,
+        params: impl IntoIterator<Item = (&'static str, &'static str)>,
+    ) -> Result<(), RequestError> {
+        if csrf.is_empty() {
+            return Err(RequestError::SignIn(
+                "当前登录缺少 CSRF 凭据，请重新登录。".into(),
+            ));
+        }
+        let response = self
+            .transport
+            .post(format!("{API}{endpoint}"))
+            .header(header::ACCEPT, "application/json")
+            .header(header::COOKIE, cookie)
+            .header(header::ORIGIN, WEB_ORIGIN)
+            .header(header::REFERER, SITE)
+            .query_pairs(params)
+            .send_form(fields.into_iter().chain([("csrf", csrf.to_owned())]));
+        Envelope::<serde::de::IgnoredAny>::read(response.map_err(http_error)?)?
+            .checked()
+            .map(|_| ())
+    }
+
+    pub(crate) fn with_network(
+        prefs: &NetworkPrefs,
+        cache: std::sync::Arc<dyn ResponseCache>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            transport: Transport::new(prefs)?,
+            cache,
+        })
+    }
+
+    pub fn public_json<T: DeserializeOwned>(&self, url: &Url, limit: u64) -> Result<T, String> {
+        if !network::public_url(url) {
+            return Err("请求地址必须是无凭据的 HTTPS URL。".into());
+        }
+        let mut response = self
+            .transport
+            .get(url.clone())
+            .no_redirect()
+            .header(header::ACCEPT, "application/json")
+            .call()
+            .map_err(|error| error.to_string())?;
+        if !response.status().is_success() {
+            return Err(HttpError::StatusCode(response.status().as_u16()).to_string());
+        }
+        response
+            .read_json_limited(limit)
+            .map_err(|error| error.to_string())
+    }
+
+    fn fetch_cover(&self, url: Option<Url>, size_limit: u64) -> Result<Vec<u8>, RequestError> {
+        let url = url.ok_or_else(|| RequestError::Unavailable("此视频没有可用的封面。".into()))?;
+        self.fetch_asset(url, size_limit, Kind::Image)
+    }
+
+    fn fetch_asset(&self, url: Url, size_limit: u64, kind: Kind) -> Result<Vec<u8>, RequestError> {
+        let request = self
+            .transport
+            .get(url.clone())
+            .header(header::REFERER, SITE);
+        let public = bili_image_host(&url) && url.query().is_none() && network::public_url(&url);
+        if !public {
+            return request
+                .call()
+                .map_err(http_error)?
+                .read_bytes(size_limit)
+                .map_err(http_error);
+        }
+        let key = cache::key(kind, &url, SITE);
+        let (generation, cached) = self.cache.lookup(key);
+        if let Some(bytes) = cached.filter(|bytes| bytes.len() as u64 <= size_limit) {
+            let bytes = bytes.to_vec();
+            if self.cache.generation() == generation {
+                return Ok(bytes);
+            }
+        }
+        let mut response = request.call().map_err(http_error)?;
+        let expires = cache::expiry(&response, &url, kind);
+        let bytes = response.read_bytes(size_limit).map_err(http_error)?;
+        if let Some(expires) = expires
+            && (kind == Kind::Network || image::guess_format(&bytes).is_ok())
+        {
+            self.cache.store(generation, key, &bytes, expires);
+        }
+        Ok(bytes)
+    }
+
+    fn public_envelope<T: DeserializeOwned>(
+        &self,
+        endpoint: PublicEndpoint,
+        query: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)>,
+    ) -> Result<Envelope<T>, RequestError> {
+        let path = match endpoint {
+            PublicEndpoint::VideoDetail => "/x/web-interface/view",
+            PublicEndpoint::Popular => "/x/web-interface/popular",
+        };
+        let mut url = Url::parse(API).expect("Bilibili API URL");
+        url.set_path(path);
+        url.query_pairs_mut().extend_pairs(query);
+        let key = cache::key(Kind::Network, &url, SITE);
+        let (generation, cached) = self.cache.lookup(key);
+        if let Some(bytes) = cached {
+            let result = serde_json::from_slice(&bytes)
+                .map_err(|error| http_error(error.into()))
+                .and_then(Envelope::decode);
+            if self.cache.generation() == generation {
+                return result;
+            }
+        }
+        let mut request = self
+            .transport
+            .get(url.clone())
+            .header(header::REFERER, SITE)
+            .header(header::ACCEPT, "application/json");
+        if let PublicEndpoint::Popular = endpoint {
+            request = request.no_redirect().header(header::ORIGIN, WEB_ORIGIN);
+        }
+        let mut response = request.call().map_err(http_error)?;
+        if !response.status().is_success() {
+            return Err(http_error(HttpError::StatusCode(
+                response.status().as_u16(),
+            )));
+        }
+        let expires = cache::expiry(&response, &url, Kind::Network);
+        let bytes = response
+            .read_bytes(network::BODY_LIMIT)
+            .map_err(http_error)?;
+        let wire = serde_json::from_slice(&bytes).map_err(|error| http_error(error.into()))?;
+        let envelope = Envelope::decode(wire)?;
+        if let Some(expires) = expires
+            && envelope.code == 0
+            && envelope.data.is_some()
+        {
+            self.cache.store(generation, key, &bytes, expires);
+        }
+        Ok(envelope)
+    }
+
+    fn get<T: DeserializeOwned>(
+        &self,
+        endpoint: &str,
+        referer: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, RequestError> {
+        self.get_envelope(endpoint, referer, query.iter().copied(), None)?
+            .into_data()
+    }
+
+    fn get_envelope<T: DeserializeOwned>(
+        &self,
+        endpoint: &str,
+        referer: &str,
+        query: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)>,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Envelope<T>, RequestError> {
+        let request = self.envelope_request(endpoint, referer, query, cookie);
+        Envelope::read(request.call().map_err(http_error)?)
+    }
+
+    fn envelope_request(
+        &self,
+        endpoint: &str,
+        referer: &str,
+        query: impl IntoIterator<Item = (impl AsRef<str>, impl AsRef<str>)>,
+        cookie: Option<&HeaderValue>,
+    ) -> Request<'_> {
+        let mut request = self
+            .transport
+            .get(format!("{API}{endpoint}"))
+            .query_pairs(query)
+            .header("Referer", referer)
+            .header("Accept", "application/json");
+        if let Some(cookie) = cookie {
+            request = request.no_redirect().header(header::COOKIE, cookie);
+        }
+        request
+    }
+}
+
+impl app_core::Catalog for Api {
+    fn user_agent(&self) -> &'static str {
+        USER_AGENT
+    }
+
+    fn cache_stats(&self) -> CacheStats {
+        self.cache.stats()
+    }
+
+    fn cache_generation(&self) -> u64 {
+        self.cache.generation()
+    }
+
+    fn clear_cache(&self) {
+        self.cache.clear();
+    }
+
+    fn set_cache_max_bytes(&self, max_bytes: u64) {
+        self.cache.set_max_bytes(max_bytes);
+    }
+
+    fn detail(&self, id: &VideoId) -> Result<VideoDetail, RequestError> {
+        self.detail_for_playback(id, None, false)
+    }
+
+    fn detail_for_playback(
+        &self,
+        id: &VideoId,
+        cookie: Option<&HeaderValue>,
+        authenticated: bool,
+    ) -> Result<VideoDetail, RequestError> {
+        let aid;
+        let query = match id {
+            VideoId::Bv(bvid) => ("bvid", bvid.as_str()),
+            VideoId::Av(id) => {
+                aid = id.to_string();
+                ("aid", aid.as_str())
+            }
+        };
+        let response = if cookie.is_none() && !authenticated {
+            self.public_envelope(PublicEndpoint::VideoDetail, [query])?
+        } else {
+            self.get_envelope("/x/web-interface/view", SITE, [query], cookie)?
+        };
+        let data: Detail = response.into_data()?;
+        data.into_video(id, authenticated)
+    }
+}
+
+impl app_core::Assets for Api {
+    fn cover(&self, url: &str) -> Result<Vec<u8>, RequestError> {
+        self.fetch_cover(cover_url(url), 4 * 1024 * 1024)
+    }
+
+    fn original_cover(&self, url: &str) -> Result<Vec<u8>, RequestError> {
+        self.fetch_cover(original_image_url(url), 32 * 1024 * 1024)
+    }
+
+    fn write_live_photo(
+        &self,
+        url: &Url,
+        output: &mut dyn std::io::Write,
+    ) -> Result<(), RequestError> {
+        let url = https_url(url.as_str())
+            .ok_or_else(|| RequestError::Unavailable("无效的 Live Photo 视频链接。".into()))?;
+        let mut response = self
+            .transport
+            .get(url.as_str())
+            .header("Referer", SITE)
+            .call()
+            .map_err(http_error)?;
+        if !response.status().is_success() {
+            return Err(http_error(HttpError::StatusCode(
+                response.status().as_u16(),
+            )));
+        }
+        std::io::copy(&mut response, output)
+            .map_err(|error| RequestError::Retryable(error.to_string()))?;
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+struct Envelope<T> {
+    code: i32,
+    message: Option<String>,
+    data: Option<T>,
+}
+
+impl<T> Envelope<T> {
+    fn checked(self) -> Result<Option<T>, RequestError> {
+        if self.code == 0 {
+            Ok(self.data)
+        } else {
+            Err(api_error(self.code, self.message))
+        }
+    }
+
+    fn into_data(self) -> Result<T, RequestError> {
+        self.checked()?
+            .ok_or_else(|| RequestError::Retryable("哔哩哔哩未返回所需的数据。".into()))
+    }
+}
+
+impl<T: DeserializeOwned> Envelope<T> {
+    fn read(mut response: Response) -> Result<Self, RequestError> {
+        if !response.status().is_success() {
+            return Err(http_error(HttpError::StatusCode(
+                response.status().as_u16(),
+            )));
+        }
+        Self::decode(response.read_json().map_err(http_error)?)
+    }
+
+    fn decode(
+        Envelope {
+            code,
+            message,
+            data,
+        }: Envelope<Box<RawValue>>,
+    ) -> Result<Self, RequestError> {
+        let data = if code == 0 {
+            data.map(|data| serde_json::from_str(data.get()))
+                .transpose()
+                .map_err(|error| http_error(error.into()))?
+        } else {
+            None
+        };
+        Ok(Self {
+            code,
+            message,
+            data,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct Owner {
+    name: String,
+    mid: Option<NonZeroU64>,
+}
+
+#[derive(Deserialize)]
+struct Detail {
+    bvid: String,
+    aid: Option<u64>,
+    title: String,
+    owner: Owner,
+    pubdate: Option<u64>,
+    stat: Option<WireVideoStats>,
+    staff: Option<Vec<WireStaff>>,
+    argue_info: Option<ArgueInfo>,
+    desc: Option<String>,
+    pic: Option<String>,
+    cid: Option<u64>,
+    pages: Option<Vec<Page>>,
+    ugc_season: Option<Season>,
+    redirect_url: Option<String>,
+    rights: Option<Rights>,
+    is_chargeable_season: Option<bool>,
+    is_upower_exclusive: Option<bool>,
+    is_upower_preview: Option<bool>,
+}
+
+impl Detail {
+    fn into_video(self, id: &VideoId, authenticated: bool) -> Result<VideoDetail, RequestError> {
+        let bvid = canonical_bvid(&self.bvid)
+            .ok_or_else(|| RequestError::Retryable("哔哩哔哩未返回有效的 BV 号。".into()))?;
+        let interactive = self
+            .rights
+            .as_ref()
+            .is_some_and(|rights| rights.is_stein_gate != 0);
+        let redirected_episode = self.redirected_episode();
+        let access = if authenticated {
+            self.check_redirect()
+        } else {
+            self.check_playback()
+        };
+        let mut pages = self.pages.unwrap_or_default();
+        pages.sort_unstable_by_key(|page| page.page);
+        let parts = pages
+            .chunk_by(|left, right| left.page == right.page)
+            .filter_map(|pages| {
+                let [page] = pages else { return None };
+                let number = NonZeroU32::new(page.page?)?;
+                if interactive && number != NonZeroU32::MIN {
+                    return None;
+                }
+                let cid = NonZeroU64::new(page.cid?)?;
+                (number != NonZeroU32::MIN || self.cid == page.cid).then(|| VideoPart {
+                    number,
+                    cid,
+                    title: page.part.clone().unwrap_or_default(),
+                })
+            })
+            .collect();
+        let preview = self.is_upower_preview == Some(true)
+            || self
+                .rights
+                .as_ref()
+                .is_some_and(|rights| rights.ugc_pay_preview != 0);
+        let detail = VideoDetail {
+            bvid,
+            aid: self.aid.and_then(NonZeroU64::new),
+            title: self.title,
+            owner: self.owner.name,
+            owner_id: self.owner.mid,
+            published_at: self.pubdate.filter(|value| *value != 0),
+            stats: self.stat.map(Into::into),
+            staff: self.staff.into_iter().flatten().map(Into::into).collect(),
+            warning: self
+                .argue_info
+                .and_then(|info| info.argue_msg)
+                .filter(|message| !message.trim().is_empty())
+                .or_else(|| preview.then(|| "该视频为专属视频，仅提供试看。".into())),
+            description: self.desc.unwrap_or_default(),
+            cover: self.pic.as_deref().and_then(image_url).map(Into::into),
+            collection: self.ugc_season.and_then(Season::into_collection),
+            interactive,
+            redirected_episode,
+            parts,
+            playback: access,
+        };
+        if !detail.matches_id(id) {
+            return Err(RequestError::Retryable(
+                "哔哩哔哩返回了其他视频的详情。".into(),
+            ));
+        }
+        Ok(detail)
+    }
+
+    fn check_redirect(&self) -> Result<(), &'static str> {
+        if self
+            .redirect_url
+            .as_ref()
+            .is_some_and(|url| !url.is_empty())
+        {
+            return Err("此视频需要跳转到哔哩哔哩的其他页面。");
+        }
+        Ok(())
+    }
+
+    fn redirected_episode(&self) -> Option<NonZeroU64> {
+        let url = https_url(self.redirect_url.as_deref()?)?;
+        if url.host_str() != Some("www.bilibili.com") {
+            return None;
+        }
+        url.path()
+            .trim_end_matches('/')
+            .strip_prefix("/bangumi/play/ep")?
+            .parse()
+            .ok()
+    }
+
+    fn check_playback(&self) -> Result<(), &'static str> {
+        self.check_redirect()?;
+        let rights = self.rights.as_ref();
+        if self.is_upower_preview == Some(true)
+            || rights.is_some_and(|rights| rights.ugc_pay_preview != 0)
+        {
+            return Ok(());
+        }
+        if self.is_upower_exclusive == Some(true) {
+            return Err("此视频为充电专属。");
+        }
+        if self.is_chargeable_season == Some(true) || rights.is_some_and(Rights::requires_payment) {
+            return Err("此视频需要购买或开通会员。");
+        }
+
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+struct ArgueInfo {
+    argue_msg: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Page {
+    cid: Option<u64>,
+    page: Option<u32>,
+    part: Option<String>,
+    duration: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Season {
+    id: Option<u64>,
+    mid: Option<u64>,
+    title: Option<String>,
+    sections: Option<Vec<Section>>,
+}
+
+impl Season {
+    fn into_collection(self) -> Option<Collection> {
+        let episodes: Vec<_> = self
+            .sections?
+            .into_iter()
+            .flat_map(|section| section.episodes.into_iter().flatten())
+            .filter_map(SeasonEpisode::into_episode)
+            .collect();
+        (!episodes.is_empty()).then(|| Collection {
+            id: self.id.and_then(NonZeroU64::new),
+            owner: self.mid.and_then(NonZeroU64::new),
+            title: self.title.unwrap_or_default(),
+            episodes,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct Section {
+    episodes: Option<Vec<SeasonEpisode>>,
+}
+
+#[derive(Deserialize)]
+struct SeasonEpisode {
+    bvid: Option<String>,
+    aid: Option<u64>,
+    cid: Option<u64>,
+    title: Option<String>,
+    page: Option<Page>,
+    pages: Option<Vec<Page>>,
+    arc: Option<SeasonArchive>,
+}
+
+impl SeasonEpisode {
+    fn into_episode(self) -> Option<Episode> {
+        let id = self
+            .bvid
+            .as_deref()
+            .and_then(canonical_bvid)
+            .map(VideoId::Bv)
+            .or_else(|| {
+                self.aid
+                    .and_then(NonZeroU64::new)
+                    .or_else(|| self.arc.as_ref()?.aid.and_then(NonZeroU64::new))
+                    .map(VideoId::Av)
+            })?;
+        let part = self
+            .page
+            .and_then(|page| page.page)
+            .and_then(NonZeroU32::new)
+            .or_else(|| {
+                let cid = NonZeroU64::new(self.cid?)?;
+                self.pages?
+                    .into_iter()
+                    .find(|page| page.cid == Some(cid.get()))?
+                    .page
+                    .and_then(NonZeroU32::new)
+            });
+        let title = self
+            .title
+            .filter(|title| !title.trim().is_empty())
+            .or_else(|| self.arc.and_then(|arc| arc.title))
+            .unwrap_or_else(|| match &id {
+                VideoId::Bv(bvid) => bvid.to_string(),
+                VideoId::Av(aid) => format!("av{aid}"),
+            });
+        Some(Episode {
+            link: VideoLink {
+                id,
+                part,
+                start: None,
+            },
+            title,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct SeasonArchive {
+    aid: Option<u64>,
+    title: Option<String>,
+    pic: Option<String>,
+    duration: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Rights {
+    download: Option<u8>,
+    pay: u8,
+    ugc_pay: u8,
+    ugc_pay_preview: u8,
+    arc_pay: u8,
+    free_watch: u8,
+    is_stein_gate: u8,
+}
+
+impl Rights {
+    fn requires_payment(&self) -> bool {
+        self.free_watch == 0 && (self.pay != 0 || self.ugc_pay != 0 || self.arc_pay != 0)
+    }
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(untagged)]
+enum Flag {
+    Boolean(bool),
+    Number(u8),
+}
+
+impl Flag {
+    fn enabled(self) -> bool {
+        match self {
+            Self::Boolean(value) => value,
+            Self::Number(value) => value != 0,
+        }
+    }
+}
+
+fn canonical_bvid(bvid: &str) -> Option<Bvid> {
+    Bvid::parse(bvid).filter(|parsed| parsed.as_str() == bvid)
+}
+
+fn cover_url(url: &str) -> Option<Url> {
+    sized_cover_url(url, 640, 360)
+}
+
+fn sized_cover_url(url: &str, width: u16, height: u16) -> Option<Url> {
+    let mut url = image_url(url)?;
+    let path = url.path();
+    let is_image = path.ends_with(".jpg")
+        || path.ends_with(".jpeg")
+        || path.ends_with(".png")
+        || path.ends_with(".webp");
+    if bili_image_host(&url) && is_image && !path.contains('@') && url.query().is_none() {
+        url.set_path(&format!("{path}@{width}w_{height}h_1c.webp"));
+    }
+    Some(url)
+}
+
+fn http_error(error: HttpError) -> RequestError {
+    match error {
+        HttpError::StatusCode(401) => RequestError::SignIn("请登录或重新登录哔哩哔哩。".into()),
+        HttpError::StatusCode(404 | 410 | 451) => {
+            RequestError::Unavailable("此内容在哔哩哔哩上不可用。".into())
+        }
+        HttpError::StatusCode(412 | 429) => {
+            RequestError::Retryable("哔哩哔哩限制了访问频率，请稍后重试。".into())
+        }
+        HttpError::StatusCode(code) => {
+            RequestError::Retryable(format!("哔哩哔哩返回 HTTP {code}。"))
+        }
+        HttpError::Timeout => RequestError::Retryable("请求哔哩哔哩超时。".into()),
+        HttpError::InvalidResponse => {
+            RequestError::Retryable("哔哩哔哩返回的数据不完整或格式有误。".into())
+        }
+        _ => RequestError::Retryable("无法完成对哔哩哔哩的请求。".into()),
+    }
+}
+
+fn api_error(code: i32, message: Option<String>) -> RequestError {
+    if matches!(code, -101 | -401 | -111) {
+        return RequestError::SignIn("请登录或重新登录哔哩哔哩。".into());
+    }
+    let (retryable, explanation) = match code {
+        -403 => (false, "哔哩哔哩限制了此内容的访问"),
+        -404 | 62002 | 62004 | 62012 => (false, "此内容在哔哩哔哩上不可用"),
+        60004 => (false, "直播间不存在"),
+        87008 => (false, "此视频需要付费才能观看"),
+        -352 | -412 | -429 | -509 => (true, "哔哩哔哩限制了访问频率，请稍后重试"),
+        _ => (true, ""),
+    };
+    let explanation = if explanation.is_empty() {
+        format!("哔哩哔哩返回错误 {code}")
+    } else {
+        explanation.into()
+    };
+    let details = message
+        .as_deref()
+        .map(str::trim)
+        .filter(|message| !message.is_empty());
+    let text = match details {
+        Some(details) => format!("{explanation}（{details}）。"),
+        None => format!("{explanation}。"),
+    };
+    if retryable {
+        RequestError::Retryable(text)
+    } else {
+        RequestError::Unavailable(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Detail, RequestError, canonical_bvid, links::VideoLink, original_image_url};
+
+    #[test]
+    fn uses_the_original_bilibili_image_for_cover_exports() {
+        assert_eq!(
+            original_image_url("//i0.hdslb.com/bfs/archive/cover.jpg@640w_360h_1c.webp")
+                .unwrap()
+                .as_str(),
+            "https://i0.hdslb.com/bfs/archive/cover.jpg"
+        );
+        for url in [
+            "https://i0.hdslb.com/bfs/archive/cover.jpg@640w.webp?token=fixture",
+            "https://example.com/cover.jpg@640w.webp",
+        ] {
+            assert_eq!(original_image_url(url).unwrap().as_str(), url);
+        }
+    }
+
+    fn detail() -> serde_json::Value {
+        serde_json::json!({
+            "aid": 64831882,
+            "bvid": "BV1B7411m7LV",
+            "title": "多 P 投稿",
+            "owner": {"name": "UP 主"},
+            "cid": 11,
+            "pages": [{"page": 1, "cid": 11}, {"page": 2, "cid": 22}]
+        })
+    }
+
+    #[test]
+    fn api_requires_a_canonical_bvid() {
+        assert!(canonical_bvid("BV1B7411m7LV").is_some());
+        for invalid in ["bV1B7411m7LV", "BV1B7411m7L", "BV1B7411m7L-"] {
+            assert!(canonical_bvid(invalid).is_none(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn matches_requested_ids_and_selects_the_requested_part() {
+        let examples = [
+            ("BV1B7411m7LV", 1, 11),
+            ("https://www.bilibili.com/video/av64831882?p=2", 2, 22),
+        ];
+        for (link, number, cid) in examples {
+            let link = VideoLink::parse(link).unwrap();
+            let data: Detail = serde_json::from_value(detail()).unwrap();
+            let video = data.into_video(&link.id, false).unwrap();
+            assert_eq!(video.bvid.as_str(), "BV1B7411m7LV");
+            let part = video.part(link.part).unwrap();
+            assert_eq!(part.number.get(), number);
+            assert_eq!(part.cid.get(), cid);
+        }
+
+        for link in ["av1", "BV1Q541167Qg"] {
+            let link = VideoLink::parse(link).unwrap();
+            let data: Detail = serde_json::from_value(detail()).unwrap();
+            assert!(matches!(
+                data.into_video(&link.id, false),
+                Err(RequestError::Retryable(message)) if message.contains("其他视频")
+            ));
+        }
+    }
+
+    #[test]
+    fn interactive_video_can_play_its_root() {
+        let link = VideoLink::parse("BV1B7411m7LV").unwrap();
+        let mut data = detail();
+        data["rights"] = serde_json::json!({"is_stein_gate": 1});
+        let data: Detail = serde_json::from_value(data).unwrap();
+        let video = data.into_video(&link.id, false).unwrap();
+        assert!(video.interactive);
+        assert_eq!(video.part(link.part).unwrap().cid.get(), 11);
+        assert_eq!(video.parts().len(), 1);
+    }
+
+    #[test]
+    fn explicit_parts_respect_video_restrictions() {
+        let link = VideoLink::parse("https://www.bilibili.com/video/BV1B7411m7LV?p=2").unwrap();
+        let mut data = detail();
+        data["rights"] = serde_json::json!({"ugc_pay": 1});
+        let data: Detail = serde_json::from_value(data).unwrap();
+        let video = data.into_video(&link.id, false).unwrap();
+        assert!(matches!(video.part(link.part), Err(message) if message.contains("购买")));
+        assert_eq!(
+            video
+                .parts()
+                .iter()
+                .map(|part| part.cid.get())
+                .collect::<Vec<_>>(),
+            [11, 22]
+        );
+    }
+
+    #[test]
+    fn unavailable_parts_do_not_fall_back_to_the_first_part() {
+        let link = VideoLink::parse("https://www.bilibili.com/video/BV1B7411m7LV?p=3").unwrap();
+        let data: Detail = serde_json::from_value(detail()).unwrap();
+        let video = data.into_video(&link.id, false).unwrap();
+        assert!(matches!(
+            video.part(link.part),
+            Err(message) if message.contains("第 3 P")
+        ));
+    }
+
+    #[test]
+    fn keeps_only_unambiguous_parts_in_part_number_order() {
+        let link = VideoLink::parse("BV1B7411m7LV").unwrap();
+        let mut data = detail();
+        data["pages"] = serde_json::json!([
+            {"page": 4, "cid": 44, "part": "结尾"},
+            {"page": 1, "cid": 99},
+            {"page": 3, "cid": 0},
+            {"page": 2, "cid": 22},
+            {"page": 3, "cid": 33}
+        ]);
+        let data: Detail = serde_json::from_value(data).unwrap();
+        let video = data.into_video(&link.id, false).unwrap();
+
+        assert!(video.part(None).is_err());
+        assert_eq!(
+            video
+                .parts()
+                .iter()
+                .map(|part| (part.number.get(), part.cid.get()))
+                .collect::<Vec<_>>(),
+            [(2, 22), (4, 44)]
+        );
+        assert_eq!(video.parts()[1].title, "结尾");
+    }
+
+    #[test]
+    fn flattens_collection_sections_and_preserves_the_target_part() {
+        let link = VideoLink::parse("BV1B7411m7LV").unwrap();
+        let mut data = detail();
+        data["ugc_season"] = serde_json::json!({
+            "title": "实况合集",
+            "sections": [
+                {"episodes": [
+                    {"bvid": "BV1B7411m7LV", "title": "前篇", "cid": 22,
+                     "page": {"page": 1}, "pages": [{"page": 2, "cid": 22}]},
+                    {"bvid": "无效", "title": "失效"}
+                ]},
+                {"episodes": [
+                    {"aid": 64831882, "title": "后篇", "cid": 22,
+                     "pages": [{"page": 1, "cid": 11}, {"page": 2, "cid": 22}]},
+                    {"bvid": "BV1Q541167Qg", "arc": {"title": "附录"}}
+                ]}
+            ]
+        });
+        let data: Detail = serde_json::from_value(data).unwrap();
+        let collection = data
+            .into_video(&link.id, false)
+            .unwrap()
+            .collection
+            .unwrap();
+
+        assert_eq!(collection.title, "实况合集");
+        let episodes = collection.episodes;
+        assert_eq!(
+            episodes
+                .iter()
+                .map(|episode| episode.title.as_str())
+                .collect::<Vec<_>>(),
+            ["前篇", "后篇", "附录"]
+        );
+        assert_eq!(
+            episodes[0].link,
+            VideoLink::parse("https://www.bilibili.com/video/BV1B7411m7LV?p=1").unwrap()
+        );
+        assert_eq!(
+            episodes[1].link,
+            VideoLink::parse("https://www.bilibili.com/video/av64831882?p=2").unwrap()
+        );
+        assert_eq!(episodes[2].link, VideoLink::parse("BV1Q541167Qg").unwrap());
+    }
+}

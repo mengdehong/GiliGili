@@ -1,0 +1,397 @@
+mod live;
+
+use std::{collections::HashSet, num::NonZeroU64};
+
+use http::HeaderValue;
+use media_core::source::{Media, MediaCandidate};
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+pub use live::{LiveArea, LiveRoom, LiveRoomInfo, LiveStream};
+
+use crate::{RequestError, links::Bvid, pgc::PlaybackEpisode, segments::PgcSegment};
+
+macro_rules! qualities {
+    ($name:ident, $default:ident, {$($variant:ident = $code:literal => $label:literal),+ $(,)?}) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+        #[repr(u32)]
+        pub enum $name {
+            $($variant = $code),+
+        }
+
+        impl $name {
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            pub const fn code(self) -> u32 {
+                self as u32
+            }
+
+            pub const fn label(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $label),+
+                }
+            }
+
+            pub const fn from_code(code: u32) -> Option<Self> {
+                match code {
+                    $($code => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::$default
+            }
+        }
+    };
+}
+
+qualities!(VideoQuality, P720, {
+    HdrVivid = 129 => "HDR Vivid",
+    P8k = 127 => "8K 超高清",
+    DolbyVision = 126 => "杜比视界",
+    Hdr = 125 => "HDR 真彩",
+    P4k = 120 => "4K 超清",
+    P1080p60 = 116 => "1080P 60 帧",
+    P1080High = 112 => "1080P 高码率",
+    SuperResolution = 100 => "智能修复",
+    P1080 = 80 => "1080P 高清",
+    P720p60 = 74 => "720P 60 帧",
+    P720 = 64 => "720P 准高清",
+    P480 = 32 => "480P 标清",
+    P360 = 16 => "360P 流畅",
+    P240 = 6 => "240P 极速",
+});
+
+qualities!(AudioQuality, Kbps192, {
+    HiRes = 30251 => "Hi-Res",
+    Dolby30255 = 30255 => "杜比全景声",
+    Dolby = 30250 => "杜比全景声",
+    Kbps192 = 30280 => "192 kbps",
+    Kbps132 = 30232 => "132 kbps",
+    Kbps64 = 30216 => "64 kbps",
+});
+
+qualities!(Codec, Avc, {
+    Avc = 7 => "AVC",
+    Hevc = 12 => "HEVC",
+    Av1 = 13 => "AV1",
+});
+
+qualities!(LiveQuality, Original, {
+    Dolby = 30000 => "杜比",
+    Original4k = 25000 => "4K 原画",
+    Ultra4k = 20000 => "4K",
+    Ultra2k = 15000 => "2K",
+    Original = 10000 => "原画",
+    BluRay = 400 => "蓝光",
+    UltraHd = 250 => "超清",
+    Hd = 150 => "高清",
+    Fluent = 80 => "流畅",
+});
+
+pub struct StreamCatalog {
+    pub video: Vec<VideoTrack>,
+    pub audio: Vec<AudioTrack>,
+    pub translations: Vec<TranslationLanguage>,
+    pub translation: AudioTranslation,
+    pub preview: bool,
+    pub pgc_segments: Vec<PgcSegment>,
+    pub resume_position: Option<std::time::Duration>,
+    pub referer: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+#[serde(transparent)]
+pub struct TranslationCode(String);
+
+impl TranslationCode {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum AudioTranslation {
+    Off,
+    Language(TranslationCode),
+}
+
+impl AudioTranslation {
+    pub fn query_value(&self) -> &str {
+        match self {
+            Self::Off => "",
+            Self::Language(code) => &code.0,
+        }
+    }
+
+    pub fn from_code(code: Option<TranslationCode>) -> Self {
+        code.filter(|code| !code.0.is_empty())
+            .map_or(Self::Off, Self::Language)
+    }
+}
+
+pub struct TranslationLanguage {
+    pub code: TranslationCode,
+    pub label: String,
+    pub automatic: bool,
+}
+
+pub struct StreamOptions<'a> {
+    pub guest_1080: bool,
+    pub authenticated: bool,
+    pub cookie: Option<&'a HeaderValue>,
+    pub translation: Option<&'a AudioTranslation>,
+}
+
+pub struct VideoTrack {
+    pub quality: u32,
+    pub label: String,
+    pub codec: Option<Codec>,
+    pub separate_audio: bool,
+    sources: Vec<VideoSource>,
+}
+
+pub struct AudioTrack {
+    pub quality: u32,
+    pub label: String,
+    pub urls: Vec<String>,
+}
+
+pub struct VideoSource {
+    pub segments: Vec<Vec<String>>,
+    pub separate_audio: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Selection {
+    pub video: usize,
+    pub audio: Option<usize>,
+}
+
+pub struct CdnEndpoint {
+    pub host: String,
+    pub url: String,
+    pub referer: String,
+}
+
+impl StreamCatalog {
+    pub fn default_selection(
+        &self,
+        video: VideoQuality,
+        audio: AudioQuality,
+        codecs: &[Codec],
+    ) -> Selection {
+        let video = self
+            .video
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, track)| {
+                let codec = track
+                    .codec
+                    .and_then(|codec| codecs.iter().position(|&item| item == codec));
+                (
+                    quality_distance(track.quality, video.code()),
+                    codec.unwrap_or(usize::MAX),
+                )
+            })
+            .map_or(0, |(index, _)| index);
+        let audio = self
+            .audio
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, track)| {
+                let rank = audio_rank(track.quality);
+                (rank == 0, quality_distance(rank, audio_rank(audio.code())))
+            })
+            .map(|(index, _)| index);
+        Selection { video, audio }
+    }
+
+    pub fn media(
+        &self,
+        selection: Selection,
+        host: Option<&str>,
+        audio_follows: bool,
+        audio_only: bool,
+    ) -> Media {
+        let audio = selection.audio.and_then(|index| self.audio.get(index));
+        let audio_host = host.filter(|_| audio_follows);
+        let mut candidates = Vec::new();
+        if let Some(audio) = audio.filter(|_| audio_only) {
+            candidates.extend(
+                preferred_urls(&audio.urls, audio_host).map(|url| MediaCandidate {
+                    url: url.clone(),
+                    audio: None,
+                }),
+            );
+        } else if let Some(video) = self.video.get(selection.video) {
+            let mut video_urls: Vec<_> = video
+                .sources
+                .iter()
+                .flat_map(|source| {
+                    source
+                        .urls(host)
+                        .map(|(first, url)| (first, url, source.separate_audio))
+                })
+                .collect();
+            if host.is_some() {
+                video_urls.sort_by_key(|(first, _, _)| url_host(first).as_deref() != host);
+            }
+            for (first, url, separate_audio) in video_urls {
+                let audio_host = audio_follows.then(|| url_host(first)).flatten();
+                if let Some(track) = audio.filter(|_| separate_audio) {
+                    candidates.extend(preferred_urls(&track.urls, audio_host.as_deref()).map(
+                        |audio| MediaCandidate {
+                            url: url.clone(),
+                            audio: Some(audio.clone()),
+                        },
+                    ));
+                } else {
+                    candidates.push(MediaCandidate { url, audio: None });
+                }
+            }
+        }
+        Media {
+            candidates,
+            referer: self.referer.clone(),
+        }
+    }
+
+    pub fn cdn_hosts(&self, selection: Selection) -> Vec<String> {
+        self.cdn_probes(selection)
+            .into_iter()
+            .map(|endpoint| endpoint.host)
+            .collect()
+    }
+
+    pub fn cdn_probes(&self, selection: Selection) -> Vec<CdnEndpoint> {
+        let mut seen = HashSet::new();
+        self.video
+            .get(selection.video)
+            .into_iter()
+            .flat_map(|track| &track.sources)
+            .flat_map(|source| source.segments.first().into_iter().flatten())
+            .filter_map(|url| {
+                let host = url_host(url)?;
+                seen.insert(host.clone()).then(|| CdnEndpoint {
+                    host,
+                    url: url.clone(),
+                    referer: self.referer.clone(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn add_video(
+        &mut self,
+        quality: u32,
+        label: String,
+        codec: Option<Codec>,
+        source: VideoSource,
+    ) {
+        if let Some(track) = self
+            .video
+            .iter_mut()
+            .find(|track| track.quality == quality && track.codec == codec)
+        {
+            track.separate_audio |= source.separate_audio;
+            if !track
+                .sources
+                .iter()
+                .any(|existing| existing.segments == source.segments)
+            {
+                track.sources.push(source);
+            }
+        } else {
+            self.video.push(VideoTrack {
+                quality,
+                label,
+                codec,
+                separate_audio: source.separate_audio,
+                sources: vec![source],
+            });
+        }
+    }
+}
+
+impl VideoSource {
+    fn urls<'a>(
+        &'a self,
+        host: Option<&'a str>,
+    ) -> impl Iterator<Item = (&'a String, String)> + 'a {
+        self.segments
+            .first()
+            .into_iter()
+            .flat_map(move |first| preferred_urls(first, host))
+            .map(|first| {
+                if self.segments.len() == 1 {
+                    return (first, first.clone());
+                }
+                let mut edl = String::from("edl://");
+                let first_host = url_host(first);
+                for (index, url) in std::iter::once(first)
+                    .chain(self.segments.iter().skip(1).filter_map(|segment| {
+                        preferred_urls(segment, first_host.as_deref()).next()
+                    }))
+                    .enumerate()
+                {
+                    if index != 0 {
+                        edl.push(';');
+                    }
+                    edl.push_str(&format!("%{}%{url}", url.len()));
+                }
+                (first, edl)
+            })
+    }
+}
+
+fn url_host(url: &str) -> Option<String> {
+    Url::parse(url).ok()?.host_str().map(str::to_owned)
+}
+
+fn preferred_urls<'a>(
+    urls: &'a [String],
+    host: Option<&'a str>,
+) -> impl Iterator<Item = &'a String> + 'a {
+    urls.iter()
+        .filter(move |url| host.is_some() && url_host(url).as_deref() == host)
+        .chain(
+            urls.iter()
+                .filter(move |url| host.is_none() || url_host(url).as_deref() != host),
+        )
+}
+
+pub fn quality_distance(current: u32, preferred: u32) -> (bool, u32) {
+    (current > preferred, current.abs_diff(preferred))
+}
+
+pub fn audio_rank(code: u32) -> u32 {
+    AudioQuality::ALL
+        .iter()
+        .rev()
+        .position(|quality| quality.code() == code)
+        .map_or(0, |index| index as u32 + 1)
+}
+
+pub trait StreamsPort {
+    fn stream_catalog(
+        &self,
+        bvid: &Bvid,
+        cid: NonZeroU64,
+        episode: Option<PlaybackEpisode>,
+        options: StreamOptions<'_>,
+    ) -> Result<StreamCatalog, RequestError>;
+
+    fn probe_cdn(&self, endpoint: &CdnEndpoint) -> Result<u64, RequestError>;
+
+    fn live_room(
+        &self,
+        room: NonZeroU64,
+        quality: u32,
+        audio_only: bool,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<LiveRoom, RequestError>;
+}

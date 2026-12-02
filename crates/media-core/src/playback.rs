@@ -1,0 +1,421 @@
+pub mod stream;
+
+use std::{
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::playlist::EndBehavior;
+
+pub const SEEK_SECONDS: i32 = 10;
+pub const DEFAULT_RATES: &[u16] = &[50, 75, 100, 125, 150, 175, 200, 250, 300];
+
+pub enum Command {
+    TogglePause,
+    SetPaused(bool),
+    SetSpeed(f64),
+    SetVolume(u16),
+    SetSegmentMute(bool),
+    SetSuperResolution(SuperResolution),
+    Resize([u32; 2]),
+    Rotate(u16),
+    SetSubtitle {
+        file: Option<SubtitleFile>,
+        revision: u64,
+    },
+    SeekTo {
+        position: f64,
+        revision: u64,
+    },
+    Replay {
+        revision: u64,
+    },
+}
+
+#[derive(Clone)]
+pub enum SubtitleFile {
+    Local(PathBuf),
+    Vtt(Arc<tempfile::TempPath>),
+}
+
+impl SubtitleFile {
+    pub fn vtt(text: &str) -> io::Result<Self> {
+        let mut file = tempfile::Builder::new().suffix(".vtt").tempfile()?;
+        file.write_all(text.as_bytes())?;
+        Ok(Self::Vtt(Arc::new(file.into_temp_path())))
+    }
+
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Local(path) => path,
+            Self::Vtt(path) => path.as_ref().as_ref(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Video,
+    Audio,
+    Live { audio_only: bool },
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Start {
+    pub position: Option<Duration>,
+    pub paused: bool,
+}
+
+pub struct Options {
+    pub start: Start,
+    pub mode: Mode,
+    pub video: VideoOptions,
+    pub output: OutputOptions,
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub enum Phase {
+    #[default]
+    Loading,
+    Playing,
+    Paused,
+    Buffering,
+    Ended,
+    Failed(String),
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub struct Status {
+    pub phase: Phase,
+    pub position: f64,
+    pub duration: f64,
+    pub seekable: bool,
+    pub seek_revision: u64,
+    pub confirmed_position: Option<Duration>,
+    pub display_size: Option<[u32; 2]>,
+    pub info: Option<Arc<PlaybackInfo>>,
+    pub subtitle_revision: u64,
+    pub subtitle_text: Option<String>,
+    pub subtitle_error: Option<String>,
+    pub speed: f64,
+    pub volume: Option<u16>,
+    pub super_resolution: SuperResolution,
+    pub supports_super_resolution: bool,
+}
+
+#[derive(PartialEq)]
+pub struct PlaybackInfo {
+    pub resolution: Option<[u32; 2]>,
+    pub tracks: Vec<String>,
+    pub hwdec: String,
+    pub sync: Option<String>,
+    pub buffer: Option<Buffer>,
+    pub video_cdn: Option<String>,
+    pub audio_cdn: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VideoSync {
+    #[default]
+    Audio,
+    Desync,
+}
+
+impl VideoSync {
+    pub const ALL: [(Self, &'static str); 2] =
+        [(Self::Audio, "以音频为准"), (Self::Desync, "不校正")];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Buffer {
+    pub mib: u16,
+    pub seconds: u16,
+}
+
+impl Buffer {
+    pub const VOD: Self = Self {
+        mib: 64,
+        seconds: 30,
+    };
+    pub const LIVE: Self = Self {
+        mib: 32,
+        seconds: 5,
+    };
+    pub const MIB_RANGE: (u16, u16, u16) = (8, 512, 8);
+    pub const SECONDS_RANGE: (u16, u16, u16) = (1, 300, 1);
+
+    pub fn normalize(&mut self) {
+        self.mib = self.mib.clamp(Self::MIB_RANGE.0, Self::MIB_RANGE.1);
+        self.seconds = self
+            .seconds
+            .clamp(Self::SECONDS_RANGE.0, Self::SECONDS_RANGE.1);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Volume {
+    pub level: u16,
+    pub limit: u16,
+}
+
+impl Default for Volume {
+    fn default() -> Self {
+        Self {
+            level: 100,
+            limit: 100,
+        }
+    }
+}
+
+impl Volume {
+    pub const LIMIT_RANGE: (u16, u16, u16) = (100, 300, 1);
+
+    pub fn normalize(&mut self) {
+        self.limit = self.limit.clamp(Self::LIMIT_RANGE.0, Self::LIMIT_RANGE.1);
+        self.level = self.level.min(self.limit);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct OutputOptions {
+    pub hardware: HardwareDecode,
+    pub super_resolution: SuperResolution,
+    pub sync: VideoSync,
+    pub buffer: Buffer,
+    pub volume: Volume,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HardwareDecode {
+    Off,
+    #[default]
+    Auto,
+    AutoCopy,
+}
+
+impl HardwareDecode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Auto, Self::AutoCopy];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "关闭",
+            Self::Auto => "自动",
+            Self::AutoCopy => "自动（复制回内存）",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuperResolution {
+    #[default]
+    Off,
+    Efficiency,
+    Quality,
+}
+
+impl SuperResolution {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Efficiency, Self::Quality];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "关闭",
+            Self::Efficiency => "效率",
+            Self::Quality => "画质",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PictureFit {
+    #[default]
+    Auto,
+    Stretch,
+    Crop,
+    Width,
+    Height,
+    Original,
+    ScaleDown,
+    FourThree,
+    SixteenNine,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressStyle {
+    #[default]
+    Standard,
+    Thin,
+    Hidden,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldRate {
+    Fixed(u16),
+    Double,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct VideoOptions {
+    pub rate: u16,
+    pub fit: PictureFit,
+    pub rotation: u16,
+}
+
+impl Default for VideoOptions {
+    fn default() -> Self {
+        Self {
+            rate: 100,
+            fit: PictureFit::Auto,
+            rotation: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct PlayerOptions {
+    pub video: VideoOptions,
+    pub subtitles: SubtitleOptions,
+    pub rates: Vec<u16>,
+    pub hold_rate: HoldRate,
+    pub end_behavior: Option<EndBehavior>,
+    pub reverse_from_first: bool,
+    pub autoplay: bool,
+    pub enter_fullscreen: bool,
+    pub exit_fullscreen: bool,
+    pub show_interactions: bool,
+    pub show_screenshot: bool,
+    pub progress_style: ProgressStyle,
+    pub long_controls: bool,
+    pub pause_hidden: bool,
+}
+
+impl Default for PlayerOptions {
+    fn default() -> Self {
+        Self {
+            video: VideoOptions::default(),
+            subtitles: SubtitleOptions::default(),
+            rates: DEFAULT_RATES.to_vec(),
+            hold_rate: HoldRate::Fixed(200),
+            end_behavior: None,
+            reverse_from_first: true,
+            autoplay: false,
+            enter_fullscreen: false,
+            exit_fullscreen: true,
+            show_interactions: true,
+            show_screenshot: true,
+            progress_style: ProgressStyle::Standard,
+            long_controls: false,
+            pause_hidden: false,
+        }
+    }
+}
+
+impl PlayerOptions {
+    pub fn normalize(&mut self) {
+        self.subtitles.normalize();
+        self.rates.retain(|rate| (25..=400).contains(rate));
+        self.rates.push(100);
+        self.rates.sort_unstable();
+        self.rates.dedup();
+        if !self.rates.contains(&self.video.rate) {
+            self.video.rate = 100;
+        }
+        if let HoldRate::Fixed(rate) = self.hold_rate
+            && !self.rates.contains(&rate)
+        {
+            self.hold_rate = HoldRate::Fixed(self.video.rate);
+        }
+        self.video.rotation = self.video.rotation / 90 % 4 * 90;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtitlePolicy {
+    #[default]
+    Off,
+    PreferManual,
+    SkipAutomatic,
+    WhenMuted,
+}
+
+impl SubtitlePolicy {
+    pub const ALL: [(Self, &'static str); 4] = [
+        (Self::Off, "默认关闭"),
+        (Self::PreferManual, "优先非 AI 字幕"),
+        (Self::SkipAutomatic, "跳过 AI 字幕"),
+        (Self::WhenMuted, "仅静音时允许 AI 字幕"),
+    ];
+
+    pub fn select(self, automatic: impl IntoIterator<Item = bool>, muted: bool) -> Option<usize> {
+        if self == Self::Off {
+            return None;
+        }
+        let mut tracks = automatic.into_iter();
+        let first = tracks.next()?;
+        if !first {
+            return Some(0);
+        }
+        tracks
+            .position(|automatic| !automatic)
+            .map(|index| index + 1)
+            .or_else(|| {
+                (self == Self::PreferManual || self == Self::WhenMuted && muted).then_some(0)
+            })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct SubtitleOptions {
+    pub policy: SubtitlePolicy,
+    pub window_size: u16,
+    pub fullscreen_size: u16,
+    pub weight: u16,
+    pub outline: u16,
+    pub opacity: u16,
+    pub side_margin: u16,
+    pub bottom_margin: u16,
+    pub draggable: bool,
+}
+
+impl Default for SubtitleOptions {
+    fn default() -> Self {
+        Self {
+            policy: SubtitlePolicy::Off,
+            window_size: 20,
+            fullscreen_size: 32,
+            weight: 600,
+            outline: 1,
+            opacity: 35,
+            side_margin: 30,
+            bottom_margin: 24,
+            draggable: false,
+        }
+    }
+}
+
+impl SubtitleOptions {
+    pub const MAX_MARGIN: u16 = 200;
+
+    fn normalize(&mut self) {
+        self.window_size = self.window_size.clamp(10, 64);
+        self.fullscreen_size = self.fullscreen_size.clamp(10, 96);
+        self.weight = self.weight.clamp(100, 900);
+        self.outline = self.outline.min(4);
+        self.opacity = self.opacity.min(100);
+        self.side_margin = self.side_margin.min(Self::MAX_MARGIN);
+        self.bottom_margin = self.bottom_margin.min(Self::MAX_MARGIN);
+    }
+}

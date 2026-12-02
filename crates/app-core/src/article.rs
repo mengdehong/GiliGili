@@ -1,0 +1,137 @@
+use crate::{
+    RequestError, SITE,
+    comments::{Content, Subject, SubjectKind},
+    dynamics::{DynamicId, Person},
+    links::{is_main_host, number as path_id, page_path},
+    messages::{ShareCard, ShareSource},
+    video::VideoAccount,
+};
+use http::HeaderValue;
+use std::num::NonZeroU64;
+use url::Url;
+mod body;
+pub use body::{ArticleBlock, ArticleImage, ArticleSpan, TextKind};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ArticleSource {
+    Read(NonZeroU64),
+    Opus(NonZeroU64),
+}
+
+impl ArticleSource {
+    pub fn from_url(url: &Url) -> Option<Self> {
+        if !matches!(url.scheme(), "https" | "http")
+            || !is_main_host(url.host_str()?)
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port().is_some()
+        {
+            return None;
+        }
+        let path = page_path(url.path().trim_matches('/'));
+        if path == "note-app/view" {
+            return url.query_pairs().find_map(|(key, value)| {
+                if key == "cvid" {
+                    path_id(&value).map(Self::Read)
+                } else {
+                    None
+                }
+            });
+        }
+        if let Some(id) = path.strip_prefix("read/cv") {
+            return Some(Self::Read(path_id(id)?));
+        }
+        Some(Self::Opus(path_id(path.strip_prefix("opus/")?)?))
+    }
+
+    pub fn url(self) -> Url {
+        match self {
+            Self::Read(id) => Url::parse(&format!("{SITE}read/cv{id}")).expect("valid article ID"),
+            Self::Opus(id) => DynamicId(id).url(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Article {
+    pub source: ArticleSource,
+    pub title: String,
+    pub author: Option<Person>,
+    pub published: Option<String>,
+    pub blocks: Vec<ArticleBlock>,
+    pub dynamic: Option<DynamicId>,
+    pub subject: Option<Subject>,
+    pub comments: Option<u64>,
+    pub comments_closed: bool,
+    pub likes: Option<Toggle>,
+    pub favorites: Option<Toggle>,
+    pub forwards: Option<u64>,
+    pub cover: Option<String>,
+    pub summary: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Toggle {
+    pub active: bool,
+    pub count: Option<u64>,
+}
+
+impl Toggle {
+    pub fn toggle(&mut self) {
+        self.active = !self.active;
+        self.count = self.count.map(|count| {
+            if self.active {
+                count.saturating_add(1)
+            } else {
+                count.saturating_sub(1)
+            }
+        });
+    }
+}
+
+impl Article {
+    pub fn comment_content(&self) -> Option<Content> {
+        Some(Content {
+            subject: self.subject?,
+            title: self.title.clone(),
+            owner: self.author.as_ref().map(|author| author.id),
+            description: self.summary.clone(),
+            episodes: Vec::new(),
+            emotes: Default::default(),
+        })
+    }
+
+    pub fn column_id(&self) -> Option<NonZeroU64> {
+        self.subject
+            .filter(|subject| subject.kind == SubjectKind::Article)
+            .map(|subject| subject.oid)
+    }
+
+    pub fn share_card(&self) -> ShareCard {
+        let source = self
+            .column_id()
+            .map_or(ShareSource::Dynamic, ShareSource::Article);
+        ShareCard {
+            title: self.title.clone(),
+            description: self.summary.clone(),
+            cover: self.cover.clone(),
+            url: self.source.url().to_string(),
+            source,
+        }
+    }
+}
+
+pub trait Articles {
+    fn article(
+        &self,
+        source: ArticleSource,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Article, RequestError>;
+
+    fn set_article_favorite(
+        &self,
+        source: ArticleSource,
+        favorite: bool,
+        account: &VideoAccount<'_>,
+    ) -> Result<(), RequestError>;
+}

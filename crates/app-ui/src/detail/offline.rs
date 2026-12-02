@@ -1,0 +1,409 @@
+use media_core::playlist::{EndBehavior, Playlist};
+use std::{path::PathBuf, time::Duration};
+
+use app_core::history::ResumePoint;
+use app_core::offline::{Entry, Key, Kind, Metadata, State, UpdateKind};
+use app_core::{
+    RequestError,
+    download::Source,
+    links::{VideoId, VideoLink},
+};
+use gpui_kit::{
+    Context, Div, Entity, Stateful, Subscription, Window,
+    component::{
+        Disableable, Selectable,
+        button::{Button, ButtonVariants},
+    },
+    div,
+    prelude::*,
+    rems, rgb,
+};
+
+use crate::{
+    download_panel::DownloadPanel,
+    downloads::{self, Refreshed},
+    ui::{self, Load},
+};
+
+use super::{DetailSource, DetailView, PlaybackStart, ReadyVideo, timestamp};
+
+pub(super) struct CachedPlayback {
+    pub(super) playlist: Playlist<Key>,
+    pub(super) info: Metadata,
+    pub(super) cover: Option<PathBuf>,
+    clips_open: bool,
+    _events: [Subscription; 2],
+}
+
+impl DetailView {
+    pub fn offline(
+        playlist: Playlist<Key>,
+        timer: Entity<crate::shutdown::Timer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let link = VideoLink {
+            id: VideoId::Bv(playlist.current().bvid.clone()),
+            part: None,
+            start: None,
+        };
+        let mut view = Self::build(
+            DetailSource::Video(link),
+            None,
+            None,
+            None,
+            false,
+            timer,
+            window,
+            cx,
+        );
+        let queue = downloads::global(cx);
+        let refreshed = cx.subscribe(&queue, |view, _, event: &Refreshed, cx| {
+            if view
+                .cached
+                .as_ref()
+                .is_none_or(|cached| *cached.playlist.current() != event.key)
+            {
+                return;
+            }
+            match event.kind {
+                UpdateKind::Danmaku => view.load_cached_danmaku(cx),
+                UpdateKind::PlayInfo | UpdateKind::Sponsor | UpdateKind::Volume => {
+                    if let Some(info) = view
+                        .cached_entry(cx)
+                        .and_then(|entry| view.api.offline().metadata(entry).ok())
+                    {
+                        if let Some(cached) = &mut view.cached {
+                            cached.info = info;
+                        }
+                        if event.kind == UpdateKind::PlayInfo {
+                            view.load_cached_timeline(cx);
+                        }
+                    }
+                }
+                UpdateKind::Group => {}
+            }
+            cx.notify();
+        });
+        let observed = cx.observe(&queue, |_, _, cx| cx.notify());
+        view.cached = Some(CachedPlayback {
+            playlist,
+            info: Metadata::default(),
+            cover: None,
+            clips_open: false,
+            _events: [refreshed, observed],
+        });
+        view.media.audio_only = view.cached_audio();
+        view.load_cached(cx);
+        view.play_on_load = true;
+        cx.defer_in(window, |view, window, cx| {
+            if std::mem::take(&mut view.play_on_load) {
+                view.play(window, cx);
+            }
+        });
+        view
+    }
+
+    pub(super) fn cached_audio(&self) -> bool {
+        self.cached
+            .as_ref()
+            .is_some_and(|cached| cached.playlist.current().kind == Kind::Audio)
+    }
+
+    pub(super) fn cached_entry<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Entry> {
+        let key = self.cached.as_ref()?.playlist.current();
+        downloads::global(cx)
+            .read(cx)
+            .get(key)
+            .filter(|entry| entry.state == State::Complete)
+    }
+
+    pub(super) fn load_cached(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.cached_entry(cx) else {
+            self.detail = Load::Failed(RequestError::Unavailable("本集缓存已删除。".into()));
+            cx.notify();
+            return;
+        };
+        let link = VideoLink {
+            id: VideoId::Bv(entry.episode.bvid.clone()),
+            part: Some(entry.episode.part),
+            start: None,
+        };
+        let detail = entry.episode.local_detail();
+        let position = self.read_cached_position(cx);
+        let start = PlaybackStart::resolve(&detail, &link, position);
+        self.source = DetailSource::Video(link);
+        self.detail = Load::Ready(ReadyVideo {
+            detail,
+            start,
+            saved: Ok(position),
+        });
+        if let Some(cached) = &mut self.cached {
+            cached.cover = self.api.offline().cover(entry);
+            cached.info = self.api.offline().metadata(entry).unwrap_or_default();
+            cached.clips_open = false;
+        }
+        self.video_override = None;
+        cx.notify();
+    }
+
+    pub(super) fn read_cached_position(&self, cx: &Context<Self>) -> Option<ResumePoint> {
+        if cx.global::<crate::Incognito>().is_enabled() {
+            return None;
+        }
+        let entry = self.cached_entry(cx)?;
+        resume(entry, entry.position_ms)
+    }
+
+    pub(super) fn save_cached_position(
+        &mut self,
+        position: Duration,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let entry = self.cached_entry(cx)?;
+        let key = entry.key();
+        let millis = u64::try_from(position.as_millis()).unwrap_or(u64::MAX);
+        let point = resume(entry, millis);
+        let result =
+            downloads::global(cx).update(cx, |queue, cx| queue.save_position(&key, millis, cx));
+        let error = result.as_ref().err().cloned();
+        if let Load::Ready(video) = &mut self.detail {
+            video.saved = result.map(|()| point);
+        }
+        error
+    }
+
+    pub(super) fn select_cached(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(cached) = &self.cached else { return };
+        if index == cached.playlist.current_index() {
+            return;
+        }
+        self.timer.update(cx, |timer, cx| timer.finish_waiting(cx));
+        self.stop(Some(window), cx);
+        if let Some(cached) = &mut self.cached {
+            cached.playlist.select(index);
+        }
+        if self.cached_audio() {
+            self.media.audio_only = true;
+        }
+        self.load_cached(cx);
+        self.play(window, cx);
+    }
+
+    pub(super) fn finish_cached_episode(
+        &mut self,
+        behavior: Option<EndBehavior>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(cached) = &mut self.cached else {
+            return false;
+        };
+        let entity = downloads::global(cx);
+        let queue = entity.read(cx);
+        let current = cached.playlist.current();
+        let entries = cached
+            .playlist
+            .entries()
+            .iter()
+            .filter(|key| {
+                queue
+                    .get(key)
+                    .is_some_and(|entry| entry.state == State::Complete)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let Some(previous) = entries.iter().position(|key| key == current) else {
+            return false;
+        };
+        cached.playlist = Playlist::new(entries, previous, cached.playlist.order())
+            .expect("current cached episode is in the list");
+        if cached
+            .playlist
+            .on_finished(behavior.unwrap_or(EndBehavior::Stop))
+            .is_none()
+        {
+            return false;
+        }
+        let next = cached.playlist.current_index();
+        cached.playlist.select(previous);
+        if next == previous {
+            self.toggle(window, cx);
+        } else {
+            self.select_cached(next, window, cx);
+        }
+        true
+    }
+
+    pub(super) fn download_button(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let Load::Ready(video) = &self.detail else {
+            return None;
+        };
+        if self.cached.is_some()
+            || video.detail.interactive
+            || self
+                .season
+                .as_ref()
+                .is_some_and(|season| season.is_course())
+        {
+            return None;
+        }
+        let episode = self.bangumi_episode();
+        let source = match episode {
+            Some(id) => Source::Episode(id),
+            None => Source::Video(VideoLink {
+                id: VideoId::Bv(video.detail.bvid.clone()),
+                part: self.selected_part(),
+                start: None,
+            }),
+        };
+        let label = if self.download_panel.is_some() {
+            "收起缓存面板"
+        } else if episode.is_some() {
+            "缓存番剧"
+        } else {
+            "缓存视频"
+        };
+        Some(
+            ui::button(self.palette, "cache-video", label, false).on_click(cx.listener(
+                move |view, _, _, cx| {
+                    if view.download_panel.take().is_none() {
+                        view.download_panel =
+                            Some(cx.new(|cx| DownloadPanel::new(source.clone(), cx)));
+                    }
+                    cx.notify();
+                },
+            )),
+        )
+    }
+
+    pub(super) fn cached_controls(&self, cx: &Context<Self>) -> Div {
+        let Some(cached) = &self.cached else {
+            return div();
+        };
+        let entity = downloads::global(cx);
+        let queue = entity.read(cx);
+        let key = cached.playlist.current().clone();
+        let current = cached.playlist.current_index();
+        let busy = queue.refreshing();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                flow()
+                    .child(div().text_sm().text_color(rgb(self.palette.muted)).child(
+                        if self.cached_audio() {
+                            "离线音频"
+                        } else {
+                            "离线播放"
+                        },
+                    ))
+                    .when(!self.cached_audio(), |row| {
+                        row.child(
+                            Button::new("refresh-cached-danmaku")
+                                .label("更新弹幕")
+                                .disabled(busy)
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    downloads::global(cx).update(cx, |queue, cx| {
+                                        queue.refresh(
+                                            std::slice::from_ref(&key),
+                                            &[UpdateKind::Danmaku],
+                                            cx,
+                                        )
+                                    });
+                                })),
+                        )
+                    })
+                    .when(!self.cached_audio(), |row| {
+                        row.child(
+                            Button::new("cached-clips")
+                                .label("空降片段")
+                                .selected(cached.clips_open)
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    if let Some(cached) = &mut view.cached {
+                                        cached.clips_open = !cached.clips_open;
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            .when(cached.clips_open, |body| {
+                body.child(
+                    flow()
+                        .when(cached.info.clips.is_empty(), |row| {
+                            row.child(div().text_sm().child("暂无空降片段"))
+                        })
+                        .children(cached.info.clips.iter().enumerate().map(|(index, marker)| {
+                            let start = marker.start;
+                            Button::new(("cached-clip", index))
+                                .ghost()
+                                .label(format!(
+                                    "{} · {} 至 {}",
+                                    marker.title,
+                                    timestamp(start),
+                                    timestamp(marker.end)
+                                ))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.seek_to(start);
+                                    cx.notify();
+                                }))
+                        })),
+                )
+            })
+            .children(queue.notice.as_ref().map(|notice| {
+                div()
+                    .text_sm()
+                    .text_color(rgb(self.palette.muted))
+                    .child(notice.clone())
+            }))
+            .when(cached.playlist.entries().len() > 1, |body| {
+                body.child(
+                    div()
+                        .id("offline-episode-list")
+                        .max_h(rems(12.))
+                        .overflow_y_scroll()
+                        .child(flow().children(
+                            cached.playlist.entries().iter().enumerate().filter_map(
+                                |(index, key)| {
+                                    let entry = queue
+                                        .get(key)
+                                        .filter(|entry| entry.state == State::Complete)?;
+                                    let title = if entry.episode.title.is_empty() {
+                                        entry.episode.video_title.clone()
+                                    } else {
+                                        entry.episode.title.clone()
+                                    };
+                                    Some(
+                                        Button::new(("play-cached-episode", index))
+                                            .label(title)
+                                            .selected(index == current)
+                                            .on_click(cx.listener(move |view, _, window, cx| {
+                                                view.select_cached(index, window, cx)
+                                            })),
+                                    )
+                                },
+                            ),
+                        )),
+                )
+            })
+    }
+}
+
+fn resume(entry: &Entry, millis: u64) -> Option<ResumePoint> {
+    (millis > 0).then_some(ResumePoint {
+        cid: entry.episode.cid,
+        part: entry.episode.part,
+        position: Duration::from_millis(millis),
+    })
+}
+
+fn flow() -> Div {
+    div().flex().flex_wrap().items_center().gap_2()
+}

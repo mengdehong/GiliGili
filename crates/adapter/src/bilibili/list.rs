@@ -1,0 +1,272 @@
+mod response;
+
+use std::num::NonZeroU64;
+
+use app_core::list::{
+    AddedOrder, Cursor, HistoryCategory, HistoryKey, HistoryPosition, Library, List, ListPage,
+    WatchLaterCleanup, WatchLaterFilter, WatchLaterQuery, WatchLaterTransfer,
+};
+use http::HeaderValue;
+use serde::de::DeserializeOwned;
+
+use self::response::{History, WatchLater};
+use super::{Api, RequestError, SITE};
+
+const PAGE_SIZE: u64 = 20;
+
+impl Api {
+    fn watch_later_page(
+        &self,
+        query: WatchLaterQuery,
+        keyword: &str,
+        page: u32,
+        cookie: &HeaderValue,
+    ) -> Result<ListPage, RequestError> {
+        let viewed = match query.filter {
+            WatchLaterFilter::All => "0",
+            WatchLaterFilter::Unfinished => "2",
+        };
+        let asc = query.order == AddedOrder::Oldest;
+        let params = self.sign_wbi_query(
+            [
+                ("pn", page.to_string()),
+                ("ps", PAGE_SIZE.to_string()),
+                ("viewed", viewed.into()),
+                ("key", keyword.into()),
+                ("asc", asc.to_string()),
+                ("need_split", "true".into()),
+                ("web_location", "333.881".into()),
+            ],
+            Some(cookie),
+        )?;
+        let data: WatchLater = self.list_get("/x/v2/history/toview/web", params, cookie)?;
+        let has_more = data.list.as_ref().is_some_and(|rows| {
+            !rows.is_empty()
+                && data.count.map_or(rows.len() as u64 == PAGE_SIZE, |count| {
+                    u64::from(page) * PAGE_SIZE < count
+                })
+        });
+        Ok(ListPage {
+            items: data.into_items(),
+            next: next_page(page, has_more),
+            categories: None,
+        })
+    }
+
+    fn history(
+        &self,
+        category: Option<&HistoryCategory>,
+        position: Option<HistoryPosition>,
+        cookie: &HeaderValue,
+    ) -> Result<ListPage, RequestError> {
+        let mut data: History = self.list_get(
+            "/x/web-interface/history/cursor",
+            [
+                ("type", category_name(category).into()),
+                ("ps", PAGE_SIZE.to_string()),
+                (
+                    "max",
+                    position.map_or(0, |position| position.item_id).to_string(),
+                ),
+                (
+                    "view_at",
+                    position
+                        .map_or(0, |position| position.viewed_at.get())
+                        .to_string(),
+                ),
+            ],
+            cookie,
+        )?;
+        let next = data
+            .next_position()
+            .filter(|next| Some(*next) != position)
+            .map(Cursor::History);
+        Ok(ListPage {
+            categories: if category.is_none() && position.is_none() {
+                data.take_categories()
+            } else {
+                None
+            },
+            items: data.into_items(),
+            next,
+        })
+    }
+
+    fn search_history(
+        &self,
+        category: Option<&HistoryCategory>,
+        keyword: &str,
+        page: u32,
+        cookie: &HeaderValue,
+    ) -> Result<ListPage, RequestError> {
+        let data: History = self.list_get(
+            "/x/web-interface/history/search",
+            [
+                ("pn", page.to_string()),
+                ("keyword", keyword.into()),
+                ("business", category_name(category).into()),
+            ],
+            cookie,
+        )?;
+        let next = next_page(page, data.has_more());
+        Ok(ListPage {
+            items: data.into_items(),
+            next,
+            categories: None,
+        })
+    }
+
+    fn list_get<T: DeserializeOwned>(
+        &self,
+        endpoint: &str,
+        params: impl IntoIterator<Item = (&'static str, String)>,
+        cookie: &HeaderValue,
+    ) -> Result<T, RequestError> {
+        self.get_envelope(endpoint, SITE, params, Some(cookie))?
+            .into_data()
+    }
+}
+
+impl Library for Api {
+    fn content_list(
+        &self,
+        list: List<'_>,
+        keyword: &str,
+        cursor: Option<&Cursor>,
+        cookie: &HeaderValue,
+    ) -> Result<ListPage, RequestError> {
+        let keyword = keyword.trim();
+        let page = match cursor {
+            Some(Cursor::Page(page)) => *page,
+            _ => 1,
+        };
+        match list {
+            List::WatchLater(query) => self.watch_later_page(query, keyword, page, cookie),
+            List::History(category) if keyword.is_empty() => {
+                let position = match cursor {
+                    Some(Cursor::History(position)) => Some(*position),
+                    _ => None,
+                };
+                self.history(category, position, cookie)
+            }
+            List::History(category) => self.search_history(category, keyword, page, cookie),
+        }
+    }
+
+    fn history_paused(&self, cookie: &HeaderValue) -> Result<bool, RequestError> {
+        self.list_get("/x/v2/history/shadow", [("jsonp", "jsonp".into())], cookie)
+    }
+
+    fn set_history_paused(
+        &self,
+        cookie: &HeaderValue,
+        csrf: &str,
+        paused: bool,
+    ) -> Result<(), RequestError> {
+        self.web_post(
+            "/x/v2/history/shadow/set",
+            cookie,
+            csrf,
+            [("switch", paused.to_string()), ("jsonp", "jsonp".into())],
+            [],
+        )
+    }
+
+    fn delete_history(
+        &self,
+        cookie: &HeaderValue,
+        csrf: &str,
+        keys: &[HistoryKey],
+    ) -> Result<(), RequestError> {
+        let keys = keys
+            .iter()
+            .map(|key| format!("{}_{}", key.business, key.kid))
+            .collect::<Vec<_>>()
+            .join(",");
+        self.web_post(
+            "/x/v2/history/delete",
+            cookie,
+            csrf,
+            [("kid", keys), ("jsonp", "jsonp".into())],
+            [],
+        )
+    }
+
+    fn clear_history(&self, cookie: &HeaderValue, csrf: &str) -> Result<(), RequestError> {
+        self.web_post(
+            "/x/v2/history/clear",
+            cookie,
+            csrf,
+            [("jsonp", "jsonp".into())],
+            [],
+        )
+    }
+
+    fn delete_watch_later(
+        &self,
+        cookie: &HeaderValue,
+        csrf: &str,
+        aids: &[NonZeroU64],
+    ) -> Result<(), RequestError> {
+        self.web_post(
+            "/x/v2/history/toview/v2/dels",
+            cookie,
+            csrf,
+            [("resources", watch_later_resources(aids))],
+            [],
+        )
+    }
+
+    fn clear_watch_later(
+        &self,
+        cookie: &HeaderValue,
+        csrf: &str,
+        cleanup: WatchLaterCleanup,
+    ) -> Result<(), RequestError> {
+        let field = match cleanup {
+            WatchLaterCleanup::Invalid => Some(("clean_type", "1".into())),
+            WatchLaterCleanup::Completed => Some(("clean_type", "2".into())),
+            WatchLaterCleanup::All => None,
+        };
+        self.web_post("/x/v2/history/toview/clear", cookie, csrf, field, [])
+    }
+
+    fn transfer_watch_later(
+        &self,
+        cookie: &HeaderValue,
+        csrf: &str,
+        aids: &[NonZeroU64],
+        destination: NonZeroU64,
+        transfer: WatchLaterTransfer,
+        uid: NonZeroU64,
+    ) -> Result<(), RequestError> {
+        let mut fields = vec![
+            ("tar_media_id", destination.to_string()),
+            ("resources", watch_later_resources(aids)),
+            ("platform", "web".into()),
+        ];
+        let endpoint = match transfer {
+            WatchLaterTransfer::Copy => {
+                fields.push(("mid", uid.to_string()));
+                "/x/v2/history/toview/copy"
+            }
+            WatchLaterTransfer::Move => "/x/v2/history/toview/move",
+        };
+        self.web_post(endpoint, cookie, csrf, fields, [])
+    }
+}
+
+fn next_page(page: u32, has_more: bool) -> Option<Cursor> {
+    page.checked_add(1).filter(|_| has_more).map(Cursor::Page)
+}
+
+fn category_name(category: Option<&HistoryCategory>) -> &str {
+    category.map_or("all", |category| &category.kind)
+}
+
+fn watch_later_resources(aids: &[NonZeroU64]) -> String {
+    aids.iter()
+        .map(NonZeroU64::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}

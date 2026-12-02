@@ -1,0 +1,44 @@
+use crate::RequestError;
+use http::HeaderValue;
+use std::num::{NonZeroU32, NonZeroU64};
+
+pub struct LiveArea {
+    pub id: NonZeroU32,
+    pub name: String,
+    pub children: Vec<LiveSubarea>,
+}
+
+pub struct LiveSubarea {
+    pub id: NonZeroU32,
+    pub name: String,
+}
+
+pub struct LiveRoomPage {
+    pub rooms: Vec<LiveRoomCard>,
+    pub has_next: bool,
+}
+
+pub struct LiveRoomCard {
+    pub room: NonZeroU64,
+    pub title: String,
+    pub streamer: Option<String>,
+    pub area: Option<String>,
+    pub cover: Option<String>,
+    pub first_frame: Option<String>,
+}
+
+pub trait LiveDirectory {
+    fn live_hot(&self, page: u32) -> Result<LiveRoomPage, RequestError>;
+
+    fn live_following(&self, page: u32, cookie: &HeaderValue)
+    -> Result<LiveRoomPage, RequestError>;
+
+    fn live_areas(&self) -> Result<Vec<LiveArea>, RequestError>;
+
+    fn live_area_rooms(
+        &self,
+        parent: NonZeroU32,
+        child: Option<NonZeroU32>,
+        page: u32,
+    ) -> Result<LiveRoomPage, RequestError>;
+}

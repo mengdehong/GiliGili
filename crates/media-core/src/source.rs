@@ -1,0 +1,50 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+pub enum Source {
+    Online(Media),
+    Local(LocalMedia),
+    File(PathBuf),
+}
+
+#[derive(Clone)]
+pub struct Media {
+    pub candidates: Vec<MediaCandidate>,
+    pub referer: String,
+}
+
+#[derive(Clone)]
+pub struct MediaCandidate {
+    pub url: String,
+    pub audio: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TrackVolume {
+    pub measured_i: f64,
+    pub measured_tp: f64,
+    pub target_i: f64,
+    pub target_tp: f64,
+}
+
+impl TrackVolume {
+    pub fn gain(&self) -> f64 {
+        (self.target_i - self.measured_i)
+            .min(self.target_tp - self.measured_tp)
+            .clamp(-96., 12.)
+    }
+}
+
+pub struct LocalMedia {
+    pub tracks: LocalTracks,
+    pub volume: Option<TrackVolume>,
+}
+
+pub enum LocalTracks {
+    Video {
+        parts: Vec<(PathBuf, u64)>,
+        audio: Option<PathBuf>,
+    },
+    Audio(PathBuf),
+}

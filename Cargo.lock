@@ -165,6 +165,44 @@ dependencies = [
 [[package]]
 name = "adapter"
 version = "0.1.0"
+dependencies = [
+ "app-core",
+ "async-channel",
+ "base64 0.22.1",
+ "chrono",
+ "crc32fast",
+ "flate2",
+ "futures-util",
+ "hmac",
+ "html5ever 0.27.0",
+ "http",
+ "http-body-util",
+ "httpdate",
+ "hyper",
+ "hyper-util",
+ "if-addrs",
+ "image",
+ "markup5ever_rcdom",
+ "md-5",
+ "media-core",
+ "oxicast",
+ "prost",
+ "quick-xml",
+ "regex",
+ "reqwest",
+ "resvg",
+ "roxmltree 0.21.2",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2 0.10.9",
+ "socket2",
+ "tokio",
+ "tokio-tungstenite",
+ "ureq",
+ "url",
+ "uuid",
+]
 
 [[package]]
 name = "addr2line"
@@ -276,10 +314,41 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 [[package]]
 name = "app-core"
 version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "chrono",
+ "crc32fast",
+ "http",
+ "media-core",
+ "semver",
+ "serde",
+ "url",
+]
 
 [[package]]
 name = "app-ui"
 version = "0.1.0"
+dependencies = [
+ "app-core",
+ "async-channel",
+ "chrono",
+ "cosmic-text",
+ "dirs 5.0.1",
+ "gpui-kit",
+ "http",
+ "image",
+ "media-core",
+ "media-mpv",
+ "platform",
+ "qrcode",
+ "regex",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tempfile",
+ "url",
+ "uuid",
+]
 
 [[package]]
 name = "arbitrary"
@@ -2412,73 +2481,11 @@ dependencies = [
 name = "giligili"
 version = "0.1.0"
 dependencies = [
- "async-channel",
- "async-process",
- "base64 0.22.1",
- "chrono",
- "cosmic-text",
- "crc32fast",
- "dirs 5.0.1",
- "flate2",
- "futures-util",
- "gio-unix",
- "glow",
- "gpui-kit",
- "hmac",
- "html5ever 0.27.0",
- "http-body-util",
- "httpdate",
- "hyper",
- "hyper-util",
- "if-addrs",
- "image",
- "indexmap",
- "interprocess",
- "khronos-egl",
- "ksni",
- "libmpv2",
- "libmpv2-sys",
- "markup5ever_rcdom",
- "md-5",
- "media-core",
- "mpris-server",
- "notify-rust",
- "objc2-app-kit 0.3.2",
- "oxicast",
- "prost",
- "qrcode",
- "quick-xml",
- "raw-window-handle",
- "regex",
- "reqwest",
- "resvg",
- "roxmltree 0.21.2",
- "rusqlite",
- "rustix",
- "semver",
- "serde",
+ "adapter",
+ "app-core",
+ "app-ui",
  "serde_json",
- "sha1",
- "sha2 0.10.9",
- "smallvec",
- "socket2",
- "souvlaki",
- "tao",
- "tempfile",
- "tokio",
- "tokio-tungstenite",
- "tray-icon",
- "ureq",
- "url",
- "uuid",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "windows-sys 0.61.2",
- "winreg",
- "wry",
- "x11rb",
- "zip",
+ "storage",
 ]
 
 [[package]]
@@ -4897,11 +4904,24 @@ name = "media-core"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "tempfile",
 ]
 
 [[package]]
 name = "media-mpv"
 version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "glow",
+ "image",
+ "khronos-egl",
+ "libmpv2",
+ "libmpv2-sys",
+ "media-core",
+ "smallvec",
+ "tempfile",
+ "url",
+]
 
 [[package]]
 name = "memchr"
@@ -6225,6 +6245,38 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 [[package]]
 name = "platform"
 version = "0.1.0"
+dependencies = [
+ "app-core",
+ "async-channel",
+ "async-process",
+ "dirs 5.0.1",
+ "gio-unix",
+ "gpui-kit",
+ "interprocess",
+ "ksni",
+ "md-5",
+ "media-core",
+ "mpris-server",
+ "notify-rust",
+ "objc2-app-kit 0.3.2",
+ "raw-window-handle",
+ "rustix",
+ "serde",
+ "serde_json",
+ "souvlaki",
+ "tao",
+ "tempfile",
+ "tokio",
+ "tray-icon",
+ "url",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "windows-sys 0.61.2",
+ "winreg",
+ "wry",
+ "x11rb",
+]
 
 [[package]]
 name = "png"
@@ -7660,6 +7712,24 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 [[package]]
 name = "storage"
 version = "0.1.0"
+dependencies = [
+ "app-core",
+ "base64 0.22.1",
+ "chrono",
+ "cosmic-text",
+ "dirs 5.0.1",
+ "http",
+ "indexmap",
+ "media-core",
+ "roxmltree 0.21.2",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
+ "url",
+ "zip",
+]
 
 [[package]]
 name = "str_indices"

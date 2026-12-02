@@ -1,0 +1,434 @@
+pub mod auth;
+
+use std::{fmt, num::NonZeroU64};
+
+use crate::RequestError;
+
+use http::HeaderValue;
+use serde::{Deserialize, Serialize};
+
+pub use auth::{AuthError, QrChallenge, QrPoll};
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginMethod {
+    Qr,
+    Cookie,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Account {
+    pub mid: NonZeroU64,
+    pub name: String,
+    pub method: LoginMethod,
+}
+
+#[derive(Clone)]
+pub struct Session {
+    account: Account,
+    cookies: Cookies,
+    access_key: Option<String>,
+}
+
+impl Session {
+    pub fn new(account: Account, cookies: Cookies, access_key: Option<String>) -> Self {
+        Self {
+            account,
+            cookies,
+            access_key,
+        }
+    }
+
+    pub fn cookies(&self) -> &Cookies {
+        &self.cookies
+    }
+
+    pub fn account(&self) -> &Account {
+        &self.account
+    }
+
+    pub fn csrf(&self) -> Option<&str> {
+        self.cookies.get("bili_jct")
+    }
+
+    pub fn cookie_header(&self, buvid: Option<&Buvid>) -> HeaderValue {
+        self.cookies.header(buvid)
+    }
+
+    pub fn access_key(&self) -> Option<&str> {
+        self.access_key.as_deref()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Identity {
+    #[default]
+    Guest,
+    Saved(NonZeroU64),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    Main,
+    History,
+    Recommendations,
+    Playback,
+}
+
+impl Purpose {
+    pub const ALL: [Self; 4] = [
+        Self::Main,
+        Self::History,
+        Self::Recommendations,
+        Self::Playback,
+    ];
+
+    pub fn read_error(self, details: impl fmt::Display) -> RequestError {
+        RequestError::Retryable(format!("无法读取账号用途「{}」。{details}", self.label()))
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Main => "主账号",
+            Self::History => "观看记录",
+            Self::Recommendations => "推荐与搜索",
+            Self::Playback => "视频取流",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Main => "用于个人资料、动态、私信、关注、收藏和视频互动。",
+            Self::History => "用于查看、搜索和管理平台观看记录。",
+            Self::Recommendations => "用于首页推荐、站内搜索和搜索提示。可选择匿名。",
+            Self::Playback => "用于获取视频和直播的播放地址及可用画质。",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Buvid(String);
+
+impl Buvid {
+    pub fn parse(value: &str) -> Option<Self> {
+        let value = value.trim();
+        (!value.is_empty()
+            && value.len() <= 128
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
+        .then(|| Self(value.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone)]
+pub struct Cookies(Vec<(&'static str, String)>);
+
+const MAX_COOKIE_BYTES: usize = 16 * 1024;
+
+impl Cookies {
+    pub fn parse(text: &str) -> Option<Self> {
+        if text.len() > MAX_COOKIE_BYTES || text.bytes().any(|byte| byte.is_ascii_control()) {
+            return None;
+        }
+        let text = text.trim();
+        let text = match text.split_once(':') {
+            Some((name, value)) if name.eq_ignore_ascii_case("Cookie") => value,
+            _ => text,
+        };
+        Self::from_pairs(text.split(';'))
+    }
+
+    pub fn from_pairs<'a>(pairs: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        let mut cookies = Self(Vec::new());
+        for pair in pairs
+            .into_iter()
+            .map(str::trim)
+            .filter(|pair| !pair.is_empty())
+        {
+            let (name, value) = pair.split_once('=')?;
+            let name = match name {
+                "SESSDATA" => "SESSDATA",
+                "bili_jct" => "bili_jct",
+                "DedeUserID" => "DedeUserID",
+                "DedeUserID__ckMd5" => "DedeUserID__ckMd5",
+                "sid" => "sid",
+                "buvid3" => "buvid3",
+                "buvid4" => "buvid4",
+                "b_nut" => "b_nut",
+                _ => continue,
+            };
+            let value = value
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+                .unwrap_or(value);
+            if !value
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b';' | b'\\'))
+            {
+                return None;
+            }
+            if let Some(existing) = cookies.get(name) {
+                if existing != value {
+                    return None;
+                }
+            } else if !value.is_empty() {
+                cookies.0.push((name, value.to_owned()));
+            }
+        }
+        cookies.get("SESSDATA")?;
+        (cookies.encoded(None).len() <= MAX_COOKIE_BYTES).then_some(cookies)
+    }
+
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find_map(|(key, value)| (*key == name).then_some(value.as_str()))
+    }
+
+    pub fn encoded(&self, buvid: Option<&Buvid>) -> String {
+        let mut pairs: Vec<_> = self
+            .0
+            .iter()
+            .filter(|(name, _)| buvid.is_none() || *name != "buvid3")
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        if let Some(buvid) = buvid {
+            pairs.push(format!("buvid3={}", buvid.as_str()));
+        }
+        pairs.join("; ")
+    }
+
+    pub fn header(&self, buvid: Option<&Buvid>) -> HeaderValue {
+        let mut header = HeaderValue::from_str(&self.encoded(buvid)).expect("validated Cookie");
+        header.set_sensitive(true);
+        header
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cookie_import_accepts_only_bilibili_credentials_without_header_injection() {
+        for invalid in [
+            "SESSDATA=",
+            "bili_jct=csrf",
+            "SESSDATA=a; SESSDATA=b",
+            "SESSDATA=one\r\nHost: other.example",
+            "SESSDATA=\"unclosed",
+        ] {
+            assert!(Cookies::parse(invalid).is_none());
+        }
+
+        let cookies =
+            Cookies::parse("Cookie: SESSDATA=one%2Ctwo; bili_jct=csrf; ignored=secret; buvid3=old")
+                .unwrap();
+        let buvid = Buvid::parse("device-3").unwrap();
+        let value = cookies.header(Some(&buvid));
+        assert!(value.is_sensitive());
+        assert_eq!(value, "SESSDATA=one%2Ctwo; bili_jct=csrf; buvid3=device-3");
+    }
+
+    #[test]
+    fn accepted_cookies_fit_after_persistence() {
+        let tail = ";bili_jct=csrf";
+        let prefix = "SESSDATA=";
+        let value = "a".repeat(MAX_COOKIE_BYTES - prefix.len() - tail.len());
+        let oversized = format!("{prefix}{value}{tail}");
+        assert!(Cookies::parse(&oversized).is_none());
+        assert!(Cookies::from_pairs(oversized.split(';')).is_none());
+
+        let accepted = format!("{prefix}{}{tail}", &value[1..]);
+        let stored = Cookies::parse(&accepted).unwrap().encoded(None);
+        assert_eq!(stored.len(), MAX_COOKIE_BYTES);
+        assert!(Cookies::parse(&stored).is_some());
+    }
+}
+
+pub trait AccountReader {
+    fn selected(&self, purpose: Purpose) -> Result<Identity, String>;
+    fn session(&self, mid: NonZeroU64) -> Result<Option<Session>, String>;
+    fn buvid(&self, identity: Identity) -> Result<Option<Buvid>, String>;
+}
+
+#[derive(Clone, Copy)]
+pub struct LoginTarget {
+    pub purpose: Purpose,
+    pub identity: Identity,
+}
+
+impl LoginTarget {
+    pub fn for_account(purpose: Purpose, uid: Option<NonZeroU64>) -> Self {
+        Self {
+            purpose,
+            identity: uid.map_or(Identity::Guest, Identity::Saved),
+        }
+    }
+
+    pub fn selected(api: &crate::Application, purpose: Purpose) -> Result<Self, String> {
+        Ok(Self {
+            purpose,
+            identity: api.accounts()?.selected(purpose)?,
+        })
+    }
+    pub fn renew(self, store: &dyn Accounts, session: &Session) -> Result<bool, String> {
+        if let Identity::Saved(uid) = self.identity
+            && uid != session.account().mid
+        {
+            return Err(format!("请登录原账号 UID {uid}。"));
+        }
+        store.renew(session, self.purpose, self.identity)
+    }
+}
+
+pub struct PlaybackAccount {
+    pub authenticated: bool,
+    pub uid: Option<NonZeroU64>,
+    pub cookie: Option<HeaderValue>,
+}
+
+impl PlaybackAccount {
+    pub fn from_session(session: Option<Session>, buvid: Option<Buvid>) -> Self {
+        Self {
+            authenticated: session.is_some(),
+            uid: session.as_ref().map(|session| session.account().mid),
+            cookie: account_cookie(session.as_ref(), buvid.as_ref()),
+        }
+    }
+}
+
+pub trait Accounts: AccountReader {
+    fn accounts(&self) -> Result<Vec<Account>, String>;
+    fn switch(&self, purpose: Purpose, identity: Identity) -> Result<(), String>;
+    fn switch_all(&self, identity: Identity) -> Result<(), String>;
+    fn save(&self, session: &Session) -> Result<(), String>;
+    fn renew(
+        &self,
+        session: &Session,
+        purpose: Purpose,
+        previous: Identity,
+    ) -> Result<bool, String>;
+    fn forget(&self, mid: NonZeroU64) -> Result<bool, String>;
+    fn forget_session(&self, session: &Session) -> Result<bool, String>;
+    fn set_buvid(&self, identity: Identity, value: Option<&Buvid>) -> Result<(), String>;
+
+    fn select_identity(
+        &self,
+        purpose: Option<Purpose>,
+        identity: Identity,
+    ) -> Result<Vec<Purpose>, String> {
+        let mut changed = Vec::new();
+        for item in Purpose::ALL {
+            if purpose.is_none_or(|purpose| purpose == item) && self.selected(item)? != identity {
+                changed.push(item);
+            }
+        }
+        if !changed.is_empty() {
+            match purpose {
+                Some(purpose) => self.switch(purpose, identity)?,
+                None => self.switch_all(identity)?,
+            }
+        }
+        Ok(changed)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum AccountScope {
+    SavedOnly,
+    IncludeGuest,
+}
+
+pub struct AccountSelection {
+    pub identity: Identity,
+    pub session: Option<Session>,
+    pub buvid: Option<Buvid>,
+}
+
+impl AccountSelection {
+    pub fn read(
+        accounts: &dyn AccountReader,
+        purpose: Purpose,
+        scope: AccountScope,
+    ) -> Result<Self, String> {
+        let identity = accounts.selected(purpose)?;
+        let (session, buvid) = match identity {
+            Identity::Guest if matches!(scope, AccountScope::SavedOnly) => (None, None),
+            Identity::Guest => (None, accounts.buvid(identity)?),
+            Identity::Saved(uid) => {
+                let buvid = accounts.buvid(identity)?;
+                (accounts.session(uid)?, buvid)
+            }
+        };
+        Ok(Self {
+            identity,
+            session,
+            buvid,
+        })
+    }
+
+    pub fn require_saved(self, missing: &str) -> Result<(Option<Session>, Option<Buvid>), String> {
+        match self {
+            Self {
+                identity: Identity::Saved(_),
+                session: None,
+                ..
+            } => Err(missing.into()),
+            Self { session, buvid, .. } => Ok((session, buvid)),
+        }
+    }
+}
+
+pub fn account_cookie(session: Option<&Session>, buvid: Option<&Buvid>) -> Option<HeaderValue> {
+    session
+        .map(|session| session.cookie_header(buvid))
+        .or_else(|| {
+            buvid.map(|buvid| {
+                HeaderValue::from_str(&format!("buvid3={}", buvid.as_str()))
+                    .expect("validated buvid")
+            })
+        })
+}
+
+impl crate::Application {
+    pub fn logout(&self, session: &Session, buvid: Option<&Buvid>) -> Result<bool, String> {
+        let store = self.accounts()?;
+        match self.remote.logout_session(session, buvid) {
+            Ok(()) | Err(AuthError::Expired) => store.forget_session(session),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    pub fn read_account(
+        &self,
+        purpose: Purpose,
+        scope: AccountScope,
+    ) -> Result<AccountSelection, String> {
+        AccountSelection::read(self.accounts()?.as_ref(), purpose, scope)
+    }
+
+    pub fn selected_session(
+        &self,
+        purpose: Purpose,
+    ) -> Result<(Option<Session>, Option<Buvid>), RequestError> {
+        self.read_account(purpose, AccountScope::IncludeGuest)
+            .and_then(|selection| selection.require_saved("账号已从本机移除。"))
+            .map_err(|details| purpose.read_error(details))
+    }
+
+    pub fn playback_account(&self) -> Result<PlaybackAccount, RequestError> {
+        self.playback_account_for(Purpose::Playback)
+    }
+
+    pub fn playback_account_for(&self, purpose: Purpose) -> Result<PlaybackAccount, RequestError> {
+        let (session, buvid) = self.selected_session(purpose)?;
+        Ok(PlaybackAccount::from_session(session, buvid))
+    }
+}

@@ -1,0 +1,336 @@
+use crate::{RequestError, accounts::Account, comments::Emote};
+use std::{
+    collections::BTreeMap,
+    num::NonZeroU64,
+    path::PathBuf,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+mod notice;
+mod settings;
+pub use notice::*;
+pub use settings::*;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum ConversationId {
+    Direct(NonZeroU64),
+    Group(NonZeroU64),
+}
+
+impl ConversationId {
+    pub fn direct(uid: NonZeroU64) -> Self {
+        Self::Direct(uid)
+    }
+
+    pub fn uid(self) -> NonZeroU64 {
+        match self {
+            Self::Direct(uid) | Self::Group(uid) => uid,
+        }
+    }
+
+    pub fn is_direct(self) -> bool {
+        matches!(self, Self::Direct(_))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct SessionGroup(pub i32);
+
+impl SessionGroup {
+    pub const MAIN: Self = Self(1);
+
+    pub const UNFOLLOWED: Self = Self(2);
+
+    pub const STRANGER: Self = Self(3);
+
+    pub const DUSTBIN: Self = Self(4);
+
+    pub const GROUP: Self = Self(5);
+
+    pub const AI: Self = Self(7);
+
+    pub const CUSTOMER: Self = Self(8);
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::MAIN => "私信",
+            Self::UNFOLLOWED => "未关注人消息",
+            Self::STRANGER => "陌生人消息",
+            Self::DUSTBIN => "疑似不良消息",
+            Self::GROUP => "我的应援团",
+            Self::AI => "AI 消息",
+            Self::CUSTOMER => "客服消息",
+            _ => "会话分组",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct InboxCursor {
+    pub group: SessionGroup,
+    pub owner: NonZeroU64,
+    pub position: InboxPosition,
+}
+
+#[derive(Debug)]
+pub struct Inbox {
+    pub entries: Vec<InboxEntry>,
+    pub next: Option<InboxCursor>,
+    pub menu: InboxMenu,
+}
+
+#[derive(Clone, Debug)]
+pub enum InboxEntry {
+    Conversation(Conversation),
+    Group {
+        group: SessionGroup,
+        title: String,
+        preview: String,
+        avatar: Option<String>,
+        unread: u64,
+    },
+    Link {
+        title: String,
+        preview: String,
+        avatar: Option<String>,
+        unread: u64,
+        target: InboxLink,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum InboxLink {
+    SystemNotices,
+    Url(String),
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InboxMenu {
+    pub read_all: bool,
+    pub clear: bool,
+    pub settings: bool,
+    pub contacts: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Conversation {
+    pub id: ConversationId,
+    pub name: String,
+    pub avatar: Option<String>,
+    pub preview: String,
+    pub unread: u64,
+    pub pinned: bool,
+    pub muted: bool,
+    pub timestamp: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct HistoryCursor {
+    pub id: ConversationId,
+    pub owner: NonZeroU64,
+    pub sequence: NonZeroU64,
+}
+
+#[derive(Debug)]
+pub struct ReadReceipt {
+    pub id: ConversationId,
+    pub owner: NonZeroU64,
+    pub sequence: NonZeroU64,
+}
+
+#[derive(Debug)]
+pub struct History {
+    pub messages: Vec<Message>,
+    pub emotes: BTreeMap<String, String>,
+    pub next: Option<HistoryCursor>,
+    pub receipt: Option<ReadReceipt>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Message {
+    pub sender: Option<NonZeroU64>,
+    pub timestamp: u64,
+    pub body: MessageBody,
+    pub conversation: ConversationId,
+    pub owner: NonZeroU64,
+    pub key: Option<NonZeroU64>,
+}
+
+impl Message {
+    pub fn can_recall(&self, owner: NonZeroU64) -> bool {
+        self.owner == owner
+            && self.sender == Some(owner)
+            && self.key.is_some()
+            && !matches!(self.body, MessageBody::Recalled)
+            && timestamp().saturating_sub(self.timestamp) < 120
+    }
+
+    pub fn can_report(&self, owner: NonZeroU64) -> bool {
+        self.owner == owner
+            && self.sender.is_some_and(|sender| sender != owner)
+            && self.key.is_some()
+            && !matches!(self.body, MessageBody::Recalled)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum MessageBody {
+    Text(String),
+    Image {
+        url: String,
+        width: u32,
+        height: u32,
+    },
+    Card {
+        title: String,
+        description: String,
+        cover: Option<String>,
+        url: Option<String>,
+        expired: bool,
+    },
+    Recalled,
+    Unsupported,
+}
+
+impl MessageBody {
+    pub fn preview(self) -> String {
+        match self {
+            Self::Text(text) => text,
+            Self::Image { .. } => "[图片]".into(),
+            Self::Card { title, expired, .. } => {
+                if expired {
+                    "[内容已失效]".into()
+                } else {
+                    title
+                }
+            }
+            Self::Recalled => "[消息已撤回]".into(),
+            Self::Unsupported => "[消息]".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Outgoing {
+    Text(String),
+    Image(PathBuf),
+    Share(ShareCard),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShareCard {
+    pub title: String,
+    pub description: String,
+    pub cover: Option<String>,
+    pub url: String,
+    pub source: ShareSource,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ShareSource {
+    Video(NonZeroU64),
+    Season(NonZeroU64),
+    Dynamic,
+    Article(NonZeroU64),
+    Live,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnreadCounts {
+    pub conversations: u64,
+    pub reply: u64,
+    pub mention: u64,
+    pub like: u64,
+    pub system: u64,
+}
+
+impl UnreadCounts {
+    pub fn for_notice(self, kind: NoticeKind) -> u64 {
+        match kind {
+            NoticeKind::Reply => self.reply,
+            NoticeKind::Mention => self.mention,
+            NoticeKind::Like => self.like,
+            NoticeKind::System => self.system,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum InboxPosition {
+    Web(u64),
+    App(BTreeMap<i32, InboxOffset>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxOffset {
+    pub normal: i64,
+    pub top: i64,
+}
+
+fn timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|time| time.as_secs())
+        .unwrap_or_default()
+}
+
+pub type MessagesClient = Arc<dyn MessagesSession>;
+
+pub trait MessagesSession: Send + Sync {
+    fn emotes(&self) -> Result<Vec<Emote>, RequestError>;
+    fn owner(&self) -> NonZeroU64;
+    fn account(&self) -> &Account;
+    fn history(
+        &self,
+        id: ConversationId,
+        before: Option<&HistoryCursor>,
+    ) -> Result<History, RequestError>;
+    fn send(&self, id: ConversationId, message: Outgoing) -> Result<(), RequestError>;
+    fn recall(&self, id: ConversationId, message: &Message) -> Result<(), RequestError>;
+    fn unread(&self) -> Result<UnreadCounts, RequestError>;
+    fn notifications(
+        &self,
+        kind: NoticeKind,
+        cursor: Option<&NoticeCursor>,
+    ) -> Result<NoticePage, RequestError>;
+    fn mark_notice_read(&self, notice: &Notification) -> Result<(), RequestError>;
+    fn delete_notification(&self, notice: &Notification) -> Result<(), RequestError>;
+    fn set_like_muted(&self, notice: &Notification, muted: bool) -> Result<(), RequestError>;
+    fn like_details(
+        &self,
+        notice: &Notification,
+        cursor: Option<&LikeCursor>,
+    ) -> Result<LikePage, RequestError>;
+    fn chat_settings(&self, id: ConversationId) -> Result<ChatSettings, RequestError>;
+    fn set_muted(&self, id: ConversationId, muted: bool) -> Result<(), RequestError>;
+    fn set_push(&self, id: ConversationId, enabled: bool) -> Result<(), RequestError>;
+    fn set_blocked(&self, id: ConversationId, blocked: bool) -> Result<(), RequestError>;
+    fn report(
+        &self,
+        id: ConversationId,
+        message: Option<&Message>,
+        reason: ReportReason,
+        description: &str,
+    ) -> Result<(), RequestError>;
+    fn settings(&self) -> Result<Vec<MessageSetting>, RequestError>;
+    fn set_setting(
+        &self,
+        setting: &MessageSetting,
+        option: &SettingOption,
+    ) -> Result<(), RequestError>;
+    fn keywords(&self) -> Result<Vec<String>, RequestError>;
+    fn add_keyword(&self, keyword: &str) -> Result<(), RequestError>;
+    fn delete_keyword(&self, keyword: &str) -> Result<(), RequestError>;
+    fn inbox(
+        &self,
+        group: SessionGroup,
+        cursor: Option<&InboxCursor>,
+    ) -> Result<Inbox, RequestError>;
+    fn mark_read(&self, id: ConversationId) -> Result<(), RequestError>;
+    fn mark_history_read(&self, receipt: ReadReceipt) -> Result<(), RequestError>;
+    fn conversation_unread(&self, id: ConversationId) -> Result<u64, RequestError>;
+    fn mark_all_read(&self, group: SessionGroup) -> Result<(), RequestError>;
+    fn clear_inbox(&self, group: SessionGroup) -> Result<(), RequestError>;
+    fn set_pinned(&self, id: ConversationId, pinned: bool) -> Result<(), RequestError>;
+    fn delete_conversation(&self, id: ConversationId) -> Result<(), RequestError>;
+}

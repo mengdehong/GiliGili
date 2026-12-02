@@ -1,0 +1,486 @@
+use std::{
+    io::{self, Read},
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use http::HeaderValue;
+use media_core::source::{LocalMedia, TrackVolume};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Application,
+    download::{Episode, Group, Marker, OfflineDownloads, Subtitle},
+    links::Bvid,
+    streams::VideoQuality,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Key {
+    pub bvid: Bvid,
+    pub cid: NonZeroU64,
+    pub kind: Kind,
+}
+
+impl Key {
+    pub fn storage_id(&self) -> String {
+        match self.kind {
+            Kind::Video => self.cid.to_string(),
+            Kind::Audio => format!("{}.audio", self.cid),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Kind {
+    Video,
+    Audio,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Options {
+    Video {
+        video: u32,
+        audio: Option<u32>,
+        play_info: bool,
+    },
+    Audio {
+        audio_quality: u32,
+    },
+}
+
+impl Options {
+    pub fn kind(self) -> Kind {
+        match self {
+            Self::Video { .. } => Kind::Video,
+            Self::Audio { .. } => Kind::Audio,
+        }
+    }
+
+    pub fn request_quality(self) -> u32 {
+        match self {
+            Self::Video { video, .. } => video,
+            Self::Audio { .. } => VideoQuality::P8k.code(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum State {
+    Queued,
+    Downloading,
+    Paused,
+    Failed(String),
+    Complete,
+    Removing,
+    DeleteFailed(String),
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Progress {
+    pub bytes: u64,
+    pub total: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Entry {
+    pub episode: Episode,
+    pub options: Options,
+    pub state: State,
+    pub position_ms: u64,
+    root: PathBuf,
+    #[serde(skip)]
+    pub progress: Progress,
+}
+
+impl Entry {
+    pub fn key(&self) -> Key {
+        Key {
+            bvid: self.episode.bvid.clone(),
+            cid: self.episode.cid,
+            kind: self.options.kind(),
+        }
+    }
+
+    pub fn has_key(&self, key: &Key) -> bool {
+        self.episode.cid == key.cid
+            && self.episode.bvid == key.bvid
+            && self.options.kind() == key.kind
+    }
+
+    pub fn new(episode: Episode, options: Options, root: PathBuf) -> Self {
+        Self {
+            episode,
+            options,
+            state: State::Queued,
+            position_ms: 0,
+            root,
+            progress: Progress::default(),
+        }
+    }
+
+    pub fn directory(&self) -> PathBuf {
+        self.root
+            .join("giligili-cache")
+            .join(self.episode.bvid.as_str())
+            .join(self.key().storage_id())
+    }
+
+    pub fn recover(
+        &mut self,
+        cached_duration: impl FnOnce() -> Result<Option<u64>, String>,
+    ) -> bool {
+        if matches!(self.state, State::Removing | State::DeleteFailed(_)) {
+            return false;
+        }
+        let (state, duration) = match cached_duration() {
+            Ok(Some(duration)) => (State::Complete, Some(duration)),
+            Ok(None) if self.state == State::Downloading => (State::Queued, None),
+            Ok(None) if self.state == State::Complete => {
+                (State::Failed("缓存媒体文件不完整。".into()), None)
+            }
+            Ok(None) => return false,
+            Err(error) => (State::Failed(error), None),
+        };
+        if state == self.state {
+            return false;
+        }
+        self.state = state;
+        if let Some(duration) = duration {
+            self.episode.duration_ms = duration;
+        }
+        true
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Metadata {
+    pub subtitles: Vec<Subtitle>,
+    pub chapters: Vec<Marker>,
+    pub clips: Vec<Marker>,
+    pub volume: Option<TrackVolume>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateKind {
+    Danmaku,
+    Sponsor,
+    Group,
+    Volume,
+    PlayInfo,
+}
+
+impl UpdateKind {
+    pub const ALL: [Self; 5] = [
+        Self::Danmaku,
+        Self::Sponsor,
+        Self::Group,
+        Self::Volume,
+        Self::PlayInfo,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Danmaku => "弹幕",
+            Self::Sponsor => "空降片段",
+            Self::Group => "合集信息",
+            Self::Volume => "音量均衡",
+            Self::PlayInfo => "字幕和分段信息",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum MediaContent {
+    Full(Option<u64>),
+    Partial { start: u64, end: u64, total: u64 },
+}
+
+impl MediaContent {
+    pub fn size(self) -> Option<u64> {
+        match self {
+            Self::Full(size) => size,
+            Self::Partial { total, .. } => Some(total),
+        }
+    }
+}
+
+pub struct MediaResponse {
+    pub content: MediaContent,
+    pub etag: Option<String>,
+    pub body: Box<dyn Read>,
+}
+
+pub trait MediaTransport {
+    fn request(
+        &self,
+        url: &str,
+        referer: &str,
+        start: u64,
+        end: Option<u64>,
+    ) -> Result<MediaResponse, String>;
+}
+
+pub trait OfflineFiles: Send + Sync {
+    fn open_queue(&self) -> Result<Box<dyn QueueStore>, String>;
+    fn default_path(&self) -> Result<PathBuf, String>;
+    fn prepare_directory(&self, path: &Path) -> io::Result<PathBuf>;
+    fn cover(&self, entry: &Entry) -> Option<PathBuf>;
+    fn metadata(&self, entry: &Entry) -> io::Result<Metadata>;
+    fn media(&self, entry: &Entry) -> io::Result<LocalMedia>;
+    fn danmaku(&self, entry: &Entry) -> io::Result<Vec<u8>>;
+
+    fn download(
+        &self,
+        remote: &dyn OfflineDownloads,
+        entry: &Entry,
+        cookie: Option<&HeaderValue>,
+        cancelled: &AtomicBool,
+        report: &mut dyn FnMut(Progress),
+    ) -> Result<u64, String>;
+
+    fn refresh(
+        &self,
+        remote: &dyn OfflineDownloads,
+        entry: &Entry,
+        kind: UpdateKind,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<RefreshChange, String>;
+}
+
+pub enum RefreshChange {
+    Metadata,
+    Group(Option<Group>),
+}
+
+pub enum TransferEvent {
+    Progress(Progress),
+    Finished(Result<u64, String>),
+}
+
+impl Application {
+    pub fn offline(&self) -> &dyn OfflineFiles {
+        self.offline.as_ref()
+    }
+
+    pub fn download_offline(
+        &self,
+        entry: &Entry,
+        cookie: Option<&HeaderValue>,
+        cancelled: &AtomicBool,
+        mut report: impl FnMut(Progress),
+    ) -> Result<u64, String> {
+        self.offline
+            .download(self.remote.as_ref(), entry, cookie, cancelled, &mut report)
+    }
+
+    pub fn refresh_offline(
+        &self,
+        entry: &Entry,
+        kind: UpdateKind,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<RefreshChange, String> {
+        self.offline
+            .refresh(self.remote.as_ref(), entry, kind, cookie)
+    }
+}
+
+pub trait QueueStore {
+    fn entries(&self) -> &[Entry];
+    fn get(&self, key: &Key) -> Option<&Entry> {
+        self.entries().iter().find(|entry| entry.has_key(key))
+    }
+    fn enqueue(
+        &mut self,
+        episodes: Vec<Episode>,
+        options: Options,
+        root: &Path,
+    ) -> Result<usize, String>;
+    fn replace(&mut self, entry: Entry) -> Result<(), String>;
+    fn progress(&mut self, key: &Key, progress: Progress);
+    fn refresh_progress(&mut self, key: &Key);
+    fn finish_removal(&mut self, key: &Key) -> Result<(), String>;
+}
+
+#[derive(Default)]
+pub struct Scheduler {
+    running: Option<Running>,
+    next: Option<Key>,
+}
+
+struct Running {
+    key: Key,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Scheduler {
+    pub fn start(
+        &mut self,
+        queue: &mut dyn QueueStore,
+    ) -> Result<Option<(Entry, Arc<AtomicBool>)>, String> {
+        if self.running.is_some() {
+            return Ok(None);
+        }
+        let next = self.next.take();
+        let Some(entry) = next
+            .as_ref()
+            .and_then(|key| queue.get(key))
+            .filter(|entry| entry.state == State::Queued)
+            .or_else(|| {
+                queue
+                    .entries()
+                    .iter()
+                    .find(|entry| entry.state == State::Queued)
+            })
+            .cloned()
+        else {
+            return Ok(None);
+        };
+
+        let key = entry.key();
+        edit(queue, &key, |entry| entry.state = State::Downloading)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.running = Some(Running {
+            key,
+            stop: stop.clone(),
+        });
+        Ok(Some((entry, stop)))
+    }
+
+    pub fn activate(&mut self, queue: &mut dyn QueueStore, key: &Key) -> Result<bool, String> {
+        let Some(entry) = queue.get(key) else {
+            return Ok(false);
+        };
+        let state = match entry.state {
+            State::Downloading => State::Paused,
+            State::Queued | State::Paused | State::Failed(_) => State::Queued,
+            State::Complete | State::Removing | State::DeleteFailed(_) => return Ok(false),
+        };
+        let paused = state == State::Paused;
+        edit(queue, key, |entry| entry.state = state)?;
+        if paused {
+            self.stop(key);
+        } else {
+            self.next = Some(key.clone());
+        }
+        Ok(true)
+    }
+
+    pub fn remove(&self, queue: &mut dyn QueueStore, key: &Key) -> Result<(), String> {
+        edit(queue, key, |entry| entry.state = State::Removing)?;
+        if !self.stop(key) {
+            queue.finish_removal(key)?;
+        }
+        Ok(())
+    }
+
+    fn stop(&self, key: &Key) -> bool {
+        if let Some(running) = &self.running
+            && running.key == *key
+        {
+            running.stop.store(true, Ordering::Relaxed);
+            return true;
+        }
+        false
+    }
+
+    pub fn save_position(
+        queue: &mut dyn QueueStore,
+        key: &Key,
+        position_ms: u64,
+    ) -> Result<bool, String> {
+        if queue
+            .get(key)
+            .is_some_and(|entry| entry.state == State::Complete && entry.position_ms != position_ms)
+        {
+            edit(queue, key, |entry| entry.position_ms = position_ms)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub fn finish(
+        &mut self,
+        queue: &mut dyn QueueStore,
+        key: &Key,
+        result: Result<u64, String>,
+    ) -> Result<(), String> {
+        self.running.take();
+        queue.refresh_progress(key);
+        if matches!(
+            queue.get(key).map(|entry| &entry.state),
+            Some(State::Removing)
+        ) {
+            queue.finish_removal(key)
+        } else {
+            edit(queue, key, |entry| match result {
+                Ok(duration) => {
+                    entry.episode.duration_ms = duration;
+                    entry.state = State::Complete;
+                }
+                Err(message) if entry.state == State::Downloading => {
+                    entry.state = State::Failed(message)
+                }
+                Err(_) => {}
+            })
+        }
+    }
+
+    pub fn transfer_event(
+        &mut self,
+        queue: &mut dyn QueueStore,
+        key: &Key,
+        event: TransferEvent,
+    ) -> Result<(), String> {
+        match event {
+            TransferEvent::Progress(progress) => {
+                queue.progress(key, progress);
+                Ok(())
+            }
+            TransferEvent::Finished(result) => self.finish(queue, key, result),
+        }
+    }
+
+    pub fn refresh_entries(queue: &dyn QueueStore, keys: &[Key]) -> Vec<Entry> {
+        keys.iter()
+            .filter_map(|key| queue.get(key))
+            .filter(|entry| entry.state == State::Complete)
+            .cloned()
+            .collect()
+    }
+
+    pub fn record_refresh(
+        queue: &mut dyn QueueStore,
+        key: &Key,
+        change: RefreshChange,
+    ) -> Result<(), String> {
+        if let RefreshChange::Group(group) = change {
+            return edit(queue, key, |entry| entry.episode.group = group);
+        }
+        Ok(())
+    }
+}
+
+fn edit(
+    queue: &mut dyn QueueStore,
+    key: &Key,
+    change: impl FnOnce(&mut Entry),
+) -> Result<(), String> {
+    if let Some(mut entry) = queue.get(key).cloned() {
+        change(&mut entry);
+        queue.replace(entry)?;
+    }
+    Ok(())
+}

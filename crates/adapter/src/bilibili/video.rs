@@ -1,0 +1,310 @@
+pub(super) use app_core::video::{AiSummary, Staff, VideoAccount, VideoStats, VideoTarget};
+mod insights;
+
+use std::num::NonZeroU64;
+
+use app_core::{
+    favorites::{Favorites, Folder, ResourceId},
+    feed::FeedActions,
+    video::{CoinAmount, Relation, Tag, TripleOutcome, VideoActions, Vote, VoteAction},
+};
+use http::header;
+use serde::{Deserialize, de::DeserializeOwned};
+
+use super::{
+    API, Api, Envelope, Flag, RequestError, SITE, http_error,
+    links::{Bvid, VideoId},
+};
+
+#[derive(Deserialize)]
+pub(super) struct WireVideoStats {
+    #[serde(rename = "view", default, deserialize_with = "count")]
+    views: Option<u64>,
+    #[serde(default, deserialize_with = "count")]
+    danmaku: Option<u64>,
+    #[serde(rename = "reply", default, deserialize_with = "count")]
+    replies: Option<u64>,
+    #[serde(rename = "favorite", default, deserialize_with = "count")]
+    favorites: Option<u64>,
+    #[serde(rename = "coin", default, deserialize_with = "count")]
+    coins: Option<u64>,
+    #[serde(rename = "share", default, deserialize_with = "count")]
+    shares: Option<u64>,
+    #[serde(rename = "like", default, deserialize_with = "count")]
+    likes: Option<u64>,
+}
+
+impl From<WireVideoStats> for VideoStats {
+    fn from(stats: WireVideoStats) -> Self {
+        Self {
+            views: stats.views,
+            danmaku: stats.danmaku,
+            replies: stats.replies,
+            favorites: stats.favorites,
+            coins: stats.coins,
+            shares: stats.shares,
+            likes: stats.likes,
+        }
+    }
+}
+
+fn count<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_u64().or_else(|| value.as_str()?.parse().ok()))
+}
+
+#[derive(Deserialize)]
+pub(super) struct WireStaff {
+    #[serde(default, deserialize_with = "member_mid")]
+    mid: Option<NonZeroU64>,
+    #[serde(default, deserialize_with = "optional_default")]
+    name: String,
+    #[serde(rename = "title", default, deserialize_with = "optional_default")]
+    role: String,
+}
+
+impl From<WireStaff> for Staff {
+    fn from(staff: WireStaff) -> Self {
+        Self {
+            mid: staff.mid,
+            name: staff.name,
+            role: staff.role,
+        }
+    }
+}
+
+fn member_mid<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<NonZeroU64>, D::Error> {
+    Ok(count(deserializer)?.and_then(NonZeroU64::new))
+}
+
+fn optional_default<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+#[derive(Deserialize)]
+struct TagEntry {
+    tag_id: Option<u64>,
+    tag_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RelationData {
+    like: Option<Flag>,
+    dislike: Option<Flag>,
+    favorite: Option<Flag>,
+    season_fav: Option<Flag>,
+    coin: Option<u8>,
+}
+
+#[derive(Deserialize)]
+struct WireTripleOutcome {
+    like: bool,
+    coin: bool,
+    fav: bool,
+    multiply: Option<u8>,
+}
+
+impl From<WireTripleOutcome> for TripleOutcome {
+    fn from(outcome: WireTripleOutcome) -> Self {
+        Self {
+            liked: outcome.like,
+            coined: outcome.coin,
+            favorited: outcome.fav,
+            coins_added: outcome.multiply,
+        }
+    }
+}
+
+impl Api {
+    fn post_video<T: DeserializeOwned>(
+        &self,
+        endpoint: &str,
+        target: &VideoTarget,
+        account: &VideoAccount<'_>,
+        fields: impl IntoIterator<Item = (&'static str, String)>,
+    ) -> Result<Envelope<T>, RequestError> {
+        let fields = fields.into_iter().chain([("csrf", account.csrf()?.into())]);
+        let response = self
+            .transport
+            .post(format!("{API}{endpoint}"))
+            .header(header::COOKIE, account.cookie)
+            .header(header::ORIGIN, "https://www.bilibili.com")
+            .header(header::REFERER, format!("{SITE}video/{}/", target.bvid))
+            .header(header::ACCEPT, "application/json")
+            .send_form(fields)
+            .map_err(http_error)?;
+        Envelope::read(response)
+    }
+}
+
+impl VideoActions for Api {
+    fn video_tags(&self, bvid: &Bvid) -> Result<Vec<Tag>, RequestError> {
+        let tags = self
+            .get_envelope::<Vec<TagEntry>>(
+                "/x/web-interface/view/detail/tag",
+                &format!("{SITE}video/{bvid}/"),
+                [("bvid", bvid.as_str())],
+                None,
+            )?
+            .checked()?
+            .unwrap_or_default();
+        Ok(tags
+            .into_iter()
+            .filter_map(|tag| {
+                Some(Tag {
+                    id: NonZeroU64::new(tag.tag_id?)?,
+                    name: tag.tag_name.filter(|name| !name.trim().is_empty())?,
+                })
+            })
+            .collect())
+    }
+
+    fn video_relation(
+        &self,
+        target: &VideoTarget,
+        account: &VideoAccount<'_>,
+    ) -> Result<Relation, RequestError> {
+        let data: RelationData = self
+            .get_envelope(
+                "/x/web-interface/archive/relation",
+                &format!("{SITE}video/{}/", target.bvid),
+                [
+                    ("aid", target.aid.to_string()),
+                    ("bvid", target.bvid.to_string()),
+                ],
+                Some(account.cookie),
+            )?
+            .into_data()?;
+        let vote = if data.dislike.is_some_and(Flag::enabled) {
+            Vote::Dislike
+        } else if data.like.is_some_and(Flag::enabled) {
+            Vote::Like
+        } else {
+            Vote::None
+        };
+        Ok(Relation {
+            vote,
+            coins: data.coin.unwrap_or_default(),
+            favorited: data.favorite.is_some_and(Flag::enabled),
+            season_favored: data.season_fav.map(Flag::enabled),
+        })
+    }
+
+    fn set_video_vote(
+        &self,
+        target: &VideoTarget,
+        account: &VideoAccount<'_>,
+        action: VoteAction,
+    ) -> Result<(), RequestError> {
+        match action {
+            VoteAction::Like | VoteAction::Unlike => {
+                self.post_video::<serde::de::IgnoredAny>(
+                    "/x/web-interface/archive/like",
+                    target,
+                    account,
+                    [
+                        ("aid", target.aid.to_string()),
+                        (
+                            "like",
+                            if matches!(action, VoteAction::Like) {
+                                "1"
+                            } else {
+                                "2"
+                            }
+                            .into(),
+                        ),
+                    ],
+                )?
+                .checked()?;
+            }
+            VoteAction::Dislike | VoteAction::Undislike => {
+                let access_key = account.access_key.ok_or_else(|| {
+                    RequestError::Unavailable("点踩需要 App 登录凭据，请使用 App 扫码登录。".into())
+                })?;
+                self.web_dislike(
+                    access_key,
+                    target.aid,
+                    matches!(action, VoteAction::Undislike),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn coin_video(
+        &self,
+        target: &VideoTarget,
+        account: &VideoAccount<'_>,
+        amount: CoinAmount,
+    ) -> Result<(), RequestError> {
+        let amount = match amount {
+            CoinAmount::One => "1",
+            CoinAmount::Two => "2",
+        };
+        self.post_video::<serde::de::IgnoredAny>(
+            "/x/web-interface/coin/add",
+            target,
+            account,
+            [
+                ("aid", target.aid.to_string()),
+                ("multiply", amount.into()),
+                ("select_like", "0".into()),
+            ],
+        )?
+        .checked()?;
+        Ok(())
+    }
+
+    fn triple_video(
+        &self,
+        target: &VideoTarget,
+        account: &VideoAccount<'_>,
+    ) -> Result<TripleOutcome, RequestError> {
+        self.post_video::<WireTripleOutcome>(
+            "/x/web-interface/archive/like/triple",
+            target,
+            account,
+            [
+                ("aid", target.aid.to_string()),
+                ("eab_x", "2".into()),
+                ("ramval", "0".into()),
+                ("source", "web_normal".into()),
+                ("ga", "1".into()),
+                ("spmid", "333.788.0.0".into()),
+                ("statistics", r#"{"appId":100,"platform":5}"#.into()),
+            ],
+        )?
+        .into_data()
+        .map(Into::into)
+    }
+
+    fn video_folders(
+        &self,
+        target: &VideoTarget,
+        account: &VideoAccount<'_>,
+    ) -> Result<Vec<Folder>, RequestError> {
+        self.folders_for_video(account.mid, account.cookie, Some(target.aid))
+    }
+
+    fn set_video_folders(
+        &self,
+        target: &VideoTarget,
+        account: &VideoAccount<'_>,
+        add: &[NonZeroU64],
+        remove: &[NonZeroU64],
+    ) -> Result<(), RequestError> {
+        self.set_favorite_resources(account, &[ResourceId::video(target.aid)], add, remove)
+    }
+
+    fn watch_video_later(
+        &self,
+        target: &VideoTarget,
+        account: &VideoAccount<'_>,
+    ) -> Result<(), RequestError> {
+        self.watch_later(account.cookie, account.csrf()?, &VideoId::Av(target.aid))
+    }
+}

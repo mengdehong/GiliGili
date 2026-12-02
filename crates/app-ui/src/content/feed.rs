@@ -1,0 +1,684 @@
+use app_core::list::{ListAction, PlaylistStart};
+use media_core::playlist::{Order, Playlist};
+mod account;
+mod actions;
+mod render;
+
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, HashSet},
+    num::NonZeroU64,
+    ops::Range,
+    rc::Rc,
+};
+
+use app_core::{
+    Application, Episode, RequestError, VideoCard,
+    accounts::Purpose,
+    feed::{Card, CardTarget, Page as CardPage, PageRequest, RankCategory, Source, WeeklyIssue},
+    links::{Bvid, VideoId, VideoLink},
+};
+use gpui_kit::{Context, Task, Window};
+
+use crate::{
+    Incognito, LocalHistory, MainView, PageContent, PageState,
+    account_view::AccountChanges,
+    navigation::{HomeTab, Page, Route},
+    preferences::feed::{FeedPrefs, Filters, Scope},
+    ui::Load,
+};
+
+use account::Reader;
+pub(crate) use account::platform_blocks;
+use actions::CardActions;
+
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Feed {
+    Recommended(Source),
+    Popular,
+    Ranking(RankCategory),
+    Weekly(u32),
+    Classics,
+}
+
+impl Feed {
+    fn scope(self) -> Scope {
+        match self {
+            Self::Recommended(source) => Scope::Recommendation(source),
+            _ => Scope::Browse,
+        }
+    }
+
+    fn fetch(self, api: &Application, operation: LoadKind) -> Result<CardPage, RequestError> {
+        let unpaged = |cards| CardPage { cards, next: None };
+        let page = match operation {
+            LoadKind::More(page) => page,
+            _ => 1,
+        };
+        match self {
+            Self::Recommended(source) => {
+                let reader = Reader::selected(api, Purpose::Recommendations)?;
+                api.feeds().recommendations(
+                    source,
+                    match operation {
+                        LoadKind::Initial => PageRequest::Initial,
+                        LoadKind::Refresh(index) => PageRequest::Refresh(index),
+                        LoadKind::More(index) => PageRequest::More(index),
+                    },
+                    reader.cookie().as_ref(),
+                    reader
+                        .session
+                        .as_ref()
+                        .and_then(|session| session.access_key()),
+                    reader.buvid.as_ref(),
+                )
+            }
+            Self::Popular => api.feeds().popular_page(page),
+            Self::Ranking(category) => api.feeds().ranking_cards(category).map(unpaged),
+            Self::Weekly(number) => api.feeds().weekly(number).map(unpaged),
+            Self::Classics => api.feeds().classics(page),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LoadKind {
+    Initial,
+    Refresh(u32),
+    More(u32),
+}
+
+enum Status {
+    Loading { id: u64, _task: Task<()> },
+    Ready,
+    Failed(LoadKind, RequestError),
+}
+
+struct FeedState {
+    cards: Vec<Card>,
+    next: Option<u32>,
+    retained: Option<Range<usize>>,
+    selected: Option<VideoId>,
+    status: Status,
+}
+
+impl FeedState {
+    fn accept(&mut self, page: CardPage, operation: LoadKind, retain: bool) {
+        self.next = page.next;
+        self.status = Status::Ready;
+        let mut seen = HashSet::new();
+        if matches!(operation, LoadKind::More(_)) {
+            seen.extend(self.cards.iter().map(|card| card.target.clone()));
+        }
+        let mut unique = |card: &Card| seen.insert(card.target.clone());
+        match operation {
+            LoadKind::More(_) => {
+                self.cards.extend(page.cards.into_iter().filter(unique));
+            }
+            LoadKind::Refresh(_) if retain => {
+                let mut fresh: Vec<_> = page.cards.into_iter().filter(&mut unique).collect();
+                if !fresh.is_empty() {
+                    let boundary = fresh.len();
+                    fresh.extend(self.cards.drain(..).filter(unique));
+                    self.retained = (fresh.len() > boundary).then_some(boundary..fresh.len());
+                    self.cards = fresh;
+                }
+            }
+            _ => {
+                self.cards = page.cards.into_iter().filter(unique).collect();
+                self.retained = None;
+                self.selected = None;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Popular {
+    #[default]
+    Videos,
+    Weekly,
+    Classics,
+}
+
+struct Weekly {
+    issues: Load<Vec<WeeklyIssue>>,
+    selected: Option<u32>,
+    _task: Task<()>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct AccountRevision {
+    main: u64,
+    recommendations: u64,
+}
+
+impl AccountRevision {
+    fn read(cx: &gpui_kit::App) -> Self {
+        Self {
+            main: AccountChanges::revision(cx, Purpose::Main),
+            recommendations: AccountChanges::revision(cx, Purpose::Recommendations),
+        }
+    }
+}
+
+pub(crate) struct HomeFeed {
+    lists: HashMap<Feed, FeedState>,
+    next_request: u64,
+    region: RankCategory,
+    popular: Popular,
+    weekly: Option<Weekly>,
+    source: Source,
+}
+
+impl HomeFeed {
+    pub(crate) fn new(source: Source) -> Self {
+        Self {
+            lists: HashMap::new(),
+            next_request: 0,
+            region: RankCategory::All,
+            popular: Popular::default(),
+            weekly: None,
+            source,
+        }
+    }
+
+    fn current(&self, tab: HomeTab) -> Option<Feed> {
+        match tab {
+            HomeTab::Recommend => Some(Feed::Recommended(self.source)),
+            HomeTab::Ranking => Some(Feed::Ranking(self.region)),
+            HomeTab::Popular => match self.popular {
+                Popular::Videos => Some(Feed::Popular),
+                Popular::Weekly => Some(Feed::Weekly(self.weekly.as_ref()?.selected?)),
+                Popular::Classics => Some(Feed::Classics),
+            },
+            _ => None,
+        }
+    }
+}
+
+pub(crate) struct HomeFeeds {
+    account_revision: AccountRevision,
+    recommendation_uid: Option<NonZeroU64>,
+    platform_owner: Option<NonZeroU64>,
+    platform_blocks: HashSet<NonZeroU64>,
+    pub(crate) local_blocks: BTreeMap<NonZeroU64, String>,
+    platform_notice: Option<String>,
+    platform_request: Option<Task<()>>,
+    actions: CardActions,
+}
+
+impl Default for HomeFeeds {
+    fn default() -> Self {
+        Self {
+            account_revision: AccountRevision::default(),
+            recommendation_uid: None,
+            platform_owner: None,
+            platform_blocks: HashSet::new(),
+            local_blocks: BTreeMap::new(),
+            platform_notice: None,
+            platform_request: None,
+            actions: CardActions::default(),
+        }
+    }
+}
+
+impl HomeFeeds {
+    fn allows(&self, prefs: &FeedPrefs, feed: Feed, card: &Card) -> bool {
+        let blocked = card.owner_id.is_some_and(|uid| {
+            self.platform_blocks.contains(&uid) || self.local_blocks.contains_key(&uid)
+        });
+        !blocked
+            && !self
+                .actions
+                .hidden(feed, &card.target, self.feedback_uid(feed))
+            && prefs.filters.allows(card, feed.scope())
+    }
+
+    fn feedback_uid(&self, feed: Feed) -> Option<NonZeroU64> {
+        match feed {
+            Feed::Recommended(Source::App) => self.recommendation_uid,
+            Feed::Recommended(_) => self.platform_owner,
+            _ => None,
+        }
+    }
+}
+
+enum Start {
+    Video { id: VideoId, play_now: bool },
+    List(ListAction),
+}
+
+impl PageState {
+    fn feed(&self) -> &RefCell<HomeFeed> {
+        match &self.content {
+            PageContent::HomeFeed(state) => state,
+            _ => unreachable!(),
+        }
+    }
+}
+
+impl MainView {
+    fn feed_page(&self) -> &Rc<PageState> {
+        self.current_page().expect("home feed is active")
+    }
+
+    fn home_feed(&self) -> &RefCell<HomeFeed> {
+        self.feed_page().feed()
+    }
+
+
+    pub fn home_accounts_changed(&mut self, cx: &mut Context<Self>) {
+        let revision = AccountRevision::read(cx);
+        let previous = std::mem::replace(&mut self.home_feeds.account_revision, revision);
+        let tab = match self.history.current() {
+            Route::List(Page::Home(tab), _) if tab.has_feed() => Some(*tab),
+            _ => None,
+        };
+        if previous.main != revision.main {
+            self.home_feeds.actions.summary = None;
+            if tab.is_some() {
+                self.refresh_platform_blocks(cx);
+            }
+        }
+        if previous.recommendations != revision.recommendations {
+            self.home_feeds.recommendation_uid = Reader::selected(&crate::application(cx), Purpose::Recommendations)
+                .ok()
+                .and_then(|reader| reader.uid());
+            self.clear_recommendations();
+            if tab == Some(HomeTab::Recommend) {
+                Self::ensure_home_feed(self.feed_page(), HomeTab::Recommend, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn enter_home_tab(&mut self, tab: HomeTab, cx: &mut Context<Self>) {
+        if tab == HomeTab::Recommend {
+            self.update_recommendation_account(cx);
+        }
+        if tab.has_feed() {
+            self.refresh_local_blocks(cx);
+            self.refresh_platform_blocks(cx);
+        }
+        if tab.has_feed() {
+            Self::ensure_home_feed(self.feed_page(), tab, cx);
+        }
+    }
+
+    pub fn refresh_local_blocks(&mut self, cx: &mut Context<Self>) {
+        match local_blocks(cx) {
+            Ok(blocked) => self.home_feeds.local_blocks = blocked,
+            Err(error) => self.home_feeds.actions.notice = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
+    fn update_recommendation_account(&mut self, cx: &mut Context<Self>) {
+        if let Ok(reader) = Reader::selected(&crate::application(cx), Purpose::Recommendations) {
+            let uid = reader.uid();
+            if self.home_feeds.recommendation_uid != uid {
+                self.home_feeds.recommendation_uid = uid;
+                self.clear_recommendations();
+            }
+        }
+    }
+
+    fn ensure_home_feed(page: &Rc<PageState>, tab: HomeTab, cx: &mut Context<Self>) {
+        let state = page.feed().borrow();
+        let load_weekly = tab == HomeTab::Popular && state.popular == Popular::Weekly && state.weekly.is_none();
+        let feed = state.current(tab).filter(|feed| !state.lists.contains_key(feed));
+        drop(state);
+        if load_weekly {
+            Self::load_weekly_issues(page, cx);
+        }
+        if let Some(feed) = feed {
+            Self::load_home_feed(page, feed, LoadKind::Initial, cx);
+        }
+    }
+
+    pub fn refresh_home_tab(&mut self, tab: HomeTab, cx: &mut Context<Self>) {
+        self.refresh_platform_blocks(cx);
+        if tab == HomeTab::Recommend {
+            self.update_recommendation_account(cx);
+        }
+        let page = self.feed_page();
+        let state = page.feed().borrow();
+        if let Some(feed) = state.current(tab) {
+            let kind = match state.lists.get(&feed) {
+                Some(state) if !state.cards.is_empty() => {
+                    LoadKind::Refresh(state.next.unwrap_or(1))
+                }
+                _ => LoadKind::Initial,
+            };
+            drop(state);
+            page.reset_scroll();
+            Self::load_home_feed(page, feed, kind, cx);
+        } else if tab == HomeTab::Popular && state.popular == Popular::Weekly {
+            drop(state);
+            Self::load_weekly_issues(page, cx);
+        }
+    }
+
+    pub fn choose_recommendation_source(
+        &mut self,
+        source: Source,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings.feed.source != source {
+            self.edit_settings(window, cx, |settings| settings.feed.source = source);
+        }
+        if self.settings.feed.source == source
+            && let Route::List(Page::Home(HomeTab::Recommend), page) = self.history.current()
+            && page.feed().borrow().source != source
+        {
+            page.feed().borrow_mut().source = source;
+            self.refresh_home_tab(HomeTab::Recommend, cx);
+        }
+    }
+
+    fn clear_recommendations(&self) {
+        for (page, state) in self.history.pages() {
+            if page == Page::Home(HomeTab::Recommend) {
+                state.feed().borrow_mut().lists.clear();
+                state.reset_scroll();
+            }
+        }
+    }
+
+    fn select_ranking(&mut self, region: RankCategory, cx: &mut Context<Self>) {
+        let page = self.feed_page();
+        if page.feed().borrow().region != region {
+            page.feed().borrow_mut().region = region;
+            page.reset_scroll();
+            Self::ensure_home_feed(page, HomeTab::Ranking, cx);
+            cx.notify();
+        }
+    }
+
+    fn select_popular(&mut self, popular: Popular, cx: &mut Context<Self>) {
+        let page = self.feed_page();
+        if page.feed().borrow().popular != popular {
+            page.feed().borrow_mut().popular = popular;
+            page.reset_scroll();
+            Self::ensure_home_feed(page, HomeTab::Popular, cx);
+            cx.notify();
+        }
+    }
+
+    fn select_weekly(&mut self, issue: u32, cx: &mut Context<Self>) {
+        let Some(page) = self.current_page().filter(|page| matches!(&page.content, PageContent::HomeFeed(_))) else {
+            return;
+        };
+        let mut state = page.feed().borrow_mut();
+        let Some(weekly) = &mut state.weekly else {
+            return;
+        };
+        if weekly.selected != Some(issue) {
+            weekly.selected = Some(issue);
+            drop(state);
+            page.reset_scroll();
+            Self::ensure_home_feed(page, HomeTab::Popular, cx);
+            cx.notify();
+        }
+    }
+
+    fn load_weekly_issues(page: &Rc<PageState>, cx: &mut Context<Self>) {
+        let target = Rc::downgrade(page);
+        let api = crate::application(cx);
+        let task = cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { api.feeds().weekly_issues() })
+                .await;
+            let Some(target) = target.upgrade() else { return };
+            let _ = view.update(cx, |_, cx| {
+                let mut state = target.feed().borrow_mut();
+                let Some(weekly) = &mut state.weekly else {
+                    return;
+                };
+                weekly.selected = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|issues| issues.first().map(|issue| issue.number));
+                weekly.issues = result.into();
+                drop(state);
+                Self::ensure_home_feed(&target, HomeTab::Popular, cx);
+                cx.notify();
+            });
+        });
+        page.feed().borrow_mut().weekly = Some(Weekly {
+            issues: Load::Loading,
+            selected: None,
+            _task: task,
+        });
+        cx.notify();
+    }
+
+    fn load_home_feed(page: &Rc<PageState>, feed: Feed, operation: LoadKind, cx: &mut Context<Self>) {
+        let target = Rc::downgrade(page);
+        let api = crate::application(cx);
+        let mut state = page.feed().borrow_mut();
+        state.next_request += 1;
+        let id = state.next_request;
+        let task = cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { feed.fetch(&api, operation) })
+                .await;
+            let Some(target) = target.upgrade() else { return };
+            let _ = view.update(cx, |view, cx| {
+                let mut state = target.feed().borrow_mut();
+                let Some(state) = state.lists.get_mut(&feed) else {
+                    return;
+                };
+                if !matches!(state.status, Status::Loading { id: active, .. } if active == id) {
+                    return;
+                }
+                let retain =
+                    matches!(feed, Feed::Recommended(_)) && view.settings.feed.keep_on_refresh;
+                match result {
+                    Ok(page) => state.accept(page, operation, retain),
+                    Err(error) => state.status = Status::Failed(operation, error),
+                }
+                cx.notify();
+            });
+        });
+        let status = Status::Loading { id, _task: task };
+        if let Some(state) = state.lists.get_mut(&feed) {
+            state.status = status;
+        } else {
+            state.lists.insert(
+                feed,
+                FeedState {
+                    cards: Vec::new(),
+                    next: None,
+                    retained: None,
+                    selected: None,
+                    status,
+                },
+            );
+        }
+        cx.notify();
+    }
+
+    fn refresh_platform_blocks(&mut self, cx: &mut Context<Self>) {
+        let reader = match Reader::selected(&crate::application(cx), Purpose::Main) {
+            Ok(reader) => reader,
+            Err(error) => {
+                self.home_feeds.platform_notice = Some(error.to_string());
+                cx.notify();
+                return;
+            }
+        };
+        if self.home_feeds.platform_owner != reader.uid() {
+            self.home_feeds.platform_owner = reader.uid();
+            self.home_feeds.platform_blocks.clear();
+        }
+        if reader.uid().is_none() {
+            self.home_feeds.platform_notice = None;
+            self.home_feeds.platform_request = None;
+            return;
+        }
+        let api = crate::application(cx);
+        self.home_feeds.platform_request = Some(cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { reader.blocked_creators(&api) })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.home_feeds.platform_request = None;
+                match result {
+                    Ok(blocked) => {
+                        view.home_feeds.platform_blocks = blocked;
+                        view.home_feeds.platform_notice = None;
+                    }
+                    Err(error) => {
+                        view.home_feeds.platform_notice =
+                            Some(format!("无法更新平台黑名单。{error}"))
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn open_card(
+        &mut self,
+        feed: Feed,
+        target: &CardTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            CardTarget::Video(id) => {
+                self.open_feed_video(feed, Start::Video { id: id.clone(), play_now: false }, window, cx)
+            }
+            CardTarget::Season(url) => self.open_pgc_url(url, window, cx),
+            CardTarget::Dynamic(url) => {
+                if let Some(source) = app_core::comments::Source::from_url(url) {
+                    self.open_comments(source, url.clone(), window, cx);
+                }
+            }
+        }
+    }
+
+    fn open_feed_video(
+        &mut self,
+        feed: Feed,
+        start: Start,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut feed_state = self.home_feed().borrow_mut();
+        let Some(state) = feed_state.lists.get_mut(&feed) else {
+            return;
+        };
+        let cards: Vec<_> = state
+            .cards
+            .iter()
+            .filter_map(|card| {
+                let CardTarget::Video(id) = &card.target else {
+                    return None;
+                };
+                self.home_feeds
+                    .allows(&self.settings.feed, feed, card)
+                    .then_some((card, id))
+            })
+            .collect();
+        let entries: Vec<_> = cards
+            .iter()
+            .map(|(card, id)| Episode {
+                link: VideoLink {
+                    id: (*id).clone(),
+                    part: None,
+                    start: None,
+                },
+                title: card.title.clone(),
+            })
+            .collect();
+        let (index, order, from_beginning, play_now) = match start {
+            Start::Video { id, play_now } => {
+                let Some(index) = cards.iter().position(|(_, card_id)| **card_id == id) else {
+                    return;
+                };
+                (index, Order::Forward, false, play_now)
+            }
+            Start::List(action) => {
+                let history = cx.global::<LocalHistory>().store().ok();
+                let reverse_from_first = history
+                    .and_then(|store| store.player_options().ok())
+                    .unwrap_or_default()
+                    .reverse_from_first;
+                let selected = state
+                    .selected
+                    .as_ref()
+                    .and_then(|id| cards.iter().position(|(_, card_id)| *card_id == id));
+                let history = history.filter(|_| !cx.global::<Incognito>().is_enabled());
+                let Some(PlaylistStart { index, order, from_beginning }) =
+                    action.start(&entries, selected, reverse_from_first, history)
+                else {
+                    return;
+                };
+                (index, order, from_beginning, true)
+            }
+        };
+        if let Some(playlist) = Playlist::new(entries, index, order) {
+            let (card, id) = cards[index];
+            let preview = card.preview();
+            state.selected = Some(id.clone());
+            drop(feed_state);
+            self.open_detail(
+                playlist.current().playback_link(from_beginning),
+                preview,
+                Some(playlist),
+                None,
+                play_now,
+                window,
+                cx,
+            );
+        }
+    }
+}
+
+pub(crate) fn local_blocks(
+    cx: &gpui_kit::App,
+) -> Result<BTreeMap<NonZeroU64, String>, RequestError> {
+    let blocked = cx
+        .global::<LocalHistory>()
+        .store()
+        .and_then(|store| {
+            store
+                .blocked_authors()
+                .map_err(|error| error.to_string())
+        })
+        .map_err(RequestError::Retryable)?;
+    Ok(blocked
+        .into_iter()
+        .map(|entry| (entry.uid, entry.label()))
+        .collect())
+}
+
+pub(crate) fn related_videos(
+    api: &Application,
+    bvid: &Bvid,
+    filters: &Filters,
+    local: &BTreeMap<NonZeroU64, String>,
+) -> Result<Vec<VideoCard>, RequestError> {
+    let blocked = platform_blocks(api)?;
+    Ok(api
+        .feeds()
+        .related_cards(bvid)?
+        .into_iter()
+        .filter_map(|card| {
+            let blocked = card
+                .owner_id
+                .is_some_and(|uid| blocked.contains(&uid) || local.contains_key(&uid));
+            (!blocked && filters.allows(&card, Scope::Related))
+                .then(|| card.preview())
+                .flatten()
+        })
+        .collect())
+}
