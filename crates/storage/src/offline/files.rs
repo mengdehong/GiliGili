@@ -9,8 +9,8 @@ use std::{
 use app_core::{
     download::{OfflineDownloads, Quality, Track},
     offline::{
-        Entry, Kind, MediaContent, MediaResponse, MediaTransport, Metadata, OfflineFiles, Options,
-        Progress, QueueStore, RefreshChange, UpdateKind,
+        Entry, Kind, MediaAvailability, MediaContent, MediaResponse, MediaTransport, Metadata,
+        OfflineFiles, Options, Progress, QueueStore, RefreshChange, UpdateKind,
     },
 };
 use http::HeaderValue;
@@ -90,18 +90,32 @@ fn size(path: &Path) -> u64 {
 }
 
 pub(super) fn completed(directory: &Path, kind: Kind) -> io::Result<Option<Files>> {
-    let files: Option<Files> = read_json(&directory.join(MEDIA))?;
-    Ok(files.filter(|files| {
-        let has_tracks = match kind {
-            Kind::Video => !files.video.is_empty(),
-            Kind::Audio => files.video.is_empty() && files.audio.is_some(),
+    let Some(files): Option<Files> = read_json(&directory.join(MEDIA))? else {
+        return Ok(None);
+    };
+    let has_tracks = match kind {
+        Kind::Video => !files.video.is_empty(),
+        Kind::Audio => files.video.is_empty() && files.audio.is_some(),
+    };
+    if !has_tracks {
+        return Ok(None);
+    }
+    for (path, part) in files.tracks(directory) {
+        let info = match path.metadata() {
+            Ok(info) => info,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
         };
-        has_tracks
-            && files.tracks(directory).all(|(path, part)| {
-                part.size
-                    .is_some_and(|expected| expected > 0 && size(&path) == expected)
-            })
-    }))
+        if !info.is_file() || info.len() == 0 || Some(info.len()) != part.size {
+            return Ok(None);
+        }
+        match File::open(path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Some(files))
 }
 
 pub(super) fn progress(directory: &Path) -> io::Result<Progress> {
@@ -127,6 +141,14 @@ fn stats(directory: &Path, files: &Files) -> Progress {
             progress
         },
     )
+}
+
+impl LocalFiles {
+    fn checked_media(&self, entry: &Entry, directory: &Path) -> io::Result<(Files, Metadata)> {
+        let files = completed(directory, entry.options.kind())?
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "缓存媒体文件不完整。"))?;
+        Ok((files, self.metadata(entry)?))
+    }
 }
 
 impl OfflineFiles for LocalFiles {
@@ -161,8 +183,7 @@ impl OfflineFiles for LocalFiles {
     fn media(&self, entry: &Entry) -> io::Result<LocalMedia> {
         let directory = entry.directory();
         let kind = entry.options.kind();
-        let files = completed(&directory, kind)?
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "缓存媒体文件不完整。"))?;
+        let (files, metadata) = self.checked_media(entry, &directory)?;
         let audio = audio_path(&directory);
         let tracks = match kind {
             Kind::Audio => LocalTracks::Audio(audio),
@@ -178,8 +199,23 @@ impl OfflineFiles for LocalFiles {
         };
         Ok(LocalMedia {
             tracks,
-            volume: self.metadata(entry)?.volume,
+            volume: metadata.volume,
         })
+    }
+
+    fn media_availability(&self, entry: &Entry) -> MediaAvailability {
+        match self.checked_media(entry, &entry.directory()) {
+            Ok((files, _)) => MediaAvailability::Available {
+                bytes: files
+                    .video
+                    .iter()
+                    .chain(&files.audio)
+                    .filter_map(|track| track.size)
+                    .fold(0, u64::saturating_add),
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => MediaAvailability::Incomplete,
+            Err(error) => MediaAvailability::ReadError(error.kind()),
+        }
     }
 
     fn download(

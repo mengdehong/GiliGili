@@ -10,7 +10,7 @@ use std::{
 use app_core::{
     download::GroupKind,
     links::Bvid,
-    offline::{Entry, Key, Kind, Metadata, State, UpdateKind},
+    offline::{Entry, Key, Kind, MediaAvailability, Metadata, State, UpdateKind},
 };
 use gpui_kit::{
     AnyElement, ClipboardItem, Context, Div, Entity, FontWeight, ObjectFit, PathPromptOptions,
@@ -182,7 +182,7 @@ impl MainView {
             div().flex().flex_col().gap_2().children(
                 visible
                     .iter()
-                    .map(|entry| self.cache_row(entry, &[], busy, palette, cx)),
+                    .map(|entry| self.cache_row(entry, &[], None, busy, palette, cx)),
             )
         } else {
             let mut groups: BTreeMap<(GroupKey, Kind), Vec<&Entry>> = BTreeMap::new();
@@ -244,7 +244,10 @@ impl MainView {
                         episodes
                             .into_iter()
                             .filter(|entry| matches_query(entry, &query))
-                            .map(|entry| self.cache_row(entry, &playlist, busy, palette, cx)),
+                            .map(|entry| {
+                                let media = queue.media_availability(&entry.key());
+                                self.cache_row(entry, &playlist, media, busy, palette, cx)
+                            }),
                     )
                 }))
         };
@@ -260,8 +263,7 @@ impl MainView {
                             .selected(tab == Tab::Cached)
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.offline().borrow_mut().set_tab(Tab::Cached);
-                                downloads::recheck_cached(None, cx);
-                                cx.notify();
+                                downloads::global(cx).update(cx, |queue, cx| queue.check_media(cx));
                             })),
                     )
                     .child(
@@ -270,7 +272,6 @@ impl MainView {
                             .selected(tab == Tab::Queue)
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.offline().borrow_mut().show_queue();
-                                downloads::recheck_cached(None, cx);
                                 cx.notify();
                             })),
                     )
@@ -278,7 +279,23 @@ impl MainView {
                         Input::new(&self.offline().borrow().query)
                             .cleanable(true)
                             .w(px(240.)),
-                    ),
+                    )
+                    .when(tab == Tab::Cached && cached > 0, |row| {
+                        row.child(
+                            Button::new("recheck-cache-files")
+                                .ghost()
+                                .label(if queue.checking_media() {
+                                    "正在检查文件…"
+                                } else {
+                                    "重新检查文件"
+                                })
+                                .disabled(queue.checking_media())
+                                .on_click(|_, _, cx| {
+                                    downloads::global(cx)
+                                        .update(cx, |queue, cx| queue.check_media(cx));
+                                }),
+                        )
+                    }),
             )
             .child(
                 flow()
@@ -337,6 +354,7 @@ impl MainView {
         &self,
         entry: &Entry,
         playlist: &[Key],
+        media: Option<MediaAvailability>,
         busy: bool,
         palette: Palette,
         cx: &Context<Self>,
@@ -352,10 +370,11 @@ impl MainView {
         let id = format!("{}-{}-{:?}", key.bvid, key.cid, key.kind);
         let inspect = self.offline().borrow().inspect.as_ref() == Some(&key);
         let action = match entry.state {
-            State::Complete => Some(match key.kind {
-                Kind::Video => "播放",
-                Kind::Audio => "播放音频",
-            }),
+            State::Complete => matches!(media, Some(MediaAvailability::Available { .. }))
+                .then_some(match key.kind {
+                    Kind::Video => "播放",
+                    Kind::Audio => "播放音频",
+                }),
             State::Downloading => Some("暂停"),
             State::Queued => Some("优先下载"),
             State::Paused | State::Failed(_) => Some("继续下载"),
@@ -366,19 +385,7 @@ impl MainView {
             let playlist = playlist.to_vec();
             cx.listener(move |view, _, window, cx| {
                 if cached {
-                    downloads::recheck_cached(Some(&playlist), cx);
-                    let entity = downloads::global(cx);
-                    let queue = entity.read(cx);
-                    let entries = playlist
-                        .iter()
-                        .filter(|key| {
-                            queue
-                                .get(key)
-                                .is_some_and(|entry| entry.state == State::Complete)
-                        })
-                        .cloned()
-                        .collect();
-                    view.open_cached(key.clone(), entries, window, cx);
+                    view.open_cached(key.clone(), playlist.clone(), window, cx);
                 } else {
                     downloads::global(cx).update(cx, |queue, cx| queue.activate(&key, cx));
                 }
@@ -390,9 +397,16 @@ impl MainView {
             .filter(|&total| total > 0)
             .map(|total| (entry.progress.bytes as f32 / total as f32).clamp(0., 1.));
         let progress = if cached {
+            let status = match media {
+                Some(MediaAvailability::Available { bytes: total }) => {
+                    format!("完成 · {}", bytes(total))
+                }
+                Some(MediaAvailability::Incomplete) => "文件缺失或不完整".into(),
+                Some(MediaAvailability::ReadError(_)) => "无法读取缓存文件".into(),
+                None => "正在检查文件…".into(),
+            };
             format!(
-                "完成 · {} · 已播 {} / {}",
-                bytes(entry.progress.bytes),
+                "{status} · 已播 {} / {}",
                 time(entry.position_ms),
                 time(entry.episode.duration_ms)
             )
@@ -503,6 +517,20 @@ impl MainView {
                             .label(label)
                             .on_click(play())
                     }))
+                    .when(media == Some(MediaAvailability::Incomplete), |row| {
+                        let key = key.clone();
+                        row.child(
+                            Button::new("retry-cache")
+                                .small()
+                                .label("重新下载")
+                                .disabled(busy)
+                                .on_click(move |_, _, cx| {
+                                    downloads::global(cx).update(cx, |queue, cx| {
+                                        queue.retry_cached(&key, cx);
+                                    });
+                                }),
+                        )
+                    })
                     .when(cached, |row| {
                         row.child(
                             Button::new("inspect-cache")

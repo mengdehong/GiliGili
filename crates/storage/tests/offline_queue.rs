@@ -1,11 +1,11 @@
-use std::{num::NonZeroU64, sync::atomic::Ordering};
+use std::{fs, io, num::NonZeroU64, sync::atomic::Ordering};
 
 use app_core::{
     download::Episode,
     links::Bvid,
-    offline::{Options, QueueStore, Scheduler, State},
+    offline::{MediaAvailability, OfflineFiles, Options, QueueStore, Scheduler, State},
 };
-use storage::offline::Queue;
+use storage::offline::{LocalFiles, Queue};
 use tempfile::tempdir;
 
 fn episode(cid: u64) -> Episode {
@@ -21,6 +21,89 @@ fn episode(cid: u64) -> Episode {
         duration_ms: 1_000,
         group: None,
     }
+}
+
+#[test]
+fn missing_cached_media_can_be_restored_without_losing_position() {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    let mut queue = Queue::open(root).unwrap();
+    let options = Options::Video {
+        video: 16,
+        audio: None,
+        play_info: false,
+    };
+    queue.enqueue(vec![episode(1)], options, root).unwrap();
+    let mut entry = queue.entries()[0].clone();
+    entry.state = State::Complete;
+    entry.position_ms = 750;
+    queue.replace(entry.clone()).unwrap();
+    let folder = entry.directory();
+    fs::create_dir_all(&folder).unwrap();
+    let manifest = folder.join("media.json");
+    let contents = r#"{"video":[{"identity":"video","size":3,"etag":null,"duration_ms":1000}],"audio":null,"duration_ms":1000}"#;
+    fs::write(&manifest, contents).unwrap();
+    let track = folder.join("video-0.mp4");
+    let moved = folder.join("video-0.moved");
+    fs::write(&track, b"mp4").unwrap();
+    assert_eq!(
+        LocalFiles.media_availability(&entry),
+        MediaAvailability::Available { bytes: 3 }
+    );
+
+    fs::rename(&track, &moved).unwrap();
+    assert_eq!(
+        LocalFiles.media_availability(&entry),
+        MediaAvailability::Incomplete
+    );
+    assert!(matches!(
+        LocalFiles.media(&entry),
+        Err(error) if error.kind() == io::ErrorKind::NotFound
+    ));
+    drop(queue);
+
+    let mut queue = Queue::open(root).unwrap();
+    let saved = queue.get(&entry.key()).unwrap();
+    assert_eq!(saved.state, State::Complete);
+    assert_eq!(saved.directory(), folder);
+    assert_eq!(saved.position_ms, 750);
+    fs::rename(&moved, &track).unwrap();
+    assert_eq!(
+        LocalFiles.media_availability(saved),
+        MediaAvailability::Available { bytes: 3 }
+    );
+    assert!(LocalFiles.media(saved).is_ok());
+
+    fs::write(&track, b"mp").unwrap();
+    assert_eq!(
+        LocalFiles.media_availability(saved),
+        MediaAvailability::Incomplete
+    );
+    fs::write(&track, b"mp4").unwrap();
+    fs::write(&manifest, b"{").unwrap();
+    assert!(matches!(
+        LocalFiles.media_availability(saved),
+        MediaAvailability::ReadError(_)
+    ));
+    fs::remove_file(&manifest).unwrap();
+    assert_eq!(
+        LocalFiles.media_availability(saved),
+        MediaAvailability::Incomplete
+    );
+    fs::write(&manifest, contents).unwrap();
+    assert_eq!(
+        LocalFiles.media_availability(saved),
+        MediaAvailability::Available { bytes: 3 }
+    );
+
+    fs::rename(&track, &moved).unwrap();
+    let key = entry.key();
+    let mut scheduler = Scheduler::default();
+    assert!(scheduler.retry_cached(&mut queue, &key).unwrap());
+    let (scheduled, _) = scheduler.start(&mut queue).unwrap().unwrap();
+    assert_eq!(scheduled.key(), key);
+    assert_eq!(scheduled.directory(), folder);
+    assert_eq!(scheduled.position_ms, 750);
 }
 
 #[test]
@@ -67,45 +150,5 @@ fn paused_work_and_active_removal_survive_reopen() -> Result<(), String> {
 
     let queue: Box<dyn QueueStore> = Box::new(Queue::open(root)?);
     assert_eq!(queue.get(&first).unwrap().state, State::Queued);
-    Ok(())
-}
-
-#[test]
-fn rechecks_completed_cache_after_media_changes() -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempdir()?;
-    let root = directory.path();
-    let mut queue = Queue::open(root)?;
-    let options = Options::Video {
-        video: 80,
-        audio: None,
-        play_info: false,
-    };
-    queue.enqueue(vec![episode(1)], options, root)?;
-    let entry = &queue.entries()[0];
-    let key = entry.key();
-    let folder = entry.directory();
-    std::fs::create_dir_all(&folder)?;
-    let video = folder.join("video-0.mp4");
-    let moved = root.join("moved.mp4");
-    std::fs::write(&video, [0; 4])?;
-    std::fs::write(
-        folder.join("media.json"),
-        br#"{"video":[{"identity":"fixture","size":4,"etag":null,"duration_ms":1000}],"audio":null,"duration_ms":1000}"#,
-    )?;
-    drop(queue);
-    let mut queue = Queue::open(root)?;
-    assert_eq!(queue.get(&key).unwrap().state, State::Complete);
-
-    std::fs::rename(&video, &moved)?;
-    queue.recheck_cached(None);
-    let state = &queue.get(&key).unwrap().state;
-    assert!(
-        matches!(state, State::Failed(_)),
-        "unexpected state: {state:?}"
-    );
-
-    std::fs::rename(&moved, &video)?;
-    queue.recheck_cached(Some(std::slice::from_ref(&key)));
-    assert_eq!(queue.get(&key).unwrap().state, State::Complete);
     Ok(())
 }

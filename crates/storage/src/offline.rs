@@ -200,20 +200,6 @@ impl QueueStore for Queue {
         }
     }
 
-    fn recheck_cached(&mut self, keys: Option<&[Key]>) -> bool {
-        let mut changed = false;
-        for entry in &mut self.entries {
-            if matches!(entry.state, State::Complete | State::Failed(_))
-                && keys.is_none_or(|keys| keys.iter().any(|key| entry.has_key(key)))
-                && recover_entry(entry)
-            {
-                entry.progress = files::progress(&entry.directory()).unwrap_or_default();
-                changed = true;
-            }
-        }
-        changed
-    }
-
     fn finish_removal(&mut self, key: &Key) -> Result<(), String> {
         let Some(entry) = self.get(key) else {
             return Ok(());

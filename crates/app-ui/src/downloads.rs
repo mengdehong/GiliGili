@@ -1,13 +1,13 @@
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use app_core::{
     download::Episode,
     offline::{
-        Entry, Key, Options, QueueStore, RefreshChange, Scheduler, TransferEvent, UpdateKind,
+        Entry, Key, MediaAvailability, Options, QueueStore, RefreshChange, Scheduler, State,
+        TransferEvent, UpdateKind,
     },
 };
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Global, Task};
-
 
 struct GlobalDownloads(Entity<Downloads>);
 
@@ -20,18 +20,6 @@ pub fn init(root: Result<PathBuf, String>, cx: &mut App) {
 
 pub fn global(cx: &App) -> Entity<Downloads> {
     cx.global::<GlobalDownloads>().0.clone()
-}
-
-pub(crate) fn recheck_cached(keys: Option<&[Key]>, cx: &mut App) {
-    global(cx).update(cx, |downloads, cx| {
-        if downloads
-            .queue
-            .as_deref_mut()
-            .is_ok_and(|queue| queue.recheck_cached(keys))
-        {
-            cx.notify();
-        }
-    });
 }
 
 pub fn cache_path(path: Option<&PathBuf>, cx: &App) -> Result<PathBuf, String> {
@@ -50,6 +38,8 @@ pub struct Downloads {
     scheduler: Scheduler,
     transfer: Option<Task<()>>,
     refresh: Option<Task<()>>,
+    media: BTreeMap<Key, MediaAvailability>,
+    media_check: Option<Task<()>>,
     pub notice: Option<String>,
 }
 
@@ -63,6 +53,8 @@ impl Downloads {
             scheduler: Scheduler::default(),
             transfer: None,
             refresh: None,
+            media: BTreeMap::new(),
+            media_check: None,
             notice: None,
         };
         downloads.start_next(cx);
@@ -87,6 +79,73 @@ impl Downloads {
 
     pub fn get(&self, key: &Key) -> Option<&Entry> {
         self.queue.as_deref().ok()?.get(key)
+    }
+
+    pub fn media_availability(&self, key: &Key) -> Option<MediaAvailability> {
+        self.media.get(key).copied()
+    }
+
+    pub fn checking_media(&self) -> bool {
+        self.media_check.is_some()
+    }
+
+    pub fn check_media(&mut self, cx: &mut Context<Self>) {
+        self.media_check.take();
+        self.media.clear();
+        self.check_pending_media(cx);
+        cx.notify();
+    }
+
+    fn check_pending_media(&mut self, cx: &mut Context<Self>) {
+        if self.checking_media() {
+            return;
+        }
+        let Ok(entries) = self.entries() else {
+            return;
+        };
+        let pending = entries
+            .iter()
+            .filter(|entry| {
+                entry.state == State::Complete && !self.media.contains_key(&entry.key())
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            return;
+        }
+        let api = crate::application(cx);
+        let local = crate::local_data(cx);
+        self.media_check = Some(cx.spawn(async move |this, cx| {
+            let results = cx
+                .background_executor()
+                .spawn(async move {
+                    pending
+                        .iter()
+                        .map(|entry| {
+                            let key = entry.key();
+                            let status = api.offline().media_availability(entry);
+                            if let MediaAvailability::ReadError(error) = status {
+                                local.record_error(
+                                    "无法检查缓存文件",
+                                    &format!(
+                                        "{} / {}：{error}",
+                                        key.bvid.as_str(),
+                                        key.storage_id()
+                                    ),
+                                );
+                            }
+                            (key, status)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |downloads, cx| {
+                downloads.media_check.take();
+                downloads.media.extend(results);
+                downloads.check_pending_media(cx);
+                cx.notify();
+            });
+        }));
     }
 
     pub fn enqueue(
@@ -123,12 +182,40 @@ impl Downloads {
         let Ok(queue) = self.queue.as_deref_mut() else {
             return;
         };
+        let mut removed_complete = false;
         for key in keys {
+            removed_complete |= queue
+                .get(&key)
+                .is_some_and(|entry| entry.state == State::Complete);
+            self.media.remove(&key);
             if let Err(error) = self.scheduler.remove(queue, &key) {
                 self.notice = Some(error);
             }
         }
+        if removed_complete {
+            self.media_check.take();
+            self.check_pending_media(cx);
+        }
         self.start_next(cx);
+        cx.notify();
+    }
+
+    pub fn retry_cached(&mut self, key: &Key, cx: &mut Context<Self>) {
+        if self.refreshing() || self.media_availability(key) != Some(MediaAvailability::Incomplete)
+        {
+            return;
+        }
+        let Ok(queue) = self.queue.as_deref_mut() else {
+            return;
+        };
+        match self.scheduler.retry_cached(queue, key) {
+            Ok(true) => {
+                self.media.remove(key);
+                self.start_next(cx);
+            }
+            Ok(false) => return,
+            Err(error) => self.notice = Some(error),
+        }
         cx.notify();
     }
 
@@ -162,7 +249,8 @@ impl Downloads {
         let api = crate::application(cx);
         cx.background_executor()
             .spawn(async move {
-                let result = api.playback_account()
+                let result = api
+                    .playback_account()
                     .map_err(|error| error.to_string())
                     .and_then(|account| {
                         api.download_offline(
@@ -204,6 +292,12 @@ impl Downloads {
             self.notice = Some(error);
         }
         if finished {
+            if queue
+                .get(key)
+                .is_some_and(|entry| entry.state == State::Complete)
+            {
+                self.check_pending_media(cx);
+            }
             self.start_next(cx);
         }
         cx.notify();

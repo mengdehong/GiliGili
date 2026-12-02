@@ -65,7 +65,7 @@ use app_core::{
     favorites::SubscriptionId,
     links::{Bvid, CommentAnchor, FavoriteFolderLink, LinkTarget, SpaceLink, VideoId, VideoLink},
     messages::ShareCard,
-    offline::Key,
+    offline::{Key, MediaAvailability},
     pgc::{Season, SeasonLink},
 };
 use article_view::{ArticleEvent, ArticleView, OpenArticleLink};
@@ -1141,10 +1141,18 @@ impl MainView {
     fn open_cached(
         &mut self,
         key: Key,
-        entries: Vec<Key>,
+        mut entries: Vec<Key>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let queue = downloads::global(cx);
+        let queue = queue.read(cx);
+        entries.retain(|key| {
+            matches!(
+                queue.media_availability(key),
+                Some(MediaAvailability::Available { .. })
+            )
+        });
         let Some(index) = entries.iter().position(|entry| entry == &key) else {
             return;
         };
@@ -1457,7 +1465,9 @@ impl MainView {
                     Page::Home(HomeTab::Live) | Page::Section(Destination::Live) => {
                         self.enter_live_browse(cx)
                     }
-                    Page::Offline => downloads::recheck_cached(None, cx),
+                    Page::Offline => {
+                        downloads::global(cx).update(cx, |queue, cx| queue.check_media(cx));
+                    }
                     _ => {}
                 }
                 if page == Page::Section(Destination::Settings) {

@@ -135,15 +135,15 @@ impl Entry {
         &mut self,
         cached_duration: impl FnOnce() -> Result<Option<u64>, String>,
     ) -> bool {
-        if matches!(self.state, State::Removing | State::DeleteFailed(_)) {
+        if matches!(
+            self.state,
+            State::Complete | State::Removing | State::DeleteFailed(_)
+        ) {
             return false;
         }
         let (state, duration) = match cached_duration() {
             Ok(Some(duration)) => (State::Complete, Some(duration)),
             Ok(None) if self.state == State::Downloading => (State::Queued, None),
-            Ok(None) if self.state == State::Complete => {
-                (State::Failed("缓存媒体文件不完整。".into()), None)
-            }
             Ok(None) => return false,
             Err(error) => (State::Failed(error), None),
         };
@@ -227,6 +227,13 @@ pub trait MediaTransport {
     ) -> Result<MediaResponse, String>;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaAvailability {
+    Available { bytes: u64 },
+    Incomplete,
+    ReadError(io::ErrorKind),
+}
+
 pub trait OfflineFiles: Send + Sync {
     fn open_queue(&self) -> Result<Box<dyn QueueStore>, String>;
     fn default_path(&self) -> Result<PathBuf, String>;
@@ -235,6 +242,8 @@ pub trait OfflineFiles: Send + Sync {
     fn metadata(&self, entry: &Entry) -> io::Result<Metadata>;
     fn media(&self, entry: &Entry) -> io::Result<LocalMedia>;
     fn danmaku(&self, entry: &Entry) -> io::Result<Vec<u8>>;
+
+    fn media_availability(&self, entry: &Entry) -> MediaAvailability;
 
     fn download(
         &self,
@@ -305,7 +314,6 @@ pub trait QueueStore {
     fn replace(&mut self, entry: Entry) -> Result<(), String>;
     fn progress(&mut self, key: &Key, progress: Progress);
     fn refresh_progress(&mut self, key: &Key);
-    fn recheck_cached(&mut self, keys: Option<&[Key]>) -> bool;
     fn finish_removal(&mut self, key: &Key) -> Result<(), String>;
 }
 
@@ -364,18 +372,30 @@ impl Scheduler {
         let Some(entry) = queue.get(key) else {
             return Ok(false);
         };
-        let state = match entry.state {
-            State::Downloading => State::Paused,
-            State::Queued | State::Paused | State::Failed(_) => State::Queued,
-            State::Complete | State::Removing | State::DeleteFailed(_) => return Ok(false),
-        };
-        let paused = state == State::Paused;
-        edit(queue, key, |entry| entry.state = state)?;
-        if paused {
-            self.stop(key);
-        } else {
-            self.next = Some(key.clone());
+        match entry.state {
+            State::Downloading => {
+                edit(queue, key, |entry| entry.state = State::Paused)?;
+                self.stop(key);
+                Ok(true)
+            }
+            State::Queued | State::Paused | State::Failed(_) => self.prioritize(queue, key),
+            State::Complete | State::Removing | State::DeleteFailed(_) => Ok(false),
         }
+    }
+
+    pub fn retry_cached(&mut self, queue: &mut dyn QueueStore, key: &Key) -> Result<bool, String> {
+        if !queue
+            .get(key)
+            .is_some_and(|entry| entry.state == State::Complete)
+        {
+            return Ok(false);
+        }
+        self.prioritize(queue, key)
+    }
+
+    fn prioritize(&mut self, queue: &mut dyn QueueStore, key: &Key) -> Result<bool, String> {
+        edit(queue, key, |entry| entry.state = State::Queued)?;
+        self.next = Some(key.clone());
         Ok(true)
     }
 
