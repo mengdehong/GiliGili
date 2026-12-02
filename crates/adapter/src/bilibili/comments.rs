@@ -1,7 +1,10 @@
 pub(crate) use app_core::comments::*;
 mod response;
 
-use std::{num::NonZeroU64, path::Path};
+use std::{
+    num::{NonZeroU32, NonZeroU64},
+    path::Path,
+};
 
 use serde::Deserialize;
 
@@ -211,11 +214,10 @@ impl Comments for Api {
         &self,
         subject: Subject,
         root: NonZeroU64,
-        page: u32,
+        page: NonZeroU32,
         cookie: Option<&HeaderValue>,
     ) -> Result<Replies, RequestError> {
         const SIZE: u32 = 20;
-        let page = page.max(1);
         let params = subject_params(subject).into_iter().chain([
             ("root", root.to_string()),
             ("pn", page.to_string()),
@@ -226,7 +228,7 @@ impl Comments for Api {
         let root = reply(&value["root"]).ok_or_else(comment_unavailable)?;
         let items: Vec<_> = list(&value["replies"]).iter().filter_map(reply).collect();
         let pagination = &value["page"];
-        let current = number(&pagination["num"]).unwrap_or(u64::from(page));
+        let current = number(&pagination["num"]).unwrap_or(u64::from(page.get()));
         let size = number(&pagination["size"]).unwrap_or(u64::from(SIZE));
         let count = number(&pagination["count"]).unwrap_or(root.reply_count);
         let next = (!items.is_empty() && current.saturating_mul(size) < count)

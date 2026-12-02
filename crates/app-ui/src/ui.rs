@@ -1,10 +1,10 @@
 pub(crate) mod export;
 
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, num::NonZeroU32, sync::Arc};
 
 use gpui_kit::{
     App, Asset, Div, ElementId, FontWeight, Global, ImageSource, ObjectFit, RenderImage,
-    RenderOnce, Window,
+    RenderOnce, Task, Window,
     assets::IconName,
     component::{
         ActiveTheme, Icon,
@@ -35,6 +35,62 @@ impl<T> From<Result<T, RequestError>> for Load<T> {
             Ok(value) => Self::Ready(value),
             Err(error) => Self::Failed(error),
         }
+    }
+}
+
+pub(crate) enum Read<T> {
+    Idle,
+    Loading { _task: Task<()> },
+    Ready(T),
+    Failed(RequestError),
+}
+
+impl<T> Default for Read<T> {
+    fn default() -> Self {
+        Self::Idle
+    }
+}
+
+impl<T> From<Result<T, RequestError>> for Read<T> {
+    fn from(result: Result<T, RequestError>) -> Self {
+        match result {
+            Ok(value) => Self::Ready(value),
+            Err(error) => Self::Failed(error),
+        }
+    }
+}
+
+pub(crate) enum AppendPage {
+    Available(NonZeroU32),
+    Loading {
+        _task: Task<()>,
+    },
+    Failed {
+        page: NonZeroU32,
+        error: RequestError,
+    },
+    LoginRequired,
+    Finished,
+}
+
+impl Default for AppendPage {
+    fn default() -> Self {
+        Self::Available(NonZeroU32::MIN)
+    }
+}
+
+impl AppendPage {
+    pub(crate) fn page_to_load(&self) -> Option<NonZeroU32> {
+        match self {
+            Self::Available(page) | Self::Failed { page, .. } => Some(*page),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn after(page: NonZeroU32, has_next: bool) -> Self {
+        page.checked_add(1)
+            .filter(|_| has_next)
+            .map_or(Self::Finished, Self::Available)
     }
 }
 

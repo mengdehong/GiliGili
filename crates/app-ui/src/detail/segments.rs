@@ -27,7 +27,6 @@ pub(super) struct Segments {
     prefs: Preferences,
     video: Option<Video>,
     clips: Clips,
-    generation: u64,
     request: Option<Task<()>>,
     error: Option<RequestError>,
     run: SegmentRun,
@@ -233,7 +232,7 @@ impl DetailView {
         self.release_segment_effects();
         self.segments.prefs = prefs.clone();
         if reload {
-            self.segments.cancel_request();
+            self.segments.request.take();
             self.segments.clips.community.clear();
             self.segments.error = None;
             if changed_server {
@@ -273,7 +272,7 @@ impl DetailView {
     pub(super) fn clear_segments(&mut self) {
         self.cancel_segment_preview();
         self.release_segment_effects();
-        self.segments.cancel_request();
+        self.segments.request.take();
         self.segments.video = None;
         self.segments.clips = Clips::default();
         self.segments.run = SegmentRun::default();
@@ -290,9 +289,7 @@ impl DetailView {
         else {
             return;
         };
-        self.segments.cancel_request();
         self.segments.error = None;
-        let generation = self.segments.generation;
         let server = self.segments.prefs.server.clone();
         let api = self.api.clone();
         self.segments.request = Some(cx.spawn(async move |view, cx| {
@@ -303,9 +300,6 @@ impl DetailView {
                 )
                 .await;
             let _ = view.update(cx, |view, cx| {
-                if view.segments.generation != generation {
-                    return;
-                }
                 view.segments.request = None;
                 match response {
                     Ok(clips) => view.segments.clips.community = clips,
@@ -467,11 +461,6 @@ impl DetailView {
 impl Segments {
     fn community_enabled(&self) -> bool {
         self.prefs.enabled && self.video.as_ref().is_some_and(|video| !video.is_pgc)
-    }
-
-    fn cancel_request(&mut self) {
-        self.generation += 1;
-        self.request.take();
     }
 }
 

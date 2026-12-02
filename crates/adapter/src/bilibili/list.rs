@@ -1,6 +1,6 @@
 mod response;
 
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 
 use app_core::list::{
     AddedOrder, Cursor, HistoryCategory, HistoryKey, HistoryPosition, Library, List, ListPage,
@@ -19,7 +19,7 @@ impl Api {
         &self,
         query: WatchLaterQuery,
         keyword: &str,
-        page: u32,
+        page: NonZeroU32,
         cookie: &HeaderValue,
     ) -> Result<ListPage, RequestError> {
         let viewed = match query.filter {
@@ -43,7 +43,7 @@ impl Api {
         let has_more = data.list.as_ref().is_some_and(|rows| {
             !rows.is_empty()
                 && data.count.map_or(rows.len() as u64 == PAGE_SIZE, |count| {
-                    u64::from(page) * PAGE_SIZE < count
+                    u64::from(page.get()) * PAGE_SIZE < count
                 })
         });
         Ok(ListPage {
@@ -96,7 +96,7 @@ impl Api {
         &self,
         category: Option<&HistoryCategory>,
         keyword: &str,
-        page: u32,
+        page: NonZeroU32,
         cookie: &HeaderValue,
     ) -> Result<ListPage, RequestError> {
         let data: History = self.list_get(
@@ -138,7 +138,7 @@ impl Library for Api {
         let keyword = keyword.trim();
         let page = match cursor {
             Some(Cursor::Page(page)) => *page,
-            _ => 1,
+            _ => NonZeroU32::MIN,
         };
         match list {
             List::WatchLater(query) => self.watch_later_page(query, keyword, page, cookie),
@@ -256,7 +256,7 @@ impl Library for Api {
     }
 }
 
-fn next_page(page: u32, has_more: bool) -> Option<Cursor> {
+fn next_page(page: NonZeroU32, has_more: bool) -> Option<Cursor> {
     page.checked_add(1).filter(|_| has_more).map(Cursor::Page)
 }
 

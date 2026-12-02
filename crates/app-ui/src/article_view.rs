@@ -29,7 +29,7 @@ use crate::{
         compose::{ComposeMode, ComposerEvent, ComposerView, RepostTarget},
     },
     gallery::{OpenGallery, Photo},
-    ui::{self, Load, Palette},
+    ui::{self, Palette, Read},
 };
 
 #[derive(gpui_kit::Action, Clone, PartialEq)]
@@ -60,8 +60,7 @@ pub(crate) struct ArticleView {
     active: bool,
     account_revision: u64,
     reader: Result<Reader, RequestError>,
-    page: Load<Reading>,
-    request: Option<Task<()>>,
+    page: Read<Reading>,
     work: Option<Task<()>>,
     editor: Option<(Entity<ComposerView>, Subscription)>,
     notice: Option<String>,
@@ -85,8 +84,7 @@ impl ArticleView {
             active: false,
             account_revision: AccountChanges::revision(cx, Purpose::Main),
             reader: Reader::selected(&crate::application(cx)),
-            page: Load::Loading,
-            request: None,
+            page: Read::Idle,
             work: None,
             editor: None,
             notice: None,
@@ -157,14 +155,12 @@ impl ArticleView {
         let api = self.api.clone();
         let source = self.source;
         let cookie = self.reader.as_ref().ok().and_then(Reader::cookie).cloned();
-        self.page = Load::Loading;
-        self.request = Some(cx.spawn(async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { api.articles().article(source, cookie.as_ref()) })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.request.take();
                 view.page = result
                     .map(|article| {
                         let photos = article
@@ -184,13 +180,14 @@ impl ArticleView {
                 view.open_anchor(cx);
                 cx.notify();
             });
-        }));
+        });
+        self.page = Read::Loading { _task: task };
         cx.notify();
     }
 
     fn article(&self) -> Option<&Article> {
         match &self.page {
-            Load::Ready(reading) => Some(&reading.article),
+            Read::Ready(reading) => Some(&reading.article),
             _ => None,
         }
     }
@@ -265,7 +262,7 @@ impl ArticleView {
                 view.work.take();
                 match result {
                     Ok(()) => {
-                        if let Load::Ready(reading) = &mut view.page {
+                        if let Read::Ready(reading) = &mut view.page {
                             let stat = match update {
                                 Update::Like(..) => &mut reading.article.likes,
                                 Update::Favorite(..) => &mut reading.article.favorites,
@@ -321,7 +318,7 @@ impl ArticleView {
             view.editor.take();
             if let ComposerEvent::Published { warning, .. } = event {
                 view.notice = Some(warning.clone().unwrap_or_else(|| "已转发。".into()));
-                if let Load::Ready(reading) = &mut view.page {
+                if let Read::Ready(reading) = &mut view.page {
                     reading.article.forwards = reading
                         .article
                         .forwards
@@ -519,7 +516,7 @@ impl ArticleView {
             .overflow_hidden()
             .child(ui::original_image(&image.still, ObjectFit::Contain))
             .on_click(cx.listener(move |view, _, window, cx| {
-                if let Load::Ready(reading) = &view.page {
+                if let Read::Ready(reading) = &view.page {
                     window.dispatch_action(
                         Box::new(OpenGallery {
                             photos: reading.photos.clone(),
@@ -540,9 +537,11 @@ impl Render for ArticleView {
         }
         let palette = self.palette;
         let body = match &self.page {
-            Load::Loading => div().text_color(rgb(palette.muted)).child("正在加载正文…"),
-            Load::Ready(reading) => self.document(reading, cx),
-            Load::Failed(error) => div()
+            Read::Idle | Read::Loading { .. } => {
+                div().text_color(rgb(palette.muted)).child("正在加载正文…")
+            }
+            Read::Ready(reading) => self.document(reading, cx),
+            Read::Failed(error) => div()
                 .flex()
                 .flex_col()
                 .items_start()
@@ -560,8 +559,8 @@ impl Render for ArticleView {
                 ),
         };
         let dynamic = match (&self.page, self.source) {
-            (Load::Failed(_), ArticleSource::Opus(id)) => Some(DynamicId(id)),
-            (Load::Ready(reading), ArticleSource::Opus(id))
+            (Read::Failed(_), ArticleSource::Opus(id)) => Some(DynamicId(id)),
+            (Read::Ready(reading), ArticleSource::Opus(id))
                 if reading.article.column_id().is_none() =>
             {
                 Some(DynamicId(id))

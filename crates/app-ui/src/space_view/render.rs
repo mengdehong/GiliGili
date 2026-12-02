@@ -21,7 +21,7 @@ use gpui_kit::{
 use crate::{
     ShareMessage,
     gallery::{OpenGallery, Photo, VideoCardMenu, VideoCreator},
-    ui::{self, Load},
+    ui::{self, Load, Read},
 };
 
 use super::{Content, Panel, SpaceEvent, SpaceView, search_label};
@@ -359,14 +359,14 @@ impl SpaceView {
             }
         };
         let results = match &content.data {
-            Load::Loading => ui::notice(self.palette, "正在加载…", None),
-            Load::Failed(error) => ui::notice(self.palette, "加载失败", Some(&error.to_string()))
+            Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载…", None),
+            Read::Failed(error) => ui::notice(self.palette, "加载失败", Some(&error.to_string()))
                 .child(
                     Button::new("retry-space-content")
                         .label("重试")
                         .on_click(cx.listener(|view, _, _, cx| view.load_content(cx))),
                 ),
-            Load::Ready(page) if page.items.is_empty() => {
+            Read::Ready(page) if page.items.is_empty() => {
                 let message = if content.keyword.is_empty() {
                     "暂无内容"
                 } else {
@@ -374,10 +374,10 @@ impl SpaceView {
                 };
                 ui::notice(self.palette, message, None)
             }
-            Load::Ready(page) => self.items(tab, kind, &page.items, width, cx),
+            Read::Ready(page) => self.items(tab, kind, &page.items, width, cx),
         };
         let number = content.cursors.len();
-        let next = matches!(&content.data, Load::Ready(page) if page.next.is_some());
+        let next = matches!(&content.data, Read::Ready(page) if page.next.is_some());
         div()
             .flex()
             .flex_col()
@@ -596,20 +596,22 @@ impl SpaceView {
             })
     }
 
-    fn medal_panel(&self, medals: &Load<Vec<Medal>>, cx: &Context<Self>) -> Div {
+    fn medal_panel(&self, medals: &Read<Vec<Medal>>, cx: &Context<Self>) -> Div {
         let list = match medals {
-            Load::Loading => ui::notice(self.palette, "正在加载粉丝勋章…", None),
-            Load::Failed(error) => {
+            Read::Idle | Read::Loading { .. } => {
+                ui::notice(self.palette, "正在加载粉丝勋章…", None)
+            }
+            Read::Failed(error) => {
                 ui::notice(self.palette, "粉丝勋章加载失败", Some(&error.to_string())).child(
                     Button::new("retry-space-medals")
                         .label("重试")
                         .on_click(cx.listener(|view, _, _, cx| view.open_medals(cx))),
                 )
             }
-            Load::Ready(medals) if medals.is_empty() => {
+            Read::Ready(medals) if medals.is_empty() => {
                 ui::notice(self.palette, "暂无粉丝勋章", None)
             }
-            Load::Ready(medals) => {
+            Read::Ready(medals) => {
                 self.flow()
                     .children(medals.iter().enumerate().map(|(index, medal)| {
                         let named = format!("{} · {} 级", medal.name, medal.level);

@@ -2,7 +2,10 @@ use app_core::pgc_browse::{
     AirDay, BrowseKind, CardPage, FilmCategory, IndexCategory, IndexField, IndexFilters,
     IndexGroup, IndexOption, PgcCard, SeasonDirectory,
 };
-use std::{collections::BTreeMap, num::NonZeroU64};
+use std::{
+    collections::BTreeMap,
+    num::{NonZeroU32, NonZeroU64},
+};
 
 use crate::bilibili::network::ResponseRead;
 
@@ -50,7 +53,11 @@ impl Api {
 }
 
 impl SeasonDirectory for Api {
-    fn pgc_recommendations(&self, kind: BrowseKind, page: u32) -> Result<CardPage, RequestError> {
+    fn pgc_recommendations(
+        &self,
+        kind: BrowseKind,
+        page: NonZeroU32,
+    ) -> Result<CardPage, RequestError> {
         let page = page.to_string();
         let query = [
             ("st", "1"),
@@ -91,7 +98,7 @@ impl SeasonDirectory for Api {
         &self,
         category: IndexCategory,
         filters: &IndexFilters,
-        page: u32,
+        page: NonZeroU32,
     ) -> Result<CardPage, RequestError> {
         let page = page.to_string();
         self.pgc_index_cards(filter_query(filters).chain([

@@ -1,6 +1,7 @@
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
+    num::NonZeroU32,
 };
 
 use app_core::comments::{Comment, Replies, Sort};
@@ -176,7 +177,7 @@ impl CommentsView {
             },
             Load::Loading | Load::Failed(_) => {
                 thread.data = Load::Loading;
-                1
+                NonZeroU32::MIN
             }
         };
         let root = thread.root;

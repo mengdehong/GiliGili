@@ -3,7 +3,10 @@ mod format;
 mod render;
 mod thread;
 
-use std::{num::NonZeroU64, time::Duration};
+use std::{
+    num::{NonZeroU32, NonZeroU64},
+    time::Duration,
+};
 
 use app_core::{
     Application, RequestError,
@@ -725,7 +728,7 @@ fn guest_visible(api: &Application, subject: Subject, anchor: CommentAnchor) -> 
     let Some(root) = anchor.root.filter(|root| *root != anchor.id) else {
         return api.comments().comment_at(subject, anchor.id, None).map(|_| true);
     };
-    let mut page = 1;
+    let mut page = NonZeroU32::MIN;
     loop {
         let replies = api.comments().replies(subject, root, page, None)?;
         if replies.items.iter().any(|row| row.id == anchor.id) {

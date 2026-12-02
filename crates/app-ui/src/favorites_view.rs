@@ -28,7 +28,7 @@ use crate::{
     account_view::{self, AccountChanges},
     detail::VideoIdentity,
     navigation::Route,
-    ui::{Load, Palette},
+    ui::{Palette, Read},
 };
 
 #[derive(Clone)]
@@ -355,9 +355,8 @@ pub(crate) struct FavoritesView {
     selected_notes: BTreeSet<NonZeroU64>,
     uid: Option<NonZeroU64>,
     revision: u64,
-    request: Option<Task<()>>,
     work: Option<Task<()>>,
-    data: Load<Page>,
+    data: Read<Page>,
     panel: Option<Panel>,
     notice: Option<String>,
     palette: Palette,
@@ -404,9 +403,8 @@ impl FavoritesView {
             selected_notes: BTreeSet::new(),
             uid: None,
             revision: AccountChanges::revision(cx, Purpose::Main),
-            request: None,
             work: None,
-            data: Load::Loading,
+            data: Read::Idle,
             panel: None,
             notice: None,
             palette: Palette::LIGHT,
@@ -458,7 +456,7 @@ impl FavoritesView {
     }
 
     fn busy(&self) -> bool {
-        self.request.is_some() || self.work.is_some()
+        matches!(self.data, Read::Loading { .. }) || self.work.is_some()
     }
 
     pub(crate) fn dismiss_panel(&mut self, cx: &mut Context<Self>) -> bool {
@@ -508,8 +506,6 @@ impl FavoritesView {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
-        self.request = None;
-        self.data = Load::Loading;
         self.scroll.set_offset(Default::default());
         let location = self.location.clone();
         let category = self.tab.category(self.follow, self.notes);
@@ -520,7 +516,7 @@ impl FavoritesView {
         let reverse = self.reverse;
         let order = self.order;
         let keyword = self.keyword.clone();
-        self.request = Some(cx.spawn(async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -612,7 +608,6 @@ impl FavoritesView {
                     view.refresh_account(cx);
                     return;
                 }
-                view.request = None;
                 view.data = result
                     .map(|(uid, folders, last, data)| {
                         view.uid = uid;
@@ -626,7 +621,8 @@ impl FavoritesView {
                     .into();
                 cx.notify();
             });
-        }));
+        });
+        self.data = Read::Loading { _task: task };
         cx.notify();
     }
 

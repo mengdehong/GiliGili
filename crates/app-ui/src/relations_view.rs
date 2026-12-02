@@ -21,7 +21,7 @@ use app_core::{
 
 use crate::{
     LocalHistory,
-    ui::{Load, Palette},
+    ui::{Palette, Read},
 };
 
 pub enum RelationsEvent {
@@ -45,7 +45,7 @@ enum Following {
 
 struct Listing {
     page: NonZeroU64,
-    data: Load<RelationPage>,
+    data: Read<RelationPage>,
 }
 
 struct Status {
@@ -58,7 +58,7 @@ enum Editor {
     Assign {
         uid: NonZeroU64,
         name: String,
-        choices: Load<BTreeSet<GroupId>>,
+        choices: Read<BTreeSet<GroupId>>,
     },
     Report {
         content: BTreeSet<ReportContent>,
@@ -83,8 +83,8 @@ pub struct RelationsView {
     following: Following,
     order: FollowOrder,
     listing: Option<Listing>,
-    status: Option<Load<Status>>,
-    groups: Option<Load<Vec<FollowGroup>>>,
+    status: Read<Status>,
+    groups: Read<Vec<FollowGroup>>,
     hidden: Result<Vec<BlockedAuthor>, String>,
     managing_groups: bool,
     editor: Option<Editor>,
@@ -92,11 +92,7 @@ pub struct RelationsView {
     search_input: Entity<InputState>,
     name_input: Entity<InputState>,
     _input_events: [Subscription; 2],
-    status_request: Option<Task<()>>,
     count_request: Option<Task<()>>,
-    list_request: Option<Task<()>>,
-    group_request: Option<Task<()>>,
-    assignment_request: Option<Task<()>>,
     pending: Option<Task<()>>,
 }
 
@@ -132,8 +128,8 @@ impl RelationsView {
             following: Following::All,
             order: FollowOrder::Recent,
             listing: None,
-            status: None,
-            groups: None,
+            status: Read::Idle,
+            groups: Read::Idle,
             hidden: Self::read_hidden(cx),
             managing_groups: false,
             editor: None,
@@ -141,11 +137,7 @@ impl RelationsView {
             search_input,
             name_input,
             _input_events: [search, name],
-            status_request: None,
             count_request: None,
-            list_request: None,
-            group_request: None,
-            assignment_request: None,
             pending: None,
         }
     }
@@ -187,17 +179,23 @@ impl RelationsView {
     pub fn activate(&mut self, cx: &mut Context<Self>) {
         self.hidden = Self::read_hidden(cx);
         if self.pending.is_none() {
-            if self.status_request.is_none() {
+            if !matches!(self.status, Read::Loading { .. }) {
                 self.load_status(cx);
             }
             if self.count_request.is_none() && self.counts != (None, None) {
                 self.load_counts(cx);
             }
-            if self.group_request.is_none() && self.panel == Some(Panel::Following) && self.is_own()
+            if !matches!(self.groups, Read::Loading { .. })
+                && self.panel == Some(Panel::Following)
+                && self.is_own()
             {
                 self.load_groups(cx);
             }
-            if self.list_request.is_none() {
+            if self
+                .listing
+                .as_ref()
+                .is_none_or(|list| !matches!(list.data, Read::Loading { .. }))
+            {
                 self.load_page(self.current_page(), cx);
             }
         }
@@ -253,13 +251,12 @@ impl RelationsView {
             return;
         }
         self.close_editor(cx);
-        self.list_request = None;
         self.listing = None;
         if self.panel == Some(panel) {
             self.panel = None;
         } else {
             self.panel = Some(panel);
-            if panel == Panel::Following && self.is_own() && self.groups.is_none() {
+            if panel == Panel::Following && self.is_own() && matches!(self.groups, Read::Idle) {
                 self.load_groups(cx);
             }
             if panel == Panel::Hidden {
@@ -275,8 +272,7 @@ impl RelationsView {
             return;
         };
         let target = self.uid;
-        self.status = Some(Load::Loading);
-        self.status_request = Some(self.request(
+        let task = self.request(
             cx,
             move |client| {
                 Ok(Status {
@@ -285,11 +281,11 @@ impl RelationsView {
                 })
             },
             |view, result, cx| {
-                view.status_request = None;
-                view.status = Some(result.into());
+                view.status = result.into();
                 cx.notify();
             },
-        ));
+        );
+        self.status = Read::Loading { _task: task };
         cx.notify();
     }
 
@@ -309,16 +305,15 @@ impl RelationsView {
 
     fn load_groups(&mut self, cx: &mut Context<Self>) {
         let Some(owner) = self.viewer else { return };
-        self.groups = Some(Load::Loading);
-        self.group_request = Some(self.request(
+        let task = self.request(
             cx,
             move |client| client.follow_groups(owner),
             |view, result, cx| {
-                view.group_request = None;
-                view.groups = Some(result.into());
+                view.groups = result.into();
                 cx.notify();
             },
-        ));
+        );
+        self.groups = Read::Loading { _task: task };
         cx.notify();
     }
 
@@ -356,21 +351,20 @@ impl RelationsView {
         let Some(list) = self.relation_list() else {
             return;
         };
-        self.listing = Some(Listing {
-            page,
-            data: Load::Loading,
-        });
-        self.list_request = Some(self.request(
+        let task = self.request(
             cx,
             move |client| client.relation_list(&list, page),
             |view, result, cx| {
-                view.list_request = None;
                 if let Some(list) = &mut view.listing {
                     list.data = result.into();
                 }
                 cx.notify();
             },
-        ));
+        );
+        self.listing = Some(Listing {
+            page,
+            data: Read::Loading { _task: task },
+        });
         cx.notify();
     }
 
@@ -430,18 +424,10 @@ impl RelationsView {
 
     fn open_assignment(&mut self, uid: NonZeroU64, name: String, cx: &mut Context<Self>) {
         let Some(owner) = self.viewer else { return };
-        self.open_editor(
-            Editor::Assign {
-                uid,
-                name,
-                choices: Load::Loading,
-            },
-            cx,
-        );
-        if self.groups.is_none() {
+        if matches!(self.groups, Read::Idle) {
             self.load_groups(cx);
         }
-        self.assignment_request = Some(self.request(
+        let task = self.request(
             cx,
             move |client| {
                 let relation = client.relationship(owner, uid)?;
@@ -456,24 +442,29 @@ impl RelationsView {
                     .collect())
             },
             |view, result, cx| {
-                view.assignment_request = None;
                 if let Some(Editor::Assign { choices, .. }) = &mut view.editor {
                     *choices = result.into();
                 }
                 cx.notify();
             },
-        ));
+        );
+        self.open_editor(
+            Editor::Assign {
+                uid,
+                name,
+                choices: Read::Loading { _task: task },
+            },
+            cx,
+        );
     }
 
     fn open_editor(&mut self, editor: Editor, cx: &mut Context<Self>) {
-        self.assignment_request = None;
         self.editor = Some(editor);
         self.notice = None;
         cx.notify();
     }
 
     fn close_editor(&mut self, cx: &mut Context<Self>) {
-        self.assignment_request = None;
         self.editor = None;
         cx.notify();
     }
@@ -514,7 +505,7 @@ impl RelationsView {
                             if refresh_counts {
                                 view.load_counts(cx);
                             }
-                            if view.groups.is_some() {
+                            if !matches!(view.groups, Read::Idle) {
                                 view.load_groups(cx);
                             }
                         }

@@ -13,7 +13,7 @@ use app_core::{
     },
 };
 use gpui_kit::{
-    Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
+    Context, Entity, EventEmitter, ScrollHandle, Subscription, Window,
     base::input::{InputEvent, InputState},
     prelude::*,
 };
@@ -24,7 +24,7 @@ use crate::{
     MainView, PlaybackLink,
     account_view::{self, AccountChanges},
     navigation::{Library, Route},
-    ui::{Load, Palette},
+    ui::{Palette, Read},
 };
 
 #[derive(Clone)]
@@ -84,8 +84,7 @@ pub struct LibraryView {
     account_revision: u64,
     position: Option<Cursor>,
     previous: Vec<Option<Cursor>>,
-    contents: Load<Contents>,
-    request: Option<Task<()>>,
+    contents: Read<Contents>,
     actions: actions::Actions,
     selected: BTreeSet<ListKey>,
     completed: BTreeSet<HistoryKey>,
@@ -120,8 +119,7 @@ impl LibraryView {
             account: None,
             position: None,
             previous: Vec::new(),
-            contents: Load::Loading,
-            request: None,
+            contents: Read::Idle,
             actions: actions::Actions::default(),
             selected: BTreeSet::new(),
             completed: BTreeSet::new(),
@@ -183,9 +181,7 @@ impl LibraryView {
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
-        self.request.take();
         self.account_revision = AccountChanges::revision(cx, self.list.purpose());
-        self.contents = Load::Loading;
         self.scroll.set_offset(Default::default());
         let api = crate::application(cx);
         let list = self.list.clone();
@@ -195,7 +191,7 @@ impl LibraryView {
         let category = self.history_category.clone();
         let keyword = self.keyword.clone();
         let position = self.position.clone();
-        self.request = Some(cx.spawn(async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             let account_api = api.clone();
             let current = cx
                 .background_executor()
@@ -217,7 +213,6 @@ impl LibraryView {
                     .ok(),
                 result => {
                     let _ = view.update(cx, |view, cx| {
-                        view.request = None;
                         view.account = None;
                         view.position = None;
                         view.previous.clear();
@@ -254,7 +249,6 @@ impl LibraryView {
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.request = None;
                 view.contents = result
                     .map(|mut page| {
                         if let Some(categories) = page.categories.take() {
@@ -274,13 +268,14 @@ impl LibraryView {
                     .into();
                 cx.notify();
             });
-        }));
+        });
+        self.contents = Read::Loading { _task: task };
         cx.notify();
     }
 
     fn entries(&self) -> Option<&ListPage> {
         match &self.contents {
-            Load::Ready(Contents::Entries(entries)) => Some(entries),
+            Read::Ready(Contents::Entries(entries)) => Some(entries),
             _ => None,
         }
     }

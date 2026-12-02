@@ -27,7 +27,7 @@ use super::{
 };
 use crate::{
     gallery::{VideoCardMenu, VideoCreator},
-    ui::{self, Load},
+    ui::{self, Read},
 };
 
 impl FavoritesView {
@@ -100,7 +100,7 @@ impl FavoritesView {
         let mut controls = bar();
         if let Location::Detail { title, .. } = &self.location {
             let info = match &self.data {
-                Load::Ready(Page::Resources(resources)) => resources.info.as_ref(),
+                Read::Ready(Page::Resources(resources)) => resources.info.as_ref(),
                 _ => None,
             };
             let title = info.map_or(title, |info| &info.title);
@@ -816,8 +816,8 @@ impl FavoritesView {
             }
         }
         match &self.data {
-            Load::Loading => ui::notice(self.palette, "正在加载…", None),
-            Load::Failed(error) if error.needs_sign_in() => {
+            Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载…", None),
+            Read::Failed(error) if error.needs_sign_in() => {
                 ui::notice(self.palette, "需要登录", Some(&error.to_string())).child(
                     crate::account_view::login_button(
                         "login-favorites",
@@ -829,21 +829,21 @@ impl FavoritesView {
                     ),
                 )
             }
-            Load::Failed(error) => {
+            Read::Failed(error) => {
                 ui::notice(self.palette, "无法加载收藏", Some(&error.to_string())).child(
                     Button::new("retry-favorites")
                         .label("重试")
                         .on_click(cx.listener(|view, _, _, cx| view.load(cx))),
                 )
             }
-            Load::Ready(Page::SignIn) => ui::notice(self.palette, "请登录主账号", None).child(
+            Read::Ready(Page::SignIn) => ui::notice(self.palette, "请登录主账号", None).child(
                 Button::new("favorites-sign-in")
                     .primary()
                     .label("账号与登录")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::SignIn))),
             ),
-            Load::Ready(Page::Resources(resources)) => self.resource_rows(resources, cx),
-            Load::Ready(Page::Entries(page)) if !page.items.is_empty() => {
+            Read::Ready(Page::Resources(resources)) => self.resource_rows(resources, cx),
+            Read::Ready(Page::Entries(page)) if !page.items.is_empty() => {
                 div().flex().flex_col().gap_2().children(
                     page.items
                         .iter()
@@ -851,7 +851,7 @@ impl FavoritesView {
                         .map(|(index, item)| self.category_entry(index, item, cx)),
                 )
             }
-            Load::Ready(Page::Subscriptions(page)) if !page.items.is_empty() => {
+            Read::Ready(Page::Subscriptions(page)) if !page.items.is_empty() => {
                 div().flex().flex_col().gap_2().children(
                     page.items
                         .iter()
@@ -1028,7 +1028,7 @@ impl FavoritesView {
     }
 
     fn pager(&self, cx: &Context<Self>) -> Option<Div> {
-        let Load::Ready(data) = &self.data else {
+        let Read::Ready(data) = &self.data else {
             return None;
         };
         let previous = self.page > 1;
@@ -1070,7 +1070,7 @@ impl FavoritesView {
 impl Render for FavoritesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let resources = match &self.data {
-            Load::Ready(Page::Resources(resources)) => Some(resources),
+            Read::Ready(Page::Resources(resources)) => Some(resources),
             _ => None,
         };
         let top: Vec<AnyElement> = if let Some(panel) = self.panel(cx) {

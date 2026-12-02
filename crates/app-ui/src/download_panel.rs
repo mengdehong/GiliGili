@@ -6,7 +6,7 @@ use app_core::{
     download::{Catalog, Source, Streams},
 };
 use gpui_kit::{
-    Context, Div, FontWeight, Task, Window,
+    Context, Div, FontWeight, Window,
     component::{
         Disableable, Selectable,
         button::{Button, ButtonVariants},
@@ -17,16 +17,15 @@ use gpui_kit::{
 };
 
 use crate::{
-    ShowOffline,
-    downloads,
-    ui::{self, Load, Palette},
+    ShowOffline, downloads,
+    ui::{self, Palette, Read},
 };
 
 struct Selection {
     catalog: Catalog,
     episodes: BTreeSet<usize>,
     reference: usize,
-    streams: Load<Streams>,
+    streams: Read<Streams>,
     video: Option<u32>,
     audio: Option<u32>,
 }
@@ -46,32 +45,29 @@ impl Selection {
 
 pub struct DownloadPanel {
     source: Source,
-    selection: Load<Selection>,
+    selection: Read<Selection>,
     play_info: bool,
     kind: Kind,
     notice: Option<String>,
-    request: Option<Task<()>>,
 }
 
 impl DownloadPanel {
     pub fn new(source: Source, cx: &mut Context<Self>) -> Self {
         let mut panel = Self {
             source,
-            selection: Load::Loading,
+            selection: Read::Idle,
             play_info: true,
             kind: Kind::Video,
             notice: None,
-            request: None,
         };
         panel.load(cx);
         panel
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
-        self.selection = Load::Loading;
         let source = self.source.clone();
         let api = crate::application(cx);
-        self.request = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -87,7 +83,7 @@ impl DownloadPanel {
                             catalog,
                             episodes: BTreeSet::from([reference]),
                             reference,
-                            streams: Load::Loading,
+                            streams: Read::Idle,
                             video: None,
                             audio: None,
                         }
@@ -96,12 +92,13 @@ impl DownloadPanel {
                 panel.load_qualities(cx);
                 cx.notify();
             });
-        }));
+        });
+        self.selection = Read::Loading { _task: task };
         cx.notify();
     }
 
     fn load_qualities(&mut self, cx: &mut Context<Self>) {
-        let Load::Ready(selection) = &mut self.selection else {
+        let Read::Ready(selection) = &mut self.selection else {
             return;
         };
         let reference = selection.reference;
@@ -122,9 +119,8 @@ impl DownloadPanel {
                     .map(|episode| (index, episode))
             })
             .collect::<Vec<_>>();
-        selection.streams = Load::Loading;
         let api = crate::application(cx);
-        self.request = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let executor = cx.background_executor();
             let mut selected = reference;
             let account_api = api.clone();
@@ -151,7 +147,7 @@ impl DownloadPanel {
                 Err(error) => Err(error),
             };
             let _ = this.update(cx, |panel, cx| {
-                if let Load::Ready(selection) = &mut panel.selection {
+                if let Read::Ready(selection) = &mut panel.selection {
                     if let Ok(streams) = &result {
                         selection.reference = selected;
                         selection.video = choice(&streams.video, selection.video);
@@ -164,19 +160,20 @@ impl DownloadPanel {
                 }
                 cx.notify();
             });
-        }));
+        });
+        selection.streams = Read::Loading { _task: task };
         cx.notify();
     }
 
     fn toggle(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Load::Ready(selection) = &mut self.selection else {
+        let Read::Ready(selection) = &mut self.selection else {
             return;
         };
         let added = !selection.episodes.remove(&index);
         if added {
             selection.episodes.insert(index);
         }
-        if added && !matches!(selection.streams, Load::Ready(_)) {
+        if added && !matches!(selection.streams, Read::Ready(_)) {
             selection.reference = index;
             self.load_qualities(cx);
         } else if !selection.episodes.contains(&selection.reference)
@@ -190,10 +187,10 @@ impl DownloadPanel {
     }
 
     fn select(&mut self, indices: BTreeSet<usize>, cx: &mut Context<Self>) {
-        if let Load::Ready(selection) = &mut self.selection {
+        if let Read::Ready(selection) = &mut self.selection {
             selection.episodes = indices;
             if (!selection.episodes.contains(&selection.reference)
-                || !matches!(selection.streams, Load::Ready(_)))
+                || !matches!(selection.streams, Read::Ready(_)))
                 && let Some(&first) = selection.episodes.first()
             {
                 selection.reference = first;
@@ -205,7 +202,7 @@ impl DownloadPanel {
     }
 
     fn enqueue(&mut self, cx: &mut Context<Self>) {
-        let Load::Ready(selection) = &mut self.selection else {
+        let Read::Ready(selection) = &mut self.selection else {
             return;
         };
         let Some(options) = selection.options(self.kind, self.play_info) else { return };
@@ -251,34 +248,36 @@ impl DownloadPanel {
         let reference = selection.catalog.selected;
         let can_queue = count > 0
             && selection.options(self.kind, self.play_info).is_some()
-            && matches!(selection.streams, Load::Ready(_));
+            && matches!(selection.streams, Read::Ready(_));
         let qualities = match &selection.streams {
-            Load::Loading => div().text_sm().child("正在读取可用画质和音质…"),
-            Load::Failed(error) => flow()
+            Read::Idle | Read::Loading { .. } => div().text_sm().child("正在读取可用画质和音质…"),
+            Read::Failed(error) => flow()
                 .child(div().text_sm().child(error.to_string()))
                 .child(
                     Button::new("reload-cache-formats")
                         .label("重试画质读取")
                         .on_click(cx.listener(|panel, _, _, cx| panel.load_qualities(cx))),
                 ),
-            Load::Ready(streams) => div()
+            Read::Ready(streams) => div()
                 .flex()
                 .flex_col()
                 .gap_2()
-                .when(self.kind == Kind::Video, |panel| panel.child(flow().child(div().text_sm().child("画质")).children(
-                    streams.video.iter().map(|quality| {
-                        let id = quality.id;
-                        Button::new(("cache-video-quality", id as usize))
-                            .label(quality.label.clone())
-                            .selected(selection.video == Some(id))
-                            .on_click(cx.listener(move |panel, _, _, cx| {
-                                if let Load::Ready(selection) = &mut panel.selection {
-                                    selection.video = Some(id);
-                                }
-                                cx.notify();
-                            }))
-                    }),
-                )))
+                .when(self.kind == Kind::Video, |panel| {
+                    panel.child(flow().child(div().text_sm().child("画质")).children(
+                        streams.video.iter().map(|quality| {
+                            let id = quality.id;
+                            Button::new(("cache-video-quality", id as usize))
+                                .label(quality.label.clone())
+                                .selected(selection.video == Some(id))
+                                .on_click(cx.listener(move |panel, _, _, cx| {
+                                    if let Read::Ready(selection) = &mut panel.selection {
+                                        selection.video = Some(id);
+                                    }
+                                    cx.notify();
+                                }))
+                        }),
+                    ))
+                })
                 .child(
                     flow()
                         .child(div().text_sm().child("音质"))
@@ -294,7 +293,7 @@ impl DownloadPanel {
                                 .label(quality.label.clone())
                                 .selected(selection.audio == Some(id))
                                 .on_click(cx.listener(move |panel, _, _, cx| {
-                                    if let Load::Ready(selection) = &mut panel.selection {
+                                    if let Read::Ready(selection) = &mut panel.selection {
                                         selection.audio = Some(id);
                                     }
                                     cx.notify();
@@ -438,9 +437,9 @@ impl Render for DownloadPanel {
             .bg(rgb(palette.surface))
             .p_4()
             .child(match &self.selection {
-                Load::Ready(selection) => self.ready(selection, palette, cx),
-                Load::Loading => ui::notice(palette, "正在读取缓存分集…", None),
-                Load::Failed(error) => {
+                Read::Ready(selection) => self.ready(selection, palette, cx),
+                Read::Idle | Read::Loading { .. } => ui::notice(palette, "正在读取缓存分集…", None),
+                Read::Failed(error) => {
                     ui::notice(palette, "无法读取缓存分集", Some(&error.to_string())).child(
                         Button::new("retry-download-catalog")
                             .label("重试")

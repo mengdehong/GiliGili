@@ -2,7 +2,10 @@ use crate::{Episode, RequestError, links::LinkTarget};
 use crate::{history::History as HistoryRepository, links::VideoId};
 use http::HeaderValue;
 use media_core::playlist::Order;
-use std::{num::NonZeroU64, time::Duration};
+use std::{
+    num::{NonZeroU32, NonZeroU64},
+    time::Duration,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum List<'a> {
@@ -78,7 +81,7 @@ impl Progress {
 
 #[derive(Clone)]
 pub enum Cursor {
-    Page(u32),
+    Page(NonZeroU32),
     History(HistoryPosition),
 }
 

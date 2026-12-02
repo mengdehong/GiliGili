@@ -6,7 +6,7 @@ use app_core::{
     live_browse::{LiveArea, LiveRoomCard, LiveRoomPage},
 };
 use gpui_kit::{
-    Context, Div, FontWeight, ObjectFit, Task,
+    Context, Div, FontWeight, ObjectFit,
     assets::IconName,
     component::{
         button::{Button, ButtonVariants},
@@ -22,7 +22,7 @@ use crate::{
     account_view::{self, AccountChanges},
     content::card_dimensions,
     detail::VideoIdentity,
-    ui::{self, Palette},
+    ui::{self, AppendPage, Palette, Read},
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -37,7 +37,11 @@ enum Scope {
 }
 
 impl Scope {
-    fn load(self, api: &Application, page: u32) -> Result<Option<LiveRoomPage>, RequestError> {
+    fn load(
+        self,
+        api: &Application,
+        page: NonZeroU32,
+    ) -> Result<Option<LiveRoomPage>, RequestError> {
         match self {
             Self::Hot => api.live_directory().live_hot(page).map(Some),
             Self::Following => {
@@ -91,40 +95,15 @@ impl Preview {
 pub(crate) struct LiveBrowse {
     scope: Scope,
     preview: Preview,
-    areas: Areas,
+    areas: Read<Vec<LiveArea>>,
     list: RoomList,
     main_account_revision: u64,
 }
 
 #[derive(Default)]
-enum Areas {
-    #[default]
-    Idle,
-    Loading {
-        _task: Task<()>,
-    },
-    Ready(Vec<LiveArea>),
-    Failed(RequestError),
-}
-
-#[derive(Default)]
 struct RoomList {
     rooms: Vec<LiveRoomCard>,
-    load: RoomLoad,
-}
-
-enum RoomLoad {
-    Available(u32),
-    Loading { _task: Task<()> },
-    Failed { page: u32, error: RequestError },
-    LoginRequired,
-    Finished,
-}
-
-impl Default for RoomLoad {
-    fn default() -> Self {
-        Self::Available(1)
-    }
+    load: AppendPage,
 }
 
 impl LiveBrowse {
@@ -153,12 +132,12 @@ impl MainView {
     }
 
     pub(crate) fn enter_live_browse(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.live_browse().borrow().areas, Areas::Idle) {
+        if matches!(self.live_browse().borrow().areas, Read::Idle) {
             self.load_live_areas(cx);
         }
         if matches!(
             self.live_browse().borrow().list.load,
-            RoomLoad::Available(1)
+            AppendPage::Available(NonZeroU32::MIN)
         ) {
             self.load_live_rooms(cx);
         }
@@ -181,7 +160,7 @@ impl MainView {
             .is_some_and(|page| matches!(&page.content, PageContent::Live(_)))
             && matches!(
                 self.live_browse().borrow().list.load,
-                RoomLoad::Available(1)
+                AppendPage::Available(NonZeroU32::MIN)
             )
         {
             self.load_live_rooms(cx);
@@ -211,14 +190,11 @@ impl MainView {
                 .await;
             let Some(page) = page.upgrade() else { return };
             let _ = view.update(cx, |_, cx| {
-                page.live().borrow_mut().areas = match result {
-                    Ok(areas) => Areas::Ready(areas),
-                    Err(error) => Areas::Failed(error),
-                };
+                page.live().borrow_mut().areas = result.into();
                 cx.notify();
             });
         });
-        self.live_browse().borrow_mut().areas = Areas::Loading { _task: task };
+        self.live_browse().borrow_mut().areas = Read::Loading { _task: task };
         cx.notify();
     }
 
@@ -226,7 +202,7 @@ impl MainView {
         let visit = Rc::downgrade(self.current_page().expect("live browse page is active"));
         let mut state = self.live_browse().borrow_mut();
         let scope = state.scope;
-        let (RoomLoad::Available(page) | RoomLoad::Failed { page, .. }) = state.list.load else {
+        let Some(page) = state.list.load.page_to_load() else {
             return;
         };
         let api = crate::application(cx);
@@ -251,19 +227,15 @@ impl MainView {
                                 .into_iter()
                                 .filter(|room| seen.insert(room.room)),
                         );
-                        if result.has_next {
-                            RoomLoad::Available(page + 1)
-                        } else {
-                            RoomLoad::Finished
-                        }
+                        AppendPage::after(page, result.has_next)
                     }
-                    Ok(None) => RoomLoad::LoginRequired,
-                    Err(error) => RoomLoad::Failed { page, error },
+                    Ok(None) => AppendPage::LoginRequired,
+                    Err(error) => AppendPage::Failed { page, error },
                 };
                 cx.notify();
             });
         });
-        state.list.load = RoomLoad::Loading { _task: task };
+        state.list.load = AppendPage::Loading { _task: task };
         cx.notify();
     }
 
@@ -301,15 +273,15 @@ impl MainView {
 
     fn live_area_tabs(&self, palette: Palette, cx: &Context<Self>) -> Vec<gpui_kit::AnyElement> {
         match &self.live_browse().borrow().areas {
-            Areas::Idle | Areas::Loading { .. } => vec![],
-            Areas::Failed(error) => vec![
+            Read::Idle | Read::Loading { .. } => vec![],
+            Read::Failed(error) => vec![
                 ui::notice(palette, "分区加载失败", Some(&error.to_string()))
                     .child(ui::button("live-areas-retry", "重新加载分区", false).on_click(
                         cx.listener(|view, _, _, cx| view.load_live_areas(cx)),
                     ))
                     .into_any_element(),
             ],
-            Areas::Ready(areas) => areas
+            Read::Ready(areas) => areas
                 .iter()
                 .map(|area| {
                     let parent = area.id;
@@ -329,7 +301,7 @@ impl MainView {
         let Scope::Area { parent, child } = state.scope else {
             return None;
         };
-        let Areas::Ready(areas) = &state.areas else {
+        let Read::Ready(areas) = &state.areas else {
             return None;
         };
         let area = areas.iter().find(|area| area.id == parent)?;
@@ -411,11 +383,11 @@ impl MainView {
         };
         let status =
             match &list.load {
-                RoomLoad::Available(_) => Some(load("加载更多").into_any_element()),
-                RoomLoad::Loading { .. } => {
+                AppendPage::Available(_) => Some(load("加载更多").into_any_element()),
+                AppendPage::Loading { .. } => {
                     Some(ui::notice(palette, "正在加载直播…", None).into_any_element())
                 }
-                RoomLoad::Failed { error, .. } => Some(
+                AppendPage::Failed { error, .. } => Some(
                     ui::status(
                         palette,
                         ui::Notice::Error,
@@ -425,7 +397,7 @@ impl MainView {
                     .child(load("重新加载"))
                     .into_any_element(),
                 ),
-                RoomLoad::LoginRequired => Some(
+                AppendPage::LoginRequired => Some(
                     ui::status(palette, ui::Notice::SignIn, "登录后查看关注的直播", None)
                         .child(ui::button("live-sign-in", "账号与登录", true).on_click(
                             cx.listener(|view, _, _, cx| {
@@ -434,10 +406,10 @@ impl MainView {
                         ))
                         .into_any_element(),
                 ),
-                RoomLoad::Finished if empty => {
+                AppendPage::Finished if empty => {
                     Some(ui::notice(palette, state.scope.empty_text(), None).into_any_element())
                 }
-                RoomLoad::Finished => None,
+                AppendPage::Finished => None,
             };
 
         let grid = card_dimensions(width, &self.settings, true);

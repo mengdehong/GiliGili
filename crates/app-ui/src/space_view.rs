@@ -22,7 +22,7 @@ use crate::{
     favorites_view::{DetailOrigin, Location},
     relations_view::{RelationsEvent, RelationsView},
     space_account_view::{SpaceAccountEvent, SpaceAccountView},
-    ui::{Load, Palette},
+    ui::{Load, Palette, Read},
 };
 
 pub enum SpaceEvent {
@@ -38,7 +38,7 @@ struct Content {
     collection: Option<(CollectionId, String)>,
     keyword: String,
     cursors: Vec<Option<Cursor>>,
-    data: Load<ContentPage>,
+    data: Read<ContentPage>,
 }
 
 impl Content {
@@ -49,7 +49,7 @@ impl Content {
             collection: None,
             keyword: String::new(),
             cursors: vec![None],
-            data: Load::Loading,
+            data: Read::Idle,
         }
     }
 }
@@ -57,7 +57,7 @@ impl Content {
 enum Panel {
     Home,
     Content(Content),
-    Medals(Load<Vec<Medal>>),
+    Medals(Read<Vec<Medal>>),
     Account,
 }
 
@@ -76,7 +76,6 @@ pub struct SpaceView {
     later_request: Option<Task<()>>,
     unavailable_tab: bool,
     profile_request: Option<Task<()>>,
-    panel_request: Option<Task<()>>,
     palette: Palette,
     width: f32,
     _input_events: Subscription,
@@ -107,7 +106,6 @@ impl SpaceView {
             later_request: None,
             unavailable_tab: false,
             profile_request: None,
-            panel_request: None,
             palette: Palette::LIGHT,
             width: 0.,
             _input_events: input_events,
@@ -126,7 +124,6 @@ impl SpaceView {
             self.panel = Panel::Home;
             self.relations = None;
             self.account = None;
-            self.panel_request = None;
             self.profile_request = None;
             self.profile = Load::Loading;
             self.profile_notice = None;
@@ -300,7 +297,6 @@ impl SpaceView {
         {
             self.open_kind(kind, first, window, cx);
         } else {
-            self.panel_request = None;
             self.panel = Panel::Home;
             cx.notify();
         }
@@ -369,7 +365,7 @@ impl SpaceView {
             return;
         };
         if forward {
-            let Load::Ready(page) = &content.data else {
+            let Read::Ready(page) = &content.data else {
                 return;
             };
             let Some(next) = &page.next else { return };
@@ -396,8 +392,7 @@ impl SpaceView {
             content.keyword.clone(),
             content.cursors.last().cloned().flatten(),
         );
-        content.data = Load::Loading;
-        self.panel_request = Some(cx.spawn(async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             let response = cx
                 .background_executor()
                 .spawn(async move {
@@ -409,13 +404,13 @@ impl SpaceView {
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.panel_request = None;
                 if let Panel::Content(content) = &mut view.panel {
                     content.data = response.into();
                     cx.notify();
                 }
             });
-        }));
+        });
+        content.data = Read::Loading { _task: task };
         cx.notify();
     }
 
@@ -423,18 +418,19 @@ impl SpaceView {
         let uid = self.link.uid;
         let viewer = self.viewer;
         let api = crate::application(cx);
-        self.panel = Panel::Medals(Load::Loading);
-        self.panel_request = Some(cx.spawn(async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             let response = cx
                 .background_executor()
                 .spawn(async move { current_client(api, viewer)?.medals(uid) })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.panel_request = None;
-                view.panel = Panel::Medals(response.into());
-                cx.notify();
+                if let Panel::Medals(medals) = &mut view.panel {
+                    *medals = response.into();
+                    cx.notify();
+                }
             });
-        }));
+        });
+        self.panel = Panel::Medals(Read::Loading { _task: task });
         cx.notify();
     }
 
@@ -458,7 +454,6 @@ impl SpaceView {
             );
             (view, events)
         });
-        self.panel_request = None;
         self.panel = Panel::Account;
         cx.notify();
     }

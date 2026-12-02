@@ -30,10 +30,13 @@ pub struct LiveRoomCard {
 }
 
 pub trait LiveDirectory {
-    fn live_hot(&self, page: u32) -> Result<LiveRoomPage, RequestError>;
+    fn live_hot(&self, page: NonZeroU32) -> Result<LiveRoomPage, RequestError>;
 
-    fn live_following(&self, page: u32, cookie: &HeaderValue)
-    -> Result<LiveRoomPage, RequestError>;
+    fn live_following(
+        &self,
+        page: NonZeroU32,
+        cookie: &HeaderValue,
+    ) -> Result<LiveRoomPage, RequestError>;
 
     fn live_areas(&self) -> Result<Vec<LiveArea>, RequestError>;
 
@@ -41,6 +44,6 @@ pub trait LiveDirectory {
         &self,
         parent: NonZeroU32,
         child: Option<NonZeroU32>,
-        page: u32,
+        page: NonZeroU32,
     ) -> Result<LiveRoomPage, RequestError>;
 }

@@ -13,7 +13,7 @@ use app_core::space::relations::{
     ReportContent, ReportReason,
 };
 
-use crate::ui::{self, Load};
+use crate::ui::{self, Read};
 
 use super::{Editor, Following, Panel, RelationsEvent, RelationsView};
 
@@ -152,10 +152,10 @@ impl RelationsView {
         ];
 
         match &self.status {
-            None | Some(Load::Loading) => column()
+            Read::Idle | Read::Loading { .. } => column()
                 .child(actions.children(extra))
                 .child(self.muted("正在读取关注关系…")),
-            Some(Load::Failed(error)) => column()
+            Read::Failed(error) => column()
                 .child(actions.children(extra))
                 .child(self.muted(&error.to_string()))
                 .child(row().child(self.action(
@@ -165,7 +165,7 @@ impl RelationsView {
                     cx,
                     |view, _, cx| view.load_status(cx),
                 ))),
-            Some(Load::Ready(status)) => {
+            Read::Ready(status) => {
                 let mut actions = actions;
                 use RelationshipChange::{Block, Follow, RemoveFan, Unblock, Unfollow};
 
@@ -338,7 +338,7 @@ impl RelationsView {
             },
         ));
         let filters = match &self.groups {
-            Some(Load::Ready(groups)) => {
+            Read::Ready(groups) => {
                 filters.children(groups.iter().enumerate().map(|(index, group)| {
                     let id = group.id;
                     self.action(
@@ -350,7 +350,7 @@ impl RelationsView {
                     )
                 }))
             }
-            Some(Load::Failed(error)) => {
+            Read::Failed(error) => {
                 filters
                     .child(self.muted(&error.to_string()))
                     .child(self.action(
@@ -393,7 +393,7 @@ impl RelationsView {
                 |view, window, cx| view.edit_name(None, "", window, cx),
             )))
             .children(self.editor_at(EditorLocation::Groups, cx));
-        let Some(Load::Ready(groups)) = &self.groups else {
+        let Read::Ready(groups) = &self.groups else {
             return panel;
         };
         let groups: Vec<_> = groups.iter().filter(|group| group.id.is_custom()).collect();
@@ -469,8 +469,8 @@ impl RelationsView {
         };
         let page = list.page.get();
         match &list.data {
-            Load::Loading => self.muted("正在读取列表…"),
-            Load::Failed(error) => column().child(self.muted(&error.to_string())).child(
+            Read::Idle | Read::Loading { .. } => self.muted("正在读取列表…"),
+            Read::Failed(error) => column().child(self.muted(&error.to_string())).child(
                 row()
                     .children((page > 1).then(|| self.page_button("上一页", page - 1, cx)))
                     .child(
@@ -479,7 +479,7 @@ impl RelationsView {
                         }),
                     ),
             ),
-            Load::Ready(list) => column()
+            Read::Ready(list) => column()
                 .when(list.users.is_empty(), |body| {
                     body.child(self.muted("此列表暂无用户。"))
                 })
@@ -700,7 +700,7 @@ impl RelationsView {
             Editor::Assign { uid, name, choices } => {
                 let uid = *uid;
                 let content = match (choices, &self.groups) {
-                    (Load::Ready(choices), Some(Load::Ready(groups))) => {
+                    (Read::Ready(choices), Read::Ready(groups)) => {
                         let enabled = choices
                             .iter()
                             .all(|id| groups.iter().any(|group| group.id == *id));
@@ -737,7 +737,7 @@ impl RelationsView {
                                         cx,
                                         move |view, _, cx| {
                                             if let Some(Editor::Assign {
-                                                choices: Load::Ready(choices),
+                                                choices: Read::Ready(choices),
                                                 ..
                                             }) = &view.editor
                                             {
@@ -754,7 +754,7 @@ impl RelationsView {
                                     .child(cancel),
                             )
                     }
-                    (Load::Failed(error), _) | (_, Some(Load::Failed(error))) => column()
+                    (Read::Failed(error), _) | (_, Read::Failed(error)) => column()
                         .child(self.muted(&error.to_string()))
                         .child(row().child(cancel)),
                     _ => column()
@@ -859,7 +859,7 @@ impl RelationsView {
                 ),
             Editor::FollowTime => {
                 let time = match &self.status {
-                    Some(Load::Ready(status)) => {
+                    Read::Ready(status) => {
                         status.relationship.followed_at.filter(|value| *value > 0)
                     }
                     _ => None,
@@ -900,7 +900,7 @@ impl RelationsView {
             cx,
             move |view, _, cx| {
                 if let Some(Editor::Assign {
-                    choices: Load::Ready(choices),
+                    choices: Read::Ready(choices),
                     ..
                 }) = &mut view.editor
                 {

@@ -20,7 +20,7 @@ use std::num::NonZeroU64;
 
 use app_core::favorites::Folder;
 use gpui_kit::{
-    AnyElement, Context, Div, Entity, FontWeight, Stateful, Task, Window,
+    AnyElement, Context, Div, Entity, FontWeight, Stateful, Window,
     assets::IconName,
     base::input::InputState,
     component::{
@@ -44,17 +44,13 @@ use crate::{
     preferences::{
         Appearance, NavigationLayout, NavigationPrefs, Placement, Settings, parse_keywords,
     },
-    ui::{self, Load, Palette},
+    ui::{self, Palette, Read},
 };
 
 const RESTART: &str = "下次启动生效";
 const IMMEDIATE: &str = "立即生效";
 
-#[derive(Default)]
-pub(super) struct FavoritePicker {
-    choices: Option<Load<(NonZeroU64, Vec<Folder>)>>,
-    request: Option<Task<()>>,
-}
+pub(super) type FavoritePicker = Read<(NonZeroU64, Vec<Folder>)>;
 
 impl MainView {
     pub fn settings_page(
@@ -987,7 +983,7 @@ impl MainView {
     fn video_favorite_settings(&self, palette: Palette, cx: &Context<Self>) -> Div {
         let muted = |text: String| div().text_sm().text_color(rgb(palette.muted)).child(text);
         let picker = &self.favorite_picker;
-        let mut content = div().flex().flex_col().gap_2().child(
+        let content = div().flex().flex_col().gap_2().child(
             div()
                 .flex()
                 .flex_wrap()
@@ -1002,56 +998,52 @@ impl MainView {
                 .child(
                     Button::new("load-video-favorite-default")
                         .label("选择默认收藏夹")
-                        .disabled(picker.request.is_some())
+                        .disabled(matches!(picker, Read::Loading { .. }))
                         .on_click(
                             cx.listener(|view, _, _, cx| view.load_video_favorite_choices(cx)),
                         ),
                 ),
         );
-        if let Some(choices) = &picker.choices {
-            content = content.child(match choices {
-                Load::Loading => muted("正在加载收藏夹…".into()),
-                Load::Failed(error) => muted(error.to_string()).text_color(rgb(palette.accent)),
-                Load::Ready((_, folders)) if folders.is_empty() => {
-                    muted("当前账号暂无收藏夹。".into())
-                }
-                Load::Ready((mid, folders)) => {
-                    let mid = *mid;
-                    let selected = self.settings.video.default_folders.get(&mid).copied();
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .children(folders.iter().enumerate().map(|(index, folder)| {
-                            let id = folder.id;
-                            Button::new(("default-video-folder", index))
-                                .label(folder.title.clone())
-                                .selected(selected == Some(id))
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    view.set_video_favorite_folder(mid, Some(id), window, cx);
-                                }))
-                        }))
-                        .children(selected.map(|_| {
-                            Button::new("clear-default-video-folder")
-                                .label("清除默认收藏夹")
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    view.set_video_favorite_folder(mid, None, window, cx);
-                                }))
-                        }))
-                }
-            });
-        }
-        content
+        let choices = match picker {
+            Read::Idle => return content,
+            Read::Loading { .. } => muted("正在加载收藏夹…".into()),
+            Read::Failed(error) => muted(error.to_string()).text_color(rgb(palette.accent)),
+            Read::Ready((_, folders)) if folders.is_empty() => muted("当前账号暂无收藏夹。".into()),
+            Read::Ready((mid, folders)) => {
+                let mid = *mid;
+                let selected = self.settings.video.default_folders.get(&mid).copied();
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .children(folders.iter().enumerate().map(|(index, folder)| {
+                        let id = folder.id;
+                        Button::new(("default-video-folder", index))
+                            .label(folder.title.clone())
+                            .selected(selected == Some(id))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.set_video_favorite_folder(mid, Some(id), window, cx);
+                            }))
+                    }))
+                    .children(selected.map(|_| {
+                        Button::new("clear-default-video-folder")
+                            .label("清除默认收藏夹")
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.set_video_favorite_folder(mid, None, window, cx);
+                            }))
+                    }))
+            }
+        };
+        content.child(choices)
     }
 
     fn load_video_favorite_choices(&mut self, cx: &mut Context<Self>) {
-        if self.favorite_picker.request.is_some() {
+        if matches!(self.favorite_picker, Read::Loading { .. }) {
             return;
         }
         let api = crate::application(cx);
-        self.favorite_picker.choices = Some(Load::Loading);
-        self.favorite_picker.request = Some(cx.spawn(async move |view, cx| {
+        let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -1064,11 +1056,11 @@ impl MainView {
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.favorite_picker.request = None;
-                view.favorite_picker.choices = Some(result.into());
+                view.favorite_picker = result.into();
                 cx.notify();
             });
-        }));
+        });
+        self.favorite_picker = Read::Loading { _task: task };
         cx.notify();
     }
 

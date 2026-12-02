@@ -3,7 +3,7 @@ use crate::{
     pgc::{FollowStatus, SeasonLink},
 };
 use http::HeaderValue;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrowseKind {
@@ -144,7 +144,11 @@ impl IndexFilters {
 }
 
 pub trait SeasonDirectory {
-    fn pgc_recommendations(&self, kind: BrowseKind, page: u32) -> Result<CardPage, RequestError>;
+    fn pgc_recommendations(
+        &self,
+        kind: BrowseKind,
+        page: NonZeroU32,
+    ) -> Result<CardPage, RequestError>;
 
     fn pgc_index_filters(&self, category: IndexCategory) -> Result<IndexFilters, RequestError>;
 
@@ -152,7 +156,7 @@ pub trait SeasonDirectory {
         &self,
         category: IndexCategory,
         filters: &IndexFilters,
-        page: u32,
+        page: NonZeroU32,
     ) -> Result<CardPage, RequestError>;
 
     fn pgc_follows(

@@ -25,7 +25,7 @@ use crate::{
     Incognito, MainView,
     gallery::{VideoCardMenu, VideoCreator},
     navigation::{HomeTab, Page},
-    ui::{self, Load, Palette},
+    ui::{self, Palette, Read},
 };
 
 use super::{CardFocus, Feed, Popular, Start, Status, actions::Feedback};
@@ -192,13 +192,10 @@ impl MainView {
             )
         };
         let state = self.home_feed().borrow();
-        let Some(weekly) = &state.weekly else {
-            return ui::notice(palette, "正在加载每周必看…", None).into_any_element();
-        };
-        match &weekly.issues {
-            Load::Ready(issues) if weekly.selected.is_some() => {
+        match &state.weekly {
+            Read::Ready(weekly) if weekly.selected.is_some() => {
                 let selected = weekly.selected;
-                let issues = issues.clone();
+                let issues = weekly.issues.clone();
                 let name = issues
                     .iter()
                     .find(|issue| Some(issue.number) == selected)
@@ -227,13 +224,15 @@ impl MainView {
                     })
                     .into_any_element()
             }
-            Load::Ready(_) => ui::notice(palette, "暂无每周必看", None)
+            Read::Ready(_) => ui::notice(palette, "暂无每周必看", None)
                 .child(retry())
                 .into_any_element(),
-            Load::Failed(error) => ui::notice(palette, "期数加载失败", Some(&error.to_string()))
+            Read::Failed(error) => ui::notice(palette, "期数加载失败", Some(&error.to_string()))
                 .child(retry())
                 .into_any_element(),
-            Load::Loading => ui::notice(palette, "正在加载每周必看…", None).into_any_element(),
+            Read::Idle | Read::Loading { .. } => {
+                ui::notice(palette, "正在加载每周必看…", None).into_any_element()
+            }
         }
     }
 

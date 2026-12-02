@@ -47,7 +47,7 @@ impl From<WireLiveSubarea> for LiveSubarea {
 }
 
 impl LiveDirectory for Api {
-    fn live_hot(&self, page: u32) -> Result<LiveRoomPage, RequestError> {
+    fn live_hot(&self, page: NonZeroU32) -> Result<LiveRoomPage, RequestError> {
         let query = sign_app_query([
             ("actionKey", "appkey"),
             ("build", "8430300"),
@@ -100,7 +100,7 @@ impl LiveDirectory for Api {
 
     fn live_following(
         &self,
-        page: u32,
+        page: NonZeroU32,
         cookie: &HeaderValue,
     ) -> Result<LiveRoomPage, RequestError> {
         const PAGE_SIZE: u32 = 9;
@@ -117,7 +117,7 @@ impl LiveDirectory for Api {
             Some(cookie),
         )?;
         Ok(LiveRoomPage {
-            has_next: data.total_page.is_some_and(|total| page < total),
+            has_next: data.total_page.is_some_and(|total| page.get() < total),
             rooms: data
                 .list
                 .into_iter()
@@ -138,7 +138,7 @@ impl LiveDirectory for Api {
         &self,
         parent: NonZeroU32,
         child: Option<NonZeroU32>,
-        page: u32,
+        page: NonZeroU32,
     ) -> Result<LiveRoomPage, RequestError> {
         const PAGE_SIZE: u32 = 30;
         let data: AreaRoomList = self.authenticated_get(
@@ -159,7 +159,7 @@ impl LiveDirectory for Api {
         )?;
         let rooms = data.list.unwrap_or_default();
         Ok(LiveRoomPage {
-            has_next: !rooms.is_empty() && page.saturating_mul(PAGE_SIZE) < data.count,
+            has_next: !rooms.is_empty() && page.get().saturating_mul(PAGE_SIZE) < data.count,
             rooms: rooms.into_iter().filter_map(Room::into_card).collect(),
         })
     }

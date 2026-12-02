@@ -3,7 +3,11 @@ use crate::{
     links::{is_main_host, number as path_id, page_path},
 };
 use http::HeaderValue;
-use std::{collections::BTreeMap, num::NonZeroU64, path::Path};
+use std::{
+    collections::BTreeMap,
+    num::{NonZeroU32, NonZeroU64},
+    path::Path,
+};
 use url::Url;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -97,7 +101,7 @@ pub struct Page {
 pub struct Replies {
     pub root: Comment,
     pub items: Vec<Comment>,
-    pub next: Option<u32>,
+    pub next: Option<NonZeroU32>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -194,7 +198,7 @@ pub trait Comments {
         &self,
         subject: Subject,
         root: NonZeroU64,
-        page: u32,
+        page: NonZeroU32,
         cookie: Option<&HeaderValue>,
     ) -> Result<Replies, RequestError>;
 

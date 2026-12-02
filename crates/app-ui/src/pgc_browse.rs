@@ -1,11 +1,11 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, num::NonZeroU32, rc::Rc};
 
 use app_core::{
     Application, RequestError,
     pgc_browse::{AirDay, CardPage, FilmCategory, IndexCategory, IndexFilters, PgcCard},
 };
 use gpui_kit::{
-    Context, Div, FontWeight, ObjectFit, Task, Window,
+    Context, Div, FontWeight, ObjectFit, Window,
     assets::IconName,
     component::{
         button::{Button, ButtonVariants},
@@ -20,7 +20,7 @@ use crate::{
     MainView, PageContent, PageState, PlaybackLink, account_view,
     detail::VideoIdentity,
     navigation::{Destination, HomeTab, Page, Route},
-    ui::{self, Palette},
+    ui::{self, AppendPage, Palette, Read},
 };
 
 pub(crate) use app_core::pgc_browse::BrowseKind;
@@ -106,43 +106,9 @@ struct Schedule {
 }
 
 #[derive(Default)]
-enum Read<T> {
-    #[default]
-    Idle,
-    Loading {
-        _task: Task<()>,
-    },
-    Ready(T),
-    Failed(RequestError),
-}
-
-impl<T> From<Result<T, RequestError>> for Read<T> {
-    fn from(result: Result<T, RequestError>) -> Self {
-        match result {
-            Ok(value) => Self::Ready(value),
-            Err(error) => Self::Failed(error),
-        }
-    }
-}
-
-#[derive(Default)]
 struct PagedCards {
     cards: Vec<PgcCard>,
-    status: CardLoad,
-}
-
-enum CardLoad {
-    Available(u32),
-    Loading { _task: Task<()> },
-    Failed { page: u32, error: RequestError },
-    Guest,
-    Finished,
-}
-
-impl Default for CardLoad {
-    fn default() -> Self {
-        Self::Available(1)
-    }
+    status: AppendPage,
 }
 
 enum CardRequest {
@@ -156,7 +122,7 @@ impl CardRequest {
         self,
         api: &Application,
         kind: BrowseKind,
-        page: u32,
+        page: NonZeroU32,
     ) -> Result<Option<CardPage>, RequestError> {
         match self {
             Self::Recommendations => api
@@ -169,7 +135,7 @@ impl CardRequest {
                 };
                 let account = identity.account();
                 api.season_directory()
-                    .pgc_follows(kind, page.into(), account.mid, account.cookie, None)
+                    .pgc_follows(kind, page.get().into(), account.mid, account.cookie, None)
                     .map(Some)
             }
             Self::Index(category, filters) => api
@@ -206,7 +172,7 @@ impl MainView {
             Mode::Cards(list)
                 if matches!(
                     page.pgc().borrow().cards(list).status,
-                    CardLoad::Available(1)
+                    AppendPage::Available(NonZeroU32::MIN)
                 ) =>
             {
                 Self::load_pgc_cards(page, kind, list, cx);
@@ -248,8 +214,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         let mut state = visit.pgc().borrow_mut();
-        let (CardLoad::Available(page) | CardLoad::Failed { page, .. }) = state.cards(list).status
-        else {
+        let Some(page) = state.cards(list).status.page_to_load() else {
             return;
         };
         let request = match list {
@@ -278,19 +243,15 @@ impl MainView {
                 state.status = match result {
                     Ok(Some(result)) => {
                         state.cards.extend(result.cards);
-                        if result.has_next {
-                            CardLoad::Available(page + 1)
-                        } else {
-                            CardLoad::Finished
-                        }
+                        AppendPage::after(page, result.has_next)
                     }
-                    Ok(None) => CardLoad::Guest,
-                    Err(error) => CardLoad::Failed { page, error },
+                    Ok(None) => AppendPage::LoginRequired,
+                    Err(error) => AppendPage::Failed { page, error },
                 };
                 cx.notify();
             });
         });
-        state.cards_mut(list).status = CardLoad::Loading { _task: task };
+        state.cards_mut(list).status = AppendPage::Loading { _task: task };
         cx.notify();
     }
 
@@ -411,15 +372,15 @@ impl MainView {
             ))
         };
         let footer = match &state.status {
-            CardLoad::Loading { .. } => {
+            AppendPage::Loading { .. } => {
                 Some(ui::notice(palette, "正在加载…", None).into_any_element())
             }
-            CardLoad::Failed { error, .. } => Some(
+            AppendPage::Failed { error, .. } => Some(
                 ui::notice(palette, "列表加载失败", Some(&error.to_string()))
                     .child(load("重新加载"))
                     .into_any_element(),
             ),
-            CardLoad::Guest => Some(
+            AppendPage::LoginRequired => Some(
                 ui::notice(palette, "请登录主账号", None)
                     .child(
                         ui::button("pgc-sign-in", "账号与登录", true).on_click(cx.listener(
@@ -430,8 +391,8 @@ impl MainView {
                     )
                     .into_any_element(),
             ),
-            CardLoad::Available(_) => Some(load("加载更多").into_any_element()),
-            CardLoad::Finished if empty => {
+            AppendPage::Available(_) => Some(load("加载更多").into_any_element()),
+            AppendPage::Finished if empty => {
                 let label = match list {
                     CardList::Recommendations => "暂无推荐作品",
                     CardList::Follows => match kind {
@@ -442,7 +403,7 @@ impl MainView {
                 };
                 Some(ui::notice(palette, label, None).into_any_element())
             }
-            CardLoad::Finished => None,
+            AppendPage::Finished => None,
         };
         div()
             .flex()

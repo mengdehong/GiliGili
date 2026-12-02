@@ -18,7 +18,7 @@ use gpui_kit::{
 
 use crate::{
     gallery::{VideoCardMenu, VideoCreator},
-    ui::{self, Load},
+    ui::{self, Load, Read},
 };
 
 use super::{
@@ -271,8 +271,8 @@ impl LibraryView {
 
     fn body(&self, cx: &Context<Self>) -> Div {
         match &self.contents {
-            Load::Loading => ui::notice(self.palette, "正在加载…", None),
-            Load::Failed(error) if error.needs_sign_in() => {
+            Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载…", None),
+            Read::Failed(error) if error.needs_sign_in() => {
                 ui::notice(self.palette, "需要登录", Some(&error.to_string())).child(
                     crate::account_view::login_button(
                         "login-library",
@@ -284,7 +284,7 @@ impl LibraryView {
                     ),
                 )
             }
-            Load::Failed(error) => ui::status(
+            Read::Failed(error) => ui::status(
                 self.palette,
                 ui::Notice::Error,
                 "无法加载列表",
@@ -296,7 +296,7 @@ impl LibraryView {
                     .disabled(self.actions.working())
                     .on_click(cx.listener(|view, _, _, cx| view.load(cx))),
             ),
-            Load::Ready(Contents::SignIn) => ui::status(
+            Read::Ready(Contents::SignIn) => ui::status(
                 self.palette,
                 ui::Notice::SignIn,
                 if matches!(self.list, LibraryList::History) {
@@ -315,7 +315,7 @@ impl LibraryView {
                     .label("账号与登录")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(LibraryEvent::SignIn))),
             ),
-            Load::Ready(Contents::Entries(entries)) if entries.items.is_empty() => ui::notice(
+            Read::Ready(Contents::Entries(entries)) if entries.items.is_empty() => ui::notice(
                 self.palette,
                 if self.keyword.is_empty() {
                     match self.list {
@@ -331,7 +331,7 @@ impl LibraryView {
                     "试试其他关键词。"
                 }),
             ),
-            Load::Ready(Contents::Entries(entries)) => {
+            Read::Ready(Contents::Entries(entries)) => {
                 div()
                     .flex()
                     .flex_col()

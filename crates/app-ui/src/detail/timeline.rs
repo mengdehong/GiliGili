@@ -123,21 +123,17 @@ impl DetailView {
         cx: &mut Context<Self>,
         fetch: impl FnOnce(&Application, &Bvid, NonZeroU64) -> Option<Metadata> + Send + 'static,
     ) {
-        let Some(video) = self.timeline.video.clone() else {
+        let Some((bvid, cid)) = self.timeline.video.clone() else {
             return;
         };
         let api = self.api.clone();
         self.timeline.requests.push(cx.spawn(async move |view, cx| {
-            let (bvid, cid) = video.clone();
             let data = cx
                 .background_executor()
                 .spawn(async move { fetch(&api, &bvid, cid) })
                 .await;
             let Some(data) = data else { return };
             let _ = view.update(cx, |view, cx| {
-                if view.timeline.video.as_ref() != Some(&video) {
-                    return;
-                }
                 match data {
                     Metadata::Heat(points) => view.timeline.heat = Some(points.into()),
                     Metadata::Chapters(chapters) => view.timeline.chapters = chapters.into(),
@@ -182,7 +178,6 @@ impl DetailView {
         let url = frame.sheet.clone();
         let grid = preview.storyboard.grid();
         let api = self.api.clone();
-        let video = self.timeline.video.clone();
         preview.request = Some(cx.spawn(async move |view, cx| {
             let image = cx
                 .background_executor()
@@ -192,9 +187,6 @@ impl DetailView {
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                if view.timeline.video != video {
-                    return;
-                }
                 let Some(preview) = &mut view.timeline.preview else {
                     return;
                 };

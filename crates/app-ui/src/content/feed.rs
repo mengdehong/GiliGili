@@ -27,7 +27,7 @@ use crate::{
     account_view::AccountChanges,
     navigation::{HomeTab, Page, Route},
     preferences::feed::{FeedPrefs, Filters, Scope},
-    ui::Load,
+    ui::Read,
 };
 
 use account::Reader;
@@ -166,9 +166,8 @@ enum Popular {
 }
 
 struct Weekly {
-    issues: Load<Vec<WeeklyIssue>>,
+    issues: Vec<WeeklyIssue>,
     selected: Option<u32>,
-    _task: Task<()>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -198,7 +197,7 @@ pub(crate) struct HomeFeed {
     next_request: u64,
     region: RankCategory,
     popular: Popular,
-    weekly: Option<Weekly>,
+    weekly: Read<Weekly>,
     source: Source,
 }
 
@@ -210,7 +209,7 @@ impl HomeFeed {
             next_request: 0,
             region: RankCategory::All,
             popular: Popular::default(),
-            weekly: None,
+            weekly: Read::Idle,
             source,
         }
     }
@@ -221,7 +220,10 @@ impl HomeFeed {
             HomeTab::Ranking => Some(Feed::Ranking(self.region)),
             HomeTab::Popular => match self.popular {
                 Popular::Videos => Some(Feed::Popular),
-                Popular::Weekly => Some(Feed::Weekly(self.weekly.as_ref()?.selected?)),
+                Popular::Weekly => match &self.weekly {
+                    Read::Ready(weekly) => weekly.selected.map(Feed::Weekly),
+                    _ => None,
+                },
                 Popular::Classics => Some(Feed::Classics),
             },
             _ => None,
@@ -360,8 +362,12 @@ impl MainView {
 
     fn ensure_home_feed(page: &Rc<PageState>, tab: HomeTab, cx: &mut Context<Self>) {
         let state = page.feed().borrow();
-        let load_weekly = tab == HomeTab::Popular && state.popular == Popular::Weekly && state.weekly.is_none();
-        let feed = state.current(tab).filter(|feed| !state.lists.contains_key(feed));
+        let load_weekly = tab == HomeTab::Popular
+            && state.popular == Popular::Weekly
+            && matches!(state.weekly, Read::Idle);
+        let feed = state
+            .current(tab)
+            .filter(|feed| !state.lists.contains_key(feed));
         drop(state);
         if load_weekly {
             Self::load_weekly_issues(page, cx);
@@ -446,7 +452,7 @@ impl MainView {
             return;
         };
         let mut state = page.feed().borrow_mut();
-        let Some(weekly) = &mut state.weekly else {
+        let Read::Ready(weekly) = &mut state.weekly else {
             return;
         };
         if weekly.selected != Some(issue) {
@@ -468,25 +474,17 @@ impl MainView {
                 .await;
             let Some(target) = target.upgrade() else { return };
             let _ = view.update(cx, |_, cx| {
-                let mut state = target.feed().borrow_mut();
-                let Some(weekly) = &mut state.weekly else {
-                    return;
-                };
-                weekly.selected = result
-                    .as_ref()
-                    .ok()
-                    .and_then(|issues| issues.first().map(|issue| issue.number));
-                weekly.issues = result.into();
-                drop(state);
+                target.feed().borrow_mut().weekly = result
+                    .map(|issues| Weekly {
+                        selected: issues.first().map(|issue| issue.number),
+                        issues,
+                    })
+                    .into();
                 Self::ensure_home_feed(&target, HomeTab::Popular, cx);
                 cx.notify();
             });
         });
-        page.feed().borrow_mut().weekly = Some(Weekly {
-            issues: Load::Loading,
-            selected: None,
-            _task: task,
-        });
+        page.feed().borrow_mut().weekly = Read::Loading { _task: task };
         cx.notify();
     }
 
