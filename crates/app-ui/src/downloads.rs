@@ -22,6 +22,18 @@ pub fn global(cx: &App) -> Entity<Downloads> {
     cx.global::<GlobalDownloads>().0.clone()
 }
 
+pub(crate) fn recheck_cached(keys: Option<&[Key]>, cx: &mut App) {
+    global(cx).update(cx, |downloads, cx| {
+        if downloads
+            .queue
+            .as_deref_mut()
+            .is_ok_and(|queue| queue.recheck_cached(keys))
+        {
+            cx.notify();
+        }
+    });
+}
+
 pub fn cache_path(path: Option<&PathBuf>, cx: &App) -> Result<PathBuf, String> {
     path.cloned()
         .map_or_else(|| crate::application(cx).offline().default_path(), Ok)

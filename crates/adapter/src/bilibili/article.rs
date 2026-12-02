@@ -5,6 +5,7 @@ use std::num::NonZeroU64;
 
 use chrono::{DateTime, Local};
 
+use app_core::dynamics::AlbumId;
 use serde_json::{Value, json};
 
 use ureq::http::HeaderValue;
@@ -163,6 +164,7 @@ fn read_document(
             kind: SubjectKind::Article,
             oid: id,
         }),
+        album_id: None,
         comments: number(&stats["reply"]),
         comments_closed: false,
         likes: data["is_like"].as_bool().map(|active| Toggle {
@@ -236,6 +238,10 @@ fn opus_document(item: &Value, id: NonZeroU64) -> Result<Article, RequestError> 
         blocks,
         dynamic: Some(DynamicId(id)),
         subject,
+        album_id: subject
+            .filter(|subject| subject.kind == SubjectKind::Album)
+            .and_then(|_| ident(&basic["rid_str"]))
+            .map(AlbumId),
         comments: number(&stat["comment"]["count"]),
         comments_closed: flag(&stat["comment"]["forbidden"]) || flag(&basic["close_comment"]),
         likes: toggle(&stat["like"]),
@@ -314,7 +320,7 @@ mod tests {
             }
         );
         assert_eq!(
-            article.share_card().source,
+            article.share_card().unwrap().source,
             ShareSource::Article(subject.oid)
         );
         let [
@@ -357,5 +363,35 @@ mod tests {
         assert!(before[1].bold);
         assert_eq!(image.still, "https://i0.hdslb.com/a.png");
         assert_eq!(after[0].text, "后文");
+    }
+
+    #[test]
+    fn image_text_uses_an_album_share() {
+        let id = NonZeroU64::new(700).unwrap();
+        let article = opus_document(
+            &json!({
+                "basic": {
+                    "comment_type": 11,
+                    "comment_id_str": "42",
+                    "rid_str": "43",
+                },
+                "modules": [
+                    {"module_author": {"mid": 20, "name": "作者"}},
+                    {"module_content": {"paragraphs": [
+                        {"text": {"nodes": [{"word": {"words": "图文标题"}}]}},
+                    ]}}
+                ]
+            }),
+            id,
+        )
+        .unwrap();
+        let share = article.share_card().unwrap();
+        let ShareSource::Album { id, author } = share.source else {
+            panic!("expected an album share");
+        };
+        assert_eq!(id.0.get(), 43);
+        assert_eq!(author.id.get(), 20);
+        assert_eq!(author.name, "作者");
+        assert_eq!(share.title, "图文标题");
     }
 }

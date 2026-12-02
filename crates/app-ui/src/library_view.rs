@@ -127,7 +127,7 @@ impl LibraryView {
             palette: Palette::LIGHT,
             width: 720.,
         };
-        view.load(cx);
+        view.load(&[], cx);
         view
     }
 
@@ -152,13 +152,13 @@ impl LibraryView {
                     .flatten()
                     .is_some_and(|current| current.uid == previous.uid)
             }) {
-                self.load(cx);
+                self.load(&[], cx);
                 return;
             }
             self.account = None;
             self.history_category = None;
             self.history_categories.clear();
-            self.first_page(cx);
+            self.first_page(&[], cx);
         }
     }
 
@@ -168,19 +168,19 @@ impl LibraryView {
         }
         self.actions.notice = None;
         self.keyword = self.search.read(cx).value().trim().to_owned();
-        self.first_page(cx);
+        self.first_page(&[], cx);
     }
 
-    fn first_page(&mut self, cx: &mut Context<Self>) {
+    fn first_page(&mut self, removed: &[NonZeroU64], cx: &mut Context<Self>) {
         self.position = None;
         self.previous.clear();
         self.selected.clear();
         self.completed.clear();
         self.actions.transfer = None;
-        self.load(cx);
+        self.load(removed, cx);
     }
 
-    fn load(&mut self, cx: &mut Context<Self>) {
+    fn load(&mut self, removed: &[NonZeroU64], cx: &mut Context<Self>) {
         self.account_revision = AccountChanges::revision(cx, self.list.purpose());
         self.scroll.set_offset(Default::default());
         let api = crate::application(cx);
@@ -191,6 +191,7 @@ impl LibraryView {
         let category = self.history_category.clone();
         let keyword = self.keyword.clone();
         let position = self.position.clone();
+        let removed = removed.to_vec();
         let task = cx.spawn(async move |view, cx| {
             let account_api = api.clone();
             let current = cx
@@ -238,13 +239,22 @@ impl LibraryView {
                             &keyword,
                             position,
                         ),
-                        LibraryList::WatchLater => fetch(
-                            &api,
-                            List::WatchLater(watch_later),
-                            account,
-                            &keyword,
-                            position,
-                        ),
+                        LibraryList::WatchLater => {
+                            let mut page = fetch(
+                                &api,
+                                List::WatchLater(watch_later),
+                                account,
+                                &keyword,
+                                position,
+                            )?;
+                            if same_account && !removed.is_empty() {
+                                page.items.retain(|item| match &item.key {
+                                    Some(ListKey::WatchLater(aid)) => !removed.contains(aid),
+                                    _ => true,
+                                });
+                            }
+                            Ok(page)
+                        }
                     }
                 })
                 .await;
@@ -286,7 +296,7 @@ impl LibraryView {
             && let Some(next) = entries.next.clone()
         {
             self.previous.push(self.position.replace(next));
-            self.load(cx);
+            self.load(&[], cx);
         }
     }
 
@@ -295,7 +305,7 @@ impl LibraryView {
             && let Some(previous) = self.previous.pop()
         {
             self.position = previous;
-            self.load(cx);
+            self.load(&[], cx);
         }
     }
 }

@@ -1,7 +1,7 @@
 use crate::{
     RequestError, SITE,
     comments::{Content, Subject, SubjectKind},
-    dynamics::{DynamicId, Person},
+    dynamics::{AlbumId, DynamicId, Person},
     links::{is_main_host, number as path_id, page_path},
     messages::{ShareCard, ShareSource},
     video::VideoAccount,
@@ -61,6 +61,7 @@ pub struct Article {
     pub blocks: Vec<ArticleBlock>,
     pub dynamic: Option<DynamicId>,
     pub subject: Option<Subject>,
+    pub album_id: Option<AlbumId>,
     pub comments: Option<u64>,
     pub comments_closed: bool,
     pub likes: Option<Toggle>,
@@ -107,17 +108,35 @@ impl Article {
             .map(|subject| subject.oid)
     }
 
-    pub fn share_card(&self) -> ShareCard {
-        let source = self
-            .column_id()
-            .map_or(ShareSource::Dynamic, ShareSource::Article);
-        ShareCard {
-            title: self.title.clone(),
+    pub fn share_card(&self) -> Option<ShareCard> {
+        let (source, title) = match self.subject {
+            Some(Subject {
+                kind: SubjectKind::Album,
+                ..
+            }) => (
+                ShareSource::Album {
+                    id: self.album_id?,
+                    author: self.author.clone()?,
+                },
+                if self.summary.is_empty() {
+                    self.title.clone()
+                } else {
+                    self.summary.clone()
+                },
+            ),
+            _ => (
+                self.column_id()
+                    .map_or(ShareSource::Dynamic, ShareSource::Article),
+                self.title.clone(),
+            ),
+        };
+        Some(ShareCard {
+            title,
             description: self.summary.clone(),
             cover: self.cover.clone(),
             url: self.source.url().to_string(),
             source,
-        }
+        })
     }
 }
 

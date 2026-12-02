@@ -292,24 +292,28 @@ impl LibraryView {
     }
 
     fn submit_change(&mut self, change: Change, account: LibraryAccount, cx: &mut Context<Self>) {
-        let success = change.success();
         let update_status = matches!(change, Change::PauseHistory(_));
-        let copy = matches!(
-            change,
-            Change::TransferLater(_, _, WatchLaterTransfer::Copy)
-        );
         self.run_action(
             cx,
-            move |api| change.submit(&api, &account),
+            move |api| {
+                change.submit(&api, &account)?;
+                Ok(change)
+            },
             move |view, result, cx| {
                 match result {
-                    Ok(()) => {
-                        view.actions.notice = Some(success.into());
-                        if copy {
-                            view.selected.clear();
-                            view.actions.transfer = None;
-                        } else if !update_status {
-                            view.first_page(cx);
+                    Ok(change) => {
+                        view.actions.notice = Some(change.success().into());
+                        match change {
+                            Change::TransferLater(_, _, WatchLaterTransfer::Copy) => {
+                                view.selected.clear();
+                                view.actions.transfer = None;
+                            }
+                            Change::RemoveLater(aids)
+                            | Change::TransferLater(aids, _, WatchLaterTransfer::Move) => {
+                                view.first_page(&aids, cx);
+                            }
+                            Change::PauseHistory(_) => {}
+                            _ => view.first_page(&[], cx),
                         }
                     }
                     Err(error) => view.actions.notice = Some(format!("操作失败。{error}")),

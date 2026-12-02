@@ -363,8 +363,10 @@ impl MainView {
         let quit = cx.on_app_quit(|view, cx| {
             view.close_gallery(None, cx);
             view.stop_playback(None, cx);
-            playback_backend(cx).wait_for_stopped_players();
-            async {}
+            let backend = playback_backend(cx);
+            cx.background_executor().spawn(async move {
+                backend.wait_for_stopped_players();
+            })
         });
         let last_home_tab = settings.navigation.first_home_tab();
         let initial_page = if settings.navigation.startup == Destination::Home {
@@ -440,11 +442,11 @@ impl MainView {
 
     fn apply_theme(&self, window: &Window, cx: &mut Context<Self>) {
         let family = cx.global::<LocalFont>().0.clone();
-        ui::theme::apply(self.settings.appearance.mode(window), &family, cx);
+        ui::theme::apply(self.settings.appearance, window, &family, cx);
     }
 
     fn palette(&self, window: &Window) -> Palette {
-        Palette::for_mode(self.settings.appearance.mode(window))
+        Palette::for_appearance(self.settings.appearance, window)
     }
 
     fn edit_settings(
@@ -723,6 +725,7 @@ impl MainView {
                 ArticleEvent::Comments(content, url) => {
                     view.leave_current(window, cx);
                     let comments = cx.new(|cx| CommentsView::page_with_content(content.clone(), url.clone(), window, cx));
+                    article.update(cx, |article, cx| article.track_comments(&comments, cx));
                     view.history.push(Route::Comments(comments));
                     view.show_current(window, cx);
                 }
@@ -1359,6 +1362,7 @@ impl MainView {
                     Page::Home(HomeTab::Live) | Page::Section(Destination::Live) => {
                         self.enter_live_browse(cx)
                     }
+                    Page::Offline => downloads::recheck_cached(None, cx),
                     _ => {}
                 }
                 if page == Page::Section(Destination::Settings) {

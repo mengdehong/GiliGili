@@ -1,9 +1,11 @@
 use gpui_kit::{
-    App,
+    App, Window,
     base::{self, ScrollbarEntrance, ScrollbarMode, ScrollbarStyles},
     component::{Theme, ThemeMode},
     px, rgb,
 };
+
+use crate::{CurrentSettings, preferences::Appearance};
 
 pub const BACKGROUND: u32 = 0xfaf9f6;
 pub const INK: u32 = 0x24292d;
@@ -96,8 +98,25 @@ impl Palette {
         danger_active: 0xdf898e,
     };
 
-    pub const fn for_mode(mode: ThemeMode) -> Self {
-        match mode {
+    const BLACK: Self = Self {
+        background: 0x000000,
+        chrome: 0x000000,
+        popover: 0x151719,
+        surface: 0x0d0f11,
+        hover: 0x1b1e22,
+        pressed: 0x282d33,
+        ..Self::DARK
+    };
+
+    pub(crate) fn current(window: &Window, cx: &App) -> Self {
+        Self::for_appearance(cx.global::<CurrentSettings>().0.appearance, window)
+    }
+
+    pub(crate) fn for_appearance(appearance: Appearance, window: &Window) -> Self {
+        if appearance == Appearance::Black {
+            return Self::BLACK;
+        }
+        match appearance.mode(window) {
             ThemeMode::Light => Self::LIGHT,
             ThemeMode::Dark => Self::DARK,
         }
@@ -119,11 +138,12 @@ pub(crate) fn font_family(cx: &App) -> String {
     .unwrap_or_else(|| Theme::global(cx).font_family.to_string())
 }
 
-pub(crate) fn apply(mode: ThemeMode, family: &str, cx: &mut App) {
+pub(crate) fn apply(appearance: Appearance, window: &Window, family: &str, cx: &mut App) {
+    let mode = appearance.mode(window);
     if Theme::global(cx).mode != mode {
         Theme::change(mode, None, cx);
     }
-    let palette = Palette::for_mode(mode);
+    let palette = Palette::for_appearance(appearance, window);
     Theme::update(cx, |theme| {
         theme.font_family = family.to_owned().into();
         theme.font_size = px(14.);

@@ -83,7 +83,7 @@ impl MainView {
                         video: VideoOptions::default(),
                         output,
                     };
-                    let Ok((player, updates)) = playback_backend(cx).start(
+                    let Ok((player, mut updates)) = playback_backend(cx).start(
                         source,
                         title,
                         options,

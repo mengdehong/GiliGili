@@ -15,11 +15,7 @@ use gpui_kit::{
     base::input::{InlineToken, InputContent, InputState, TextareaState},
 };
 
-use super::{
-    CommentsView, Id, Panel,
-    format,
-    scroll_to,
-};
+use super::{CommentCountChange, CommentsView, Id, Panel, ThreadTarget, format, scroll_to};
 use crate::{LocalHistory, account_view::{offer_login}, ui::Load};
 
 const MAX_PICTURES: usize = 9;
@@ -428,6 +424,11 @@ impl CommentsView {
                 view.work.take();
                 match result {
                     Ok(row) => {
+                        view.change_comment_count(
+                            submission.subject,
+                            CommentCountChange::Added,
+                            cx,
+                        );
                         if view.composer.input.read(cx).content() == submission.input
                             && view.composer.paths == submission.paths
                         {
@@ -501,7 +502,7 @@ impl CommentsView {
                 thread.mode = super::ThreadMode::List;
                 self.select(id);
             } else {
-                self.open_thread(root, Some(id), cx);
+                self.open_thread(root, Some(ThreadTarget::Posted(Box::new(row))), cx);
             }
         } else if matches!(self.panel, Panel::Comments)
             && let Load::Ready(page) = &mut self.page

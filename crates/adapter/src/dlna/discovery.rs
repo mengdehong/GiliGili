@@ -19,7 +19,7 @@ const MAX_DESCRIPTIONS: usize = 24;
 
 pub(crate) fn discover() -> Result<Vec<Device>, String> {
     let interfaces: BTreeMap<_, _> = if_addrs::get_if_addrs()
-        .map_err(|_| "无法读取局域网接口。")?
+        .map_err(|error| format!("无法读取局域网接口（{error}）。"))?
         .into_iter()
         .filter(|interface| {
             interface.is_oper_up() && !interface.is_p2p() && !interface.is_loopback()
@@ -29,16 +29,19 @@ pub(crate) fn discover() -> Result<Vec<Device>, String> {
             IfAddr::V6(_) => None,
         })
         .collect();
-    let searches: Vec<_> = interfaces
-        .into_values()
-        .filter_map(|interface| {
-            search_socket(interface.ip, SEARCH_GROUP)
-                .ok()
-                .map(|socket| (socket, interface))
-        })
-        .collect();
+    let mut searches = Vec::new();
+    let mut failure = None;
+    for interface in interfaces.into_values() {
+        match search_socket(interface.ip, SEARCH_GROUP) {
+            Ok(socket) => searches.push((socket, interface)),
+            Err(error) => failure = Some(error),
+        }
+    }
     if searches.is_empty() {
-        return Err("无法在可用的局域网接口上搜索投屏设备。".into());
+        return Err(match failure {
+            Some(error) => format!("无法启动 DLNA 设备发现（{error}）。"),
+            None => "没有可用于 DLNA 设备发现的 IPv4 局域网接口。".into(),
+        });
     }
     scan(&searches, SEARCH_WINDOW)
 }

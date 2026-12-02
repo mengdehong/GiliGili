@@ -2,7 +2,7 @@ use std::{fmt, time::Duration};
 
 use super::{Command, Phase, Status};
 
-const START_TIMEOUT: Duration = Duration::from_secs(12);
+pub(super) const START_TIMEOUT: Duration = Duration::from_secs(12);
 const SEEK_TOLERANCE: f64 = 0.15;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

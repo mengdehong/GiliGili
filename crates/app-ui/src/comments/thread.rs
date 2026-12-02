@@ -17,13 +17,24 @@ pub(super) enum ThreadMode {
     Context(Id),
 }
 
+pub(super) enum ThreadTarget {
+    Link(Id),
+    Posted(Box<Comment>),
+}
+
+enum Selection {
+    Found(Id),
+    Missing,
+    None,
+}
+
 pub(super) struct Thread {
     pub root: Id,
     pub data: Load<Replies>,
     pub sort: Sort,
     pub mode: ThreadMode,
     pub open_branches: HashSet<Id>,
-    locate: Option<Id>,
+    target: Option<ThreadTarget>,
 }
 
 pub(super) struct Row<'a> {
@@ -33,15 +44,54 @@ pub(super) struct Row<'a> {
 }
 
 impl Thread {
-    pub fn new(root: Id, locate: Option<Id>) -> Self {
+    pub fn new(root: Id, target: Option<ThreadTarget>) -> Self {
         Self {
             root,
             data: Load::Loading,
             sort: Sort::New,
             mode: ThreadMode::List,
             open_branches: HashSet::new(),
-            locate,
+            target,
         }
+    }
+
+    fn receive_page(
+        &mut self,
+        page: NonZeroU32,
+        mut replies: Replies,
+    ) -> (Option<NonZeroU32>, Selection) {
+        replies.next = replies.next.filter(|next| *next > page);
+        if let Load::Ready(current) = &mut self.data {
+            append_unique(&mut current.items, replies.items);
+            current.next = replies.next;
+        } else {
+            self.data = Load::Ready(replies);
+        }
+        let Load::Ready(data) = &mut self.data else {
+            unreachable!()
+        };
+        let selection = match self.target.take() {
+            Some(ThreadTarget::Posted(row)) => {
+                let id = row.id;
+                if !data.items.iter().any(|reply| reply.id == id) {
+                    data.items.push(*row);
+                }
+                Selection::Found(id)
+            }
+            Some(ThreadTarget::Link(id))
+                if data.root.id == id || data.items.iter().any(|row| row.id == id) =>
+            {
+                Selection::Found(id)
+            }
+            Some(ThreadTarget::Link(id)) if data.next.is_some() => {
+                self.target = Some(ThreadTarget::Link(id));
+                Selection::None
+            }
+            Some(ThreadTarget::Link(_)) => Selection::Missing,
+            None => Selection::None,
+        };
+        let scan = self.target.is_some() || self.sort == Sort::Hot || self.mode != ThreadMode::List;
+        (data.next.filter(|_| scan), selection)
     }
 
     pub fn rows(&self, fold_depth: usize, visible: impl Fn(&Comment) -> bool) -> Vec<Row<'_>> {
@@ -198,32 +248,14 @@ impl CommentsView {
                             return None;
                         };
                         let next = match result {
-                            Ok(mut replies) => {
-                                replies.next = replies.next.filter(|next| *next > page);
-                                if let Load::Ready(current) = &mut thread.data {
-                                    append_unique(&mut current.items, replies.items);
-                                    current.next = replies.next;
-                                } else {
-                                    thread.data = Load::Ready(replies);
-                                }
-                                let Load::Ready(data) = &thread.data else {
-                                    unreachable!()
-                                };
-                                let found = thread.locate.filter(|id| {
-                                    data.root.id == *id
-                                        || data.items.iter().any(|row| row.id == *id)
-                                });
-                                if found.is_some() {
-                                    thread.locate = None;
-                                } else if data.next.is_none() && thread.locate.take().is_some() {
-                                    view.notice = Some("这条回复已不可见。".into());
-                                }
-                                let scan = thread.locate.is_some()
-                                    || thread.sort == Sort::Hot
-                                    || thread.mode != ThreadMode::List;
-                                let next = data.next.filter(|_| scan);
-                                if let Some(id) = found {
-                                    view.select(id);
+                            Ok(replies) => {
+                                let (next, selection) = thread.receive_page(page, replies);
+                                match selection {
+                                    Selection::Found(id) => view.select(id),
+                                    Selection::Missing => {
+                                        view.notice = Some("这条回复已不可见。".into());
+                                    }
+                                    Selection::None => {}
                                 }
                                 next
                             }
@@ -249,5 +281,63 @@ impl CommentsView {
             }
         }));
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: Id, root: Option<Id>) -> Comment {
+        Comment {
+            id,
+            root,
+            parent: root,
+            author: Default::default(),
+            message: "回复".into(),
+            posted_at: 0,
+            likes: 0,
+            vote: Default::default(),
+            reply_count: 0,
+            pictures: Vec::new(),
+            emotes: Default::default(),
+            mentions: Default::default(),
+            links: Default::default(),
+            folded: false,
+            pin: None,
+            author_liked: false,
+            commercial: false,
+        }
+    }
+
+    #[test]
+    fn posted_reply_stays_selected_when_the_server_page_is_stale() {
+        let root = row(Id::MIN, None);
+        let posted = row(Id::new(2).unwrap(), Some(root.id));
+        let mut thread = Thread::new(
+            root.id,
+            Some(ThreadTarget::Posted(Box::new(posted.clone()))),
+        );
+
+        let (_, selection) = thread.receive_page(
+            NonZeroU32::MIN,
+            Replies {
+                root: root.clone(),
+                items: Vec::new(),
+                next: NonZeroU32::new(2),
+            },
+        );
+        assert!(matches!(selection, Selection::Found(id) if id == posted.id));
+        assert_eq!(thread.rows(0, |_| true)[0].comment, &posted);
+
+        thread.receive_page(
+            NonZeroU32::new(2).unwrap(),
+            Replies {
+                root,
+                items: vec![posted],
+                next: None,
+            },
+        );
+        assert_eq!(thread.rows(0, |_| true).len(), 1);
     }
 }

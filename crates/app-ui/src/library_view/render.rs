@@ -294,7 +294,7 @@ impl LibraryView {
                 Button::new("retry-library")
                     .label("重试")
                     .disabled(self.actions.working())
-                    .on_click(cx.listener(|view, _, _, cx| view.load(cx))),
+                    .on_click(cx.listener(|view, _, _, cx| view.load(&[], cx))),
             ),
             Read::Ready(Contents::SignIn) => ui::status(
                 self.palette,
@@ -582,7 +582,7 @@ impl Render for LibraryView {
                                     .update(cx, |input, cx| input.set_value("", window, cx));
                                 view.actions.notice = None;
                                 view.keyword.clear();
-                                view.first_page(cx);
+                                view.first_page(&[], cx);
                             })),
                     ),
             )

@@ -515,7 +515,7 @@ impl LiveView {
         let mode = options.mode;
         let title = self.title();
         let backend = crate::playback_backend(cx);
-        let (player, updates) = backend
+        let (player, mut updates) = backend
             .start(
                 media_core::source::Source::Online(stream.into_media(self.selected_host())),
                 title.clone(),

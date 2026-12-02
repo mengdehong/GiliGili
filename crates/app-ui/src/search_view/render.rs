@@ -1,5 +1,6 @@
 use gpui_kit::{
     AnyElement, Context, Div, FontWeight, IntoElement, ObjectFit, SharedString, Window,
+    accesskit::Role,
     component::{checkbox::Checkbox, input::Input},
     div,
     prelude::*,
@@ -426,6 +427,11 @@ impl SearchView {
             });
         let element = div()
             .id(("search-result", index))
+            .role(Role::Link)
+            .aria_label(item.title.clone())
+            .when(!item.subtitle.is_empty(), |row| {
+                row.aria_description(item.subtitle.clone())
+            })
             .w_full()
             .min_w_0()
             .focusable()

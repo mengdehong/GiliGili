@@ -953,7 +953,7 @@ impl DetailView {
             options,
             crate::application(cx).catalog().user_agent(),
         ) {
-            Ok((player, updates)) => {
+            Ok((player, mut updates)) => {
                 if !self.media.audio_only {
                     self.subtitles.restore(player.as_ref());
                 }
@@ -1456,19 +1456,15 @@ impl Render for DetailView {
         };
         let player_height = if self.media.audio_only {
             154.
-        } else if let Some([width, height]) =
-            source_size.filter(|[width, height]| *width > 0 && *height > 0)
-        {
-            let natural_height = player_width * height as f32 / width as f32;
-            if width < height {
-                natural_height
-                    .min(720. * scale)
-                    .min(self.content_height * 0.65)
-            } else {
-                natural_height
-            }
         } else {
-            player_width * 9. / 16.
+            let [width, height] = source_size
+                .filter(|[width, height]| *width > 0 && *height > 0)
+                .unwrap_or([16, 9]);
+            let mut max_height = self.content_height * 0.65;
+            if width < height {
+                max_height = max_height.min(720. * scale);
+            }
+            (player_width * height as f32 / width as f32).min(max_height)
         };
         let root = root
             .flex_1()

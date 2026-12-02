@@ -1,8 +1,10 @@
 use app_core::comments::Comments;
+use app_core::dynamics::AlbumId;
 pub(super) use app_core::messages::*;
 
 mod inbox;
 mod notice;
+mod rpc;
 mod settings;
 
 
@@ -24,7 +26,7 @@ use serde_json::{Value, json};
 
 use super::{
     API, Api, Envelope, RequestError,
-    accounts::{Account, Session},
+    accounts::{Account, Buvid, Session},
     http_error, image_url,
     space::SpaceClient,
 };
@@ -39,23 +41,26 @@ const RECALL: i32 = 5;
 const CUSTOM_FACE: i32 = 6;
 const SHARE: i32 = 7;
 const COMMON_SHARE: i32 = 14;
+const ALBUM_SHARE: u64 = 2;
 
 #[derive(Clone)]
 pub struct MessagesClient {
     api: Api,
     session: Session,
     cookie: HeaderValue,
+    buvid: Option<Buvid>,
     space: SpaceClient,
 }
 
 impl MessagesClient {
-    fn new(api: Api, session: Session, buvid: Option<app_core::accounts::Buvid>) -> Self {
+    fn new(api: Api, session: Session, buvid: Option<Buvid>) -> Self {
         let cookie = session.cookie_header(buvid.as_ref());
-        let space = SpaceClient::new(api.clone(), Some(session.clone()), buvid);
+        let space = SpaceClient::new(api.clone(), Some(session.clone()), buvid.clone());
         Self {
             api,
             session,
             cookie,
+            buvid,
             space,
         }
     }
@@ -352,6 +357,11 @@ fn message_card(kind: i32, content: &Value) -> MessageBody {
                 .map(|bvid| format!("https://www.bilibili.com/video/{bvid}"));
         }
         let pattern = match (kind, number(&content["source"]), content["source"].as_str()) {
+            (SHARE, Some(ALBUM_SHARE), _) => {
+                return id
+                    .and_then(NonZeroU64::new)
+                    .map(|id| AlbumId(id).url().into());
+            }
             (11, _, _) | (_, Some(5), _) => "https://www.bilibili.com/video/av",
             (12, _, _) | (_, Some(6), _) => "https://www.bilibili.com/read/cv",
             (_, Some(7), _) => "https://www.bilibili.com/bangumi/play/ss",
@@ -461,6 +471,20 @@ fn share_fields(card: ShareCard) -> Result<(i32, Value), RequestError> {
         ShareSource::Season(id) => (id, 16),
         ShareSource::Dynamic => (from_url()?, 11),
         ShareSource::Article(id) => (id, 6),
+        ShareSource::Album { id, author } => {
+            let mut content = json!({
+                "id": id.0.to_string(),
+                "title": card.title,
+                "headline": "",
+                "source": ALBUM_SHARE,
+                "author": author.name,
+                "author_id": author.id.to_string(),
+            });
+            if let Some(cover) = card.cover {
+                content["thumb"] = json!(cover);
+            }
+            return Ok((SHARE, content));
+        }
         ShareSource::Live => {
             return Ok((
                 COMMON_SHARE,
@@ -574,6 +598,13 @@ impl MessagesSession for MessagesClient {
     }
 
     fn send(&self, id: ConversationId, message: Outgoing) -> Result<(), RequestError> {
+        let message = match message {
+            Outgoing::Share(card) if matches!(card.source, ShareSource::Album { .. }) => {
+                let (kind, content) = share_fields(card)?;
+                return self.send_album_share(id, kind, content.to_string());
+            }
+            message => message,
+        };
         self.csrf()?;
         let (kind, content) = match message {
             Outgoing::Text(text) => {
@@ -757,5 +788,53 @@ impl app_core::Sessions for Api {
             session,
             buvid,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_core::dynamics::Person;
+
+    #[test]
+    fn album_share_uses_the_album_id_and_opens_as_an_album() {
+        let id = AlbumId(NonZeroU64::new(43).unwrap());
+        let (kind, content) = share_fields(ShareCard {
+            title: "图文标题".into(),
+            description: String::new(),
+            cover: Some("https://i0.hdslb.com/a.png".into()),
+            url: "https://www.bilibili.com/opus/700".into(),
+            source: ShareSource::Album {
+                id,
+                author: Person {
+                    id: NonZeroU64::new(20).unwrap(),
+                    name: "作者".into(),
+                    avatar: None,
+                },
+            },
+        })
+        .unwrap();
+        assert_eq!(kind, 7);
+        assert_eq!(
+            content,
+            json!({
+                "id": "43",
+                "source": 2,
+                "title": "图文标题",
+                "headline": "",
+                "thumb": "https://i0.hdslb.com/a.png",
+                "author": "作者",
+                "author_id": "20",
+            })
+        );
+
+        let MessageBody::Card { url: Some(url), .. } = message_card(kind, &content) else {
+            panic!("expected a link to the album");
+        };
+        assert_eq!(url, "https://t.bilibili.com/43?type=2");
+        assert_eq!(
+            app_core::comments::Source::from_url(&url::Url::parse(&url).unwrap()),
+            None
+        );
     }
 }

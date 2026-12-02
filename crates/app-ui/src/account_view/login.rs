@@ -13,7 +13,7 @@ use gpui_kit::{
     ClipboardItem, Context, Div, Entity, RenderImage, Task, Window,
     base::input::InputState,
     component::{
-        ActiveTheme, WindowExt,
+        WindowExt,
         alert::Alert,
         button::Button,
         input::Input,
@@ -198,7 +198,7 @@ impl AccountView {
         cx.notify();
     }
 
-    fn start_qr(&mut self, cx: &mut Context<Self>) {
+    fn start_qr(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
@@ -206,12 +206,15 @@ impl AccountView {
         self.login.qr = QrState::Loading;
         self.notice = None;
         let app = application(cx);
-        self.login.polling = Some(cx.spawn(async move |view, cx| {
+        self.login.polling = Some(cx.spawn_in(window, async move |view, cx| {
             let executor = cx.background_executor().clone();
             let begin_app = app.clone();
             let begin = executor
                 .spawn(async move {
-                    let challenge = begin_app.authentication().begin_qr().map_err(|error| error.to_string())?;
+                    let challenge = begin_app
+                        .authentication()
+                        .begin_qr()
+                        .map_err(|error| error.to_string())?;
                     let image = QrImage::new(&challenge)?;
                     Ok::<_, String>((Arc::new(challenge), image))
                 })
@@ -219,7 +222,7 @@ impl AccountView {
             let (challenge, image) = match begin {
                 Ok(value) => value,
                 Err(error) => {
-                    let _ = view.update(cx, |this, cx| {
+                    let _ = view.update_in(cx, |this, _, cx| {
                         this.login.cancel_qr();
                         this.notice = Some(error);
                         cx.notify();
@@ -228,7 +231,7 @@ impl AccountView {
                 }
             };
             if view
-                .update(cx, |this, cx| {
+                .update_in(cx, |this, _, cx| {
                     this.login.qr = QrState::ready(image, challenge.expires_at());
                     cx.notify();
                 })
@@ -243,12 +246,15 @@ impl AccountView {
                 let result = executor
                     .spawn(async move { poll_app.authentication().poll_qr(&challenge) })
                     .await;
-                let waiting = view.update(cx, |this, cx| {
+                let waiting = view.update_in(cx, |this, window, cx| {
                     let waiting = match this.login.qr.advance(result) {
                         QrProgress::Waiting => true,
                         QrProgress::Expired => false,
                         QrProgress::Confirmed(session) => {
-                            this.store_session(&session, cx);
+                            let normal_login = this.recovery.is_none();
+                            if this.store_session(&session, cx) && normal_login {
+                                window.close_dialog(cx);
+                            }
                             false
                         }
                         QrProgress::Failed(error) => {
@@ -304,10 +310,12 @@ impl AccountView {
     pub(super) fn open_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.login.password.reset(window, cx);
         self.login.method = Method::Qr;
-        self.start_qr(cx);
+        self.start_qr(window, cx);
         let weak = cx.weak_entity();
         window.open_dialog(cx, move |dialog, window, cx| {
-            let body = weak.update(cx, |view, cx| view.render_login(cx)).ok();
+            let body = weak
+                .update(cx, |view, cx| view.render_login(window, cx))
+                .ok();
             let on_close = weak.clone();
             let close_button = weak.clone();
             ui::dialog(dialog, window, DialogSize::Medium)
@@ -330,8 +338,8 @@ impl AccountView {
         });
     }
 
-    fn render_login(&self, cx: &Context<Self>) -> Div {
-        let palette = Palette::for_mode(cx.theme().mode);
+    fn render_login(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let palette = Palette::current(window, cx);
         let busy = self.pending.is_some();
         let active = Method::ALL
             .iter()
@@ -359,7 +367,7 @@ impl AccountView {
                 view.login.method = method;
                 view.notice = None;
                 if method == Method::Qr {
-                    view.start_qr(cx);
+                    view.start_qr(window, cx);
                 } else {
                     view.login.cancel_qr();
                 }
@@ -527,7 +535,7 @@ impl AccountView {
                 false,
                 busy || matches!(self.login.qr, QrState::Loading),
             )
-            .on_click(cx.listener(|view, _, _, cx| view.start_qr(cx))),
+            .on_click(cx.listener(|view, _, window, cx| view.start_qr(window, cx))),
         )
     }
 }

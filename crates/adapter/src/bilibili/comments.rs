@@ -341,11 +341,13 @@ impl Comments for Api {
 }
 
 const VIDEO_SUBJECT: u32 = 1;
+const ALBUM_SUBJECT: u32 = 11;
 const ARTICLE_SUBJECT: u32 = 12;
 
 pub(super) fn subject_kind(code: u32) -> SubjectKind {
     match code {
         VIDEO_SUBJECT => SubjectKind::Video,
+        ALBUM_SUBJECT => SubjectKind::Album,
         ARTICLE_SUBJECT => SubjectKind::Article,
         code => SubjectKind::Other(code),
     }
@@ -354,6 +356,7 @@ pub(super) fn subject_kind(code: u32) -> SubjectKind {
 fn subject_params(subject: Subject) -> [(&'static str, String); 2] {
     let kind = match subject.kind {
         SubjectKind::Video => VIDEO_SUBJECT,
+        SubjectKind::Album => ALBUM_SUBJECT,
         SubjectKind::Article => ARTICLE_SUBJECT,
         SubjectKind::Other(code) => code,
     };

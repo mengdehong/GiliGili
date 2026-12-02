@@ -3,17 +3,22 @@ pub mod stream;
 use std::{
     io,
     path::{Path, PathBuf},
+    pin::pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+use async_io::Timer;
+use futures_util::future::{Either, select};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
 use crate::{playlist::EndBehavior, source::Source};
+
+const START_WATCHDOG: Duration = stream::START_TIMEOUT.saturating_add(Duration::from_secs(3));
 
 pub const SEEK_SECONDS: i32 = 10;
 pub const DEFAULT_RATES: &[u16] = &[50, 75, 100, 125, 150, 175, 200, 250, 300];
@@ -56,36 +61,87 @@ pub struct Update {
     pub frame: Option<RgbaImage>,
 }
 
+#[derive(Default)]
+struct PendingUpdate {
+    update: Update,
+    attempt: Option<Instant>,
+}
+
 pub struct Updates {
-    changed: async_channel::Receiver<()>,
-    latest: Arc<Mutex<Update>>,
+    changed: Option<async_channel::Receiver<()>>,
+    latest: Arc<Mutex<PendingUpdate>>,
+    startup: Option<Timer>,
 }
 
 pub struct Reporter {
     changed: async_channel::Sender<()>,
-    latest: Arc<Mutex<Update>>,
+    latest: Arc<Mutex<PendingUpdate>>,
 }
 
 impl Updates {
     pub fn channel() -> (Self, Reporter) {
         let (sender, changed) = async_channel::bounded(1);
-        let latest = Arc::new(Mutex::new(Update::default()));
+        let latest = Arc::new(Mutex::new(PendingUpdate::default()));
         let reporter = Reporter {
             changed: sender,
             latest: latest.clone(),
         };
-        (Self { changed, latest }, reporter)
+        (
+            Self {
+                changed: Some(changed),
+                latest,
+                startup: Some(Timer::after(START_WATCHDOG)),
+            },
+            reporter,
+        )
     }
 
-    pub async fn next(&self) -> Option<Update> {
-        self.changed.recv().await.ok()?;
-        Some(std::mem::take(&mut *self.latest.lock().unwrap()))
+    pub async fn next(&mut self) -> Option<Update> {
+        loop {
+            let changed = self.changed.as_ref()?.recv();
+            let received = match &mut self.startup {
+                Some(deadline) => match select(pin!(changed), deadline).await {
+                    Either::Left((result, _)) => Some(result),
+                    Either::Right(_) => None,
+                },
+                None => Some(changed.await),
+            };
+            let Some(received) = received else {
+                self.changed = None;
+                self.startup = None;
+                return Some(Update {
+                    status: Some(Status {
+                        phase: Phase::Failed(stream::StreamError::Timeout.to_string()),
+                        ..Status::default()
+                    }),
+                    frame: None,
+                });
+            };
+            received.ok()?;
+            let PendingUpdate { update, attempt } =
+                std::mem::take(&mut *self.latest.lock().unwrap());
+            if let Some(status) = &update.status
+                && status.phase != Phase::Loading
+            {
+                self.startup = None;
+            } else if let (Some(deadline), Some(attempt)) = (&mut self.startup, attempt) {
+                deadline.set_at(attempt + START_WATCHDOG);
+            }
+            if update.status.is_some() || update.frame.is_some() {
+                return Some(update);
+            }
+        }
     }
 }
 
 impl Reporter {
     pub fn is_closed(&self) -> bool {
         self.changed.is_closed()
+    }
+
+    pub fn begin_attempt(&self) {
+        self.latest.lock().unwrap().attempt = Some(Instant::now());
+        let _ = self.changed.try_send(());
     }
 
     pub fn publish(&self, status: Option<Status>, frame: Option<RgbaImage>) {
@@ -95,13 +151,55 @@ impl Reporter {
         {
             let mut latest = self.latest.lock().unwrap();
             if status.is_some() {
-                latest.status = status;
+                latest.update.status = status;
             }
             if frame.is_some() {
-                latest.frame = frame;
+                latest.update.frame = frame;
             }
         }
         let _ = self.changed.try_send(());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::FutureExt;
+
+    use super::*;
+
+    #[test]
+    fn stalled_start_reports_one_failure_and_closes_the_reporter() {
+        let (mut updates, reporter) = Updates::channel();
+        updates.startup = Some(Timer::at(Instant::now()));
+
+        let update = updates.next().now_or_never().unwrap().unwrap();
+        assert!(matches!(
+            update.status.unwrap().phase,
+            Phase::Failed(message) if message == stream::StreamError::Timeout.to_string()
+        ));
+        assert!(reporter.is_closed());
+        assert!(updates.next().now_or_never().unwrap().is_none());
+    }
+
+    #[test]
+    fn new_candidate_renews_startup_and_a_ready_status_disarms_it() {
+        let (mut updates, reporter) = Updates::channel();
+        updates.startup = Some(Timer::at(Instant::now()));
+
+        reporter.begin_attempt();
+        assert!(updates.next().now_or_never().is_none());
+        reporter.publish(
+            Some(Status {
+                phase: Phase::Playing,
+                ..Status::default()
+            }),
+            None,
+        );
+
+        let update = updates.next().now_or_never().unwrap().unwrap();
+        assert!(matches!(update.status.unwrap().phase, Phase::Playing));
+        assert!(updates.startup.is_none());
+        assert!(!reporter.is_closed());
     }
 }
 

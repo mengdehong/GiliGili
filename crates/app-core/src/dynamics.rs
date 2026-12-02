@@ -8,6 +8,7 @@ use crate::{
     RequestError,
     accounts::Session,
     comments::{Picture, Subject},
+    links::number,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -17,6 +18,35 @@ impl DynamicId {
     pub fn url(self) -> Url {
         Url::parse(&format!("https://www.bilibili.com/opus/{}", self.0))
             .expect("valid numeric dynamic ID")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AlbumId(pub NonZeroU64);
+
+impl AlbumId {
+    const HOST: &str = "t.bilibili.com";
+    const QUERY_VALUE: &str = "2";
+
+    pub(crate) fn from_url(url: &Url) -> Option<Self> {
+        if url.host_str()? != Self::HOST
+            || !url
+                .query_pairs()
+                .any(|(key, value)| key == "type" && value == Self::QUERY_VALUE)
+        {
+            return None;
+        }
+        number(url.path().trim_matches('/')).map(Self)
+    }
+
+    pub fn url(self) -> Url {
+        Url::parse(&format!(
+            "https://{}/{}?type={}",
+            Self::HOST,
+            self.0,
+            Self::QUERY_VALUE
+        ))
+        .expect("valid numeric album ID")
     }
 }
 
