@@ -48,7 +48,6 @@ use app_core::{
     pgc::{Season, SeasonLink},
     streams::StreamOptions,
 };
-use media_core::playback::{PlayerOptions, VideoOptions};
 
 use crate::{
     Incognito, LocalHistory,
@@ -74,10 +73,9 @@ use input::{FullscreenMode, HeldKey, PressedKeys};
 use interactive::InteractiveState;
 use media::{MediaState, ResolvedPlayback};
 use media_core::{
-    playback::{Command, Phase, SEEK_SECONDS, Status},
+    playback::{Command, Phase, Player, PlayerOptions, SEEK_SECONDS, Status, Update, VideoOptions},
     source::Source,
 };
-use media_mpv::{Player, Update};
 use offline::CachedPlayback;
 use options::{OptionsPage, rate_label};
 pub(crate) use pgc::SeasonEvent;
@@ -278,7 +276,7 @@ enum Playback {
     Idle,
     Resolving,
     Active {
-        player: Player,
+        player: Box<dyn Player>,
         media_track: media_session::Track,
         status: Status,
         progress: Progress,
@@ -942,7 +940,7 @@ impl DetailView {
         self.cancel_segment_preview();
         self.release_segment_effects();
         self.playback = Playback::Idle;
-        self.playback = match Player::start(
+        self.playback = match crate::playback_backend(cx).start(
             source,
             title.clone(),
             options,
@@ -950,14 +948,14 @@ impl DetailView {
         ) {
             Ok((player, updates)) => {
                 if !self.media.audio_only {
-                    self.subtitles.restore(&player);
+                    self.subtitles.restore(player.as_ref());
                 }
                 let mut checkpoint = Checkpoint::new();
                 checkpoint.position = previous_checkpoint;
                 let media_track = media_session::Track::new(
                     title,
                     mode,
-                    &player,
+                    player.as_ref(),
                     window,
                     cx,
                     Self::media_command,

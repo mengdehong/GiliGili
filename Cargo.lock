@@ -338,7 +338,6 @@ dependencies = [
  "http",
  "image",
  "media-core",
- "media-mpv",
  "platform",
  "qrcode",
  "regex",
@@ -2484,6 +2483,7 @@ dependencies = [
  "adapter",
  "app-core",
  "app-ui",
+ "media-mpv",
  "serde_json",
  "storage",
 ]
@@ -4903,15 +4903,15 @@ dependencies = [
 name = "media-core"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "image",
  "serde",
- "tempfile",
 ]
 
 [[package]]
 name = "media-mpv"
 version = "0.1.0"
 dependencies = [
- "async-channel",
  "glow",
  "image",
  "khronos-egl",

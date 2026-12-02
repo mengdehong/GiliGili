@@ -9,8 +9,7 @@ use gpui_kit::{AnyWindowHandle, App, Context, Global, Task, Window};
 pub(crate) use platform::media_session::Command;
 use platform::media_session::{self, Playback, Snapshot, Source};
 
-use media_mpv::{AudioGate, Player};
-use media_core::playback::{Mode, Phase, Status};
+use media_core::playback::{AudioGate, Mode, Phase, Player, Status};
 use crate::preferences::media::WindowAudio;
 
 struct Active {
@@ -144,7 +143,7 @@ impl Track {
     pub(crate) fn new<T: 'static>(
         title: String,
         mode: Mode,
-        player: &Player,
+        player: &dyn Player,
         window: &Window,
         cx: &mut Context<T>,
         handle: fn(&mut T, Command, &mut Window, &mut Context<T>),

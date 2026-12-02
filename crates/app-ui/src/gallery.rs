@@ -24,10 +24,9 @@ use crate::{
     ui::{self, Palette},
 };
 use media_core::{
-    playback::{Command, Mode, Phase, Status, SuperResolution},
+    playback::{Command, Mode, Phase, Player, Status, SuperResolution},
     source::Source,
 };
-use media_mpv::Player;
 
 use self::export::{Save, SaveStatus};
 use cover::VideoCover;
@@ -65,7 +64,7 @@ impl OpenGallery {
 gpui_kit::actions!(gallery, [CloseGallery]);
 
 struct Motion {
-    player: Player,
+    player: Box<dyn Player>,
     frame: Entity<VideoFrame>,
     status: Status,
     _updates: Task<()>,
@@ -207,8 +206,9 @@ impl Gallery {
             video: Default::default(),
             output,
         };
+        let backend = crate::playback_backend(cx);
         self.motion = Some(
-            Player::start(
+            backend.start(
                 source,
                 "Live Photo".into(),
                 options,

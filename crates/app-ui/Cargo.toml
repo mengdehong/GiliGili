@@ -15,7 +15,6 @@ gpui-kit.workspace = true
 http.workspace = true
 image.workspace = true
 media-core.workspace = true
-media-mpv.workspace = true
 platform.workspace = true
 qrcode.workspace = true
 regex.workspace = true

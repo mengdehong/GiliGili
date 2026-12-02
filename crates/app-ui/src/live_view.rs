@@ -34,8 +34,7 @@ use crate::{
     ui::{self, Palette},
     volume_control,
 };
-use media_core::playback::{Command, Phase, Status};
-use media_mpv::Player;
+use media_core::playback::{Command, Phase, Player, Status, Update};
 
 use self::{chat::Chat, messages::Messages};
 
@@ -63,7 +62,7 @@ enum State {
 }
 
 struct Active {
-    player: Player,
+    player: Box<dyn Player>,
     media_track: media_session::Track,
     status: Status,
     paused: bool,
@@ -480,14 +479,16 @@ impl LiveView {
         };
         let mode = options.mode;
         let title = self.title();
-        let (player, updates) = Player::start(
+        let backend = crate::playback_backend(cx);
+        let (player, updates) = backend.start(
             media_core::source::Source::Online(stream.into_media(self.selected_host())),
             title.clone(),
             options,
             crate::application(cx).catalog().user_agent(),
         )
         .map_err(|error| RequestError::Unavailable(format!("无法启动播放器（{error}）。")))?;
-        let media_track = media_session::Track::new(title, mode, &player, window, cx, Self::media_command);
+        let media_track =
+            media_session::Track::new(title, mode, player.as_ref(), window, cx, Self::media_command);
         self.state = State::Active(Active {
             player,
             media_track,
@@ -516,7 +517,7 @@ impl LiveView {
 
     fn update_playback(
         &mut self,
-        update: media_mpv::Update,
+        update: Update,
         retry: u8,
         window: &mut Window,
         cx: &mut Context<Self>,

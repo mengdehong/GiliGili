@@ -3,22 +3,18 @@ mod software;
 
 use std::{
     cell::Cell,
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
-use image::RgbaImage;
 use libmpv2::{Error as MpvError, Mpv, events::Event, mpv_end_file_reason, mpv_error};
 use media_core::{
     playback::{
-        Buffer, Command, Mode, Options, Phase, PlaybackInfo, Status, SubtitleFile, VideoSync,
+        AudioGate, Backend, Buffer, Command, Mode, Options, Phase, PlaybackInfo, Player, Reporter,
+        Status, SubtitleFile, Updates, VideoSync,
         stream::{PositionSample, Retry, StreamError, StreamEvent, StreamState},
     },
     source::{LocalTracks, MediaCandidate, Source, TrackVolume},
@@ -28,32 +24,18 @@ use renderer::Renderer;
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(8);
 const STATUS_INTERVAL: Duration = Duration::from_millis(100);
-static STOPPING_PLAYERS: Mutex<Vec<thread::JoinHandle<()>>> = Mutex::new(Vec::new());
 
 #[derive(Default)]
-pub struct Update {
-    pub status: Option<Status>,
-    pub frame: Option<RgbaImage>,
+pub struct MpvBackend {
+    stopping: Arc<Mutex<Vec<thread::JoinHandle<()>>>>,
 }
 
-pub struct Player {
+struct MpvPlayer {
     commands: mpsc::Sender<Command>,
     audio: AudioGate,
     viewport: Cell<[u32; 2]>,
     worker: Option<thread::JoinHandle<()>>,
-}
-
-#[derive(Clone, Default)]
-pub struct AudioGate(Arc<AtomicBool>);
-
-impl AudioGate {
-    pub fn set_muted(&self, muted: bool) {
-        self.0.store(muted, Ordering::Relaxed);
-    }
-
-    fn muted(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
-    }
+    stopping: Arc<Mutex<Vec<thread::JoinHandle<()>>>>,
 }
 
 struct PlayerMute {
@@ -71,16 +53,6 @@ impl PlayerMute {
         }
         Ok(())
     }
-}
-
-pub struct Updates {
-    changed: async_channel::Receiver<()>,
-    latest: Arc<Mutex<Update>>,
-}
-
-struct Reporter {
-    changed: async_channel::Sender<()>,
-    latest: Arc<Mutex<Update>>,
 }
 
 #[derive(Default)]
@@ -110,20 +82,16 @@ impl SubtitlePlayback {
     }
 }
 
-impl Player {
-    pub fn start(
+impl Backend for MpvBackend {
+    fn start(
+        &self,
         media: Source,
         title: String,
         options: Options,
         user_agent: &'static str,
-    ) -> io::Result<(Self, Updates)> {
+    ) -> io::Result<(Box<dyn Player>, Updates)> {
         let (commands, receiver) = mpsc::channel();
-        let (sender, changed) = async_channel::bounded(1);
-        let latest = Arc::new(Mutex::new(Update::default()));
-        let reporter = Reporter {
-            changed: sender,
-            latest: latest.clone(),
-        };
+        let (updates, reporter) = Updates::channel();
         let audio = AudioGate::default();
         let background_audio = audio.clone();
         let worker = thread::Builder::new()
@@ -148,25 +116,41 @@ impl Player {
                 }
             })?;
         Ok((
-            Self {
+            Box::new(MpvPlayer {
                 commands,
                 audio,
                 viewport: Cell::default(),
                 worker: Some(worker),
-            },
-            Updates { changed, latest },
+                stopping: self.stopping.clone(),
+            }),
+            updates,
         ))
     }
 
-    pub fn audio_gate(&self) -> AudioGate {
+    fn prepare_vtt(&self, text: &str) -> io::Result<SubtitleFile> {
+        let mut file = tempfile::Builder::new().suffix(".vtt").tempfile()?;
+        file.write_all(text.as_bytes())?;
+        Ok(SubtitleFile::Vtt(Arc::new(file.into_temp_path())))
+    }
+
+    fn wait_for_stopped_players(&self) {
+        let stopping = std::mem::take(&mut *self.stopping.lock().unwrap());
+        for worker in stopping {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Player for MpvPlayer {
+    fn audio_gate(&self) -> AudioGate {
         self.audio.clone()
     }
 
-    pub fn send(&self, command: Command) {
+    fn send(&self, command: Command) {
         let _ = self.commands.send(command);
     }
 
-    pub fn resize(&self, width: f32, height: f32, scale: f32) {
+    fn resize(&self, width: f32, height: f32, scale: f32) {
         let size = [width, height].map(|side| (side * scale).ceil().max(1.) as u32);
         if self.viewport.replace(size) != size {
             self.send(Command::Resize(size));
@@ -174,45 +158,13 @@ impl Player {
     }
 }
 
-impl Drop for Player {
+impl Drop for MpvPlayer {
     fn drop(&mut self) {
-        let mut stopping = STOPPING_PLAYERS.lock().unwrap();
+        let mut stopping = self.stopping.lock().unwrap();
         stopping.retain(|worker| !worker.is_finished());
         if let Some(worker) = self.worker.take().filter(|worker| !worker.is_finished()) {
             stopping.push(worker);
         }
-    }
-}
-
-pub fn wait_for_stopped_players() {
-    let stopping = std::mem::take(&mut *STOPPING_PLAYERS.lock().unwrap());
-    for worker in stopping {
-        let _ = worker.join();
-    }
-}
-
-impl Updates {
-    pub async fn next(&self) -> Option<Update> {
-        self.changed.recv().await.ok()?;
-        Some(std::mem::take(&mut *self.latest.lock().unwrap()))
-    }
-}
-
-impl Reporter {
-    fn publish(&self, status: Option<Status>, frame: Option<RgbaImage>) {
-        if status.is_none() && frame.is_none() {
-            return;
-        }
-        {
-            let mut latest = self.latest.lock().unwrap();
-            if status.is_some() {
-                latest.status = status;
-            }
-            if frame.is_some() {
-                latest.frame = frame;
-            }
-        }
-        let _ = self.changed.try_send(());
     }
 }
 
@@ -317,7 +269,7 @@ fn run(
     let mut viewport = [0, 0];
     let mut candidates = candidates.into_iter().peekable();
     while let Some(candidate) = candidates.next() {
-        if reporter.changed.is_closed() {
+        if reporter.is_closed() {
             return Ok(());
         }
         let video = renderer.is_some();

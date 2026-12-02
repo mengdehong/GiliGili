@@ -1,4 +1,4 @@
-use media_core::playback::PictureFit;
+use media_core::playback::{PictureFit, Player};
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, Context, CursorStyle, DisplayId, Div, Entity, FocusHandle,
     Global, KeyDownEvent, KeyUpEvent, MouseButton, Pixels, Point, ResizeEdge, ScrollEvent, Size,
@@ -8,7 +8,6 @@ use gpui_kit::{
 
 use platform::desktop::set_topmost;
 
-use media_mpv::Player;
 use crate::{shortcuts::{Shortcut, ShortcutBindings, dismiss_key}, ui::{self, Palette}};
 
 use super::{DetailView, Phase, Playback, VideoFrame, input::PressedKeys, video_layout};
@@ -313,7 +312,7 @@ impl PipSource for DetailView {
             };
         };
         let (frame, picture) = render_frame(
-            player,
+            player.as_ref(),
             self.video_options().fit,
             status.display_size,
             &self.frame,
@@ -390,7 +389,7 @@ impl PipSource for DetailView {
 }
 
 pub(crate) fn render_frame(
-    player: &Player,
+    player: &dyn Player,
     fit: PictureFit,
     display_size: Option<[u32; 2]>,
     frame: &Entity<VideoFrame>,

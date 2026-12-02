@@ -30,8 +30,8 @@ fn workspace_dependencies_respect_architecture_boundaries() {
     for package in packages {
         let name = package["name"].as_str().unwrap();
         let allowed: &[&str] = match name {
-            "giligili" => &["adapter", "app-core", "app-ui", "storage"],
-            "app-ui" => &["app-core", "media-core", "media-mpv", "platform"],
+            "giligili" => &["adapter", "app-core", "app-ui", "media-mpv", "storage"],
+            "app-ui" => &["app-core", "media-core", "platform"],
             "adapter" | "platform" | "storage" => &["app-core", "media-core"],
             "app-core" | "media-mpv" => &["media-core"],
             "media-core" => &[],

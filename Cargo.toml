@@ -97,6 +97,7 @@ description = "A native Bilibili desktop client"
 adapter.workspace = true
 app-core.workspace = true
 app-ui.workspace = true
+media-mpv.workspace = true
 storage.workspace = true
 
 [dev-dependencies]

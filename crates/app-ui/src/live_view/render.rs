@@ -222,7 +222,7 @@ impl LiveView {
                     .justify_center()
                     .children(active.filter(|_| !self.audio_only).map(|active| {
                         render_frame(
-                            &active.player,
+                            active.player.as_ref(),
                             self.fit,
                             active.status.display_size,
                             &self.frame,

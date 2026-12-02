@@ -4,13 +4,17 @@ use app_core::Application;
 use storage::{backup::WebDav, cache::MemoryCache, offline::LocalFiles};
 
 fn main() {
-    app_ui::run(storage::backup::LocalFiles, |prefs| {
-        let cache = Arc::new(MemoryCache::new(prefs.cache_max_bytes));
-        Ok(Application::new(
-            adapter::connect(prefs, cache)?,
-            storage::Repositories,
-            WebDav,
-            LocalFiles,
-        ))
-    });
+    app_ui::run(
+        storage::backup::LocalFiles,
+        media_mpv::MpvBackend::default(),
+        |prefs| {
+            let cache = Arc::new(MemoryCache::new(prefs.cache_max_bytes));
+            Ok(Application::new(
+                adapter::connect(prefs, cache)?,
+                storage::Repositories,
+                WebDav,
+                LocalFiles,
+            ))
+        },
+    );
 }

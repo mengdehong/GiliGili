@@ -16,8 +16,7 @@ use app_core::{
 };
 use gpui_kit::{Context, PathPromptOptions, Pixels, Task};
 
-use media_core::playback::{Command, Status, SubtitleFile};
-use media_mpv::Player;
+use media_core::playback::{Backend, Command, Player, Status, SubtitleFile};
 
 use super::{DetailView, OptionsPage, Playback};
 
@@ -65,7 +64,7 @@ struct Drag {
 }
 
 impl Subtitles {
-    pub(super) fn restore(&self, player: &Player) {
+    pub(super) fn restore(&self, player: &dyn Player) {
         if self.revision != 0 {
             let file = self
                 .active
@@ -188,6 +187,7 @@ impl DetailView {
             return;
         };
         let api = self.api.clone();
+        let backend = crate::playback_backend(cx);
         self.subtitles.pending = Some((
             index,
             cx.spawn(async move |view, cx| {
@@ -202,7 +202,7 @@ impl DetailView {
                                 .map_err(|error| error.to_string())?,
                             TrackSource::Local => unreachable!(),
                         };
-                        SubtitleFile::vtt(&vtt).map_err(|error| error.to_string())
+                        backend.prepare_vtt(&vtt).map_err(|error| error.to_string())
                     })
                     .await;
                 let _ = view.update(cx, |view, cx| {
@@ -241,7 +241,7 @@ impl DetailView {
         self.subtitles.active = index;
         self.subtitles.revision = self.subtitles.revision.wrapping_add(1);
         if let Playback::Active { player, .. } = &self.playback {
-            self.subtitles.restore(player);
+            self.subtitles.restore(player.as_ref());
         }
         cx.notify();
     }
@@ -257,12 +257,13 @@ impl DetailView {
             prompt: Some("载入本地字幕".into()),
         });
         let api = self.api.clone();
+        let backend = crate::playback_backend(cx);
         self.subtitles.dialog = Some(cx.spawn(async move |view, cx| {
             let result = match prompt.await {
                 Ok(Ok(Some(paths))) => match paths.into_iter().next() {
                     Some(path) => Some(
                         cx.background_executor()
-                            .spawn(async move { local_track(path, &api) })
+                            .spawn(async move { local_track(path, &api, backend.as_ref()) })
                             .await,
                     ),
                     None => None,
@@ -354,7 +355,7 @@ impl DetailView {
     }
 }
 
-fn local_track(path: PathBuf, api: &Application) -> Result<Track, String> {
+fn local_track(path: PathBuf, api: &Application, backend: &dyn Backend) -> Result<Track, String> {
     let extension = path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -382,7 +383,7 @@ fn local_track(path: PathBuf, api: &Application) -> Result<Track, String> {
                 return Err("字幕文件超过 4 MiB。".into());
             }
             let vtt = api.subtitles().import_bcc(&source)?;
-            SubtitleFile::vtt(&vtt).map_err(|error| error.to_string())?
+            backend.prepare_vtt(&vtt).map_err(|error| error.to_string())?
         }
         _ => return Err("请选择 VTT、SRT、ASS、SSA 或哔哩哔哩 JSON 字幕。".into()),
     };

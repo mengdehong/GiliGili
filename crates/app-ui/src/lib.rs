@@ -90,11 +90,13 @@ use space_view::{SpaceEvent, SpaceView};
 use ui::Palette;
 
 use app_core::backup::LocalData;
+use media_core::playback::Backend;
 use platform::{APP_NAME, web_login};
 
 struct Services {
     application: Application,
     local_data: Arc<dyn LocalData<Settings>>,
+    playback_backend: Arc<dyn Backend>,
 }
 
 impl Global for Services {}
@@ -105,6 +107,10 @@ fn application(cx: &gpui_kit::App) -> Application {
 
 fn local_data(cx: &gpui_kit::App) -> Arc<dyn LocalData<Settings>> {
     cx.global::<Services>().local_data.clone()
+}
+
+fn playback_backend(cx: &gpui_kit::App) -> Arc<dyn Backend> {
+    cx.global::<Services>().playback_backend.clone()
 }
 
 actions!(
@@ -340,7 +346,7 @@ impl MainView {
         let quit = cx.on_app_quit(|view, cx| {
             view.close_gallery(None, cx);
             view.stop_playback(None, cx);
-            media_mpv::wait_for_stopped_players();
+            playback_backend(cx).wait_for_stopped_players();
             async {}
         });
         let last_home_tab = settings.navigation.first_home_tab();
@@ -1922,6 +1928,7 @@ fn register_local_font(
 
 pub fn run(
     local: impl LocalData<Settings> + 'static,
+    playback_backend: impl Backend + 'static,
     connect: impl FnOnce(&app_core::NetworkPrefs) -> Result<Application, String> + 'static,
 ) {
     if let Some(entry) = web_login::window_entry() {
@@ -1986,6 +1993,7 @@ pub fn run(
         cx.set_global(Services {
             application: api,
             local_data: local.clone(),
+            playback_backend: Arc::new(playback_backend),
         });
         media_session::init(settings.media.window_audio, cx);
         cx.set_global(Incognito::from_settings(&settings));

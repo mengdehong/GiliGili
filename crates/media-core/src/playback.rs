@@ -1,18 +1,109 @@
 pub mod stream;
 
 use std::{
-    io::{self, Write},
+    io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
+use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
-use crate::playlist::EndBehavior;
+use crate::{playlist::EndBehavior, source::Source};
 
 pub const SEEK_SECONDS: i32 = 10;
 pub const DEFAULT_RATES: &[u16] = &[50, 75, 100, 125, 150, 175, 200, 250, 300];
+
+pub trait Backend: Send + Sync {
+    fn start(
+        &self,
+        media: Source,
+        title: String,
+        options: Options,
+        user_agent: &'static str,
+    ) -> io::Result<(Box<dyn Player>, Updates)>;
+
+    fn prepare_vtt(&self, text: &str) -> io::Result<SubtitleFile>;
+    fn wait_for_stopped_players(&self);
+}
+
+pub trait Player {
+    fn audio_gate(&self) -> AudioGate;
+    fn send(&self, command: Command);
+    fn resize(&self, width: f32, height: f32, scale: f32);
+}
+
+#[derive(Clone, Default)]
+pub struct AudioGate(Arc<AtomicBool>);
+
+impl AudioGate {
+    pub fn set_muted(&self, muted: bool) {
+        self.0.store(muted, Ordering::Relaxed);
+    }
+
+    pub fn muted(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Default)]
+pub struct Update {
+    pub status: Option<Status>,
+    pub frame: Option<RgbaImage>,
+}
+
+pub struct Updates {
+    changed: async_channel::Receiver<()>,
+    latest: Arc<Mutex<Update>>,
+}
+
+pub struct Reporter {
+    changed: async_channel::Sender<()>,
+    latest: Arc<Mutex<Update>>,
+}
+
+impl Updates {
+    pub fn channel() -> (Self, Reporter) {
+        let (sender, changed) = async_channel::bounded(1);
+        let latest = Arc::new(Mutex::new(Update::default()));
+        let reporter = Reporter {
+            changed: sender,
+            latest: latest.clone(),
+        };
+        (Self { changed, latest }, reporter)
+    }
+
+    pub async fn next(&self) -> Option<Update> {
+        self.changed.recv().await.ok()?;
+        Some(std::mem::take(&mut *self.latest.lock().unwrap()))
+    }
+}
+
+impl Reporter {
+    pub fn is_closed(&self) -> bool {
+        self.changed.is_closed()
+    }
+
+    pub fn publish(&self, status: Option<Status>, frame: Option<RgbaImage>) {
+        if status.is_none() && frame.is_none() {
+            return;
+        }
+        {
+            let mut latest = self.latest.lock().unwrap();
+            if status.is_some() {
+                latest.status = status;
+            }
+            if frame.is_some() {
+                latest.frame = frame;
+            }
+        }
+        let _ = self.changed.try_send(());
+    }
+}
 
 pub enum Command {
     TogglePause,
@@ -39,16 +130,10 @@ pub enum Command {
 #[derive(Clone)]
 pub enum SubtitleFile {
     Local(PathBuf),
-    Vtt(Arc<tempfile::TempPath>),
+    Vtt(Arc<dyn AsRef<Path> + Send + Sync>),
 }
 
 impl SubtitleFile {
-    pub fn vtt(text: &str) -> io::Result<Self> {
-        let mut file = tempfile::Builder::new().suffix(".vtt").tempfile()?;
-        file.write_all(text.as_bytes())?;
-        Ok(Self::Vtt(Arc::new(file.into_temp_path())))
-    }
-
     pub fn path(&self) -> &Path {
         match self {
             Self::Local(path) => path,
