@@ -2,21 +2,24 @@ use app_core::list::{
     AddedOrder, HistoryCategory, ListItem, ListKey, Progress, WatchLaterCleanup, WatchLaterFilter,
     WatchLaterTransfer,
 };
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::{
-    Context, Div, FontWeight, ObjectFit, Stateful, Window,
+    Context, Div, FontWeight, Stateful, Window,
     component::{
         Disableable, Selectable, Sizable,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
-        input::Input,
         menu::{DropdownMenu, PopupMenuItem},
     },
     div,
     prelude::*,
-    rems, rgb,
+    px, rems, rgb,
 };
 
-use crate::{gallery::{VideoCardMenu, VideoCreator}, ui::{self, Load}};
+use crate::{
+    gallery::{VideoCardMenu, VideoCreator},
+    ui::{self, Load},
+};
 
 use super::{
     Contents, LibraryEvent, LibraryList, LibraryView,
@@ -271,22 +274,36 @@ impl LibraryView {
             Load::Loading => ui::notice(self.palette, "正在加载…", None),
             Load::Failed(error) if error.needs_sign_in() => {
                 ui::notice(self.palette, "需要登录", Some(&error.to_string())).child(
-                    crate::account_view::login_button("login-library", self.list.purpose(), cx, |view, _, cx| {
-                        view.refresh_account(cx);
-                    }),
+                    crate::account_view::login_button(
+                        "login-library",
+                        self.list.purpose(),
+                        cx,
+                        |view, _, cx| {
+                            view.refresh_account(cx);
+                        },
+                    ),
                 )
             }
-            Load::Failed(error) => {
-                ui::notice(self.palette, "无法加载列表", Some(&error.to_string())).child(
-                    Button::new("retry-library")
-                        .label("重试")
-                        .disabled(self.actions.working())
-                        .on_click(cx.listener(|view, _, _, cx| view.load(cx))),
-                )
-            }
-            Load::Ready(Contents::SignIn) => ui::notice(
+            Load::Failed(error) => ui::status(
                 self.palette,
-                "需要登录",
+                ui::Notice::Error,
+                "无法加载列表",
+                Some(&error.to_string()),
+            )
+            .child(
+                Button::new("retry-library")
+                    .label("重试")
+                    .disabled(self.actions.working())
+                    .on_click(cx.listener(|view, _, _, cx| view.load(cx))),
+            ),
+            Load::Ready(Contents::SignIn) => ui::status(
+                self.palette,
+                ui::Notice::SignIn,
+                if matches!(self.list, LibraryList::History) {
+                    "登录后查看观看记录"
+                } else {
+                    "登录后查看稍后再看"
+                },
                 Some(match self.list {
                     LibraryList::History => "请在「账号与登录」选择用于观看记录的账号。",
                     _ => "请在「账号与登录」选择主账号。",
@@ -301,19 +318,27 @@ impl LibraryView {
             Load::Ready(Contents::Entries(entries)) if entries.items.is_empty() => ui::notice(
                 self.palette,
                 if self.keyword.is_empty() {
-                    "列表为空"
+                    match self.list {
+                        LibraryList::History => "暂无观看记录",
+                        LibraryList::WatchLater => "暂无稍后再看",
+                    }
                 } else {
                     "没有匹配的内容"
                 },
-                None,
+                Some(if self.keyword.is_empty() {
+                    "观看或收藏视频后，可在这里继续播放。"
+                } else {
+                    "试试其他关键词。"
+                }),
             ),
-            Load::Ready(Contents::Entries(entries)) => div().flex().flex_col().gap_2().children(
-                entries
-                    .items
-                    .iter()
-                    .enumerate()
-                    .map(|(index, item)| self.entry(index, item, cx)),
-            ),
+            Load::Ready(Contents::Entries(entries)) => {
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(entries.items.iter().enumerate().map(|(index, item)| {
+                        self.entry(index, item, index + 1 < entries.items.len(), cx)
+                    }))
+            }
         }
     }
 
@@ -323,6 +348,8 @@ impl LibraryView {
         title: String,
         summary: String,
         cover: Option<&String>,
+        progress: Option<f32>,
+        metrics: ui::MediaRow,
         action: Option<LibraryEvent>,
         creator: Option<VideoCreator>,
         cx: &Context<Self>,
@@ -335,7 +362,8 @@ impl LibraryView {
             _ => None,
         };
         let play = action.clone();
-        let element = div().id(("library-entry-content", index))
+        let element = div()
+            .id(("library-entry-content", index))
             .flex_1()
             .min_w_0()
             .flex()
@@ -355,17 +383,7 @@ impl LibraryView {
                         }))
                 },
             )
-            .when_some(cover, |content, cover| {
-                content.child(
-                    div()
-                        .flex_none()
-                        .w(rems(6.))
-                        .h(rems(3.5))
-                        .rounded_md()
-                        .overflow_hidden()
-                        .child(ui::cover(Some(cover), ObjectFit::Cover)),
-                )
-            })
+            .children(cover.map(|cover| metrics.thumbnail(cover, progress, self.palette)))
             .child(
                 div()
                     .flex_1()
@@ -375,50 +393,66 @@ impl LibraryView {
                     .gap_1()
                     .child(
                         div()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(14.))
+                            .line_height(px(22.))
                             .line_clamp(2)
                             .child(title),
                     )
                     .when(!summary.is_empty(), |text| {
                         text.child(
                             div()
-                                .text_sm()
+                                .text_size(px(12.))
+                                .line_height(px(18.))
                                 .truncate()
                                 .text_color(rgb(self.palette.muted))
                                 .child(summary),
                         )
                     }),
             );
-        VideoCardMenu::bind(element, video.map(|video| {
-            video.on_play(cx.listener(move |view, _, _, cx| {
-                if let Some(LibraryEvent::Open { target, progress, .. }) = &play
-                    && !view.actions.working()
-                {
-                    view.open_item(LibraryEvent::Open {
-                        target: target.clone(),
-                        progress: *progress,
-                        play_now: true,
-                    }, cx);
-                }
-            }))
-        }))
+        VideoCardMenu::bind(
+            element,
+            video.map(|video| {
+                video.on_play(cx.listener(move |view, _, _, cx| {
+                    if let Some(LibraryEvent::Open {
+                        target, progress, ..
+                    }) = &play
+                        && !view.actions.working()
+                    {
+                        view.open_item(
+                            LibraryEvent::Open {
+                                target: target.clone(),
+                                progress: *progress,
+                                play_now: true,
+                            },
+                            cx,
+                        );
+                    }
+                }))
+            }),
+        )
     }
 
-    fn entry_row(&self, index: usize) -> Stateful<Div> {
+    fn entry_row(&self, index: usize, metrics: ui::MediaRow, divider: bool) -> Stateful<Div> {
         div()
             .id(("library-entry", index))
             .flex()
             .items_center()
-            .gap_3()
-            .min_h(rems(3.5))
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(self.palette.border))
-            .bg(rgb(self.palette.surface))
-            .p_2()
+            .gap(px(12.))
+            .min_h(metrics.height)
+            .py(px(8.))
+            .when(divider, |row| {
+                row.border_b_1().border_color(rgb(self.palette.border))
+            })
     }
 
-    fn entry(&self, index: usize, item: &ListItem, cx: &Context<Self>) -> impl IntoElement {
+    fn entry(
+        &self,
+        index: usize,
+        item: &ListItem,
+        divider: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let mut summary = item.subtitle.clone();
         let duration = item.duration.filter(|time| !time.is_zero());
         let progress = item.progress.filter(|progress| {
@@ -443,17 +477,30 @@ impl LibraryView {
             progress: item.progress,
             play_now: false,
         });
+        let scale = cx.global::<crate::CurrentSettings>().0.scale();
+        let metrics = ui::MediaRow::new(
+            crate::navigation::chrome::content_width(self.width, scale),
+            scale,
+        );
+        let fraction = progress.and_then(|progress| match progress {
+            Progress::Elapsed(elapsed) => {
+                duration.map(|duration| (elapsed.as_secs_f64() / duration.as_secs_f64()) as f32)
+            }
+            Progress::Completed => Some(1.),
+        });
         let content = self.entry_content(
             index,
             item.title.clone(),
             summary,
             item.cover.as_ref(),
+            fraction,
+            metrics,
             action,
             VideoCreator::known(item.owner_id, &item.subtitle),
             cx,
         );
         let busy = self.actions.working();
-        self.entry_row(index)
+        self.entry_row(index, metrics, divider)
             .when_some(item.key.clone(), |row, key| {
                 let selected = self.selected.contains(&key);
                 row.child(
@@ -490,6 +537,8 @@ impl LibraryView {
 impl Render for LibraryView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let busy = self.actions.working();
+        let inset =
+            crate::navigation::chrome::INSET * cx.global::<crate::CurrentSettings>().0.scale();
         let previous = !self.previous.is_empty();
         let next = self.entries().is_some_and(|entries| entries.next.is_some());
         div()
@@ -504,9 +553,13 @@ impl Render for LibraryView {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .px_3()
-                    .pt_3()
-                    .child(Input::new(&self.search).w(rems(19.)).max_w_full())
+                    .px(px(inset))
+                    .pt(px(inset))
+                    .child(
+                        ui::input(&self.search, self.palette)
+                            .w(rems(19.))
+                            .max_w_full(),
+                    )
                     .child(
                         Button::new("search-library")
                             .primary()
@@ -561,9 +614,10 @@ impl Render for LibraryView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .px_3()
-                    .pb_3()
-                    .child(self.body(cx)),
+                    .px(px(inset))
+                    .pb(px(inset))
+                    .child(self.body(cx))
+                    .vertical_scrollbar(&self.scroll),
             )
             .when(previous || next, |list| {
                 list.child(

@@ -165,7 +165,7 @@ impl Render for Timer {
                     .children(
                         [(Action::Pause, "暂停播放"), (Action::Quit, "关闭应用")].map(
                             |(action, label)| {
-                                ui::button(palette, label, label, self.action == action).on_click(
+                                ui::button(label, label, self.action == action).on_click(
                                     cx.listener(move |timer, _, _, cx| {
                                         timer.action = action;
                                         if let State::Waiting(current) = &mut timer.state {
@@ -179,11 +179,12 @@ impl Render for Timer {
                     )
                     .when(!self.live, |row| {
                         row.child(
-                            ui::button(palette, "sleep-finish", "等当前视频播完", self.wait)
-                                .on_click(cx.listener(|timer, _, _, cx| {
+                            ui::button("sleep-finish", "等当前视频播完", self.wait).on_click(
+                                cx.listener(|timer, _, _, cx| {
                                     timer.wait = !timer.wait;
                                     cx.notify();
-                                })),
+                                }),
+                            ),
                         )
                     }),
             )
@@ -193,26 +194,19 @@ impl Render for Timer {
                     .flex_wrap()
                     .gap_2()
                     .children([15_u64, 30, 45, 60].map(|minutes| {
-                        ui::button(
-                            palette,
-                            ("sleep-preset", minutes),
-                            &format!("{minutes} 分钟"),
-                            false,
-                        )
-                        .on_click(cx.listener(move |timer, _, _, cx| {
-                            timer.start(Duration::from_secs(minutes * 60), cx);
-                        }))
+                        ui::button(("sleep-preset", minutes), &format!("{minutes} 分钟"), false)
+                            .on_click(cx.listener(move |timer, _, _, cx| {
+                                timer.start(Duration::from_secs(minutes * 60), cx);
+                            }))
                     }))
                     .when(!matches!(self.state, State::Idle), |row| {
-                        row.child(
-                            ui::button(palette, "sleep-cancel", "取消计时", false).on_click(
-                                cx.listener(|timer, _, _, cx| {
-                                    timer.state = State::Idle;
-                                    timer.error = None;
-                                    cx.notify();
-                                }),
-                            ),
-                        )
+                        row.child(ui::button("sleep-cancel", "取消计时", false).on_click(
+                            cx.listener(|timer, _, _, cx| {
+                                timer.state = State::Idle;
+                                timer.error = None;
+                                cx.notify();
+                            }),
+                        ))
                     }),
             )
             .child(
@@ -227,7 +221,7 @@ impl Render for Timer {
                             .child(Input::new(&self.custom).accessibility_id("sleep-duration")),
                     )
                     .child(
-                        ui::button(palette, "sleep-start-custom", "开始自定义计时", false)
+                        ui::button("sleep-start-custom", "开始自定义计时", false)
                             .on_click(cx.listener(|timer, _, _, cx| timer.start_custom(cx))),
                     ),
             )

@@ -41,9 +41,7 @@ impl Composer {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入弹幕"));
         let color = cx.new(|cx| ColorPickerState::new(window, cx).default_value(rgb(COLORS[0])));
         let submit = cx.subscribe_in(&input, window, |view, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. })
-                && matches!(view.danmaku.panel, Panel::Compose)
-            {
+            if matches!(event, InputEvent::PressEnter { .. }) {
                 view.send_danmaku(window, cx);
             }
         });
@@ -82,6 +80,60 @@ impl Composer {
 }
 
 impl DetailView {
+    pub(in crate::detail) fn prepare_inline_danmaku(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cached.is_none() && self.danmaku.composer.is_none() && self.bind_danmaku().is_some()
+        {
+            self.danmaku.refresh_account(&self.api);
+            self.danmaku.composer = Some(Composer::new(window, cx));
+        }
+    }
+
+    pub(in crate::detail) fn inline_danmaku(&self) -> Option<Div> {
+        if matches!(self.danmaku.panel, Panel::Compose) {
+            return None;
+        }
+        let composer = self.danmaku.composer.as_ref()?;
+        let disabled = self.danmaku.uid().is_none() || self.danmaku_position().is_none();
+        let control = div().flex().items_center().h(px(28.)).min_w_0();
+        if disabled {
+            return Some(
+                control
+                    .w_full()
+                    .px_2()
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(rgb(crate::ui::theme::player::TRACK))
+                    .text_size(px(12.))
+                    .child(if self.danmaku.uid().is_none() {
+                        "登录后可发弹幕"
+                    } else {
+                        "播放后可发弹幕"
+                    }),
+            );
+        }
+        Some(
+            control.child(
+                Input::new(&composer.input)
+                    .small()
+                    .w_full()
+                    .bg(rgb(crate::ui::theme::player::STRIP))
+                    .border_color(rgb(crate::ui::theme::player::TRACK)),
+            ),
+        )
+    }
+
+    pub(in crate::detail) fn danmaku_toggle_label(&self) -> &'static str {
+        if self.danmaku.prefs.enabled {
+            "关闭弹幕"
+        } else {
+            "开启弹幕"
+        }
+    }
+
     pub(in crate::detail) fn open_danmaku_composer(
         &mut self,
         window: &mut Window,

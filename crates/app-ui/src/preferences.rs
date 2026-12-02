@@ -102,9 +102,9 @@ impl NavigationPrefs {
         if self
             .home_tabs
             .iter()
-            .any(|entry| entry.visible && entry.item == HomeTab::Popular)
+            .any(|entry| entry.visible && entry.item == HomeTab::Recommend)
         {
-            return HomeTab::Popular;
+            return HomeTab::Recommend;
         }
         self.home_tabs
             .iter()
@@ -121,22 +121,20 @@ pub enum Appearance {
     System,
     Light,
     Dark,
-    Black,
 }
 
 impl Appearance {
-    pub const ALL: [(Self, &'static str); 4] = [
+    pub const ALL: [(Self, &'static str); 3] = [
         (Self::System, "跟随系统"),
-        (Self::Light, "亮色"),
-        (Self::Dark, "暗色"),
-        (Self::Black, "纯黑"),
+        (Self::Light, "浅色"),
+        (Self::Dark, "深色"),
     ];
 
     pub fn mode(self, window: &Window) -> ThemeMode {
         match self {
             Self::System => ThemeMode::from(window.appearance()),
             Self::Light => ThemeMode::Light,
-            Self::Dark | Self::Black => ThemeMode::Dark,
+            Self::Dark => ThemeMode::Dark,
         }
     }
 }
@@ -270,6 +268,7 @@ pub struct Settings {
     pub(crate) navigation: NavigationPrefs,
     pub(crate) library: Vec<Placement<Library>>,
     pub(crate) appearance: Appearance,
+    pub(crate) reduce_motion: bool,
     pub(crate) scale: u16,
     pub(crate) wide_layout: bool,
     pub(crate) home_card_width: u16,
@@ -302,6 +301,7 @@ impl Default for Settings {
             navigation: NavigationPrefs::default(),
             library: Placement::defaults(&Library::ALL),
             appearance: Appearance::default(),
+            reduce_motion: false,
             scale: 100,
             wide_layout: true,
             home_card_width: 232,

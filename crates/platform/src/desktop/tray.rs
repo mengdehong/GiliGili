@@ -55,22 +55,16 @@ pub(super) fn start<T: DesktopView>(cx: &App) -> Task<()> {
     })
 }
 
-const ICON_SIZE: u32 = 32;
-
-fn icon_rgba() -> Vec<u8> {
-    let mut pixels = Vec::new();
-    for y in 0..ICON_SIZE as i32 {
-        for x in 0..ICON_SIZE as i32 {
-            let dx = 2 * x - 31;
-            let dy = 2 * y - 31;
-            let color = if dx * dx + dy * dy > 29 * 29 {
-                [0, 0, 0, 0]
-            } else if dx >= -9 && dx + 2 * dy.abs() <= 13 {
-                [255, 255, 255, 255]
-            } else {
-                [191, 41, 96, 255]
-            };
-            pixels.extend(color);
+fn icon_rgba(size: u32) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity((size * size * 4) as usize);
+    let ink = if cfg!(target_os = "macos") { [0, 0, 0, 255] } else { [131, 139, 149, 255] };
+    for y in 0..size as i32 {
+        for x in 0..size as i32 {
+            let dx = (2 * x + 1 - size as i32) * 32 / size as i32;
+            let dy = (2 * y + 1 - size as i32) * 32 / size as i32;
+            let inside = dx * dx + dy * dy <= 29 * 29;
+            let play = dx >= -9 && dx + 2 * dy.abs() <= 13;
+            pixels.extend(if inside && !play { ink } else { [0; 4] });
         }
     }
     pixels
@@ -93,15 +87,13 @@ impl ksni::Tray for Tray {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        let mut data = icon_rgba();
-        for pixel in data.chunks_exact_mut(4) {
-            pixel.rotate_right(1);
-        }
-        vec![ksni::Icon {
-            width: ICON_SIZE as i32,
-            height: ICON_SIZE as i32,
-            data,
-        }]
+        [16, 32].into_iter().map(|size| {
+            let mut data = icon_rgba(size);
+            for pixel in data.chunks_exact_mut(4) {
+                pixel.rotate_right(1);
+            }
+            ksni::Icon { width: size as i32, height: size as i32, data }
+        }).collect()
     }
 
     fn activate(&mut self, _: i32, _: i32) {
@@ -164,14 +156,23 @@ async fn create(
         menu::{Menu, MenuEvent, MenuItem},
     };
 
-    let icon = Icon::from_rgba(icon_rgba(), ICON_SIZE, ICON_SIZE)?;
+    #[cfg(target_os = "macos")]
+    let icon = Icon::from_rgba_with_scale(icon_rgba(32), 32, 32, 2.)?;
+    #[cfg(target_os = "windows")]
+    let icon = {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+        let size = if unsafe { GetSystemMetrics(SM_CXSMICON) } > 16 { 32 } else { 16 };
+        Icon::from_rgba(icon_rgba(size), size, size)?
+    };
     let menu = Menu::new();
     let show = MenuItem::new("显示窗口", true, None);
     let quit = MenuItem::new("退出 GiliGili", true, None);
     menu.append_items(&[&show, &quit])?;
 
-    let tray = TrayIconBuilder::new()
-        .with_icon(icon)
+    let builder = TrayIconBuilder::new();
+    #[cfg(target_os = "macos")]
+    let builder = builder.with_icon_as_template(true);
+    let tray = builder.with_icon(icon)
         .with_tooltip(APP_NAME)
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)

@@ -208,42 +208,44 @@ impl Gallery {
         };
         let backend = crate::playback_backend(cx);
         self.motion = Some(
-            backend.start(
-                source,
-                "Live Photo".into(),
-                options,
-                crate::application(cx).catalog().user_agent(),
-            )
-            .map(|(player, updates)| Motion {
-                player,
-                frame: cx.new(|_| VideoFrame::contained()),
-                status: Default::default(),
-                _updates: cx.spawn_in(window, async move |entity, cx| {
-                    while let Some(update) = updates.next().await {
-                        if entity
-                            .update_in(cx, |gallery, window, cx| {
-                                let Some(Ok(motion)) = &mut gallery.motion else {
-                                    return;
-                                };
-                                if let Some(image) = update.frame.map(crate::playback::render_frame)
-                                {
-                                    motion.frame.update(cx, |frame, cx| {
-                                        frame.replace(Some(image), window, cx);
-                                    });
-                                }
-                                if let Some(status) = update.status {
-                                    motion.status = status;
-                                    cx.notify();
-                                }
-                            })
-                            .is_err()
-                        {
-                            break;
+            backend
+                .start(
+                    source,
+                    "Live Photo".into(),
+                    options,
+                    crate::application(cx).catalog().user_agent(),
+                )
+                .map(|(player, updates)| Motion {
+                    player,
+                    frame: cx.new(|_| VideoFrame::contained()),
+                    status: Default::default(),
+                    _updates: cx.spawn_in(window, async move |entity, cx| {
+                        while let Some(update) = updates.next().await {
+                            if entity
+                                .update_in(cx, |gallery, window, cx| {
+                                    let Some(Ok(motion)) = &mut gallery.motion else {
+                                        return;
+                                    };
+                                    if let Some(image) =
+                                        update.frame.map(crate::playback::render_frame)
+                                    {
+                                        motion.frame.update(cx, |frame, cx| {
+                                            frame.replace(Some(image), window, cx);
+                                        });
+                                    }
+                                    if let Some(status) = update.status {
+                                        motion.status = status;
+                                        cx.notify();
+                                    }
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
                         }
-                    }
-                }),
-            })
-            .map_err(|error| error.to_string()),
+                    }),
+                })
+                .map_err(|error| error.to_string()),
         );
     }
 
@@ -382,7 +384,7 @@ impl Gallery {
             .min_h_0()
             .relative()
             .overflow_hidden()
-            .bg(rgb(Palette::BLACK.background));
+            .bg(rgb(crate::ui::theme::player::CANVAS));
         if let Some(Ok(motion)) = &self.motion {
             let view = cx.weak_entity();
             area = area
@@ -422,7 +424,7 @@ impl Gallery {
                 .child(
                     div().flex_none().w(scale).h(scale).child(
                         ui::original_image(&self.photo().still, ObjectFit::Contain)
-                            .bg(rgb(Palette::BLACK.background)),
+                            .bg(rgb(crate::ui::theme::player::CANVAS)),
                     ),
                 ),
         )
@@ -532,7 +534,7 @@ impl Render for Gallery {
             .occlude()
             .flex()
             .flex_col()
-            .bg(rgb(Palette::BLACK.background))
+            .bg(rgb(crate::ui::theme::player::CANVAS))
             .text_color(rgb(Palette::DARK.ink))
             .track_focus(&self.focus)
             .on_key_down(

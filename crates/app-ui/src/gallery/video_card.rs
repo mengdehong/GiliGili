@@ -238,7 +238,8 @@ impl VideoCardWrite {
                     folder.title
                 )));
             }
-            api.video_actions().set_video_folders(target, account, &[folder.id], &[])?;
+            api.video_actions()
+                .set_video_folders(target, account, &[folder.id], &[])?;
         }
         Ok(WriteResult::Favorited(folder.title.clone()))
     }
@@ -296,9 +297,14 @@ impl MainView {
         let identity = match VideoIdentity::required(&crate::application(cx)) {
             Ok(identity) => identity,
             Err(error) if error.needs_sign_in() => {
-                offer_login(LoginTarget::for_account(Purpose::Main, None), window, cx, move |view, window, cx| {
-                    view.run_video_card_write(action, window, cx);
-                });
+                offer_login(
+                    LoginTarget::for_account(Purpose::Main, None),
+                    window,
+                    cx,
+                    move |view, window, cx| {
+                        view.run_video_card_write(action, window, cx);
+                    },
+                );
                 return;
             }
             Err(error) => {
@@ -365,42 +371,44 @@ impl MainView {
         }
         let view = cx.weak_entity();
         window.open_dialog(cx, move |dialog, window, _| {
-            dialog.title("选择收藏夹").child(
-                div()
-                    .id("video-card-favorite-folders")
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .max_h(window.viewport_size().height / 2.)
-                    .overflow_y_scroll()
-                    .children(folders.iter().map(|folder| {
-                        let id = folder.id;
-                        let view = view.clone();
-                        let target = target.clone();
-                        let label = if folder.contains_video {
-                            format!("{} · 已收藏", folder.title)
-                        } else if folder.is_full() {
-                            format!("{} · 已满", folder.title)
-                        } else {
-                            folder.title.clone()
-                        };
-                        Button::new(format!("video-card-favorite-{id}"))
-                            .label(label)
-                            .disabled(folder.contains_video || folder.is_full())
-                            .on_click(move |_, window, cx| {
-                                window.close_dialog(cx);
-                                let _ = view.update(cx, |view, cx| {
-                                    if video_card_account_current(revision, window, cx) {
-                                        view.run_video_card_write(
-                                            VideoCardWrite::AddToFolder(target.clone(), id),
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                });
-                            })
-                    })),
-            )
+            crate::ui::dialog(dialog, window, crate::ui::DialogSize::Large)
+                .title("选择收藏夹")
+                .child(
+                    div()
+                        .id("video-card-favorite-folders")
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .max_h(window.viewport_size().height / 2.)
+                        .overflow_y_scroll()
+                        .children(folders.iter().map(|folder| {
+                            let id = folder.id;
+                            let view = view.clone();
+                            let target = target.clone();
+                            let label = if folder.contains_video {
+                                format!("{} · 已收藏", folder.title)
+                            } else if folder.is_full() {
+                                format!("{} · 已满", folder.title)
+                            } else {
+                                folder.title.clone()
+                            };
+                            Button::new(format!("video-card-favorite-{id}"))
+                                .label(label)
+                                .disabled(folder.contains_video || folder.is_full())
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    let _ = view.update(cx, |view, cx| {
+                                        if video_card_account_current(revision, window, cx) {
+                                            view.run_video_card_write(
+                                                VideoCardWrite::AddToFolder(target.clone(), id),
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    });
+                                })
+                        })),
+                )
         });
     }
 

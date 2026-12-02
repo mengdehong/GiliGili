@@ -8,8 +8,18 @@ use app_core::accounts::{
     auth::{QrProgress, QrState},
 };
 use gpui_kit::{
-    ClipboardItem, Context, Div, Entity, RenderImage, Task, Window, base::input::InputState,
-    component::input::Input, div, img, prelude::*, px,
+    ClipboardItem, Context, Div, Entity, RenderImage, Task, Window,
+    base::input::InputState,
+    component::{
+        ActiveTheme, WindowExt,
+        alert::Alert,
+        button::Button,
+        input::Input,
+        tab::{Tab, TabBar},
+    },
+    div, img,
+    prelude::*,
+    px, rgb,
 };
 use image::{DynamicImage, Frame, GrayImage, ImageFormat, Luma};
 use qrcode::QrCode;
@@ -17,12 +27,32 @@ use smallvec::smallvec;
 
 use crate::{
     application,
+    ui::{self, DialogSize, Palette},
     web_login::{self, Entry},
 };
 
-use super::{AccountView, button, muted, section};
+use super::{AccountView, button, muted};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Method {
+    #[default]
+    Qr,
+    Sms,
+    Password,
+    Cookie,
+}
+
+impl Method {
+    const ALL: [(Self, &'static str); 4] = [
+        (Self::Qr, "扫码"),
+        (Self::Sms, "短信"),
+        (Self::Password, "密码"),
+        (Self::Cookie, "Cookie"),
+    ];
+}
 
 pub(super) struct Login {
+    method: Method,
     cookie: Entity<InputState>,
     qr: QrState<QrImage>,
     polling: Option<Task<()>>,
@@ -37,6 +67,7 @@ struct QrImage {
 impl Login {
     pub(super) fn new(window: &mut Window, cx: &mut Context<AccountView>) -> Self {
         Self {
+            method: Method::Qr,
             cookie: cx.new(|cx| {
                 InputState::new(window, cx)
                     .placeholder("粘贴 B 站 Cookie")
@@ -263,39 +294,179 @@ impl AccountView {
         .detach();
     }
 
-    pub(super) fn render_login(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn open_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.login.method = Method::Qr;
+        self.start_qr(cx);
+        let weak = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let body = weak.update(cx, |view, cx| view.render_login(cx)).ok();
+            let on_close = weak.clone();
+            ui::dialog(dialog, window, DialogSize::Medium)
+                .title("登录哔哩哔哩")
+                .close_button(false)
+                .children(body)
+                .footer(
+                    div().flex().justify_end().child(
+                        Button::new("close-login-dialog")
+                            .label("关闭")
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    ),
+                )
+                .on_close(move |_, _, cx| {
+                    let _ = on_close.update(cx, |view, cx| {
+                        view.login.cancel_qr();
+                        cx.notify();
+                    });
+                })
+        });
+    }
+
+    fn render_login(&self, cx: &Context<Self>) -> Div {
+        let palette = Palette::for_mode(cx.theme().mode);
         let busy = self.pending.is_some();
-        let actions = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .child(
-                button(
-                    "login-qr",
-                    if matches!(self.login.qr, QrState::Idle) {
-                        "生成二维码"
-                    } else {
-                        "刷新二维码"
-                    },
-                    true,
-                    busy,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.start_qr(cx))),
+        let active = Method::ALL
+            .iter()
+            .position(|(method, _)| *method == self.login.method)
+            .unwrap();
+        let tab = TabBar::new("login-method")
+            .underline()
+            .w_full()
+            .selected_index(active)
+            .children(
+                Method::ALL
+                    .into_iter()
+                    .map(|(_, label)| Tab::new().label(label)),
             )
-            .children(Entry::ALL.map(|entry| {
-                let id = match entry {
-                    Entry::Password => "login-password",
-                    Entry::Sms => "login-sms",
+            .on_click(cx.listener(|view, index: &usize, window, cx| {
+                let Some(&(method, _)) = Method::ALL.get(*index) else {
+                    return;
                 };
-                button(id, entry.label(), false, busy).on_click(
-                    cx.listener(move |this, _, window, cx| this.login_with_web(entry, window, cx)),
-                )
+                if method == view.login.method {
+                    return;
+                }
+                view.login.method = method;
+                view.notice = None;
+                if method == Method::Qr {
+                    view.start_qr(cx);
+                } else {
+                    view.login.cancel_qr();
+                }
+                if method == Method::Cookie {
+                    view.login
+                        .cookie
+                        .update(cx, |input, cx| input.focus(window, cx));
+                }
+                cx.notify();
             }));
-        let mut qr = div().flex().flex_col().items_start().gap_2().child(actions);
+        let content = match self.login.method {
+            Method::Qr => self.qr_form(palette, busy, cx),
+            Method::Cookie => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    Alert::warning(
+                        "cookie-login-warning",
+                        "Cookie 登录功能受限，只能获取 Web 会话。使用扫码登录即可提交推荐反馈。",
+                    )
+                    .banner()
+                    .bg(rgb(palette.warning.tint))
+                    .border_0()
+                    .border_l_1()
+                    .border_color(rgb(palette.warning.ink))
+                    .rounded(px(0.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .text_color(rgb(palette.warning.ink))
+                    .text_size(px(14.))
+                    .line_height(px(22.)),
+                )
+                .child(
+                    Input::new(&self.login.cookie)
+                        .disabled(busy)
+                        .accessibility_id("bilibili-cookie"),
+                )
+                .child(div().flex().justify_end().child(
+                    button("cookie-login", "验证并登录", true, busy).on_click(
+                        cx.listener(|view, _, window, cx| view.login_with_cookie(window, cx)),
+                    ),
+                )),
+            Method::Sms | Method::Password => {
+                let sms = self.login.method == Method::Sms;
+                let entry = if sms { Entry::Sms } else { Entry::Password };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(if sms {
+                        "在哔哩哔哩登录窗口输入手机号和验证码。"
+                    } else {
+                        "在哔哩哔哩登录窗口输入账号和密码。"
+                    })
+                    .child(div().flex().justify_end().child(
+                        button("login-in-browser", entry.label(), true, busy).on_click(
+                            cx.listener(move |view, _, window, cx| {
+                                view.login_with_web(entry, window, cx)
+                            }),
+                        ),
+                    ))
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .min_h_0()
+            .children(self.recovery.as_ref().map(|recovery| {
+                let purpose = recovery.target.purpose.label();
+                muted(
+                    palette,
+                    match recovery.target.identity {
+                        app_core::accounts::Identity::Guest => {
+                            format!("登录后将此账号用于「{purpose}」，并继续原操作。")
+                        }
+                        app_core::accounts::Identity::Saved(uid) => {
+                            format!("请为「{purpose}」重新登录 UID {uid}，以继续原操作。")
+                        }
+                    },
+                )
+            }))
+            .child(tab)
+            .child(
+                div()
+                    .id("login-form")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(content),
+            )
+            .children(
+                self.pending
+                    .as_ref()
+                    .map(|(status, _)| muted(palette, *status)),
+            )
+            .children(
+                self.notice
+                    .as_ref()
+                    .map(|status| muted(palette, status.clone())),
+            )
+    }
+
+    fn qr_form(&self, palette: Palette, busy: bool, cx: &Context<Self>) -> Div {
+        let size = px(204.);
+        let placeholder = || {
+            div()
+                .size(size)
+                .rounded(px(4.))
+                .bg(rgb(palette.hover))
+                .flex()
+                .items_center()
+                .justify_center()
+        };
+        let mut qr = div().flex().flex_col().items_center().gap(px(8.));
         qr = match &self.login.qr {
-            QrState::Idle => qr,
-            QrState::Loading => qr.child(muted("正在获取二维码…")),
-            QrState::Expired => qr.child(muted("二维码已过期，请刷新")),
+            QrState::Idle => qr.child(placeholder().child("二维码不可用")),
+            QrState::Loading => qr.child(placeholder().child("正在获取二维码…")),
+            QrState::Expired => qr.child(placeholder().child("二维码已过期")),
             QrState::Ready {
                 content: image,
                 expires_at,
@@ -307,18 +478,18 @@ impl AccountView {
                     .saturating_duration_since(Instant::now())
                     .as_secs();
                 let status = if *scanned {
-                    "已扫码，请在 B 站 App 确认"
+                    "已扫码，请在哔哩哔哩 App 确认"
                 } else {
-                    "请用 B 站 App 扫码"
+                    "请用哔哩哔哩 App 扫码"
                 };
-                qr.child(img(image.image.clone()).size(px(204.)))
-                    .child(muted(format!("{status} · 剩余 {remaining} 秒")))
+                qr.child(img(image.image.clone()).size(size))
+                    .child(muted(palette, format!("{status} · 剩余 {remaining} 秒")))
                     .child(
                         div()
                             .flex()
                             .gap_2()
                             .child(
-                                button("copy-login-link", "复制登录链接", false, false).on_click(
+                                button("copy-login-link", "复制链接", false, false).on_click(
                                     move |_, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             link.clone(),
@@ -329,29 +500,21 @@ impl AccountView {
                             .child(
                                 button("save-login-qr", "保存二维码", false, false).on_click(
                                     cx.listener(move |_, _, _, cx| {
-                                        Self::save_qr(pixels.clone(), cx);
+                                        Self::save_qr(pixels.clone(), cx)
                                     }),
                                 ),
                             ),
                     )
             }
         };
-        section("登录 B 站")
-            .child(qr)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(Input::new(&self.login.cookie).disabled(busy)),
-                    )
-                    .child(button("cookie-login", "Cookie 登录", false, busy).on_click(
-                        cx.listener(|this, _, window, cx| this.login_with_cookie(window, cx)),
-                    )),
+        qr.child(
+            button(
+                "refresh-login-code",
+                "刷新二维码",
+                false,
+                busy || matches!(self.login.qr, QrState::Loading),
             )
-            .child(muted("用哔哩哔哩 App 扫码登录后可提交推荐反馈和点踩。密码、短信和 Cookie 登录仅获取 Web 会话。"))
+            .on_click(cx.listener(|view, _, _, cx| view.start_qr(cx))),
+        )
     }
 }

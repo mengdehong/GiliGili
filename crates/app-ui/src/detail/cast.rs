@@ -8,7 +8,7 @@ use app_core::{
     streams::VideoQuality,
 };
 use gpui_kit::{
-    Context, Div, Stateful, Task, Window,
+    Context, Div, Task, Window,
     component::{Disableable, button::Button},
     div,
     prelude::*,
@@ -41,7 +41,7 @@ fn protocol_label(protocol: Protocol) -> &'static str {
 }
 
 impl DetailView {
-    pub(super) fn cast_buttons(&self, cx: &Context<Self>) -> [Stateful<Div>; 2] {
+    pub(super) fn cast_buttons(&self, cx: &Context<Self>) -> [Button; 2] {
         [Protocol::Dlna, Protocol::Chromecast].map(|protocol| {
             let label = protocol_label(protocol);
             let active = self
@@ -49,7 +49,7 @@ impl DetailView {
                 .session
                 .as_ref()
                 .is_some_and(|session| session.device().protocol() == protocol);
-            ui::button(self.palette, label, label, active)
+            ui::button(label, label, active)
                 .on_click(cx.listener(move |view, _, _, cx| view.discover_devices(protocol, cx)))
         })
     }
@@ -313,7 +313,7 @@ impl DetailView {
                                             },
                                         )),
                                 )
-                                .child(ui::button(palette, "close-cast", "关闭", false).on_click(
+                                .child(ui::button("close-cast", "关闭", false).on_click(
                                     cx.listener(|view, _, _, cx| {
                                         view.close_cast_panel();
                                         cx.notify();

@@ -1,3 +1,4 @@
+use gpui_kit::component::button::Button;
 mod translation;
 
 use std::{num::NonZeroU64, time::Duration};
@@ -7,7 +8,7 @@ use app_core::{
     pgc::PlaybackEpisode,
     streams::{AudioTranslation, Selection, StreamCatalog},
 };
-use gpui_kit::{Context, Div, Stateful, Task, Window, div, prelude::*, rgb};
+use gpui_kit::{Context, Div, Task, Window, div, prelude::*, rgb};
 use media_core::source::LocalMedia;
 
 use crate::{
@@ -424,7 +425,7 @@ impl DetailView {
         cx.notify();
     }
 
-    pub(super) fn media_buttons(&self, cx: &Context<Self>) -> Vec<Stateful<Div>> {
+    pub(super) fn media_buttons(&self, cx: &Context<Self>) -> Vec<Button> {
         let mut buttons = Vec::new();
         if let Some(streams) = &self.media.streams {
             let label = if self.media.audio_only {
@@ -439,7 +440,7 @@ impl DetailView {
                     .as_str()
             };
             buttons.push(
-                ui::button(self.palette, "track-settings", label, false).on_click(cx.listener(
+                ui::button("track-settings", label, false).on_click(cx.listener(
                     |view, _, window, cx| view.open_media_page(OptionsPage::Media, window, cx),
                 )),
             );
@@ -449,7 +450,6 @@ impl DetailView {
         {
             buttons.push(
                 ui::button(
-                    self.palette,
                     "audio-mode",
                     if self.media.audio_only {
                         "返回视频"
@@ -477,23 +477,17 @@ impl DetailView {
         }
         if self.media.audio_only {
             buttons.push(
-                ui::button(self.palette, "audio-playlist", "音频播放列表", false).on_click(
-                    cx.listener(|view, _, window, cx| {
-                        view.open_media_page(OptionsPage::Audio, window, cx)
-                    }),
-                ),
+                ui::button("audio-playlist", "音频播放列表", false).on_click(cx.listener(
+                    |view, _, window, cx| view.open_media_page(OptionsPage::Audio, window, cx),
+                )),
             );
         }
         buttons.push(
-            ui::button(
-                self.palette,
-                "shutdown-timer",
-                &self.timer.read(cx).label(),
-                false,
-            )
-            .on_click(cx.listener(|view, _, window, cx| {
-                view.open_media_page(OptionsPage::Timer, window, cx)
-            })),
+            ui::button("shutdown-timer", &self.timer.read(cx).label(), false).on_click(
+                cx.listener(|view, _, window, cx| {
+                    view.open_media_page(OptionsPage::Timer, window, cx)
+                }),
+            ),
         );
         buttons
     }
@@ -512,7 +506,6 @@ impl DetailView {
                                 let quality = track.quality;
                                 qualities.insert(quality).then(|| {
                                     ui::button(
-                                        self.palette,
                                         ("stream-quality", quality as usize),
                                         &track.label,
                                         quality == current.quality,
@@ -532,7 +525,6 @@ impl DetailView {
                                         track.codec.filter(|_| track.quality == current.quality)?;
                                     Some(
                                         ui::button(
-                                            self.palette,
                                             ("stream-codec", index),
                                             codec.label(),
                                             index == selection.video,
@@ -566,7 +558,6 @@ impl DetailView {
                             .enumerate()
                             .map(|(index, track)| {
                                 ui::button(
-                                    self.palette,
                                     ("stream-audio", index),
                                     &track.label,
                                     selection.audio == Some(index),
@@ -609,25 +600,19 @@ impl DetailView {
             .filter(|host| hosts.contains(host));
         let mut row = super::options::row("首选视频 CDN")
             .child(
-                ui::button(self.palette, "cdn-auto", "自动", active.is_none())
+                ui::button("cdn-auto", "自动", active.is_none())
                     .on_click(cx.listener(|view, _, window, cx| view.set_cdn(None, window, cx))),
             )
             .children(hosts.iter().cloned().enumerate().map(|(index, host)| {
-                ui::button(
-                    self.palette,
-                    ("cdn-host", index),
-                    &host,
-                    active == Some(&host),
-                )
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.set_cdn(Some(host.clone()), window, cx)
-                }))
+                ui::button(("cdn-host", index), &host, active == Some(&host)).on_click(cx.listener(
+                    move |view, _, window, cx| view.set_cdn(Some(host.clone()), window, cx),
+                ))
             }));
         if !hosts.is_empty() {
             row = row.child(if matches!(self.media.tests, CdnTests::Running { .. }) {
                 div().text_sm().child("正在测速…").into_any_element()
             } else {
-                ui::button(self.palette, "cdn-test", "测试 CDN", false)
+                ui::button("cdn-test", "测试 CDN", false)
                     .on_click(cx.listener(|view, _, _, cx| view.probe_cdn(cx)))
                     .into_any_element()
             });
@@ -676,8 +661,7 @@ impl DetailView {
         };
         super::options::row("超分辨率")
             .children(SuperResolution::ALL.iter().copied().map(|mode| {
-                let button =
-                    ui::button(self.palette, mode.label(), mode.label(), preference == mode);
+                let button = ui::button(mode.label(), mode.label(), preference == mode);
                 if !available && mode != SuperResolution::Off {
                     button.tab_stop(false).opacity(0.45)
                 } else {

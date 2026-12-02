@@ -12,10 +12,7 @@ use app_core::{
     messages::{ShareCard, ShareSource},
     video::{AiSummary, CoinAmount, NotePage},
 };
-use gpui_kit::{
-    Context, Div, FontWeight, ObjectFit, div,
-    prelude::*, px, rgb,
-};
+use gpui_kit::{Context, Div, FontWeight, ObjectFit, div, prelude::*, px, rgb};
 
 use crate::{
     LocalHistory, ShareMessage,
@@ -30,7 +27,6 @@ use crate::detail::timestamp;
 pub(super) enum Panel {
     More,
     Report,
-    Related(Load<Vec<VideoCard>>),
     Coins,
     Folders(Load<FolderSelection>),
     Share(Share),
@@ -92,12 +88,6 @@ impl DetailView {
         let (title, body) = match panel {
             Panel::More => ("更多操作", self.more_video_actions(video, cx)),
             Panel::Report => ("举报视频", self.video_report(video, cx)),
-            Panel::Related(data) => (
-                "相关推荐",
-                self.panel_load(data, "正在加载相关推荐…", |cards| {
-                    self.related_video_cards(cards, cx)
-                }),
-            ),
             Panel::Coins => ("投币", self.coin_options(cx)),
             Panel::Folders(data) => (
                 "选择收藏夹",
@@ -149,9 +139,7 @@ impl DetailView {
                 button_row()
                     .child(
                         self.video_button("watch-later", "加入稍后再看", false)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.add_to_watch_later(cx)
-                            })),
+                            .on_click(cx.listener(|view, _, _, cx| view.add_to_watch_later(cx))),
                     )
                     .child(
                         self.video_button("video-notes", "查看笔记", false)
@@ -191,7 +179,9 @@ impl DetailView {
                 self.video_button("report-video-local-block", "本地屏蔽 UP 主", false)
                     .on_click(cx.listener(move |view, _, _, cx| {
                         let result = cx.global::<LocalHistory>().store().and_then(|store| {
-                            store.block_author(uid, &name).map_err(|error| error.to_string())
+                            store
+                                .block_author(uid, &name)
+                                .map_err(|error| error.to_string())
                         });
                         if result.is_ok() {
                             view.tools.close_panel();
@@ -206,25 +196,69 @@ impl DetailView {
             }))
     }
 
-    pub(super) fn open_related_videos(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.tools.panel, Some(Panel::Related(Load::Ready(_)))) {
-            self.tools.close_panel();
-            cx.notify();
+    pub(in crate::detail) fn ensure_related_videos(&mut self, cx: &mut Context<Self>) {
+        if self.tools.related.is_some() || self.season.is_some() {
             return;
         }
+        self.load_related_videos(cx);
+    }
+
+    fn load_related_videos(&mut self, cx: &mut Context<Self>) {
         let Some(bvid) = self.video().map(|video| video.bvid.clone()) else {
             return;
         };
-        self.show_video_panel(Panel::Related(Load::Loading), cx);
+        let api = self.api.clone();
         let filters = self.related_filters.clone();
         let local = crate::content::local_blocks(cx);
-        self.request_panel(
-            cx,
-            move |api| crate::content::related_videos(&api, &bvid, &filters, &local?),
-            |panel, data| {
-                *panel = Panel::Related(data);
-            },
-        );
+        self.tools.related = Some(Load::Loading);
+        self.tools.related_request = Some(cx.spawn(async move |view, cx| {
+            let data = cx
+                .background_executor()
+                .spawn(
+                    async move { crate::content::related_videos(&api, &bvid, &filters, &local?) },
+                )
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.tools.related_request.take();
+                view.tools.related = Some(data.into());
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(in crate::detail) fn related_videos(&self, cx: &Context<Self>) -> Option<Div> {
+        let data = self.tools.related.as_ref()?;
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .line_height(px(24.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("相关推荐"),
+                )
+                .child(match data {
+                    Load::Loading => self.video_caption("加载中"),
+                    Load::Ready(cards) => self.related_video_cards(cards, cx),
+                    Load::Failed(error) => {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                self.video_caption(&error.to_string())
+                                    .text_color(rgb(self.palette.danger.ink)),
+                            )
+                            .child(ui::button("retry-related", "重试", false).on_click(
+                                cx.listener(|view, _, _, cx| view.load_related_videos(cx)),
+                            ))
+                    }
+                }),
+        )
     }
 
     pub(crate) fn hide_blocked_related_creator(
@@ -232,7 +266,7 @@ impl DetailView {
         creator: NonZeroU64,
         cx: &mut Context<Self>,
     ) {
-        if let Some(Panel::Related(Load::Ready(cards))) = &mut self.tools.panel {
+        if let Some(Load::Ready(cards)) = &mut self.tools.related {
             cards.retain(|card| card.owner_id != Some(creator));
             cx.notify();
         }
@@ -260,7 +294,8 @@ impl DetailView {
                     card.cover.as_deref(),
                     VideoCreator::known(card.owner_id, &card.owner),
                 );
-                let element = div().id(format!("related-{}", card.bvid))
+                let element = div()
+                    .id(format!("related-{}", card.bvid))
                     .flex()
                     .items_center()
                     .gap_3()
@@ -273,8 +308,8 @@ impl DetailView {
                     .hover(move |row| row.bg(rgb(hover)))
                     .child(
                         div()
-                            .w(px(116.))
-                            .h(px(65.))
+                            .w(px(96.))
+                            .h(px(54.))
                             .flex_none()
                             .rounded_md()
                             .overflow_hidden()
@@ -288,18 +323,30 @@ impl DetailView {
                             .gap_1()
                             .child(
                                 div()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .line_clamp(2)
+                                    .text_size(px(14.))
+                                    .line_height(px(22.))
                                     .child(card.title.clone()),
                             )
                             .child(self.video_caption(&card.owner)),
                     )
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(OpenRelated { card: data.clone(), play_now: false })
+                        cx.emit(OpenRelated {
+                            card: data.clone(),
+                            play_now: false,
+                        })
                     }));
                 let data = card.clone();
-                VideoCardMenu::bind(element, Some(video.on_play(cx.listener(move |_, _, _, cx| {
-                    cx.emit(OpenRelated { card: data.clone(), play_now: true })
-                }))))
+                VideoCardMenu::bind(
+                    element,
+                    Some(video.on_play(cx.listener(move |_, _, _, cx| {
+                        cx.emit(OpenRelated {
+                            card: data.clone(),
+                            play_now: true,
+                        })
+                    }))),
+                )
             }))
     }
 
@@ -334,7 +381,9 @@ impl DetailView {
         self.request_panel(
             cx,
             move |api| {
-                let folders = api.video_actions().video_folders(&target, &identity.account())?;
+                let folders = api
+                    .video_actions()
+                    .video_folders(&target, &identity.account())?;
                 let selected = folders
                     .iter()
                     .filter(|folder| folder.contains_video)
@@ -381,7 +430,6 @@ impl DetailView {
                     cx.notify();
                 }
             }))
-
         });
         div()
             .flex()
@@ -563,7 +611,8 @@ impl DetailView {
             move |api| {
                 let identity = VideoIdentity::selected(&api)?;
                 let account = identity.as_ref().map(VideoIdentity::account);
-                api.video_insights().video_notes(&target, owner, page, account.as_ref())
+                api.video_insights()
+                    .video_notes(&target, owner, page, account.as_ref())
             },
             move |panel, data| *panel = Panel::Notes(Notes { page, data }),
         );
@@ -571,7 +620,8 @@ impl DetailView {
 
     fn video_notes(&self, notes: &Notes, cx: &Context<Self>) -> Div {
         let hover = self.palette.hover;
-        let editor = self.video()
+        let editor = self
+            .video()
             .filter(|_| self.tools.actions.signed_in())
             .and_then(VideoDetail::note_editor_url);
         self.panel_load(&notes.data, "正在加载笔记…", |data| {
@@ -621,7 +671,8 @@ impl DetailView {
                         },
                     )),
                 )
-        }).children(editor.map(|url| {
+        })
+        .children(editor.map(|url| {
             self.video_button("start-video-note", "开始记笔记", true)
                 .on_click(move |_, _, cx| cx.open_url(url.as_str()))
         }))
@@ -695,7 +746,7 @@ impl DetailView {
         id: (&'static str, usize),
         seconds: u64,
         cx: &Context<Self>,
-    ) -> gpui_kit::Stateful<Div> {
+    ) -> gpui_kit::component::button::Button {
         self.video_button(id, &timestamp(seconds as f64), false)
             .on_click(cx.listener(move |view, _, window, cx| {
                 if matches!(&view.playback, Playback::Active { status, .. } if status.duration > 0.)

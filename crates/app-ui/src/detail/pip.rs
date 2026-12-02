@@ -1,14 +1,18 @@
-use media_core::playback::{PictureFit, Player};
+use gpui_kit::component::button::Button;
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, Context, CursorStyle, DisplayId, Div, Entity, FocusHandle,
     Global, KeyDownEvent, KeyUpEvent, MouseButton, Pixels, Point, ResizeEdge, ScrollEvent, Size,
-    Stateful, Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowDecorations,
+    Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowDecorations,
     WindowHandle, WindowOptions, div, point, prelude::*, px, rgb, size,
 };
+use media_core::playback::{PictureFit, Player};
 
 use platform::desktop::set_topmost;
 
-use crate::{shortcuts::{Shortcut, ShortcutBindings, dismiss_key}, ui::{self, Palette}};
+use crate::{
+    shortcuts::{Shortcut, ShortcutBindings, dismiss_key},
+    ui::{self, Palette},
+};
 
 use super::{DetailView, Phase, Playback, VideoFrame, input::PressedKeys, video_layout};
 
@@ -25,13 +29,25 @@ pub(crate) trait PipSource: Sized + 'static {
     fn pip_content(&self, available: [f32; 2], window: &mut Window, cx: &App) -> PipContent;
     fn pip_action(&mut self, action: PipAction, window: &mut Window, cx: &mut Context<Self>);
     fn pip_fullscreen(&self, window: &Window) -> bool;
-    fn pip_key_down(&mut self, shortcut: Shortcut, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> PipKeyResult;
+    fn pip_key_down(
+        &mut self,
+        shortcut: Shortcut,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PipKeyResult;
     fn pip_keys(&mut self) -> &mut PressedKeys;
     fn pip_key_up(&mut self, event: &KeyUpEvent, _: &mut Context<Self>) -> bool {
         self.pip_keys().release(event)
     }
     fn pip_cancel_input(&mut self, _: &mut Context<Self>) {}
-    fn pip_scroll(&mut self, event: &ScrollEvent, size: [f32; 2], window: &mut Window, cx: &mut Context<Self>) -> bool;
+    fn pip_scroll(
+        &mut self,
+        event: &ScrollEvent,
+        size: [f32; 2],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool;
 }
 
 pub(crate) enum PipKeyResult {
@@ -132,7 +148,7 @@ impl<T: PipSource> PlayerWindow<T> {
         });
     }
 
-    pub(crate) fn placeholder(&self, palette: Palette, cx: &Context<T>) -> Div {
+    pub(crate) fn placeholder(&self, cx: &Context<T>) -> Div {
         div()
             .flex()
             .items_center()
@@ -141,7 +157,7 @@ impl<T: PipSource> PlayerWindow<T> {
             .p_4()
             .child("正在画中画播放")
             .child(
-                ui::button(palette, "leave-pip", "退出画中画", false).on_click(cx.listener(
+                ui::button("leave-pip", "退出画中画", false).on_click(cx.listener(
                     |view, _, window, cx| {
                         view.pip_window_mut().remove(cx);
                         window.focus(view.pip_focus(), cx);
@@ -215,7 +231,7 @@ impl DetailView {
     pub(super) fn player_window_buttons(&self, cx: &Context<Self>) -> Vec<Div> {
         let mut buttons = vec![
             div().child(
-                ui::button(self.palette, "enter-pip", "画中画", false)
+                ui::button("enter-pip", "画中画", false)
                     .on_click(cx.listener(|view, _, window, cx| view.enter_pip(window, cx))),
             ),
         ];
@@ -226,8 +242,8 @@ impl DetailView {
                 "窗口置顶"
             };
             buttons.push(div().child(
-                ui::button(self.palette, "pin-player", label, self.player_window.pinned).on_click(
-                    cx.listener(|view, _, window, cx| {
+                ui::button("pin-player", label, self.player_window.pinned).on_click(cx.listener(
+                    |view, _, window, cx| {
                         let pinned = !view.player_window.pinned;
                         view.player_window.notice = match set_topmost(window, pinned, cx) {
                             Ok(()) => {
@@ -237,8 +253,8 @@ impl DetailView {
                             Err(error) => Some(error),
                         };
                         cx.notify();
-                    }),
-                ),
+                    },
+                )),
             ));
         }
         buttons
@@ -258,7 +274,7 @@ impl DetailView {
     }
 
     pub(super) fn pip_placeholder(&self, cx: &Context<Self>) -> Div {
-        self.player_window.placeholder(self.palette, cx)
+        self.player_window.placeholder(cx)
     }
 
     pub(super) fn player_window_notice(&self) -> Option<Div> {
@@ -305,7 +321,13 @@ impl PipSource for DetailView {
     }
 
     fn pip_content(&self, available: [f32; 2], window: &mut Window, _: &App) -> PipContent {
-        let Playback::Active { player, status, progress, .. } = &self.playback else {
+        let Playback::Active {
+            player,
+            status,
+            progress,
+            ..
+        } = &self.playback
+        else {
             return PipContent {
                 stage: div(),
                 controls: PipControls::Video { paused: false },
@@ -320,11 +342,17 @@ impl PipSource for DetailView {
             window.scale_factor(),
         );
         PipContent {
-            stage: div().size_full().relative().flex().items_center().justify_center()
+            stage: div()
+                .size_full()
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
                 .child(frame)
-                .children(self.danmaku_overlay(status, progress, false, picture).map(|overlay| {
-                    div().absolute().inset_0().child(overlay)
-                })),
+                .children(
+                    self.danmaku_overlay(status, progress, false, picture)
+                        .map(|overlay| div().absolute().inset_0().child(overlay)),
+                ),
             controls: PipControls::Video {
                 paused: matches!(status.phase, Phase::Paused | Phase::Ended),
             },
@@ -341,9 +369,17 @@ impl PipSource for DetailView {
         self.is_player_fullscreen(window)
     }
 
-    fn pip_key_down(&mut self, shortcut: Shortcut, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> PipKeyResult {
+    fn pip_key_down(
+        &mut self,
+        shortcut: Shortcut,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PipKeyResult {
         match shortcut {
-            _ if !self.player_window.in_pip() && self.playback_key(shortcut, event, window, cx) => PipKeyResult::Handled,
+            _ if !self.player_window.in_pip() && self.playback_key(shortcut, event, window, cx) => {
+                PipKeyResult::Handled
+            }
             Shortcut::SkipOrCompose if !event.is_held && !self.media.audio_only => {
                 if self.skip_manual_segment() {
                     cx.notify();
@@ -360,7 +396,9 @@ impl PipSource for DetailView {
                 let event = event.clone();
                 cx.defer(move |cx| {
                     let _ = parent.update(cx, |_, window, cx| {
-                        let _ = entity.update(cx, |view, cx| view.playback_key(shortcut, &event, window, cx));
+                        let _ = entity.update(cx, |view, cx| {
+                            view.playback_key(shortcut, &event, window, cx)
+                        });
                     });
                 });
                 PipKeyResult::Handled
@@ -383,7 +421,13 @@ impl PipSource for DetailView {
         self.cancel_player_input(cx);
     }
 
-    fn pip_scroll(&mut self, event: &ScrollEvent, size: [f32; 2], window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn pip_scroll(
+        &mut self,
+        event: &ScrollEvent,
+        size: [f32; 2],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.player_scroll(event, size, window, cx)
     }
 }
@@ -399,7 +443,14 @@ pub(crate) fn render_frame(
     let (width, height) = video_layout(fit, available, display_size, scale);
     player.resize(width.min(available[0]), height.min(available[1]), scale);
     let picture = size(px(width), px(height));
-    (div().flex_none().w(picture.width).h(picture.height).child(frame.clone()), picture)
+    (
+        div()
+            .flex_none()
+            .w(picture.width)
+            .h(picture.height)
+            .child(frame.clone()),
+        picture,
+    )
 }
 
 impl<T: PipSource> MiniPlayer<T> {
@@ -496,7 +547,9 @@ impl<T: PipSource> MiniPlayer<T> {
                     cx.on_blur(&focus, window, |view, _, cx| view.player_focus_lost(cx)),
                     cx.observe_window_activation(window, |view, window, cx| {
                         if window.is_window_active() {
-                            let _ = view.source.update(cx, |source, cx| source.pip_activated(window, cx));
+                            let _ = view
+                                .source
+                                .update(cx, |source, cx| source.pip_activated(window, cx));
                         } else {
                             view.player_focus_lost(cx);
                         }
@@ -607,7 +660,9 @@ impl<T: PipSource> MiniPlayer<T> {
         let Some(shortcut) = ShortcutBindings::resolve(&event.keystroke, cx) else {
             return;
         };
-        let accepted = self.source.update(cx, |view, cx| view.pip_keys().accept(event, shortcut, cx));
+        let accepted = self
+            .source
+            .update(cx, |view, cx| view.pip_keys().accept(event, shortcut, cx));
         if !matches!(accepted, Ok(true)) {
             cx.stop_propagation();
             return;
@@ -621,8 +676,12 @@ impl<T: PipSource> MiniPlayer<T> {
             _ if self.locked => return,
             _ => {
                 let Ok(Ok(result)) = self.parent.update(cx, |_, window, cx| {
-                    self.source.update(cx, |view, cx| view.pip_key_down(shortcut, event, window, cx))
-                }) else { return };
+                    self.source.update(cx, |view, cx| {
+                        view.pip_key_down(shortcut, event, window, cx)
+                    })
+                }) else {
+                    return;
+                };
                 match result {
                     PipKeyResult::Ignored => return,
                     PipKeyResult::Handled => {}
@@ -634,7 +693,9 @@ impl<T: PipSource> MiniPlayer<T> {
                         let event = event.clone();
                         cx.defer(move |cx| {
                             let _ = parent.update(cx, |_, window, cx| {
-                                let _ = source.update(cx, |view, cx| view.pip_key_down(shortcut, &event, window, cx));
+                                let _ = source.update(cx, |view, cx| {
+                                    view.pip_key_down(shortcut, &event, window, cx)
+                                });
                             });
                         });
                     }
@@ -684,8 +745,8 @@ impl<T: PipSource> MiniPlayer<T> {
         label: &'static str,
         selected: bool,
         action: PipAction,
-    ) -> Stateful<Div> {
-        ui::button(Palette::DARK, id, label, selected)
+    ) -> Button {
+        ui::button(id, label, selected)
             .h(HEADER)
             .on_click(cx.listener(move |view, _, _, cx| {
                 let _ = view.parent.update(cx, |_, window, cx| {
@@ -783,7 +844,11 @@ impl<T: PipSource> Render for MiniPlayer<T> {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event, window, cx| view.key_down(event, window, cx)))
             .on_key_up(cx.listener(|view, event, _, cx| {
-                if view.source.update(cx, |source, cx| source.pip_key_up(event, cx)).unwrap_or(false) {
+                if view
+                    .source
+                    .update(cx, |source, cx| source.pip_key_up(event, cx))
+                    .unwrap_or(false)
+                {
                     cx.stop_propagation();
                 }
             }))
@@ -796,7 +861,7 @@ impl<T: PipSource> Render for MiniPlayer<T> {
                     .w(rect.size.width)
                     .h(rect.size.height)
                     .overflow_hidden()
-                    .bg(rgb(0x0e121a))
+                    .bg(rgb(ui::theme::player::CANVAS))
                     .text_color(rgb(palette.ink))
                     .flex()
                     .flex_col()
@@ -862,36 +927,38 @@ impl<T: PipSource> Render for MiniPlayer<T> {
                                 )
                                 .px(button_padding)
                             }))
-                            .when(!self.locked, |header| header.child(
-                                ui::button(
-                                    palette,
-                                    "pin-pip",
-                                    if self.pinned && danmaku.is_none() {
-                                        "取消置顶"
-                                    } else {
-                                        "置顶"
-                                    },
-                                    self.pinned,
+                            .when(!self.locked, |header| {
+                                header.child(
+                                    ui::button(
+                                        "pin-pip",
+                                        if self.pinned && danmaku.is_none() {
+                                            "取消置顶"
+                                        } else {
+                                            "置顶"
+                                        },
+                                        self.pinned,
+                                    )
+                                    .px(button_padding)
+                                    .h(HEADER)
+                                    .on_click(cx.listener(
+                                        |view, _, window, cx| view.toggle_pin(window, cx),
+                                    )),
                                 )
-                                .px(button_padding)
-                                .h(HEADER)
-                                .on_click(
-                                    cx.listener(|view, _, window, cx| view.toggle_pin(window, cx)),
-                                ),
-                            ))
+                            })
                             .child(
                                 ui::button(
-                                    palette,
                                     "pip-lock",
                                     if self.locked { "解锁" } else { "锁定" },
                                     self.locked,
                                 )
                                 .h(HEADER)
                                 .px(button_padding)
-                                .on_click(cx.listener(|view, _, window, cx| view.toggle_control_lock(window, cx))),
+                                .on_click(cx.listener(
+                                    |view, _, window, cx| view.toggle_control_lock(window, cx),
+                                )),
                             )
                             .child(
-                                ui::button(palette, "close-pip", "返回", false)
+                                ui::button("close-pip", "返回", false)
                                     .px(button_padding)
                                     .h(HEADER)
                                     .on_click(cx.listener(|view, _, window, cx| {
@@ -909,13 +976,23 @@ impl<T: PipSource> Render for MiniPlayer<T> {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .on_mouse_down(MouseButton::Left, cx.listener(|view, _, window, cx| {
-                                window.focus(&view.focus, cx);
-                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|view, _, window, cx| {
+                                    window.focus(&view.focus, cx);
+                                }),
+                            )
                             .on_scroll(cx.listener(move |view, event, _, cx| {
-                                if !view.locked && matches!(view.parent.update(cx, |_, window, cx| {
-                                    view.source.update(cx, |source, cx| source.pip_scroll(event, available, window, cx))
-                                }), Ok(Ok(true))) {
+                                if !view.locked
+                                    && matches!(
+                                        view.parent.update(cx, |_, window, cx| {
+                                            view.source.update(cx, |source, cx| {
+                                                source.pip_scroll(event, available, window, cx)
+                                            })
+                                        }),
+                                        Ok(Ok(true))
+                                    )
+                                {
                                     cx.stop_propagation();
                                 }
                             }))

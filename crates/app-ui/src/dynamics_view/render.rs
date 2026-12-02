@@ -1,9 +1,10 @@
+use gpui_kit::component::scroll::ScrollableElement;
 mod card;
 mod panel;
 
 use app_core::dynamics::{FeedItem, Person, Source, Topic, TopicAction, topic_report_url};
 use gpui_kit::{
-    Context, Div, FontWeight, ObjectFit, Window,
+    Context, Div, FontWeight, Window,
     component::{
         Disableable, Selectable,
         button::{Button, ButtonVariants},
@@ -48,8 +49,13 @@ impl Render for DynamicsView {
             },
         );
         let content = panel.map_or_else(|| self.content(cx), |panel| self.panel(panel, cx));
-        let inset = if self.width < 570. { 10. } else { 22. };
-        let max_width = px(840.);
+        let inset = crate::navigation::chrome::INSET;
+        let max_width = px(720.);
+        let scroll = if panel.is_some() {
+            &self.panel_scroll
+        } else {
+            &self.scroll
+        };
         div()
             .flex()
             .flex_col()
@@ -64,7 +70,7 @@ impl Render for DynamicsView {
                     .py_2()
                     .border_b_1()
                     .border_color(rgb(palette.border))
-                    .bg(rgb(palette.surface))
+                    .bg(rgb(palette.background))
                     .child(
                         div()
                             .w_full()
@@ -94,11 +100,8 @@ impl Render for DynamicsView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .track_scroll(if panel.is_some() {
-                        &self.panel_scroll
-                    } else {
-                        &self.scroll
-                    })
+                    .track_scroll(scroll)
+                    .vertical_scrollbar(scroll)
                     .px(px(inset))
                     .py_3()
                     .child(content.w_full().max_w(max_width).mx_auto()),
@@ -262,9 +265,14 @@ impl DynamicsView {
                                 .children(followed.error.as_ref().map(|error| {
                                     let append = error.append;
                                     let retry = if error.error.needs_sign_in() {
-                                        crate::account_view::login_button("dynamic-up-login", app_core::accounts::Purpose::Main, cx, move |view, _, cx| {
-                                            view.load_followed(append, cx);
-                                        })
+                                        crate::account_view::login_button(
+                                            "dynamic-up-login",
+                                            app_core::accounts::Purpose::Main,
+                                            cx,
+                                            move |view, _, cx| {
+                                                view.load_followed(append, cx);
+                                            },
+                                        )
                                     } else {
                                         Button::new("dynamic-up-retry").label("重试").on_click(
                                             cx.listener(move |view, _, _, cx| {
@@ -272,7 +280,9 @@ impl DynamicsView {
                                             }),
                                         )
                                     };
-                                    flow().child(self.muted(error.error.to_string())).child(retry)
+                                    flow()
+                                        .child(self.muted(error.error.to_string()))
+                                        .child(retry)
                                 }))
                                 .when(followed.request.is_some(), |body| {
                                     body.child(self.muted("正在加载关注列表…"))
@@ -445,53 +455,66 @@ impl DynamicsView {
         div()
             .flex()
             .flex_col()
-            .gap_3()
-            .children(visible.map(|(index, row)| match row {
-                FeedItem::Post(post) => self.post_card(post, false, cx).into_any_element(),
-                FeedItem::Folded(label) => {
-                    let target = match (&self.body, listing.source) {
-                        (Body::Topic { topic, .. }, Source::Topic { sort, .. }) => {
-                            Some(Screen::FoldedTopic {
-                                topic: topic.clone(),
-                                sort,
-                            })
-                        }
-                        _ => None,
-                    };
-                    self.section()
-                        .child(
-                            Button::new(("dynamic-folded-topic", index))
-                                .ghost()
-                                .label(label.clone())
-                                .disabled(target.is_none())
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    if let Some(target) = &target {
-                                        cx.emit(DynamicsEvent::Open(target.clone()));
-                                    }
-                                })),
-                        )
-                        .into_any_element()
-                }
+            .children(std::iter::from_fn(|| {
+                let (index, row) = visible.next()?;
+                let divider = visible.peek().is_some();
+                Some(match row {
+                    FeedItem::Post(post) => self
+                        .post_card(post, false, cx)
+                        .when(divider, |row| {
+                            row.border_b_1().border_color(rgb(self.palette.border))
+                        })
+                        .into_any_element(),
+                    FeedItem::Folded(label) => {
+                        let target = match (&self.body, listing.source) {
+                            (Body::Topic { topic, .. }, Source::Topic { sort, .. }) => {
+                                Some(Screen::FoldedTopic {
+                                    topic: topic.clone(),
+                                    sort,
+                                })
+                            }
+                            _ => None,
+                        };
+                        self.section()
+                            .child(
+                                Button::new(("dynamic-folded-topic", index))
+                                    .ghost()
+                                    .label(label.clone())
+                                    .disabled(target.is_none())
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        if let Some(target) = &target {
+                                            cx.emit(DynamicsEvent::Open(target.clone()));
+                                        }
+                                    })),
+                            )
+                            .into_any_element()
+                    }
+                })
             }))
             .when(state.request.is_some(), |body| {
                 body.child(ui::notice(self.palette, "正在加载动态…", None))
             })
-            .when(
-                state.request.is_none() && state.loaded && empty,
-                |body| body.child(ui::notice(self.palette, "暂无动态", None)),
-            )
+            .when(state.request.is_none() && state.loaded && empty, |body| {
+                body.child(ui::notice(self.palette, "暂无动态", None))
+            })
             .children(state.error.as_ref().map(|error| {
                 let append = error.append;
                 let retry = if error.error.needs_sign_in() {
-                    crate::account_view::login_button("dynamic-feed-login", app_core::accounts::Purpose::Main, cx, move |view, _, cx| {
-                        view.load_feed(append, cx);
-                    })
+                    crate::account_view::login_button(
+                        "dynamic-feed-login",
+                        app_core::accounts::Purpose::Main,
+                        cx,
+                        move |view, _, cx| {
+                            view.load_feed(append, cx);
+                        },
+                    )
                 } else {
                     Button::new("dynamic-feed-retry")
                         .label("重试")
                         .on_click(cx.listener(move |view, _, _, cx| view.load_feed(append, cx)))
                 };
-                ui::notice(self.palette, "无法加载动态", Some(&error.error.to_string())).child(retry)
+                ui::notice(self.palette, "无法加载动态", Some(&error.error.to_string()))
+                    .child(retry)
             }))
             .when(
                 state.next.is_some() && state.request.is_none() && state.error.is_none(),
@@ -527,14 +550,11 @@ impl DynamicsView {
 
     fn avatar(&self, person: Option<&Person>) -> Div {
         div()
-            .size(px(38.))
+            .size(px(32.))
             .flex_none()
             .rounded_full()
             .overflow_hidden()
-            .child(ui::cover(
-                person.and_then(|person| person.avatar.as_ref()),
-                ObjectFit::Cover,
-            ))
+            .child(ui::avatar(person.and_then(|person| person.avatar.as_ref())))
     }
 
     fn section(&self) -> Div {
@@ -544,11 +564,7 @@ impl DynamicsView {
             .flex()
             .flex_col()
             .gap_3()
-            .p_4()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(self.palette.border))
-            .bg(rgb(self.palette.surface))
+            .py(px(12.))
     }
 
     fn muted(&self, text: impl Into<gpui_kit::SharedString>) -> Div {

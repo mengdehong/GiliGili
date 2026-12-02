@@ -161,15 +161,15 @@ impl DetailView {
                 .chain(self.has_translation().then_some((OptionsPage::Translation, "原声翻译")))
                 .filter(|(page, _)| *page != OptionsPage::Audio || self.media.audio_only)
                 .map(|(page, label)| {
-                    ui::button(self.palette, label, label, self.options_page == page).on_click(
-                        cx.listener(move |view, _, _, cx| {
+                    ui::button(label, label, self.options_page == page).on_click(cx.listener(
+                        move |view, _, _, cx| {
                             if page == OptionsPage::Timer {
                                 view.timer.update(cx, |timer, cx| timer.set_layout(view.palette, false, cx));
                             }
                             view.options_page = page;
                             cx.notify();
-                        }),
-                    )
+                        },
+                    ))
                 }),
         )
     }
@@ -203,15 +203,11 @@ impl DetailView {
             .gap_2()
             .child(
                 row("播完后").children(policy.into_iter().map(|(behavior, label)| {
-                    ui::button(
-                        self.palette,
-                        label,
-                        label,
-                        self.options.end_behavior == behavior,
+                    ui::button(label, label, self.options.end_behavior == behavior).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.edit_options(cx, |options| options.end_behavior = behavior);
+                        }),
                     )
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.edit_options(cx, |options| options.end_behavior = behavior);
-                    }))
                 })),
             )
             .child(self.option_toggle(
@@ -253,7 +249,6 @@ impl DetailView {
                 })
                 .children(self.options.rates.iter().copied().map(|rate| {
                     ui::button(
-                        self.palette,
                         ("speed", usize::from(rate)),
                         &rate_label(rate),
                         video.rate == rate,
@@ -267,7 +262,6 @@ impl DetailView {
                 row("长按画面")
                     .child(
                         ui::button(
-                            self.palette,
                             "hold-double",
                             "当前倍速翻倍",
                             self.options.hold_rate == HoldRate::Double,
@@ -278,7 +272,6 @@ impl DetailView {
                     )
                     .children(self.options.rates.iter().copied().map(|rate| {
                         ui::button(
-                            self.palette,
                             ("hold-rate", usize::from(rate)),
                             &rate_label(rate),
                             self.options.hold_rate == HoldRate::Fixed(rate),
@@ -293,32 +286,29 @@ impl DetailView {
             .child(
                 row("自定义倍速")
                     .child(Input::new(&self.rate_input).w(px(95.)))
+                    .child(ui::button("add-speed", "添加", false).on_click(cx.listener(
+                        |view, _, window, cx| {
+                            let input = view.rate_input.read(cx).value();
+                            let rate = input.trim().parse::<f64>().ok();
+                            if let Some(rate) = rate.filter(|rate| (0.25..=4.).contains(rate)) {
+                                let rate = (rate * 100.).round() as u16;
+                                view.edit_options(cx, |options| options.rates.push(rate));
+                                view.rate_input
+                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                            } else {
+                                view.settings_error = Some("请输入 0.25 至 4 之间的倍速。".into());
+                                cx.notify();
+                            }
+                        },
+                    )))
                     .child(
-                        ui::button(self.palette, "add-speed", "添加", false).on_click(cx.listener(
-                            |view, _, window, cx| {
-                                let input = view.rate_input.read(cx).value();
-                                let rate = input.trim().parse::<f64>().ok();
-                                if let Some(rate) = rate.filter(|rate| (0.25..=4.).contains(rate)) {
-                                    let rate = (rate * 100.).round() as u16;
-                                    view.edit_options(cx, |options| options.rates.push(rate));
-                                    view.rate_input
-                                        .update(cx, |input, cx| input.set_value("", window, cx));
-                                } else {
-                                    view.settings_error =
-                                        Some("请输入 0.25 至 4 之间的倍速。".into());
-                                    cx.notify();
-                                }
-                            },
-                        )),
-                    )
-                    .child(
-                        ui::button(self.palette, "reset-speeds", "恢复默认列表", false).on_click(
-                            cx.listener(|view, _, _, cx| {
+                        ui::button("reset-speeds", "恢复默认列表", false).on_click(cx.listener(
+                            |view, _, _, cx| {
                                 view.edit_options(cx, |options| {
                                     options.rates = DEFAULT_RATES.to_vec()
                                 });
-                            }),
-                        ),
+                            },
+                        )),
                     )
                     .children(
                         self.options
@@ -328,7 +318,6 @@ impl DetailView {
                             .filter(|rate| !DEFAULT_RATES.contains(rate))
                             .map(|rate| {
                                 ui::button(
-                                    self.palette,
                                     ("remove-speed", usize::from(rate)),
                                     &format!("删除 {}", rate_label(rate)),
                                     false,
@@ -354,14 +343,13 @@ impl DetailView {
             .child(self.video_scope(cx))
             .child(
                 row("画面适配").children(FITS.into_iter().map(|(fit, label)| {
-                    ui::button(self.palette, label, label, video.fit == fit).on_click(cx.listener(
+                    ui::button(label, label, video.fit == fit).on_click(cx.listener(
                         move |view, _, _, cx| view.edit_video(cx, |options| options.fit = fit),
                     ))
                 })),
             )
             .child(row("旋转画面").children([0, 90, 180, 270].map(|rotation| {
                 ui::button(
-                    self.palette,
                     ("rotate", usize::from(rotation)),
                     &format!("{rotation}°"),
                     video.rotation == rotation,
@@ -420,15 +408,11 @@ impl DetailView {
                         (ProgressStyle::Hidden, "隐藏"),
                     ]
                     .map(|(style, label)| {
-                        ui::button(
-                            self.palette,
-                            label,
-                            label,
-                            self.options.progress_style == style,
+                        ui::button(label, label, self.options.progress_style == style).on_click(
+                            cx.listener(move |view, _, _, cx| {
+                                view.edit_options(cx, |options| options.progress_style = style);
+                            }),
                         )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit_options(cx, |options| options.progress_style = style);
-                        }))
                     }),
                 ),
             )

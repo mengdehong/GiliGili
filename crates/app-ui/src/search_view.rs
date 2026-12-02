@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 use http::HeaderValue;
 
+use app_core::history::History as HistoryRepository;
 use app_core::{
     Application, Episode, RequestError,
     accounts::Purpose,
@@ -18,11 +19,11 @@ use app_core::{
     links::{CommentAnchor, LinkTarget, VideoLink},
     search::{Category, SearchItem, SearchPage},
 };
-use app_core::history::History as HistoryRepository;
 
 use crate::{
     Incognito, LocalHistory,
     account_view::AccountChanges,
+    content::CardGrid,
     ui::{Load, Palette},
 };
 use filters::SearchFilters;
@@ -98,7 +99,7 @@ pub struct SearchView {
     scroll: ScrollHandle,
     content_width: f32,
     palette: Palette,
-    grid: (f32, f32),
+    grid: CardGrid,
     _input_events: Subscription,
 }
 
@@ -133,18 +134,22 @@ impl SearchView {
             scroll: ScrollHandle::new(),
             content_width: f32::from(window.viewport_size().width),
             palette: Palette::LIGHT,
-            grid: (0., 0.),
+            grid: CardGrid {
+                columns: 1,
+                gap: 0.,
+                width: f32::from(window.viewport_size().width),
+            },
             _input_events: input_events,
         };
         view.load_browse_hints(window, cx);
         view
     }
 
-    pub fn set_layout(
+    pub(crate) fn set_layout(
         &mut self,
         width: f32,
         palette: Palette,
-        grid: (f32, f32),
+        grid: CardGrid,
         cx: &mut Context<Self>,
     ) {
         if (self.content_width, self.palette, self.grid) != (width, palette, grid) {
@@ -208,6 +213,17 @@ impl SearchView {
         self.input
             .update(cx, |input, cx| input.set_value(term.clone(), window, cx));
         self.search_keyword(term, cx);
+    }
+
+    pub(crate) fn submit_text(
+        &mut self,
+        term: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.input
+            .update(cx, |input, cx| input.set_value(term, window, cx));
+        self.submit(window, cx);
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -286,7 +302,8 @@ impl SearchView {
                 .background_executor()
                 .spawn(async move {
                     let cookie = search_cookie(&api, anonymous)?;
-                    api.search().search(&keyword, category, filters, page, cookie.as_ref())
+                    api.search()
+                        .search(&keyword, category, filters, page, cookie.as_ref())
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -388,8 +405,11 @@ impl SearchView {
             .unwrap_or_default()
             .reverse_from_first;
         let history = history.filter(|_| !cx.global::<Incognito>().is_enabled());
-        let Some(PlaylistStart { index, order, from_beginning }) =
-            action.start(&entries, selected, reverse_from_first, history)
+        let Some(PlaylistStart {
+            index,
+            order,
+            from_beginning,
+        }) = action.start(&entries, selected, reverse_from_first, history)
         else {
             return;
         };
@@ -493,7 +513,9 @@ impl SearchView {
                     let cookie = search_cookie(&api, anonymous)?;
                     let cookie = cookie.as_ref();
                     match hint {
-                        SearchHint::Suggestions => api.search().search_suggestions(&keyword, cookie),
+                        SearchHint::Suggestions => {
+                            api.search().search_suggestions(&keyword, cookie)
+                        }
                         SearchHint::Hot => api.search().search_hot(cookie),
                         SearchHint::Discovery => api.search().search_discovery(cookie),
                         SearchHint::Default => api
@@ -605,8 +627,14 @@ fn search_cookie(api: &Application, anonymous: bool) -> Result<Option<HeaderValu
         return Ok(None);
     }
     let (session, buvid) = api
-        .read_account(Purpose::Recommendations, app_core::accounts::AccountScope::IncludeGuest)
+        .read_account(
+            Purpose::Recommendations,
+            app_core::accounts::AccountScope::IncludeGuest,
+        )
         .and_then(|account| account.require_saved("所选账号已退出，请重试。"))
         .map_err(|error| RequestError::Retryable(format!("无法读取搜索账号。{error}")))?;
-    Ok(app_core::accounts::account_cookie(session.as_ref(), buvid.as_ref()))
+    Ok(app_core::accounts::account_cookie(
+        session.as_ref(),
+        buvid.as_ref(),
+    ))
 }

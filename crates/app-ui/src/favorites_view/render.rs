@@ -5,8 +5,9 @@ use app_core::{
     },
     pgc::FollowStatus,
 };
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Div, FontWeight, ObjectFit, Window,
+    AnyElement, ClipboardItem, Context, Div, FontWeight, Window,
     base::input::InputState,
     component::{
         Disableable, Sizable,
@@ -17,14 +18,17 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    rems, rgb,
+    px, rems, rgb,
 };
 
 use super::{
     Confirmation, DetailOrigin, Editor, Event, FavoriteOrder, FavoritesView, Location, NoteKind,
     Page, Panel, Resources, Tab,
 };
-use crate::{gallery::{VideoCardMenu, VideoCreator}, ui::{self, Load}};
+use crate::{
+    gallery::{VideoCardMenu, VideoCreator},
+    ui::{self, Load},
+};
 
 impl FavoritesView {
     fn caption(&self, text: impl Into<String>) -> Div {
@@ -356,7 +360,10 @@ impl FavoritesView {
                     } else {
                         "已订阅。"
                     },
-                    move |api, account| api.favorites().set_favorite_subscription(account, id, !subscribed),
+                    move |api, account| {
+                        api.favorites()
+                            .set_favorite_subscription(account, id, !subscribed)
+                    },
                 );
             }))
     }
@@ -482,10 +489,13 @@ impl FavoritesView {
     ) -> impl IntoElement {
         let accent = self.palette.accent;
         let video = match &event {
-            Some(Event::Open(target)) => VideoCardMenu::from_link(target, title, cover.map(String::as_str), creator),
+            Some(Event::Open(target)) => {
+                VideoCardMenu::from_link(target, title, cover.map(String::as_str), creator)
+            }
             _ => None,
         };
-        let element = div().id(id)
+        let element = div()
+            .id(id)
             .min_w_0()
             .flex_1()
             .flex()
@@ -498,17 +508,14 @@ impl FavoritesView {
                     .hover(move |item| item.text_color(rgb(accent)))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
             })
-            .when_some(cover, |item, cover| {
-                item.child(
-                    div()
-                        .flex_none()
-                        .w(rems(5.5))
-                        .h(rems(3.25))
-                        .rounded_md()
-                        .overflow_hidden()
-                        .child(ui::cover(Some(cover), ObjectFit::Cover)),
-                )
-            })
+            .children(cover.map(|cover| {
+                let scale = cx.global::<crate::CurrentSettings>().0.scale();
+                let metrics = ui::MediaRow::new(
+                    crate::navigation::chrome::content_width(self.width, scale),
+                    scale,
+                );
+                metrics.thumbnail(cover, None, self.palette)
+            }))
             .child(
                 div()
                     .flex_1()
@@ -518,7 +525,9 @@ impl FavoritesView {
                     .gap_1()
                     .child(
                         div()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_size(px(14.))
+                            .line_height(px(22.))
                             .line_clamp(2)
                             .child(title.to_owned()),
                     )
@@ -529,15 +538,17 @@ impl FavoritesView {
         VideoCardMenu::bind(element, video)
     }
 
-    fn item(&self) -> Div {
+    fn item(&self, cx: &Context<Self>) -> Div {
+        let scale = cx.global::<crate::CurrentSettings>().0.scale();
+        let metrics = ui::MediaRow::new(
+            crate::navigation::chrome::content_width(self.width, scale),
+            scale,
+        );
         bar()
             .flex_nowrap()
-            .min_h(rems(3.5))
-            .p_2()
-            .rounded_lg()
-            .bg(rgb(self.palette.surface))
-            .border_1()
-            .border_color(rgb(self.palette.border))
+            .min_h(metrics.height)
+            .gap(px(12.))
+            .py(px(8.))
     }
 
     fn folder_rows(&self, cx: &Context<Self>) -> Div {
@@ -547,19 +558,23 @@ impl FavoritesView {
             .gap_2()
             .child(div().font_weight(FontWeight::SEMIBOLD).child("我的收藏夹"))
             .children(self.folders.iter().enumerate().map(|(index, folder)| {
-                self.item().child(self.card(
-                    ("favorite-folder", index),
-                    &folder.title,
-                    &folder_summary(folder),
-                    folder.cover.as_ref(),
-                    Some(Event::Show(Location::Detail {
-                        id: SubscriptionId::Folder(folder.id),
-                        title: folder.title.clone(),
-                        origin: DetailOrigin::Folder,
-                    })),
-                    None,
-                    cx,
-                ))
+                self.item(cx)
+                    .when(index + 1 < self.folders.len(), |row| {
+                        row.border_b_1().border_color(rgb(self.palette.border))
+                    })
+                    .child(self.card(
+                        ("favorite-folder", index),
+                        &folder.title,
+                        &folder_summary(folder),
+                        folder.cover.as_ref(),
+                        Some(Event::Show(Location::Detail {
+                            id: SubscriptionId::Folder(folder.id),
+                            title: folder.title.clone(),
+                            origin: DetailOrigin::Folder,
+                        })),
+                        None,
+                        cx,
+                    ))
             }))
     }
 
@@ -587,7 +602,7 @@ impl FavoritesView {
             return rows.child(self.empty());
         }
         rows.children(resources.items.iter().enumerate().map(|(index, item)| {
-            self.item()
+            self.item(cx)
                 .when_some(item.id.filter(|_| selectable), |row, id| {
                     row.child(
                         Checkbox::new(("select-favorite-resource", index))
@@ -622,12 +637,15 @@ impl FavoritesView {
         );
         if let Some(FavoriteEntryTarget::Note { kind, id }) = item.action {
             let busy = self.busy() || self.panel.is_some();
-            return self.item()
+            return self
+                .item(cx)
                 .child(
                     Checkbox::new(("select-favorite-note", index))
                         .checked(self.selected_notes.contains(&id))
                         .disabled(busy)
-                        .on_click(cx.listener(move |view, _: &bool, _, cx| view.toggle_note(id, cx))),
+                        .on_click(
+                            cx.listener(move |view, _: &bool, _, cx| view.toggle_note(id, cx)),
+                        ),
                 )
                 .child(card)
                 .child(
@@ -640,7 +658,7 @@ impl FavoritesView {
                         })),
                 );
         }
-        self.item()
+        self.item(cx)
             .child(card)
             .when_some(item.action, |row, action| {
                 let row = if let FavoriteEntryTarget::Pgc { season, status } = action {
@@ -689,7 +707,8 @@ impl FavoritesView {
                         .disabled(self.busy())
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.change(cx, "已取消收藏。", move |api, account| {
-                                api.favorite_categories().remove_favorite_entry(account, action)
+                                api.favorite_categories()
+                                    .remove_favorite_entry(account, action)
                             });
                         })),
                 )
@@ -706,7 +725,7 @@ impl FavoritesView {
         } else {
             format!("{kind} · 已失效")
         };
-        self.item()
+        self.item(cx)
             .child(self.card(
                 ("favorite-subscription", index),
                 &item.folder.title,
@@ -748,7 +767,7 @@ impl FavoritesView {
                 Panel::FolderOrder(folders) => {
                     return div().flex().flex_col().gap_2().children(
                         folders.iter().enumerate().map(|(index, folder)| {
-                            self.item()
+                            self.item(cx)
                                 .child(self.card(
                                     ("reorder-favorite-folder", index),
                                     &folder.title,
@@ -774,7 +793,7 @@ impl FavoritesView {
                         .flex_col()
                         .gap_2()
                         .children(items.iter().enumerate().map(|(index, item)| {
-                            self.item()
+                            self.item(cx)
                                 .child(self.card(
                                     ("reorder-favorite-resource", index),
                                     &item.title,
@@ -800,9 +819,14 @@ impl FavoritesView {
             Load::Loading => ui::notice(self.palette, "正在加载…", None),
             Load::Failed(error) if error.needs_sign_in() => {
                 ui::notice(self.palette, "需要登录", Some(&error.to_string())).child(
-                    crate::account_view::login_button("login-favorites", app_core::accounts::Purpose::Main, cx, |view, _, cx| {
-                        view.refresh_account(cx);
-                    }),
+                    crate::account_view::login_button(
+                        "login-favorites",
+                        app_core::accounts::Purpose::Main,
+                        cx,
+                        |view, _, cx| {
+                            view.refresh_account(cx);
+                        },
+                    ),
                 )
             }
             Load::Failed(error) => {
@@ -983,7 +1007,8 @@ impl FavoritesView {
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 let text = text.read(cx).value().to_string();
                                 view.change(cx, "已分享到动态。", move |api, account| {
-                                    api.favorites().share_favorite_folder(account, folder, &text)
+                                    api.favorites()
+                                        .share_favorite_folder(account, folder, &text)
                                 });
                             })),
                     )
@@ -1120,6 +1145,7 @@ impl Render for FavoritesView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
+                    .vertical_scrollbar(&self.scroll)
                     .px_3()
                     .pb_3()
                     .child(self.body(cx)),

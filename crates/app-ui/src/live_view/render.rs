@@ -1,11 +1,15 @@
 use app_core::messages::{ShareCard, ShareSource};
+use gpui_kit::component::button::Button;
 use gpui_kit::{
-    App, ClipboardItem, Context, Div, FontWeight, MouseButton, Render, Stateful, Window, div,
-    prelude::*, px, rgb,
+    Anchor, App, ClipboardItem, Context, Div, FontWeight, MouseButton, Render, Window,
+    component::{Disableable, popover::Popover, scroll::ScrollableElement},
+    div,
+    prelude::*,
+    px, rgb,
 };
 
 use crate::{
-    Back, ShareMessage,
+    ShareMessage,
     detail::{
         FITS,
         input::{FullscreenMode, PressedKeys},
@@ -16,13 +20,11 @@ use crate::{
     },
     preferences::media::{LiveDisplay, MediaChange, SuperChatDisplay},
     shortcuts::{Shortcut, ShortcutBindings},
-    ui::{self, Palette},
+    ui::{self, Palette, player, theme::player as color},
     volume_control,
 };
 
 use super::{AvailableStreams, CdnChoice, LiveView, Panel, Phase, State};
-
-const STAGE: u32 = 0x0e121a;
 
 impl Render for LiveView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -35,19 +37,38 @@ impl Render for LiveView {
         let root = div()
             .id("live-room")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
-                if !view.focus.is_focused(window) || view.player_window.in_pip() {
-                    return;
-                }
-                let Some(shortcut) = ShortcutBindings::resolve(&event.keystroke, cx) else {
-                    return;
-                };
-                if !view.pressed_keys.accept(event, shortcut, cx)
-                    || view.playback_key(shortcut, window, cx)
-                {
-                    cx.stop_propagation();
-                }
-            }))
+            .on_key_down(
+                cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "tab"
+                        && view.is_player_fullscreen(window)
+                        && !view.controls_visible
+                        && !view.controls_locked
+                    {
+                        view.show_controls(window, cx);
+                        let shift = event.keystroke.modifiers.shift;
+                        window.on_next_frame(move |window, cx| {
+                            if shift {
+                                window.focus_prev(cx);
+                            } else {
+                                window.focus_next(cx);
+                            }
+                        });
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if !view.focus.is_focused(window) || view.player_window.in_pip() {
+                        return;
+                    }
+                    let Some(shortcut) = ShortcutBindings::resolve(&event.keystroke, cx) else {
+                        return;
+                    };
+                    if !view.pressed_keys.accept(event, shortcut, cx)
+                        || view.playback_key(shortcut, window, cx)
+                    {
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .on_key_up(cx.listener(|view, event, _, cx| {
                 if view.pressed_keys.release(event) {
                     cx.stop_propagation();
@@ -58,106 +79,141 @@ impl Render for LiveView {
         if fullscreen {
             let viewport = window.viewport_size();
             let available = [f32::from(viewport.width), f32::from(viewport.height)];
+            let show =
+                !self.controls_locked && (self.controls_visible || self.keep_controls(window, cx));
+            let keyboard = window.last_input_was_keyboard()
+                && window.focused(cx).is_some_and(|focus| focus != self.focus);
+            let fade = player::presence("live-controls", show, keyboard, window, cx);
             return root
                 .relative()
                 .overflow_hidden()
-                .bg(rgb(STAGE))
+                .bg(rgb(color::CANVAS))
+                .on_mouse_move(cx.listener(|view, _, window, cx| view.show_controls(window, cx)))
                 .child(self.interactive_stage(available, true, window, cx))
+                .children(self.hint.render(window, cx))
                 .child(
                     div()
                         .absolute()
                         .bottom_0()
                         .left_0()
                         .right_0()
-                        .max_h(px((available[1] * 0.65).max(1.)))
-                        .child(
-                            div()
-                                .id("live-fullscreen-controls")
-                                .max_h_full()
-                                .overflow_y_scroll()
-                                .bg(rgb(palette.surface))
-                                .text_color(rgb(palette.ink))
-                                .when(self.controls_locked, |panel| {
-                                    panel.child(div().flex().justify_end().p_2().child(
-                                        ui::button(palette, "live-unlock-controls", "解锁控件", false)
-                                            .on_click(cx.listener(|view, _, window, cx| view.toggle_control_lock(window, cx))),
-                                    ))
-                                })
-                                .when(!self.controls_locked, |panel| panel.child(self.controls(true, palette, cx))),
-                        ),
+                        .when(fade.should_render(), |overlay| {
+                            overlay.child(
+                                div()
+                                    .id("live-fullscreen-controls")
+                                    .opacity(fade.progress)
+                                    .on_hover(cx.listener(|view, hovered, window, cx| {
+                                        view.controls_hovered = *hovered;
+                                        view.show_controls(window, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .id("live-fullscreen-options")
+                                            .max_h(viewport.height * 0.55)
+                                            .overflow_y_scroll()
+                                            .children(self.playback_panel(palette, cx)),
+                                    )
+                                    .child(self.controls(true, palette, cx)),
+                            )
+                        })
+                        .when(self.controls_locked, |overlay| {
+                            overlay.child(
+                                div().flex().justify_end().p_2().child(
+                                    player::text_button("live-unlock-controls", "解锁控件", cx)
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            view.toggle_control_lock(window, cx)
+                                        })),
+                                ),
+                            )
+                        }),
                 );
         }
 
-        let width = (self.width - 40.).clamp(1., 1380.);
-        let side_by_side = width >= 820.;
-        let chat_width = if side_by_side { 342. } else { width };
-        let player_width = if side_by_side {
-            width - chat_width - 12.
+        let scale = cx.global::<crate::CurrentSettings>().0.scale();
+        let inset = crate::navigation::chrome::INSET * scale;
+        let (player_width, sidebar) = player::MediaLayout::Live.columns(self.width, scale);
+        let stage_height = if sidebar.is_some() {
+            player_width * 9. / 16.
         } else {
-            width
+            (player_width * 9. / 16.)
+                .min(self.height * 0.5)
+                .min((self.height - 280.).max(140.))
+        };
+        let chat_height = if sidebar.is_some() {
+            (self.height - 2. * inset).max(240.)
+        } else {
+            (self.height - stage_height - player::LIVE_STRIP - 2. * inset - 58.).max(180.)
         };
         let pip = self.player_window.in_pip();
-        root.overflow_y_scroll().track_scroll(&self.scroll).px_5().py_4().child(
-            div()
-                .w(px(width))
-                .mx_auto()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .text_xl()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .line_clamp(2)
-                                .child(self.title()),
-                        )
-                        .child(self.rank_button(cx))
-                        .child(
-                            ui::button(palette, "leave-live", "退出直播间", false).on_click(
-                                |_, window, cx| window.dispatch_action(Box::new(Back), cx),
-                            ),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .when(!side_by_side, |content| content.flex_col())
-                        .gap_3()
-                        .items_start()
-                        .child(
-                            div()
-                                .w(px(player_width))
-                                .rounded_lg()
-                                .border_1()
-                                .border_color(rgb(palette.border))
-                                .bg(rgb(palette.surface))
-                                .overflow_hidden()
-                                .when(pip, |content| {
-                                    content.child(self.player_window.placeholder(palette, cx))
-                                })
-                                .when(!pip, |content| {
-                                    content
-                                        .child(self.interactive_stage(
-                                            [player_width, player_width * 9. / 16.],
-                                            false,
-                                            window,
-                                            cx,
-                                        ))
-                                        .child(self.controls(false, palette, cx))
-                                })
-                                .children(self.player_window.notice(palette)),
-                        )
-                        .child(self.chat_panel(chat_width, cx)),
-                )
-                .children(self.super_chat_list(cx)),
-        )
+        let status = match &self.state {
+            State::Offline => Some(("未开播", None)),
+            State::Active(_) => Some(("直播中", Some(palette.danger))),
+            _ => None,
+        };
+        let main = div()
+            .w(px(player_width))
+            .min_w_0()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .max_w_full()
+                            .text_size(px(20.))
+                            .line_height(px(30.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(self.title()),
+                    )
+                    .children(status.map(|(label, tone)| ui::badge(palette, label, tone, false)))
+                    .child(self.rank_button(cx)),
+            )
+            .child(
+                div()
+                    .when(pip, |content| {
+                        content.child(self.player_window.placeholder(cx))
+                    })
+                    .when(!pip, |content| {
+                        content
+                            .child(self.interactive_stage(
+                                [player_width, stage_height],
+                                false,
+                                window,
+                                cx,
+                            ))
+                            .child(self.controls(false, palette, cx))
+                    })
+                    .children(self.playback_panel(palette, cx))
+                    .children(self.player_window.notice(palette)),
+            )
+            .children(self.super_chat_list(cx));
+        root.overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .vertical_scrollbar(&self.scroll)
+            .px(px(inset))
+            .py(px(inset))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .gap(px(inset))
+                    .when(sidebar.is_none(), |content| content.flex_col().gap_3())
+                    .child(main)
+                    .child(self.chat_panel(
+                        sidebar.unwrap_or(player_width),
+                        chat_height,
+                        sidebar.is_some(),
+                        cx,
+                    )),
+            )
     }
 }
 
@@ -170,21 +226,30 @@ impl LiveView {
         cx: &Context<Self>,
     ) -> Div {
         self.stage(available, fullscreen, window)
-            .on_mouse_down(MouseButton::Left, cx.listener(|view, _, window, cx| {
-                window.focus(&view.focus, cx);
-            }))
-            .on_mouse_up(MouseButton::Right, cx.listener(|view, _, window, cx| {
-                if !view.audio_only {
-                    view.change_fullscreen(FullscreenMode::InApp, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .on_mouse_up(MouseButton::Middle, cx.listener(|view, _, window, cx| {
-                if !view.audio_only {
-                    view.toggle_fullscreen(window, cx);
-                    cx.stop_propagation();
-                }
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _, window, cx| {
+                    window.focus(&view.focus, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|view, _, window, cx| {
+                    if !view.audio_only {
+                        view.change_fullscreen(FullscreenMode::InApp, window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|view, _, window, cx| {
+                    if !view.audio_only {
+                        view.toggle_fullscreen(window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .on_scroll(cx.listener(move |view, event, window, cx| {
                 if view.player_scroll(event, available, window, cx) {
                     cx.stop_propagation();
@@ -194,26 +259,46 @@ impl LiveView {
 
     fn stage(&self, available: [f32; 2], fullscreen: bool, window: &mut Window) -> Div {
         let active = self.active();
-        let label = match &self.state {
-            State::Idle | State::Loading { retry: 0, .. } => Some("正在获取直播地址…".to_owned()),
-            State::Loading { .. } => Some("直播连接中断，正在重新连接…".to_owned()),
-            State::Offline => Some("此直播间当前未开播。".to_owned()),
-            State::Failed(error) => Some(format!("无法播放直播\n{error}")),
-            State::Dismissed => None,
+        let waiting = match &self.state {
+            State::Idle | State::Loading { retry: 0, .. } => Some("正在获取直播地址…"),
+            State::Loading { .. } => Some("正在重新连接…"),
             State::Active(active) => match active.status.phase {
-                Phase::Loading => Some("正在加载直播…".into()),
-                Phase::Buffering => Some("正在缓冲…".into()),
-                _ if self.audio_only && active.paused => Some("直播音频已暂停".into()),
-                _ if self.audio_only => Some("正在播放直播音频".into()),
+                Phase::Loading => Some("正在加载直播…"),
+                Phase::Buffering => Some("正在缓冲…"),
                 _ => None,
             },
+            _ => None,
+        };
+        let status = match &self.state {
+            State::Offline => Some(ui::status(
+                Palette::DARK,
+                ui::Notice::Empty,
+                "直播间未开播",
+                Some("主播开播后可在这里观看。"),
+            )),
+            State::Failed(error) => Some(ui::status(
+                Palette::DARK,
+                ui::Notice::Error,
+                "无法播放直播",
+                Some(&error.to_string()),
+            )),
+            State::Active(active) if self.audio_only && waiting.is_none() => Some(ui::notice(
+                Palette::DARK,
+                if active.paused {
+                    "直播音频已暂停"
+                } else {
+                    "正在播放直播音频"
+                },
+                None,
+            )),
+            _ => None,
         };
         div()
             .relative()
             .w(px(available[0]))
             .h(px(available[1]))
             .overflow_hidden()
-            .bg(rgb(STAGE))
+            .bg(rgb(color::CANVAS))
             .child(
                 div()
                     .size_full()
@@ -228,21 +313,12 @@ impl LiveView {
                             &self.frame,
                             available,
                             window.scale_factor(),
-                        ).0
+                        )
+                        .0
                     })),
             )
-            .children(label.map(|label| {
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .p_3()
-                    .text_color(rgb(0xffffff))
-                    .text_center()
-                    .child(label)
-            }))
+            .children(waiting.map(player::Waiting))
+            .children(status.map(|status| div().absolute().inset_0().child(status.size_full())))
             .children(
                 (active.is_some() && !self.audio_only)
                     .then(|| div().absolute().inset_0().children(self.danmaku_overlay())),
@@ -256,82 +332,125 @@ impl LiveView {
 
     fn controls(&self, fullscreen: bool, palette: Palette, cx: &Context<Self>) -> Div {
         let active = self.active();
-        let buttons = div()
-            .flex()
-            .flex_wrap()
+        let playing = active.is_some_and(|active| !active.paused);
+        let weak = cx.weak_entity();
+        player::strip(player::LIVE_STRIP, fullscreen)
+            .flex_row()
             .items_center()
-            .gap_2()
-            .children(active.map(|active| {
-                ui::button(
-                    palette,
-                    "live-pause",
-                    if active.paused { "播放" } else { "暂停" },
-                    true,
-                )
-                .on_click(cx.listener(|view, _, _, cx| view.toggle_pause(cx)))
-            }))
+            .gap_1()
+            .px_3()
             .child(
-                ui::button(palette, "refresh-live", "刷新直播", false)
-                    .on_click(cx.listener(|view, _, window, cx| view.load(window, cx))),
-            )
-            .children(self.has_notice().then(|| {
-                ui::button(palette, "dismiss-live-notice", "关闭提示", false)
-                    .on_click(cx.listener(|view, _, _, cx| view.dismiss_notice(cx)))
-            }))
-            .children(
-                active.map(|_| {
-                    volume_control::render(self.player_volume(), &self.volume_slider, palette)
-                }),
-            )
-            .children(self.streams.as_ref().map(|_| {
-                self.panel_button(Panel::Stream, "live-stream", "清晰度与线路", palette, cx)
-            }))
-            .children((active.is_some() || self.audio_only).then(|| {
-                ui::button(palette, "live-audio", "仅播放音频", self.audio_only).on_click(
-                    cx.listener(|view, _, window, cx| {
-                        view.audio_only = !view.audio_only;
-                        if view.audio_only && view.is_player_fullscreen(window) {
-                            view.toggle_fullscreen(window, cx);
-                        }
-                        view.load(window, cx);
-                    }),
+                player::icon_button(
+                    "live-play-toggle",
+                    if playing { "pause" } else { "play" },
+                    if playing { "暂停" } else { "播放" },
+                    cx,
                 )
-            }))
-            .children(active.map(|_| {
-                self.panel_button(Panel::Picture, "live-picture", "画面比例", palette, cx)
-            }))
-            .children((fullscreen || active.is_some() && !self.audio_only).then(|| {
-                ui::button(
-                    palette,
-                    "live-fullscreen",
-                    if fullscreen { "退出全屏" } else { "全屏" },
-                    false,
-                )
-                .on_click(cx.listener(|view, _, window, cx| view.toggle_fullscreen(window, cx)))
-            }))
-            .children(fullscreen.then(|| {
-                ui::button(palette, "live-lock-controls", "锁定控件", false)
-                    .on_click(cx.listener(|view, _, window, cx| view.toggle_control_lock(window, cx)))
-            }))
-            .children(
-                (!fullscreen && active.is_some() && !self.audio_only).then(|| {
-                    ui::button(palette, "live-pip", "画中画", false).on_click(
-                        cx.listener(|view, _, window, cx| view.player_window.enter(window, cx)),
-                    )
-                }),
+                .disabled(active.is_none())
+                .on_click(cx.listener(|view, _, window, cx| {
+                    view.toggle_pause(cx);
+                    view.show_controls(window, cx);
+                })),
             )
+            .child(volume_control::popover(
+                self.player_volume(),
+                &self.volume_slider,
+                Self::toggle_player_mute,
+                cx,
+            ))
             .child(
-                ui::button(
-                    palette,
-                    "live-danmaku",
+                player::icon_button(
+                    "live-toggle-danmaku",
+                    "chat-lines",
                     if self.prefs.live_display.danmaku {
                         "关闭弹幕"
                     } else {
                         "开启弹幕"
                     },
-                    self.prefs.live_display.danmaku,
+                    cx,
                 )
                 .on_click(cx.listener(|view, _, _, cx| view.toggle_danmaku(cx))),
+            )
+            .child(div().flex_1())
+            .children(self.streams.as_ref().map(|_| {
+                player::text_button("live-stream", "线路与清晰度", cx).on_click(cx.listener(
+                    |view, _, window, cx| {
+                        view.panel = (view.panel != Some(Panel::Stream)).then_some(Panel::Stream);
+                        view.show_controls(window, cx);
+                        cx.notify();
+                    },
+                ))
+            }))
+            .child(
+                Popover::new("live-more")
+                    .anchor(Anchor::BottomRight)
+                    .trigger(player::icon_button(
+                        "live-more-trigger",
+                        "more-horiz",
+                        "更多直播操作",
+                        cx,
+                    ))
+                    .content(move |_, _, cx| {
+                        weak.update(cx, |view, cx| view.more_controls(fullscreen, palette, cx))
+                            .unwrap_or_else(|_| div())
+                    }),
+            )
+            .when(!self.audio_only, |row| {
+                row.child(
+                    player::icon_button(
+                        "live-fullscreen",
+                        if fullscreen { "collapse" } else { "expand" },
+                        if fullscreen { "退出全屏" } else { "全屏" },
+                        cx,
+                    )
+                    .track_focus(&self.fullscreen_button_focus)
+                    .on_click(
+                        cx.listener(|view, _, window, cx| view.toggle_fullscreen(window, cx)),
+                    ),
+                )
+            })
+    }
+
+    fn more_controls(&self, fullscreen: bool, palette: Palette, cx: &Context<Self>) -> Div {
+        let active = self.active();
+        let buttons = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                ui::button("refresh-live", "刷新直播", false)
+                    .on_click(cx.listener(|view, _, window, cx| view.load(window, cx))),
+            )
+            .children(self.has_notice().then(|| {
+                ui::button("dismiss-live-notice", "关闭提示", false)
+                    .on_click(cx.listener(|view, _, _, cx| view.dismiss_notice(cx)))
+            }))
+            .children((active.is_some() || self.audio_only).then(|| {
+                ui::button("live-audio", "仅播放音频", self.audio_only).on_click(cx.listener(
+                    |view, _, window, cx| {
+                        view.audio_only = !view.audio_only;
+                        if view.audio_only && view.is_player_fullscreen(window) {
+                            view.toggle_fullscreen(window, cx);
+                        }
+                        view.load(window, cx);
+                    },
+                ))
+            }))
+            .children(active.map(|_| {
+                self.panel_button(Panel::Picture, "live-picture", "画面比例", palette, cx)
+            }))
+            .children(fullscreen.then(|| {
+                ui::button("live-lock-controls", "锁定控件", false).on_click(
+                    cx.listener(|view, _, window, cx| view.toggle_control_lock(window, cx)),
+                )
+            }))
+            .children(
+                (!fullscreen && active.is_some() && !self.audio_only).then(|| {
+                    ui::button("live-pip", "画中画", false).on_click(
+                        cx.listener(|view, _, window, cx| view.player_window.enter(window, cx)),
+                    )
+                }),
             )
             .child(self.panel_button(Panel::Display, "live-display", "显示设置", palette, cx))
             .child(self.panel_button(
@@ -350,7 +469,6 @@ impl LiveView {
         let buttons = buttons.children(
             (active.is_some() || self.media_notification.is_some()).then(|| {
                 ui::button(
-                    palette,
                     "live-notification",
                     "媒体通知",
                     self.media_notification.is_some(),
@@ -360,30 +478,40 @@ impl LiveView {
                 )
             }),
         );
-        div()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(buttons)
-            .children(match self.panel {
-                Some(Panel::Stream) => self
-                    .streams
-                    .as_ref()
-                    .map(|streams| self.stream_panel(streams, palette, cx)),
-                Some(Panel::Picture) => Some(self.picture_panel(palette, cx)),
-                Some(Panel::Display) => Some(self.display_panel(palette, cx)),
-                Some(Panel::Timer) => Some(div().child(self.timer.clone())),
-                Some(Panel::Info) => Some(self.info_panel(palette)),
-                Some(Panel::Share) => Some(self.share_panel(palette, cx)),
-                None => None,
-            })
-            .children(self.feedback.clone().map(|message| {
-                div()
-                    .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .child(message)
-            }))
+        buttons.w(px(276.)).p_1()
+    }
+
+    fn playback_panel(&self, palette: Palette, cx: &Context<Self>) -> Option<Div> {
+        if self.panel.is_none() && self.feedback.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .p_3()
+                .bg(rgb(palette.popover))
+                .text_color(rgb(palette.ink))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(match self.panel {
+                    Some(Panel::Stream) => self
+                        .streams
+                        .as_ref()
+                        .map(|streams| self.stream_panel(streams, palette, cx)),
+                    Some(Panel::Picture) => Some(self.picture_panel(palette, cx)),
+                    Some(Panel::Display) => Some(self.display_panel(palette, cx)),
+                    Some(Panel::Timer) => Some(div().child(self.timer.clone())),
+                    Some(Panel::Info) => Some(self.info_panel(palette)),
+                    Some(Panel::Share) => Some(self.share_panel(palette, cx)),
+                    None => None,
+                })
+                .children(self.feedback.clone().map(|message| {
+                    div()
+                        .text_sm()
+                        .text_color(rgb(palette.muted))
+                        .child(message)
+                })),
+        )
     }
 
     fn panel_button(
@@ -393,12 +521,13 @@ impl LiveView {
         label: &str,
         palette: Palette,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        ui::button(palette, id, label, self.panel == Some(panel)).on_click(cx.listener(
+    ) -> Button {
+        ui::button(id, label, self.panel == Some(panel)).on_click(cx.listener(
             move |view, _, _, cx| {
                 view.panel = (view.panel != Some(panel)).then_some(panel);
                 if view.panel == Some(Panel::Timer) {
-                    view.timer.update(cx, |timer, cx| timer.set_layout(palette, true, cx));
+                    view.timer
+                        .update(cx, |timer, cx| timer.set_layout(palette, true, cx));
                 }
                 cx.notify();
             },
@@ -419,7 +548,6 @@ impl LiveView {
         let quality = streams.qualities.iter().map(|(code, label)| {
             let code = *code;
             ui::button(
-                palette,
                 ("live-quality", code as usize),
                 label,
                 streams.quality == code,
@@ -434,7 +562,6 @@ impl LiveView {
             .enumerate()
             .map(|(index, host)| {
                 let button = ui::button(
-                    palette,
                     ("live-line", index),
                     host.unwrap_or("自动"),
                     host == preferred,
@@ -484,24 +611,25 @@ impl LiveView {
                             )),
                     )
                     .child(
-                        ui::button(palette, "default-live-line", "将所选线路设为默认", false)
-                            .on_click(cx.listener(|view, _, _, cx| {
+                        ui::button("default-live-line", "将所选线路设为默认", false).on_click(
+                            cx.listener(|view, _, _, cx| {
                                 view.prefs.live_cdn = view.selected_host().map(str::to_owned);
                                 cx.emit(MediaChange::LiveCdn(view.prefs.live_cdn.clone()));
                                 cx.notify();
-                            })),
+                            }),
+                        ),
                     ),
             )
     }
 
-    fn picture_panel(&self, palette: Palette, cx: &Context<Self>) -> Div {
+    fn picture_panel(&self, _palette: Palette, cx: &Context<Self>) -> Div {
         div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap_2()
             .children(FITS.map(|(fit, label)| {
-                ui::button(palette, ("live-fit", fit as usize), label, fit == self.fit).on_click(
+                ui::button(("live-fit", fit as usize), label, fit == self.fit).on_click(
                     cx.listener(move |view, _, _, cx| {
                         view.fit = fit;
                         cx.notify();
@@ -526,7 +654,6 @@ impl LiveView {
                 .child(label)
                 .children(choices.map(|value| {
                     ui::button(
-                        palette,
                         (id, value as usize),
                         &format!("{value}{suffix}"),
                         value == current,
@@ -587,7 +714,6 @@ impl LiveView {
                     .child("SuperChat")
                     .children(SuperChatDisplay::ALL.map(|(mode, label)| {
                         ui::button(
-                            palette,
                             ("superchat-mode", mode as usize),
                             label,
                             prefs.super_chat == mode,
@@ -598,7 +724,6 @@ impl LiveView {
                     }))
                     .child(
                         ui::button(
-                            palette,
                             "superchat-fullscreen",
                             "全屏显示",
                             prefs.super_chat_fullscreen,
@@ -696,24 +821,24 @@ impl LiveView {
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        ui::button(palette, "copy-live-link", "复制直播间链接", true).on_click(
-                            cx.listener(|view, _, _, cx| {
+                        ui::button("copy-live-link", "复制直播间链接", true).on_click(cx.listener(
+                            |view, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(view.url()));
                                 view.feedback = Some("已复制直播间链接。".into());
                                 cx.notify();
-                            }),
-                        ),
+                            },
+                        )),
                     )
                     .child(
-                        ui::button(palette, "open-live-browser", "在浏览器中打开", false).on_click(
+                        ui::button("open-live-browser", "在浏览器中打开", false).on_click(
                             cx.listener(|view, _, _, cx| {
                                 cx.open_url(&view.url());
                             }),
                         ),
                     )
                     .child(
-                        ui::button(palette, "share-live-text", "复制分享文案", false).on_click(
-                            cx.listener(|view, _, _, cx| {
+                        ui::button("share-live-text", "复制分享文案", false).on_click(cx.listener(
+                            |view, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(format!(
                                     "{}\n{}",
                                     view.title(),
@@ -721,12 +846,12 @@ impl LiveView {
                                 )));
                                 view.feedback = Some("已复制分享文案。".into());
                                 cx.notify();
-                            }),
-                        ),
+                            },
+                        )),
                     )
                     .child(
-                        ui::button(palette, "share-live-message", "分享至站内私信", false)
-                            .on_click(cx.listener(|view, _, window, cx| {
+                        ui::button("share-live-message", "分享至站内私信", false).on_click(
+                            cx.listener(|view, _, window, cx| {
                                 let card = ShareCard {
                                     title: view.title(),
                                     description: String::new(),
@@ -735,7 +860,8 @@ impl LiveView {
                                     source: ShareSource::Live,
                                 };
                                 window.dispatch_action(Box::new(ShareMessage(card)), cx);
-                            })),
+                            }),
+                        ),
                     ),
             )
     }
@@ -820,5 +946,4 @@ impl PipSource for LiveView {
     ) -> bool {
         self.player_scroll(event, size, window, cx)
     }
-
 }

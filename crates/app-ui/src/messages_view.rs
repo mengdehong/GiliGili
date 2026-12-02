@@ -14,8 +14,8 @@ use app_core::{
     messages::{MessagesClient, NoticeKind, UnreadCounts},
 };
 use gpui_kit::{
-    Context, Div, ElementId, Entity, EventEmitter, FontWeight, ObjectFit, PromptLevel,
-    ScrollHandle, Stateful, Task, Window,
+    Context, Div, ElementId, Entity, EventEmitter, FontWeight, PromptLevel, ScrollHandle, Stateful,
+    Task, Window,
     assets::IconName,
     base::input::InputState,
     component::{
@@ -167,7 +167,9 @@ impl MessagesView {
         #[cfg(target_os = "linux")]
         {
             self.notification_poll.take();
-            if self.notifications_enabled && let Ok(client) = &self.client {
+            if self.notifications_enabled
+                && let Ok(client) = &self.client
+            {
                 self.notification_poll = Some(notification::poll(client.clone(), cx));
                 return;
             }
@@ -412,9 +414,14 @@ impl MessagesView {
                 .flex_col()
                 .gap_2()
                 .child(self.caption(error.to_string()))
-                .child(crate::account_view::login_button(id, Purpose::Main, cx, move |view, _, cx| {
-                    load(view, false, cx);
-                })),
+                .child(crate::account_view::login_button(
+                    id,
+                    Purpose::Main,
+                    cx,
+                    move |view, _, cx| {
+                        load(view, false, cx);
+                    },
+                )),
             Load::Failed(error) => div()
                 .flex()
                 .flex_col()
@@ -449,13 +456,21 @@ impl MessagesView {
 
     fn scroll_panel(&self, id: &'static str) -> Stateful<Div> {
         let mut scrolls = self.scrolls.borrow_mut();
-        div().id(id).flex_1().min_h_0().overflow_y_scroll()
-            .track_scroll(scrolls.entry(id).or_default()).p_3()
+        use gpui_kit::component::scroll::ScrollableElement;
+        let scroll = scrolls.entry(id).or_default();
+        div()
+            .id(id)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(scroll)
+            .vertical_scrollbar(scroll)
+            .p_3()
     }
 
     fn avatar(&self, image: Option<&String>, name: &str) -> Div {
         div()
-            .size(px(38.))
+            .size(px(36.))
             .flex_none()
             .rounded_full()
             .overflow_hidden()
@@ -464,7 +479,7 @@ impl MessagesView {
             .items_center()
             .justify_center()
             .child(if image.is_some() {
-                ui::cover(image, ObjectFit::Cover)
+                ui::avatar(image)
             } else {
                 self.caption(name.chars().next().unwrap_or('·').to_string())
             })

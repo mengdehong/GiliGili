@@ -2,7 +2,9 @@ use app_core::list::{ListAction, PlaylistStart};
 use media_core::playlist::{EndBehavior, Order, Playlist};
 use std::{collections::HashSet, num::{NonZeroU32, NonZeroU64}, time::Duration};
 
-use gpui_kit::{Context, Div, FontWeight, Task, Window, div, prelude::*, px, rgb};
+use gpui_kit::{
+    Context, Div, FontWeight, Task, Window, component::Disableable, div, prelude::*, px, rgb,
+};
 
 use app_core::{
     Episode, VideoDetail,
@@ -481,12 +483,13 @@ impl DetailView {
             (EndBehavior::Stop, "播完暂停"),
         ];
         let options = super::options::row("播完后").children(policy.map(|(behavior, label)| {
-            ui::button(self.palette, label, label, self.media_prefs.audio_end == behavior)
-                .on_click(cx.listener(move |view, _, _, cx| {
+            ui::button(label, label, self.media_prefs.audio_end == behavior).on_click(cx.listener(
+                move |view, _, _, cx| {
                     view.media_prefs.audio_end = behavior;
                     cx.emit(MediaChange::AudioEnd(behavior));
                     cx.notify();
-                }))
+                },
+            ))
         }));
         let panel = div().flex().flex_col().gap_2().child(options);
         if let Some(cached) = &self.cached {
@@ -528,34 +531,61 @@ impl DetailView {
             entries.reverse();
         }
         let position = entries.iter().position(|(index, _)| *index == current);
-        let previous = position.and_then(|index| index.checked_sub(1)).map(|index| entries[index].0);
-        let next = position.and_then(|index| entries.get(index + 1)).map(|(index, _)| *index);
-        div().flex().flex_col().gap_2()
-            .child(super::options::row("播放顺序")
-                .children([(Order::Forward, "正序"), (Order::Reverse, "倒序")].map(|(value, label)| {
-                    ui::button(self.palette, label, label, order == value)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if let Some(source) = source
-                                && let Some(list) = view.episode_queue.list_mut(source)
-                            {
-                                list.set_order(value);
-                            } else if let Some(cached) = &mut view.cached {
-                                cached.playlist.set_order(value);
-                            }
-                            cx.notify();
-                        }))
-                }))
-                .children([("上一曲", previous), ("下一曲", next)].into_iter().filter_map(|(label, index)| {
-                    let index = index?;
-                    Some(ui::button(self.palette, label, label, false)
-                        .on_click(cx.listener(move |view, _, window, cx| choose(view, index, window, cx))))
-                })))
-            .child(div().id("audio-playlist-tracks").max_h(px(152.)).overflow_y_scroll().flex().flex_col().gap_1()
-                .children(entries.into_iter().map(|(index, title)| {
-                    ui::button(self.palette, ("audio-track", index), &title, current == index)
-                        .justify_start()
-                        .on_click(cx.listener(move |view, _, window, cx| choose(view, index, window, cx)))
-                })))
+        let previous = position
+            .and_then(|index| index.checked_sub(1))
+            .map(|index| entries[index].0);
+        let next = position
+            .and_then(|index| entries.get(index + 1))
+            .map(|(index, _)| *index);
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                super::options::row("播放顺序")
+                    .children([(Order::Forward, "正序"), (Order::Reverse, "倒序")].map(
+                        |(value, label)| {
+                            ui::button(label, label, order == value).on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    if let Some(source) = source
+                                        && let Some(list) = view.episode_queue.list_mut(source)
+                                    {
+                                        list.set_order(value);
+                                    } else if let Some(cached) = &mut view.cached {
+                                        cached.playlist.set_order(value);
+                                    }
+                                    cx.notify();
+                                },
+                            ))
+                        },
+                    ))
+                    .children(
+                        [("上一曲", previous), ("下一曲", next)]
+                            .into_iter()
+                            .filter_map(|(label, index)| {
+                                let index = index?;
+                                Some(ui::button(label, label, false).on_click(cx.listener(
+                                    move |view, _, window, cx| choose(view, index, window, cx),
+                                )))
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("audio-playlist-tracks")
+                    .max_h(px(152.))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(entries.into_iter().map(|(index, title)| {
+                        ui::button(("audio-track", index), &title, current == index)
+                            .justify_start()
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                choose(view, index, window, cx)
+                            }))
+                    })),
+            )
     }
 
     fn episode_list(
@@ -575,54 +605,56 @@ impl DetailView {
             .flex()
             .flex_col()
             .gap_2()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(self.palette.border))
-            .bg(rgb(self.palette.surface))
-            .p_2()
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .line_height(px(24.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title.to_owned()),
+            )
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px_2()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(title.to_owned()),
-                    )
                     .when_some(
-                        self.episode_queue.collection.as_ref().filter(|_| source == EpisodeList::Collection)
-                            .and_then(|collection| Some((collection.id?, collection.owner, collection.title.clone()))),
-                        |row, (id, owner, title)| row.child(
-                            ui::button(self.palette, "open-collection", "查看合集", false)
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(SeasonEvent::Collection { id, owner, title: title.clone() });
-                                })),
-                        ),
+                        self.episode_queue
+                            .collection
+                            .as_ref()
+                            .filter(|_| source == EpisodeList::Collection)
+                            .and_then(|collection| {
+                                Some((collection.id?, collection.owner, collection.title.clone()))
+                            }),
+                        |row, (id, owner, title)| {
+                            row.child(ui::button("open-collection", "查看合集", false).on_click(
+                                cx.listener(move |_, _, _, cx| {
+                                    cx.emit(SeasonEvent::Collection {
+                                        id,
+                                        owner,
+                                        title: title.clone(),
+                                    });
+                                }),
+                            ))
+                        },
                     )
                     .children(
                         [("previous", "上一集", previous), ("next", "下一集", next)].map(
                             |(id, label, target)| {
-                                let button = ui::button(self.palette, id, label, false);
+                                let button = ui::button(id, label, false);
                                 match target {
                                     Some(target) => {
                                         button.on_click(cx.listener(move |view, _, window, cx| {
                                             view.select_episode(source, target, window, cx);
                                         }))
                                     }
-                                    None => button.tab_stop(false).cursor_default().opacity(0.45),
+                                    None => button.disabled(true),
                                 }
                             },
                         ),
                     )
                     .child(
-                        ui::button(self.palette, "choose", "选集", expanded)
+                        ui::button("choose", "选集", expanded)
                             .aria_expanded(expanded)
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.expanded_list =
@@ -637,7 +669,6 @@ impl DetailView {
                     .flex_wrap()
                     .gap_2()
                     .children(list_playback_buttons(
-                        self.palette,
                         reverse,
                         move |view: &mut DetailView, action, window, cx| {
                             view.start_episode_list(source, action, window, cx);
@@ -662,19 +693,12 @@ impl DetailView {
                                 position
                             };
                             let selected = current && index == list.current_index();
-                            ui::button(
-                                self.palette,
-                                ("episode", index),
-                                &entries[index].title,
-                                selected,
-                            )
-                            .justify_start()
-                            .overflow_hidden()
-                            .on_click(cx.listener(
-                                move |view, _, window, cx| {
+                            ui::button(("episode", index), &entries[index].title, selected)
+                                .justify_start()
+                                .overflow_hidden()
+                                .on_click(cx.listener(move |view, _, window, cx| {
                                     view.select_episode(source, index, window, cx);
-                                },
-                            ))
+                                }))
                         })),
                 )
             })

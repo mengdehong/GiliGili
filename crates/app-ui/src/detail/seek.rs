@@ -1,8 +1,11 @@
+use gpui_kit::component::button::Button;
 use gpui_kit::{
-    Context, Div, Entity, Stateful, Subscription, Window,
+    Context, Div, Entity, Subscription, Window,
     base::input::{InputEvent, InputState},
     component::input::Input,
-    div, prelude::*, px, rgb,
+    div,
+    prelude::*,
+    px, rgb,
 };
 
 use crate::ui;
@@ -24,18 +27,25 @@ impl SeekInput {
                 view.submit_seek(window, cx);
             }
         });
-        Self { input, open: false, error: None, _events: events }
+        Self {
+            input,
+            open: false,
+            error: None,
+            _events: events,
+        }
     }
 }
 
 impl DetailView {
-    pub(super) fn seek_button(&self, cx: &Context<Self>) -> Stateful<Div> {
-        ui::button(self.palette, "timestamp-jump", "跳转到时间", self.seek_input.open)
-            .on_click(cx.listener(|view, _, window, cx| {
+    pub(super) fn seek_button(&self, cx: &Context<Self>) -> Button {
+        ui::button("timestamp-jump", "跳转到时间", self.seek_input.open).on_click(cx.listener(
+            |view, _, window, cx| {
                 view.seek_input.open = !view.seek_input.open;
                 view.seek_input.error = None;
                 if view.seek_input.open
-                    && let Playback::Active { status, progress, .. } = &view.playback
+                    && let Playback::Active {
+                        status, progress, ..
+                    } = &view.playback
                 {
                     let current = format_time(progress.position(status.position));
                     view.seek_input.input.update(cx, |input, cx| {
@@ -49,7 +59,8 @@ impl DetailView {
                     view.show_controls(window, cx);
                 }
                 cx.notify();
-            }))
+            },
+        ))
     }
 
     pub(super) fn seek_editor(&self, cx: &Context<Self>) -> Div {
@@ -59,15 +70,22 @@ impl DetailView {
             .items_center()
             .gap_2()
             .child(Input::new(&self.seek_input.input).w(px(125.)))
-            .child(ui::button(self.palette, "submit-timestamp", "跳转", true)
-                .on_click(cx.listener(|view, _, window, cx| view.submit_seek(window, cx))))
+            .child(
+                ui::button("submit-timestamp", "跳转", true)
+                    .on_click(cx.listener(|view, _, window, cx| view.submit_seek(window, cx))),
+            )
             .children(self.seek_input.error.map(|error| {
-                div().text_sm().text_color(rgb(self.palette.ink)).child(error)
+                div()
+                    .text_sm()
+                    .text_color(rgb(self.palette.ink))
+                    .child(error)
             }))
     }
 
     fn submit_seek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Playback::Active { status, .. } = &self.playback else { return };
+        let Playback::Active { status, .. } = &self.playback else {
+            return;
+        };
         if !can_seek(status) || self.interaction_waiting() {
             return;
         }

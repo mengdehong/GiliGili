@@ -1,5 +1,5 @@
 use gpui_kit::{
-    Context, Div, SharedString, Stateful,
+    Context, Div, SharedString,
     component::{
         Sizable,
         button::Button,
@@ -20,9 +20,9 @@ use super::super::options::row;
 use super::{DetailView, OptionsPage, Playback, Selection, TrackSource};
 
 impl DetailView {
-    pub(in crate::detail) fn subtitle_button(&self, cx: &Context<Self>) -> Stateful<Div> {
+    pub(in crate::detail) fn subtitle_button(&self, cx: &Context<Self>) -> Button {
         let open = self.settings_open && self.options_page == OptionsPage::Subtitles;
-        ui::button(self.palette, "subtitles", "字幕", open)
+        ui::button("subtitles", "字幕", open)
             .aria_expanded(open)
             .on_click(cx.listener(|view, _, window, cx| {
                 view.settings_open =
@@ -79,7 +79,7 @@ impl DetailView {
                             }),
                     )
                     .child(
-                        ui::button(self.palette, "load-subtitle", "载入本地字幕", false)
+                        ui::button("load-subtitle", "载入本地字幕", false)
                             .on_click(cx.listener(|view, _, _, cx| view.choose_local_subtitle(cx))),
                     ),
             );
@@ -115,11 +115,11 @@ impl DetailView {
             }))
             .child(
                 row("默认字幕").children(SubtitlePolicy::ALL.map(|(policy, label)| {
-                    ui::button(self.palette, label, label, options.policy == policy).on_click(
-                        cx.listener(move |view, _, _, cx| {
+                    ui::button(label, label, options.policy == policy).on_click(cx.listener(
+                        move |view, _, _, cx| {
                             view.edit_options(cx, |options| options.subtitles.policy = policy);
-                        }),
-                    )
+                        },
+                    ))
                 })),
             )
             .child(self.subtitle_stepper(
@@ -238,7 +238,7 @@ impl DetailView {
                             ("JSON", SubtitleFormat::Json),
                         ]
                         .map(|(label, format)| {
-                            ui::button(self.palette, label, label, false).on_click(
+                            ui::button(label, label, false).on_click(
                                 cx.listener(move |view, _, _, cx| view.export_subtitle(format, cx)),
                             )
                         }),
@@ -254,8 +254,8 @@ impl DetailView {
         selection: Selection,
         active: bool,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        ui::button(self.palette, id, label, active)
+    ) -> Button {
+        ui::button(id, label, active)
             .on_click(cx.listener(move |view, _, _, cx| view.select_subtitle(selection, cx)))
     }
 
@@ -269,19 +269,14 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> Div {
         let button = |sign: &'static str, delta| {
-            ui::button(
-                self.palette,
-                SharedString::from(format!("{label}{sign}")),
-                sign,
-                false,
-            )
-            .aria_label(format!("{label}{sign}"))
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.edit_options(cx, |options| {
-                    let field = field(&mut options.subtitles);
-                    *field = field.saturating_add_signed(delta);
-                });
-            }))
+            ui::button(SharedString::from(format!("{label}{sign}")), sign, false)
+                .accessibility_label(format!("{label}{sign}"))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit_options(cx, |options| {
+                        let field = field(&mut options.subtitles);
+                        *field = field.saturating_add_signed(delta);
+                    });
+                }))
         };
         row(label)
             .child(button("−", -step))

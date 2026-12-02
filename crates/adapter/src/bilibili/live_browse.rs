@@ -223,6 +223,7 @@ struct Room {
     system_cover: Option<String>,
     room_cover: Option<String>,
     live_status: Option<u32>,
+    online: Option<u64>,
 }
 
 impl Room {
@@ -230,6 +231,8 @@ impl Room {
         let room = self.roomid.or(self.id).and_then(NonZeroU64::new)?;
         Some(LiveRoomCard {
             room,
+            live: self.live_status.is_none_or(|status| status == 1),
+            online: self.online,
             title: self
                 .title
                 .filter(|title| !title.trim().is_empty())

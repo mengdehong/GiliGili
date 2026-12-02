@@ -29,10 +29,77 @@ impl LiveView {
         if self.player_window.in_pip() {
             return;
         }
+        let origin = if self.is_player_fullscreen(window) {
+            self.fullscreen_focus.take()
+        } else {
+            window.focused(cx)
+        };
         self.panel = None;
         self.controls_locked = false;
+        self.controls_hovered = false;
+        self.controls_timer.take();
         FullscreenMode::toggle(&mut self.fullscreen, mode, window);
-        window.focus(&self.focus, cx);
+        if self.fullscreen.is_some() {
+            self.fullscreen_focus = origin;
+            self.long_controls = cx
+                .global::<crate::LocalHistory>()
+                .store()
+                .ok()
+                .and_then(|store| store.player_options().ok())
+                .is_some_and(|options| options.long_controls);
+            window.focus(&self.focus, cx);
+            self.show_controls(window, cx);
+            self.player_hint("按 Esc 退出全屏", window, cx);
+        } else {
+            self.hint.clear();
+            window.focus(origin.as_ref().unwrap_or(&self.focus), cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn keep_controls(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        self.controls_hovered
+            || self.panel.is_some()
+            || self.active().is_none_or(|active| active.paused)
+            || window.focused(cx).is_some_and(|focus| focus != self.focus)
+    }
+
+    pub(super) fn show_controls(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.controls_locked || (!self.is_player_fullscreen(window) && self.fullscreen.is_none())
+        {
+            return;
+        }
+        if !self.controls_visible {
+            self.controls_visible = true;
+            cx.notify();
+        }
+        self.controls_timer.take();
+        if self.keep_controls(window, cx) || !window.visibility().is_visible() {
+            return;
+        }
+        let delay = crate::ui::player::control_delay(self.long_controls);
+        self.controls_timer = Some(cx.spawn_in(window, async move |view, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.controls_timer.take();
+                if view.is_player_fullscreen(window) && !view.keep_controls(window, cx) {
+                    view.controls_visible = false;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn player_hint(&mut self, text: impl Into<String>, window: &Window, cx: &mut Context<Self>) {
+        self.hint =
+            crate::ui::player::Hint::show(|view: &mut Self| &mut view.hint, text, window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn hide_overlay(&mut self, cx: &mut Context<Self>) {
+        self.controls_timer.take();
+        self.hint.clear();
+        self.controls_visible = false;
         cx.notify();
     }
 
@@ -40,6 +107,9 @@ impl LiveView {
         self.controls_locked = !self.controls_locked;
         if self.controls_locked {
             self.panel = None;
+            self.controls_timer.take();
+        } else {
+            self.show_controls(window, cx);
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -48,6 +118,7 @@ impl LiveView {
     pub(crate) fn dismiss_player(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.panel.take().is_some() {
             window.focus(&self.focus, cx);
+            self.show_controls(window, cx);
             cx.notify();
             return true;
         }
@@ -69,7 +140,10 @@ impl LiveView {
             && self.controls_locked
             && !matches!(
                 shortcut,
-                Shortcut::Lock | Shortcut::Fullscreen | Shortcut::InAppFullscreen | Shortcut::Screenshot
+                Shortcut::Lock
+                    | Shortcut::Fullscreen
+                    | Shortcut::InAppFullscreen
+                    | Shortcut::Screenshot
             )
         {
             return true;
@@ -99,6 +173,25 @@ impl LiveView {
             }
             Shortcut::TripleOrRefresh => self.load(window, cx),
             _ => return false,
+        }
+        if fullscreen && self.is_player_fullscreen(window) {
+            let message = match shortcut {
+                Shortcut::VolumeUp | Shortcut::VolumeDown | Shortcut::Mute => {
+                    Some(format!("音量 {}%", self.player_volume().level))
+                }
+                Shortcut::Danmaku => Some(if self.prefs.live_display.danmaku {
+                    "弹幕已开启".into()
+                } else {
+                    "弹幕已关闭".into()
+                }),
+                _ => None,
+            };
+            if let Some(message) = message {
+                self.player_hint(message, window, cx);
+            }
+            if shortcut == Shortcut::PlayPause {
+                self.show_controls(window, cx);
+            }
         }
         true
     }

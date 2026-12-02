@@ -322,15 +322,16 @@ impl DetailView {
                             "" => &fallback,
                             label => label,
                         };
-                        ui::button(self.palette, ("interactive-choice", index), label, true)
-                            .on_click(cx.listener(move |view, _, window, cx| {
+                        ui::button(("interactive-choice", index), label, true).on_click(
+                            cx.listener(move |view, _, window, cx| {
                                 cx.stop_propagation();
                                 view.choose_interaction(question_index, index, window, cx);
-                            }))
+                            }),
+                        )
                     }),
             )
             .children(retry.map(|index| {
-                ui::button(self.palette, "interactive-retry", "重试", false).on_click(cx.listener(
+                ui::button("interactive-retry", "重试", false).on_click(cx.listener(
                     move |view, _, window, cx| {
                         view.choose_interaction(question_index, index, window, cx);
                     },

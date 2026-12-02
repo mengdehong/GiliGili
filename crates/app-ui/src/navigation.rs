@@ -1,3 +1,5 @@
+pub(crate) mod chrome;
+
 use std::rc::Rc;
 
 use gpui_kit::{Entity, Subscription, assets::IconName};
@@ -54,8 +56,8 @@ impl Destination {
 #[serde(rename_all = "snake_case")]
 pub enum HomeTab {
     Live,
-    Recommend,
     #[default]
+    Recommend,
     Popular,
     Ranking,
     Anime,

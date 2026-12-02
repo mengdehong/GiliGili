@@ -17,7 +17,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rems, rgb,
+    px, rgb,
 };
 use url::Url;
 
@@ -80,10 +80,23 @@ impl Render for CommentsView {
 
         let body = match &self.content {
             Load::Loading => ui::notice(self.palette, "正在加载内容…", None).into_any_element(),
-            Load::Failed(error) if error.needs_sign_in() => ui::notice(self.palette, "需要登录", Some(&error.to_string()))
-                .child(crate::account_view::login_button("login-comment-content", app_core::accounts::Purpose::Main, cx, |view, _, cx| {
-                    if !view.sync_reader(cx) { view.start(cx); }
-                })).into_any_element(),
+            Load::Failed(error) if error.needs_sign_in() => ui::status(
+                self.palette,
+                ui::Notice::SignIn,
+                "登录后查看此评论",
+                Some(&error.to_string()),
+            )
+            .child(crate::account_view::login_button(
+                "login-comment-content",
+                app_core::accounts::Purpose::Main,
+                cx,
+                |view, _, cx| {
+                    if !view.sync_reader(cx) {
+                        view.start(cx);
+                    }
+                },
+            ))
+            .into_any_element(),
             Load::Failed(error) => self
                 .retry(
                     "内容加载失败",
@@ -323,11 +336,8 @@ impl CommentsView {
             .flex()
             .flex_col()
             .gap_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(self.palette.border))
-            .bg(rgb(self.palette.surface))
-            .p_4()
+            .max_w(px(720.))
+            .mx_auto()
             .child(
                 flow()
                     .justify_between()
@@ -360,10 +370,23 @@ impl CommentsView {
     fn main_rows(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         match &self.page {
             Load::Loading => ui::notice(self.palette, "正在加载评论…", None).into_any_element(),
-            Load::Failed(error) if error.needs_sign_in() => ui::notice(self.palette, "需要登录", Some(&error.to_string()))
-                .child(crate::account_view::login_button("login-comment-list", app_core::accounts::Purpose::Main, cx, |view, _, cx| {
-                    if !view.sync_reader(cx) { view.load_page(true, cx); }
-                })).into_any_element(),
+            Load::Failed(error) if error.needs_sign_in() => ui::status(
+                self.palette,
+                ui::Notice::SignIn,
+                "登录后查看此评论",
+                Some(&error.to_string()),
+            )
+            .child(crate::account_view::login_button(
+                "login-comment-list",
+                app_core::accounts::Purpose::Main,
+                cx,
+                |view, _, cx| {
+                    if !view.sync_reader(cx) {
+                        view.load_page(true, cx);
+                    }
+                },
+            ))
+            .into_any_element(),
             Load::Failed(error) => self
                 .retry(
                     "评论加载失败",
@@ -396,7 +419,13 @@ impl CommentsView {
                             None,
                         ))
                     })
-                    .children(visible.map(|row| self.card(row, 0, false, window, cx)))
+                    .children(visible.enumerate().map(|(index, row)| {
+                        div()
+                            .when(index + 1 < count, |item| {
+                                item.border_b_1().border_color(rgb(self.palette.border))
+                            })
+                            .child(self.card(row, 0, false, window, cx))
+                    }))
                     .when(page.next.is_some(), |rows| {
                         rows.child(self.more_button(
                             "more-comments",
@@ -558,22 +587,20 @@ impl CommentsView {
                 card.anchor_scroll(Some(self.selected_anchor.clone()))
                     .bg(rgb(palette.hover))
             })
-            .ml(px(depth.min(6) as f32 * 14.))
+            .ml(px(if depth > 0 { 60. } else { 0. }))
             .min_w_0()
             .flex()
             .gap_3()
-            .py_3()
-            .px_2()
-            .border_t_1()
+            .py(px(if depth > 0 { 4. } else { 12. }))
             .border_color(rgb(palette.border))
-            .when(depth > 0, |card| card.border_l_1())
+            .when(depth > 0, |card| card.border_l_1().pl(px(12.)))
             .child(
                 div()
-                    .size(px(36.))
+                    .size(px(32.))
                     .flex_none()
                     .rounded_full()
                     .overflow_hidden()
-                    .child(ui::cover(row.author.avatar.as_ref(), ObjectFit::Cover)),
+                    .child(ui::avatar(row.author.avatar.as_ref())),
             );
         let name = match author {
             Some(uid) => {
@@ -592,16 +619,18 @@ impl CommentsView {
         };
         let author_bar = flow()
             .child(name)
-            .children(
-                row.author
-                    .level
-                    .map(|level| self.badge(format!("LV{level}"))),
-            )
-            .when(row.author.vip, |bar| bar.child(self.badge("大会员")))
-            .when(row.author.verified, |bar| bar.child(self.badge("认证")))
-            .when(is_publisher, |bar| bar.child(self.badge("UP 主")))
-            .when(row.pin.is_some(), |bar| bar.child(self.badge("置顶")))
-            .when(row.author_liked, |bar| bar.child(self.badge("UP 主点赞")))
+            .when(is_publisher, |bar| {
+                bar.child(ui::badge(palette, "UP 主", None, false))
+            })
+            .when(row.author.vip, |bar| {
+                bar.child(ui::badge(palette, "大会员", None, false))
+            })
+            .when(row.pin.is_some(), |bar| {
+                bar.child(ui::badge(palette, "置顶", Some(palette.info), false))
+            })
+            .when(row.author_liked, |bar| {
+                bar.child(ui::badge(palette, "UP 主点赞", None, false))
+            })
             .child(
                 div()
                     .text_xs()
@@ -624,8 +653,8 @@ impl CommentsView {
                 .when(!row.message.is_empty(), |body| {
                     body.child(
                         div()
-                            .text_sm()
-                            .line_height(rems(1.35))
+                            .text_size(px(14.))
+                            .line_height(px(22.))
                             .when(clamped, |text| {
                                 text.line_clamp(lines).text_ellipsis().overflow_hidden()
                             })
@@ -1305,16 +1334,6 @@ impl CommentsView {
                         .child(hint)
                 })),
         )
-    }
-
-    fn badge(&self, label: impl Into<String>) -> Div {
-        div()
-            .rounded_sm()
-            .px_1()
-            .text_xs()
-            .text_color(rgb(self.palette.accent))
-            .bg(rgb(self.palette.hover))
-            .child(label.into())
     }
 
     fn retry(

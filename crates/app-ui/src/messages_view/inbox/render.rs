@@ -173,6 +173,12 @@ impl MessagesView {
                 (title, avatar.as_ref(), preview, unread, false)
             }
         };
+        let time = match entry {
+            InboxEntry::Conversation(conversation) if conversation.timestamp > 0 => {
+                Some(timestamp(conversation.timestamp))
+            }
+            _ => None,
+        };
         let actions = match entry {
             InboxEntry::Conversation(conversation) => {
                 Some(self.conversation_menu(index, conversation, cx))
@@ -192,7 +198,8 @@ impl MessagesView {
             .items_center()
             .p_2()
             .rounded_md()
-            .when(selected, |row| row.bg(rgb(self.palette.hover)))
+            .min_h(px(64.))
+            .when(selected, |row| row.bg(rgb(self.palette.selection)))
             .hover(|style| style.bg(rgb(self.palette.hover)))
             .child(self.avatar(avatar, name))
             .child(
@@ -205,19 +212,29 @@ impl MessagesView {
                     .child(self.title(name.clone()).truncate())
                     .child(self.caption(preview.clone()).truncate()),
             )
-            .children((count > 0).then(|| {
-                div()
-                    .px_2()
-                    .rounded_full()
-                    .bg(rgb(ui::ACCENT))
-                    .text_color(rgb(0xffffff))
-                    .text_xs()
-                    .child(if count > 99 {
-                        "99+".into()
-                    } else {
-                        count.to_string()
-                    })
-            }))
+            .when(time.is_some() || count > 0, |row| {
+                row.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .gap_1()
+                        .items_end()
+                        .children(time.map(|time| self.caption(time)))
+                        .children((count > 0).then(|| {
+                            ui::badge(
+                                self.palette,
+                                if count > 99 {
+                                    "99+ 未读".into()
+                                } else {
+                                    format!("{count} 未读")
+                                },
+                                Some(self.palette.info),
+                                false,
+                            )
+                        })),
+                )
+            })
             .on_click(cx.listener(move |view, _, window, cx| match &entry {
                 InboxEntry::Conversation(conversation) => {
                     view.open_chat(Peer::from(conversation), window, cx);
@@ -288,8 +305,7 @@ impl MessagesView {
     }
 
     fn chat_view(&self, chat: &Chat, cx: &Context<Self>) -> Div {
-        let profile =
-            app_core::links::LinkTarget::user_home(chat.peer.id.uid()).to_string();
+        let profile = app_core::links::LinkTarget::user_home(chat.peer.id.uid()).to_string();
         let header = div()
             .flex()
             .items_center()
@@ -401,7 +417,11 @@ impl MessagesView {
     }
 
     fn chat_history(&self, chat: &Chat, cx: &Context<Self>) -> Div {
-        let account = self.client.as_ref().expect("chat requires an account").account();
+        let account = self
+            .client
+            .as_ref()
+            .expect("chat requires an account")
+            .account();
         let owner = account.mid;
         let can_send = chat.picture.is_some() || !chat.composer.read(cx).value().trim().is_empty();
         div()

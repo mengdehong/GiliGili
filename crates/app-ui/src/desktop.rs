@@ -1,6 +1,6 @@
 use gpui_kit::{App, Context, Result, Window, component::TitleBar, prelude::*};
 
-use crate::{APP_NAME, MainView};
+use crate::MainView;
 
 pub(crate) type Desktop = platform::desktop::Desktop<MainView>;
 
@@ -34,20 +34,11 @@ pub(crate) fn titlebar(window: &Window, cx: &App) -> Option<TitleBar> {
     if window.is_fullscreen() || !Desktop::draws_custom_titlebar(window, cx) {
         return None;
     }
-    Some(
-        TitleBar::new()
-            .on_close_window(|_, window, cx| {
-                if Desktop::should_close(window, cx) {
-                    window.remove_window();
-                }
-            })
-            .when(cfg!(target_os = "macos"), |bar| {
-                bar.bg(gpui_kit::transparent_black()).border_0()
-            })
-            .when(Desktop::prefers_system_titlebar(cx), |bar| {
-                bar.child(APP_NAME)
-            }),
-    )
+    Some(TitleBar::new().on_close_window(|_, window, cx| {
+        if Desktop::should_close(window, cx) {
+            window.remove_window();
+        }
+    }))
 }
 
 #[cfg(any(target_os = "linux", windows))]

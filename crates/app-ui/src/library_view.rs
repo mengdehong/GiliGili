@@ -12,13 +12,13 @@ use app_core::{
         Cursor, HistoryCategory, HistoryKey, List, ListKey, ListPage, Progress, WatchLaterQuery,
     },
 };
-use media_core::playlist::Playlist;
 use gpui_kit::{
     Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
     base::input::{InputEvent, InputState},
     prelude::*,
 };
 use http::HeaderValue;
+use media_core::playlist::Playlist;
 
 use crate::{
     MainView, PlaybackLink,
@@ -91,6 +91,7 @@ pub struct LibraryView {
     completed: BTreeSet<HistoryKey>,
     scroll: ScrollHandle,
     palette: Palette,
+    width: f32,
 }
 
 impl EventEmitter<LibraryEvent> for LibraryView {}
@@ -126,6 +127,7 @@ impl LibraryView {
             completed: BTreeSet::new(),
             scroll: ScrollHandle::new(),
             palette: Palette::LIGHT,
+            width: 720.,
         };
         view.load(cx);
         view
@@ -135,9 +137,10 @@ impl LibraryView {
         self.list.label()
     }
 
-    pub fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
-        if self.palette != palette {
+    pub fn set_layout(&mut self, width: f32, palette: Palette, cx: &mut Context<Self>) {
+        if self.palette != palette || self.width != width {
             self.palette = palette;
+            self.width = width;
             cx.notify();
         }
     }
@@ -146,7 +149,10 @@ impl LibraryView {
         if self.account_revision != AccountChanges::revision(cx, self.list.purpose()) {
             self.actions = actions::Actions::default();
             if self.account.as_ref().is_some_and(|previous| {
-                account(&crate::application(cx), self.list.purpose()).ok().flatten().is_some_and(|current| current.uid == previous.uid)
+                account(&crate::application(cx), self.list.purpose())
+                    .ok()
+                    .flatten()
+                    .is_some_and(|current| current.uid == previous.uid)
             }) {
                 self.load(cx);
                 return;
@@ -306,7 +312,8 @@ fn fetch(
     keyword: &str,
     position: Option<&Cursor>,
 ) -> Result<ListPage, RequestError> {
-    api.library().content_list(source, keyword, position, &account.cookie)
+    api.library()
+        .content_list(source, keyword, position, &account.cookie)
 }
 
 fn account(api: &Application, purpose: Purpose) -> Result<Option<LibraryAccount>, RequestError> {

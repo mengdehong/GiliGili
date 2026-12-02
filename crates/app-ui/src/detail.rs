@@ -1,5 +1,6 @@
 use media_core::playlist::Playlist;
 mod cast;
+mod chrome;
 pub(crate) mod danmaku;
 mod episodes;
 mod fullscreen;
@@ -61,7 +62,7 @@ use crate::{
         media::{MediaChange, MediaPrefs},
     },
     shutdown,
-    ui::{self, Load, Palette},
+    ui::{self, Load, Palette, theme::player as player_color},
     volume_control,
 };
 pub use danmaku::DanmakuPreferences;
@@ -392,6 +393,8 @@ pub struct DetailView {
     settings_error: Option<String>,
     frame: Entity<VideoFrame>,
     slider: Entity<SliderState>,
+    progress_focus: FocusHandle,
+    fullscreen_focus: FocusHandle,
     timer: Entity<shutdown::Timer>,
     seek_input: SeekInput,
     timeline: Timeline,
@@ -410,6 +413,7 @@ pub struct DetailView {
     related_filters: Filters,
     tools: VideoTools,
     content_width: f32,
+    content_height: f32,
     palette: Palette,
     _slider_events: Subscription,
     _volume_events: Subscription,
@@ -579,6 +583,8 @@ impl DetailView {
             settings_error: None,
             frame: cx.new(|_| VideoFrame::default()),
             slider,
+            progress_focus: cx.focus_handle().tab_stop(true),
+            fullscreen_focus: cx.focus_handle().tab_stop(true),
             timer,
             seek_input: SeekInput::new(window, cx),
             timeline: Timeline::default(),
@@ -596,6 +602,7 @@ impl DetailView {
             video_prefs: VideoPrefs::default(),
             related_filters: Filters::default(),
             tools: VideoTools::default(),
+            content_height: 720.,
             content_width: f32::from(window.viewport_size().width),
             palette: Palette::LIGHT,
             _slider_events: slider_events,
@@ -999,17 +1006,20 @@ impl DetailView {
     pub fn set_layout(
         &mut self,
         width: f32,
+        height: f32,
         palette: Palette,
         comments: &CommentPrefs,
         video: &VideoPrefs,
         cx: &mut Context<Self>,
     ) {
         if self.content_width != width
+            || self.content_height != height
             || self.palette != palette
             || self.comment_prefs != *comments
             || self.video_prefs != *video
         {
             self.content_width = width;
+            self.content_height = height;
             self.palette = palette;
             self.comment_prefs = comments.clone();
             self.video_prefs = video.clone();
@@ -1155,6 +1165,7 @@ impl DetailView {
                 && (status.phase != Phase::Ended || status.confirmed_position.is_none());
             let started = std::mem::take(&mut self.fullscreen.pending);
             let phase = current.phase.clone();
+            let phase_changed = status.phase != phase;
             let interaction_status =
                 (confirmed && self.interaction.active_cid().is_some()).then(|| current.clone());
             let position = if let Phase::Failed(message) = current.phase {
@@ -1212,6 +1223,9 @@ impl DetailView {
                 && matches!(phase, Phase::Playing | Phase::Paused | Phase::Buffering)
             {
                 self.toggle_fullscreen(window, cx);
+            }
+            if phase_changed && self.is_player_fullscreen(window) {
+                self.show_controls(window, cx);
             }
             if window.visibility() == WindowVisibility::Hidden && self.options.pause_hidden {
                 self.visibility_changed(WindowVisibility::Hidden, cx);
@@ -1395,138 +1409,17 @@ impl DetailView {
             player.send(Command::SeekTo { position, revision });
         }
     }
-
-    fn controls(
-        &self,
-        status: &Status,
-        progress: &Progress,
-        fullscreen: bool,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let label = match status.phase {
-            Phase::Paused => "播放",
-            Phase::Ended => "重播",
-            _ => "暂停",
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .px_4()
-            .pt_2()
-            .pb_3()
-            .child(self.timeline(status, cx))
-            .when(self.seek_input.open && seek::can_seek(status), |panel| {
-                panel.child(self.seek_editor(cx))
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        ui::button(self.palette, "toggle", label, true)
-                            .on_click(cx.listener(|this, _, window, cx| this.toggle(window, cx))),
-                    )
-                    .child(
-                        ui::button(self.palette, "rewind", "快退 10 秒", false)
-                            .on_click(cx.listener(|this, _, _, cx| this.seek(-SEEK_SECONDS, cx))),
-                    )
-                    .child(
-                        ui::button(self.palette, "forward", "快进 10 秒", false)
-                            .on_click(cx.listener(|this, _, _, cx| this.seek(SEEK_SECONDS, cx))),
-                    )
-                    .child(
-                        div()
-                            .ml_2()
-                            .text_sm()
-                            .text_color(rgb(self.palette.muted))
-                            .child(format!(
-                                "{} / {}",
-                                timestamp(progress.position(status.position)),
-                                timestamp(status.duration),
-                            )),
-                    )
-                    .when(seek::can_seek(status), |row| {
-                        row.child(self.seek_button(cx))
-                    })
-                    .children(self.chapter_button(status, cx))
-                    .children(self.segments_button(cx))
-                    .children(self.manual_segment_button(cx))
-                    .when(
-                        !self.media.audio_only && self.source.video_link().is_some(),
-                        |row| row.child(self.subtitle_button(cx)),
-                    )
-                    .children(self.translation_button(cx))
-                    .child(volume_control::render(
-                        self.player_volume(),
-                        &self.volume_slider,
-                        self.palette,
-                    ))
-                    .children(self.media_buttons(cx))
-                    .child(
-                        ui::button(
-                            self.palette,
-                            "open-speed-settings",
-                            &rate_label(self.video_options().rate),
-                            false,
-                        )
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.settings_open = true;
-                            view.options_page = OptionsPage::Speed;
-                            if view.is_player_fullscreen(window) {
-                                view.show_controls(window, cx);
-                            }
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        ui::button(
-                            self.palette,
-                            "playback-information",
-                            "播放信息",
-                            self.info_open,
-                        )
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.info_open = !view.info_open;
-                            if view.is_player_fullscreen(window) {
-                                view.show_controls(window, cx);
-                            }
-                            cx.notify();
-                        })),
-                    )
-                    .when(!self.media.audio_only, |row| {
-                        row.child(self.fullscreen_button(fullscreen, cx))
-                    })
-                    .when(
-                        !self.media.audio_only && (!fullscreen || self.options.show_screenshot),
-                        |row| row.child(self.screenshot_button(cx)),
-                    )
-                    .when(!fullscreen && !self.media.audio_only, |row| {
-                        row.children(self.player_window_buttons(cx))
-                    })
-                    .when(
-                        !self.media.audio_only
-                            && self.cached.is_none()
-                            && self.source.video_link().is_some(),
-                        |row| row.children(self.cast_buttons(cx)),
-                    )
-                    .child(self.settings_button(cx).ml_auto()),
-            )
-            .when(
-                !self.media.audio_only && self.source.video_link().is_some(),
-                |panel| panel.child(self.danmaku_controls(cx)),
-            )
-    }
 }
 
 impl Render for DetailView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::component::scroll::ScrollableElement;
+        self.prepare_inline_danmaku(window, cx);
+        self.ensure_related_videos(cx);
         let root = div()
             .id("video-detail")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event, window, cx| this.on_key_down(event, window, cx)))
+            .on_key_down(cx.listener(|view, event, window, cx| view.on_key_down(event, window, cx)))
             .on_key_up(cx.listener(|view, event, _, cx| {
                 if view.on_key_up(event, cx) {
                     cx.stop_propagation();
@@ -1538,7 +1431,7 @@ impl Render for DetailView {
             return root
                 .size_full()
                 .relative()
-                .bg(rgb(0x0e121a))
+                .bg(rgb(player_color::CANVAS))
                 .on_mouse_move(cx.listener(|view, _, window, cx| view.show_controls(window, cx)))
                 .children(match (&self.source, &self.detail) {
                     (DetailSource::File(_), _) => Some(self.player(None, size, None, window, cx)),
@@ -1549,26 +1442,33 @@ impl Render for DetailView {
                 })
                 .into_any_element();
         }
-        let scale = f32::from(window.rem_size()) / 16.;
-        let width = self.content_width;
-        let inset = if width / scale < 560. {
-            12.
+        let scale = cx.global::<crate::CurrentSettings>().0.scale();
+        let inset = crate::navigation::chrome::INSET * scale;
+        let local = matches!(self.source, DetailSource::File(_));
+        let (player_width, sidebar_width) = if local || self.media.audio_only {
+            ((self.content_width - 2. * inset).max(1.), None)
         } else {
-            24. * scale
+            ui::player::MediaLayout::Video.columns(self.content_width, scale)
         };
-        let max_width = if self.season.is_some() { 1220. } else { 1000. };
-        let layout_width = (width - inset * 2.).clamp(1., max_width);
-        let sidebar = self.season.is_some() && layout_width / scale >= 860.;
-        let sidebar_width = (layout_width * 0.29).clamp(264., 360.);
-        let player_width = if sidebar {
-            layout_width - sidebar_width - 16.
-        } else {
-            layout_width
+        let source_size = match &self.playback {
+            Playback::Active { status, .. } => status.display_size,
+            _ => None,
         };
         let player_height = if self.media.audio_only {
             154.
+        } else if let Some([width, height]) =
+            source_size.filter(|[width, height]| *width > 0 && *height > 0)
+        {
+            let natural_height = player_width * height as f32 / width as f32;
+            if width < height {
+                natural_height
+                    .min(720. * scale)
+                    .min(self.content_height * 0.65)
+            } else {
+                natural_height
+            }
         } else {
-            (player_width * 9. / 16.).min(480.)
+            player_width * 9. / 16.
         };
         let root = root
             .flex_1()
@@ -1576,146 +1476,141 @@ impl Render for DetailView {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .px(px(inset))
-            .py_6();
-
+            .py(px(inset))
+            .vertical_scrollbar(&self.scroll);
         if let DetailSource::File(path) = &self.source {
             return root
                 .child(
                     div()
                         .w_full()
-                        .max_w(px(max_width))
-                        .mx_auto()
                         .flex()
                         .flex_col()
-                        .gap_4()
-                        .child(self.player(None, [player_width, player_height], None, window, cx))
+                        .gap_3()
                         .child(
                             div()
-                                .text_xl()
-                                .font_weight(FontWeight::BOLD)
+                                .text_size(px(20.))
+                                .line_height(px(30.))
+                                .font_weight(FontWeight::MEDIUM)
                                 .child(local_title(path)),
-                        ),
+                        )
+                        .child(self.player(None, [player_width, player_height], None, window, cx)),
                 )
                 .into_any_element();
         }
         let comments = self.comments_for_video(player_width, window, cx);
         let header = self
             .season_header(cx)
-            .unwrap_or_else(|| self.video_header(comments.as_ref(), cx));
-        let body = match &self.detail {
-            Load::Loading => ui::notice(self.palette, "正在加载详情…", None).into_any_element(),
-            Load::Failed(RequestError::Retryable(message)) => {
-                ui::notice(self.palette, "详情加载失败", Some(message))
-                    .child(
-                        ui::button(self.palette, "retry-detail", "重试", true).on_click(
+            .unwrap_or_else(|| self.video_header(cx));
+        let body =
+            match &self.detail {
+                Load::Loading => ui::notice(self.palette, "正在加载详情…", None).into_any_element(),
+                Load::Failed(RequestError::Retryable(message)) => {
+                    ui::notice(self.palette, "详情加载失败", Some(message))
+                        .child(ui::button("retry-detail", "重试", true).on_click(
                             cx.listener(|this, _, window, cx| this.fetch_detail(window, cx)),
-                        ),
-                    )
-                    .into_any_element()
-            }
-            Load::Failed(RequestError::Unavailable(message)) => ui::notice(
-                self.palette,
-                if self.cached.is_some() {
-                    "缓存不可用"
-                } else {
-                    "游客不可播放"
-                },
-                Some(message),
-            )
-            .into_any_element(),
-            Load::Failed(RequestError::SignIn(message)) => {
-                ui::notice(self.palette, "需要登录", Some(message))
-                    .child(crate::account_view::login_button(
-                        "login-detail",
-                        Purpose::Playback,
-                        cx,
-                        |view, window, cx| view.fetch_detail(window, cx),
-                    ))
-                    .into_any_element()
-            }
-            Load::Ready(video) => {
-                let player = match &video.start {
-                    Err(reason) => {
-                        ui::notice(self.palette, "无法播放", Some(reason)).into_any_element()
-                    }
-                    Ok(start) => {
-                        let cover =
-                            video.detail.cover.as_ref().or_else(|| {
+                        ))
+                        .into_any_element()
+                }
+                Load::Failed(RequestError::Unavailable(message)) => ui::notice(
+                    self.palette,
+                    if self.cached.is_some() {
+                        "缓存不可用"
+                    } else {
+                        "游客不可播放"
+                    },
+                    Some(message),
+                )
+                .into_any_element(),
+                Load::Failed(RequestError::SignIn(message)) => {
+                    ui::notice(self.palette, "需要登录", Some(message))
+                        .child(crate::account_view::login_button(
+                            "login-detail",
+                            Purpose::Playback,
+                            cx,
+                            |view, window, cx| view.fetch_detail(window, cx),
+                        ))
+                        .into_any_element()
+                }
+                Load::Ready(video) => {
+                    let player = match &video.start {
+                        Err(reason) => {
+                            ui::notice(self.palette, "无法播放", Some(reason)).into_any_element()
+                        }
+                        Ok(start) => {
+                            let cover = video.detail.cover.as_ref().or_else(|| {
                                 self.card.as_ref().and_then(|card| card.cover.as_ref())
                             });
-                        self.player(
-                            Some(*start),
-                            [player_width, player_height],
-                            cover,
-                            window,
-                            cx,
-                        )
-                        .into_any_element()
-                    }
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_5()
-                    .child(player)
-                    .children(video.saved.as_ref().err().map(|notice| {
-                        div()
-                            .text_sm()
-                            .text_color(rgb(self.palette.muted))
-                            .child(notice.clone())
-                    }))
-                    .into_any_element()
-            }
-        };
-        let (player, loading) = if matches!(self.detail, Load::Ready(_)) {
-            (Some(body), None)
-        } else {
-            (None, Some(body))
-        };
-        let content = div()
-            .min_w_0()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .children(player)
-            .child(header)
-            .children(loading)
-            .children(self.download_panel.clone())
-            .when(self.season.is_none(), |layout| {
-                layout.child(if self.cached.is_some() {
-                    self.cached_controls(cx)
-                } else {
-                    self.episode_lists(cx)
-                })
-            })
-            .when(!sidebar, |layout| {
-                layout.children(self.season_episodes(false, cx))
-            });
-        root.child(
-            div()
-                .w_full()
-                .max_w(px(max_width))
-                .mx_auto()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(
+                            self.player(
+                                Some(*start),
+                                [player_width, player_height],
+                                cover,
+                                window,
+                                cx,
+                            )
+                            .into_any_element()
+                        }
+                    };
                     div()
                         .flex()
-                        .items_start()
-                        .gap_4()
-                        .child(content)
-                        .when(sidebar, |row| {
-                            row.child(
-                                div()
-                                    .w(px(sidebar_width))
-                                    .flex_none()
-                                    .children(self.season_episodes(true, cx)),
-                            )
-                        }),
-                )
-                .children(comments),
+                        .flex_col()
+                        .gap_5()
+                        .child(player)
+                        .children(video.saved.as_ref().err().map(|notice| {
+                            div()
+                                .text_sm()
+                                .text_color(rgb(self.palette.muted))
+                                .child(notice.clone())
+                        }))
+                        .into_any_element()
+                }
+            };
+        let library = || {
+            let mut rail = div().flex().flex_col().gap_4().min_w_0();
+            if self.season.is_some() {
+                rail = rail.children(self.season_episodes(sidebar_width.is_some(), cx));
+            } else {
+                rail = rail
+                    .child(if self.cached.is_some() {
+                        self.cached_controls(cx)
+                    } else {
+                        self.episode_lists(cx)
+                    })
+                    .children(self.related_videos(cx));
+            }
+            rail
+        };
+        let main = div()
+            .w(px(player_width))
+            .flex_none()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(header)
+            .child(body)
+            .children(self.video_actions(comments.as_ref(), cx))
+            .children(self.download_panel.clone())
+            .when(sidebar_width.is_none(), |main| main.child(library()))
+            .children(comments);
+        root.child(
+            div()
+                .flex()
+                .items_start()
+                .gap(px(inset))
+                .w_full()
+                .child(main)
+                .when_some(sidebar_width, |row, width| {
+                    row.child(
+                        div()
+                            .w(px(width))
+                            .flex_none()
+                            .min_w_0()
+                            .pl_3()
+                            .border_l_1()
+                            .border_color(rgb(self.palette.border))
+                            .child(library()),
+                    )
+                }),
         )
         .into_any_element()
     }
@@ -1827,19 +1722,17 @@ impl DetailView {
         start: Option<PlaybackStart>,
         size: [f32; 2],
         cover: Option<&String>,
-        window: &Window,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let fullscreen = self.is_player_fullscreen(window);
         let card = div()
             .relative()
-            .when(!fullscreen, |card| {
-                card.rounded_lg()
-                    .border_1()
-                    .border_color(rgb(self.palette.border))
-            })
-            .bg(rgb(self.palette.surface))
-            .overflow_hidden()
+            .bg(rgb(if fullscreen {
+                player_color::CANVAS
+            } else {
+                self.palette.background
+            }))
             .on_mouse_move(
                 cx.listener(|view, event, window, cx| view.move_subtitle(event, window, cx)),
             )
@@ -1859,7 +1752,7 @@ impl DetailView {
             .relative()
             .w_full()
             .h(px(size[1]))
-            .bg(rgb(0x0e121a))
+            .bg(rgb(player_color::CANVAS))
             .overflow_hidden()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1904,7 +1797,7 @@ impl DetailView {
                     _ if self.media.audio_only => "播放音频".into(),
                     _ => "播放视频".into(),
                 };
-                let play = ui::button(self.palette, "play", &label, true)
+                let play = ui::button("play", &label, true)
                     .px_6()
                     .h(px(44.))
                     .on_click(cx.listener(|this, _, window, cx| this.play(window, cx)));
@@ -1913,7 +1806,12 @@ impl DetailView {
                         Some(cached) => cache_cover(cached.cover.clone(), ObjectFit::Cover),
                         None => ui::cover(cover, ObjectFit::Cover),
                     })
-                    .child(div().absolute().inset_0().bg(gpui_kit::rgba(0x0e121a65)))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(rgb(player_color::CANVAS).opacity(0.36)),
+                    )
                     .child(self.stage_clicks(cx))
                     .child(
                         div()
@@ -1927,7 +1825,7 @@ impl DetailView {
                     .into_any_element()
             }
             Playback::Resolving => stage
-                .child(player_message(if self.cached.is_some() {
+                .child(ui::player::Waiting(if self.cached.is_some() {
                     "正在读取缓存媒体…"
                 } else {
                     "正在获取播放地址…"
@@ -2063,7 +1961,7 @@ impl DetailView {
                     )
                     .child(video)
                     .children(danmaku)
-                    .children(overlay.map(player_message))
+                    .children(overlay.map(ui::player::Waiting))
                     .children(self.speed_hold.applied().then(|| {
                         div()
                             .absolute()
@@ -2077,8 +1975,8 @@ impl DetailView {
                                     .rounded_md()
                                     .px_3()
                                     .py_2()
-                                    .bg(gpui_kit::rgba(0x0e121ac9))
-                                    .text_color(rgb(0xffffff))
+                                    .bg(gpui_kit::rgba(player_color::OVERLAY))
+                                    .text_color(rgb(player_color::INK))
                                     .child(format!("长按 {}", rate_label(self.hold_rate()))),
                             )
                     }))
@@ -2101,26 +1999,49 @@ impl DetailView {
             Playback::Failed {
                 error: RequestError::Retryable(message),
                 ..
-            } => ui::notice(self.palette, "播放失败", Some(message))
+            } => stage
                 .child(
-                    ui::button(self.palette, "retry-play", "重试", true)
-                        .on_click(cx.listener(|this, _, window, cx| this.play(window, cx))),
+                    ui::status(Palette::DARK, ui::Notice::Error, "播放失败", Some(message))
+                        .child(
+                            ui::button("retry-play", "重试", true)
+                                .on_click(cx.listener(|this, _, window, cx| this.play(window, cx))),
+                        )
+                        .size_full(),
                 )
                 .into_any_element(),
             Playback::Failed {
                 error: RequestError::Unavailable(message),
                 ..
-            } => ui::notice(self.palette, "当前账号无法播放", Some(message)).into_any_element(),
+            } => stage
+                .child(
+                    ui::status(
+                        Palette::DARK,
+                        ui::Notice::Error,
+                        "当前账号无法播放",
+                        Some(message),
+                    )
+                    .size_full(),
+                )
+                .into_any_element(),
             Playback::Failed {
                 error: RequestError::SignIn(message),
                 ..
-            } => ui::notice(self.palette, "需要登录", Some(message))
-                .child(crate::account_view::login_button(
-                    "login-play",
-                    Purpose::Playback,
-                    cx,
-                    Self::play,
-                ))
+            } => stage
+                .child(
+                    ui::status(
+                        Palette::DARK,
+                        ui::Notice::SignIn,
+                        "播放此视频需要登录",
+                        Some(message),
+                    )
+                    .child(crate::account_view::login_button(
+                        "login-play",
+                        Purpose::Playback,
+                        cx,
+                        Self::play,
+                    ))
+                    .size_full(),
+                )
                 .into_any_element(),
         };
         let card = card.child(content).children(
@@ -2136,8 +2057,8 @@ impl DetailView {
                         .px_3()
                         .py_2()
                         .text_sm()
-                        .bg(gpui_kit::rgba(0x0e121ad9))
-                        .text_color(rgb(0xffffff))
+                        .bg(gpui_kit::rgba(player_color::OVERLAY))
+                        .text_color(rgb(player_color::INK))
                         .child(notice.to_owned())
                 }),
         );
@@ -2145,43 +2066,32 @@ impl DetailView {
             return card
                 .size_full()
                 .child(self.fullscreen_overlay(window, cx))
+                .children(self.fullscreen.hint.render(window, cx))
                 .children(self.interaction_controls(cx))
                 .children(self.cast_panel(cx))
                 .children(self.screenshot_overlay(cx));
         }
-        let card = card.children(self.interaction_controls(cx));
-        match &self.playback {
+        let active = match &self.playback {
             Playback::Active {
                 status, progress, ..
-            } if status.duration > 0. => card.child(self.controls(status, progress, false, cx)),
-            _ => card.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .px_4()
-                    .py_2()
-                    .when(!self.media.audio_only, |row| {
-                        row.when(self.source.video_link().is_some(), |row| {
-                            row.child(self.danmaku_controls(cx).mr_auto())
-                        })
-                        .child(self.fullscreen_button(false, cx))
-                        .child(self.screenshot_button(cx))
-                    })
-                    .children(self.media_buttons(cx))
-                    .child(self.settings_button(cx)),
-            ),
-        }
-        .when(self.settings_open, |card| {
-            card.child(self.settings_panel(cx))
-        })
-        .when(self.info_open, |card| card.child(self.info_panel(cx)))
-        .children(self.danmaku_panel(cx))
-        .children(self.segment_panel(cx))
-        .children(self.player_window_notice())
-        .children(self.cast_panel(cx))
-        .children(self.screenshot_overlay(cx))
+            } => Some((status, progress)),
+            _ => None,
+        };
+        card.children(self.interaction_controls(cx))
+            .child(self.controls(active, size[0], false, window, cx))
+            .when(
+                self.seek_input.open && active.is_some_and(|(status, _)| seek::can_seek(status)),
+                |card| card.child(self.seek_editor(cx)),
+            )
+            .when(self.settings_open, |card| {
+                card.child(self.settings_panel(cx))
+            })
+            .when(self.info_open, |card| card.child(self.info_panel(cx)))
+            .children(self.danmaku_panel(cx))
+            .children(self.segment_panel(cx))
+            .children(self.player_window_notice())
+            .children(self.cast_panel(cx))
+            .children(self.screenshot_overlay(cx))
     }
 }
 
@@ -2190,24 +2100,6 @@ fn local_title(path: &Path) -> String {
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
         .into_owned()
-}
-
-fn player_message(message: &str) -> impl IntoElement {
-    div()
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(rgb(0xffffff))
-        .child(
-            div()
-                .px_4()
-                .py_2()
-                .rounded_md()
-                .bg(gpui_kit::rgba(0x0e121ac9))
-                .child(message.to_string()),
-        )
 }
 
 fn timestamp(seconds: f64) -> String {

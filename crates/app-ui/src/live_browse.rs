@@ -9,7 +9,7 @@ use gpui_kit::{
     Context, Div, FontWeight, ObjectFit, Task,
     assets::IconName,
     component::{
-        button::Button,
+        button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenuItem},
     },
     div,
@@ -44,10 +44,14 @@ impl Scope {
                 let Some(identity) = VideoIdentity::selected(api)? else {
                     return Ok(None);
                 };
-                api.live_directory().live_following(page, identity.account().cookie)
+                api.live_directory()
+                    .live_following(page, identity.account().cookie)
                     .map(Some)
             }
-            Self::Area { parent, child } => api.live_directory().live_area_rooms(parent, child, page).map(Some),
+            Self::Area { parent, child } => api
+                .live_directory()
+                .live_area_rooms(parent, child, page)
+                .map(Some),
         }
     }
 
@@ -143,14 +147,19 @@ impl PageState {
 
 impl MainView {
     fn live_browse(&self) -> &RefCell<LiveBrowse> {
-        self.current_page().expect("live browse page is active").live()
+        self.current_page()
+            .expect("live browse page is active")
+            .live()
     }
 
     pub(crate) fn enter_live_browse(&mut self, cx: &mut Context<Self>) {
         if matches!(self.live_browse().borrow().areas, Areas::Idle) {
             self.load_live_areas(cx);
         }
-        if matches!(self.live_browse().borrow().list.load, RoomLoad::Available(1)) {
+        if matches!(
+            self.live_browse().borrow().list.load,
+            RoomLoad::Available(1)
+        ) {
             self.load_live_rooms(cx);
         }
     }
@@ -167,8 +176,13 @@ impl MainView {
                 }
             }
         }
-        if self.current_page().is_some_and(|page| matches!(&page.content, PageContent::Live(_)))
-            && matches!(self.live_browse().borrow().list.load, RoomLoad::Available(1))
+        if self
+            .current_page()
+            .is_some_and(|page| matches!(&page.content, PageContent::Live(_)))
+            && matches!(
+                self.live_browse().borrow().list.load,
+                RoomLoad::Available(1)
+            )
         {
             self.load_live_rooms(cx);
         }
@@ -212,8 +226,7 @@ impl MainView {
         let visit = Rc::downgrade(self.current_page().expect("live browse page is active"));
         let mut state = self.live_browse().borrow_mut();
         let scope = state.scope;
-        let (RoomLoad::Available(page) | RoomLoad::Failed { page, .. }) = state.list.load
-        else {
+        let (RoomLoad::Available(page) | RoomLoad::Failed { page, .. }) = state.list.load else {
             return;
         };
         let api = crate::application(cx);
@@ -270,7 +283,7 @@ impl MainView {
                     .into_iter()
                     .enumerate()
                     .map(|(index, (item, label))| {
-                        ui::button(palette, ("live-tab", index), label, scope == item).on_click(
+                        ui::button(("live-tab", index), label, scope == item).on_click(
                             cx.listener(move |view, _, _, cx| view.select_live_scope(item, cx)),
                         )
                     }),
@@ -281,7 +294,7 @@ impl MainView {
             .flex_col()
             .gap_3()
             .child(tabs)
-            .children(self.live_area_filters(palette, cx))
+            .children(self.live_area_filters(cx))
             .child(self.live_room_entry(palette, cx))
             .child(self.live_room_cards(width, palette, cx))
     }
@@ -291,7 +304,7 @@ impl MainView {
             Areas::Idle | Areas::Loading { .. } => vec![],
             Areas::Failed(error) => vec![
                 ui::notice(palette, "分区加载失败", Some(&error.to_string()))
-                    .child(ui::button(palette, "live-areas-retry", "重新加载分区", false).on_click(
+                    .child(ui::button("live-areas-retry", "重新加载分区", false).on_click(
                         cx.listener(|view, _, _, cx| view.load_live_areas(cx)),
                     ))
                     .into_any_element(),
@@ -301,7 +314,7 @@ impl MainView {
                 .map(|area| {
                     let parent = area.id;
                     let selected = matches!(self.live_browse().borrow().scope, Scope::Area { parent: current, .. } if current == parent);
-                    ui::button(palette, ("live-area", parent.get() as usize), &area.name, selected)
+                    ui::button(("live-area", parent.get() as usize), &area.name, selected)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.select_live_scope(Scope::Area { parent, child: None }, cx);
                         }))
@@ -311,7 +324,7 @@ impl MainView {
         }
     }
 
-    fn live_area_filters(&self, palette: Palette, cx: &Context<Self>) -> Option<Div> {
+    fn live_area_filters(&self, cx: &Context<Self>) -> Option<Div> {
         let state = self.live_browse().borrow();
         let Scope::Area { parent, child } = state.scope else {
             return None;
@@ -346,8 +359,13 @@ impl MainView {
                             .checked(id == child)
                             .on_click(move |_, _, cx| {
                                 let _ = view.update(cx, |view, cx| {
-                                    if view.current_page().is_some_and(|page| matches!(&page.content, PageContent::Live(_))) {
-                                        view.select_live_scope(Scope::Area { parent, child: id }, cx);
+                                    if view.current_page().is_some_and(|page| {
+                                        matches!(&page.content, PageContent::Live(_))
+                                    }) {
+                                        view.select_live_scope(
+                                            Scope::Area { parent, child: id },
+                                            cx,
+                                        );
                                     }
                                 });
                             }),
@@ -368,7 +386,6 @@ impl MainView {
                         .enumerate()
                         .map(|(index, preview)| {
                             ui::button(
-                                palette,
                                 ("live-preview", index),
                                 preview.label(),
                                 preview == state.preview,
@@ -389,45 +406,48 @@ impl MainView {
         let list = &state.list;
         let empty = list.rooms.is_empty();
         let load = |label| {
-            ui::button(palette, "live-load-rooms", label, false)
+            ui::button("live-load-rooms", label, false)
                 .on_click(cx.listener(|view, _, _, cx| view.load_live_rooms(cx)))
         };
-        let status = match &list.load {
-            RoomLoad::Available(_) => Some(load("加载更多").into_any_element()),
-            RoomLoad::Loading { .. } => {
-                Some(ui::notice(palette, "正在加载直播…", None).into_any_element())
-            }
-            RoomLoad::Failed { error, .. } => Some(
-                ui::notice(palette, "直播列表加载失败", Some(&error.to_string()))
+        let status =
+            match &list.load {
+                RoomLoad::Available(_) => Some(load("加载更多").into_any_element()),
+                RoomLoad::Loading { .. } => {
+                    Some(ui::notice(palette, "正在加载直播…", None).into_any_element())
+                }
+                RoomLoad::Failed { error, .. } => Some(
+                    ui::status(
+                        palette,
+                        ui::Notice::Error,
+                        "直播列表加载失败",
+                        Some(&error.to_string()),
+                    )
                     .child(load("重新加载"))
                     .into_any_element(),
-            ),
-            RoomLoad::LoginRequired => Some(
-                ui::notice(palette, "请登录主账号查看关注的直播", None)
-                    .child(
-                        ui::button(palette, "live-sign-in", "账号与登录", true).on_click(
+                ),
+                RoomLoad::LoginRequired => Some(
+                    ui::status(palette, ui::Notice::SignIn, "登录后查看关注的直播", None)
+                        .child(ui::button("live-sign-in", "账号与登录", true).on_click(
                             cx.listener(|view, _, _, cx| {
                                 account_view::open_or_focus(&mut view.account_window, cx)
                             }),
-                        ),
-                    )
-                    .into_any_element(),
-            ),
-            RoomLoad::Finished if empty => {
-                Some(ui::notice(palette, state.scope.empty_text(), None).into_any_element())
-            }
-            RoomLoad::Finished => None,
-        };
+                        ))
+                        .into_any_element(),
+                ),
+                RoomLoad::Finished if empty => {
+                    Some(ui::notice(palette, state.scope.empty_text(), None).into_any_element())
+                }
+                RoomLoad::Finished => None,
+            };
 
-        let (gap, card_width) = card_dimensions(width, &self.settings, true);
+        let grid = card_dimensions(width, &self.settings, true);
         let preview = match state.scope {
             Scope::Area { .. } => state.preview,
             _ => Preview::Cover,
         };
-        let grid = div()
-            .flex()
-            .flex_wrap()
-            .gap(px(gap))
+        let scale = self.settings.scale();
+        let grid = grid.container()
+            .gap_y(px(24. * scale))
             .children(list.rooms.iter().map(|card| {
                 let room = card.room;
                 let details = card
@@ -437,52 +457,64 @@ impl MainView {
                     .map(String::as_str)
                     .collect::<Vec<_>>()
                     .join(" · ");
-                div()
-                    .id(format!("live-room-{room}"))
-                    .w(px(card_width))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .focusable()
-                    .tab_stop(true)
-                    .cursor_pointer()
-                    .overflow_hidden()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(rgb(palette.border))
-                    .bg(rgb(palette.surface))
-                    .hover(move |card| card.border_color(rgb(palette.accent)))
-                    .focus(move |card| card.border_color(rgb(palette.accent)))
+                Button::new(format!("live-room-{room}"))
+                    .ghost()
+                    .p_0()
+                    .h_auto()
+                    .w_full()
+                    .min_w_0()
+                    .accessibility_label(card.title.clone())
                     .on_click(
                         cx.listener(move |view, _, window, cx| view.open_live(room, window, cx)),
                     )
                     .child(
                         div()
-                            .h(px(card_width * 9. / 16.))
-                            .overflow_hidden()
-                            .child(ui::cover(preview.image(card), ObjectFit::Cover)),
-                    )
-                    .child(
-                        div()
+                            .w_full()
+                            .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap_1()
-                            .p_2()
+                            .gap(px(6. * scale))
                             .child(
                                 div()
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .relative()
+                                    .w_full()
+                                    .h(px(grid.width * 9. / 16.))
+                                    .child(ui::cover(preview.image(card), ObjectFit::Cover))
+                                    .child(div().absolute().top_2().left_2().child(ui::badge(
+                                        palette,
+                                        if card.live { "直播中" } else { "未开播" },
+                                        card.live.then_some(palette.danger),
+                                        false,
+                                    )))
+                                    .children(card.online.map(|online| {
+                                        div().absolute().right_2().bottom_2().child(ui::badge(
+                                            Palette::DARK,
+                                            format!("{online} 人在线"),
+                                            None,
+                                            false,
+                                        ))
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(44. * scale))
+                                    .overflow_hidden()
+                                    .text_size(px(14. * scale))
+                                    .line_height(px(22. * scale))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .whitespace_normal()
                                     .line_clamp(2)
                                     .child(card.title.clone()),
                             )
-                            .when(!details.is_empty(), |body| {
-                                body.child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(rgb(palette.muted))
-                                        .line_clamp(1)
-                                        .child(details),
-                                )
-                            }),
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12. * scale))
+                                    .line_height(px(18. * scale))
+                                    .text_color(rgb(palette.muted))
+                                    .child(details),
+                            ),
                     )
             }));
         div()

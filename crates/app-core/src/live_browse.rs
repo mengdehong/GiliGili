@@ -25,6 +25,8 @@ pub struct LiveRoomCard {
     pub area: Option<String>,
     pub cover: Option<String>,
     pub first_frame: Option<String>,
+    pub live: bool,
+    pub online: Option<u64>,
 }
 
 pub trait LiveDirectory {

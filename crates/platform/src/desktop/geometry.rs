@@ -5,11 +5,11 @@ use serde::{Deserialize, Serialize};
 
 const DEFAULT_SIZE: Size<Pixels> = Size {
     width: px(1120.),
-    height: px(800.),
+    height: px(820.),
 };
 const MIN_SIZE: Size<Pixels> = Size {
-    width: px(360.),
-    height: px(320.),
+    width: px(560.),
+    height: px(620.),
 };
 
 #[derive(Deserialize, PartialEq, Serialize)]

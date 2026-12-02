@@ -760,7 +760,6 @@ impl MainView {
 pub fn cache_cover(path: Option<PathBuf>, fit: ObjectFit) -> Div {
     div()
         .size_full()
-        .bg(rgb(0xe4e9f2))
         .overflow_hidden()
         .children(path.map(|path| img(path).size_full().object_fit(fit)))
 }

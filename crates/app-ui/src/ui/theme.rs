@@ -1,0 +1,303 @@
+use gpui_kit::{
+    App,
+    base::{self, ScrollbarEntrance, ScrollbarMode, ScrollbarStyles},
+    component::{Theme, ThemeMode},
+    px, rgb,
+};
+
+pub const BACKGROUND: u32 = 0xfaf9f6;
+pub const INK: u32 = 0x24292d;
+pub const MUTED: u32 = 0x585f65;
+pub const BORDER: u32 = 0xdad9d4;
+pub const ACCENT: u32 = 0x5ab8ff;
+pub const ACCENT_INK: u32 = 0x102735;
+
+const PRIMARY_HOVER: u32 = 0x6cc4ff;
+const PRIMARY_ACTIVE: u32 = 0x489bd9;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct StatusColor {
+    pub ink: u32,
+    pub tint: u32,
+    pub on_fill: u32,
+}
+
+impl StatusColor {
+    const fn new(ink: u32, tint: u32, on_fill: u32) -> Self {
+        Self { ink, tint, on_fill }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    pub background: u32,
+    pub chrome: u32,
+    pub popover: u32,
+    pub surface: u32,
+    pub input: u32,
+    pub ink: u32,
+    pub muted: u32,
+    pub border: u32,
+    pub accent: u32,
+    pub hover: u32,
+    pub pressed: u32,
+    pub selection: u32,
+    pub scrollbar_hover: u32,
+    pub danger: StatusColor,
+    pub warning: StatusColor,
+    pub success: StatusColor,
+    pub info: StatusColor,
+    danger_hover: u32,
+    danger_active: u32,
+}
+
+impl Palette {
+    pub const LIGHT: Self = Self {
+        background: BACKGROUND,
+        chrome: 0xefeeea,
+        popover: 0xffffff,
+        surface: BACKGROUND,
+        input: 0x888880,
+        ink: INK,
+        muted: MUTED,
+        border: BORDER,
+        accent: 0x165d95,
+        hover: 0xe8e7e1,
+        pressed: 0xdfded7,
+        selection: 0xdeeefc,
+        scrollbar_hover: MUTED,
+        danger: StatusColor::new(0x973740, 0xf5e6e5, 0xfff8f7),
+        warning: StatusColor::new(0x7c5117, 0xf5eddc, 0xfffaf1),
+        success: StatusColor::new(0x2d634a, 0xe7efe8, 0xf7fbf7),
+        info: StatusColor::new(0x2a5e83, 0xe6eff5, 0xf7fbff),
+        danger_hover: 0xa2444a,
+        danger_active: 0x843038,
+    };
+
+    pub const DARK: Self = Self {
+        background: 0x202429,
+        chrome: 0x191d21,
+        popover: 0x292e34,
+        surface: 0x22272c,
+        input: 0x727b85,
+        ink: 0xeceff1,
+        muted: 0xaab3bd,
+        border: 0x343a42,
+        accent: ACCENT,
+        hover: 0x2c3239,
+        pressed: 0x383f47,
+        selection: 0x243b4d,
+        scrollbar_hover: 0xaab3bd,
+        danger: StatusColor::new(0xf39c9d, 0x3b282d, 0x291316),
+        warning: StatusColor::new(0xe9bd73, 0x392f21, 0x2b2012),
+        success: StatusColor::new(0x90c5a1, 0x26382f, 0x12261a),
+        info: StatusColor::new(0x96bede, 0x253644, 0x142331),
+        danger_hover: 0xf6aeae,
+        danger_active: 0xdf898e,
+    };
+
+    pub const fn for_mode(mode: ThemeMode) -> Self {
+        match mode {
+            ThemeMode::Light => Self::LIGHT,
+            ThemeMode::Dark => Self::DARK,
+        }
+    }
+}
+
+pub(crate) fn font_family(cx: &App) -> String {
+    let installed = cx.text_system().all_font_names();
+    [
+        "Noto Sans CJK SC",
+        "Microsoft YaHei UI",
+        "PingFang SC",
+        "Noto Sans SC",
+        "WenQuanYi Micro Hei",
+    ]
+    .into_iter()
+    .find(|family| installed.iter().any(|installed| installed == family))
+    .map(str::to_owned)
+    .unwrap_or_else(|| Theme::global(cx).font_family.to_string())
+}
+
+pub(crate) fn apply(mode: ThemeMode, family: &str, cx: &mut App) {
+    if Theme::global(cx).mode != mode {
+        Theme::change(mode, None, cx);
+    }
+    let palette = Palette::for_mode(mode);
+    Theme::update(cx, |theme| {
+        theme.font_family = family.to_owned().into();
+        theme.font_size = px(14.);
+        theme.radius = px(4.);
+        theme.radius_lg = px(6.);
+        theme.window_radius = px(0.);
+        theme.focus_ring = false;
+        theme.scrollbar_mode = ScrollbarMode::Hover;
+
+        let colors = &mut theme.colors;
+        let background = rgb(palette.background).into();
+        let chrome = rgb(palette.chrome).into();
+        let ink = rgb(palette.ink).into();
+        let muted = rgb(palette.muted).into();
+        let border = rgb(palette.border).into();
+        let hover = rgb(palette.hover).into();
+        let pressed = rgb(palette.pressed).into();
+        let selection = rgb(palette.selection).into();
+        let accent = rgb(palette.accent).into();
+
+        colors.background = background;
+        colors.list = background;
+        colors.list_even = background;
+        colors.tab_bar = background;
+        colors.tab = background;
+        colors.tab_active = background;
+        colors.title_bar = chrome;
+        colors.sidebar = chrome;
+        colors.popover = rgb(palette.popover).into();
+        colors.muted = rgb(palette.surface).into();
+        colors.button = colors.muted;
+        colors.border = border;
+        colors.title_bar_border = border;
+        colors.sidebar_border = border;
+        colors.input = rgb(palette.input).into();
+        colors.scrollbar = gpui_kit::transparent_black();
+        colors.scrollbar_thumb = colors.input;
+        colors.scrollbar_thumb_hover = rgb(palette.scrollbar_hover).into();
+        colors.foreground = ink;
+        colors.sidebar_foreground = ink;
+        colors.popover_foreground = ink;
+        colors.button_foreground = ink;
+        colors.secondary_foreground = ink;
+        colors.button_secondary_foreground = ink;
+        colors.accent_foreground = ink;
+        colors.muted_foreground = muted;
+        colors.tab_foreground = muted;
+        colors.accent = hover;
+        colors.secondary = hover;
+        colors.button_secondary = hover;
+        colors.button_hover = hover;
+        colors.secondary_hover = hover;
+        colors.button_secondary_hover = pressed;
+        colors.list_hover = hover;
+        colors.skeleton = hover;
+        colors.button_active = pressed;
+        colors.secondary_active = pressed;
+        colors.button_secondary_active = pressed;
+        colors.selection = selection;
+        colors.sidebar_accent = selection;
+        colors.list_active = selection;
+        colors.link = accent;
+        colors.link_hover = accent;
+        colors.link_active = accent;
+        colors.sidebar_accent_foreground = accent;
+        colors.tab_active_foreground = accent;
+        colors.list_active_border = accent;
+        colors.list_highlight_foreground = accent;
+        colors.ring = accent;
+        colors.caret = accent;
+        colors.primary = rgb(ACCENT).into();
+        colors.primary_hover = rgb(PRIMARY_HOVER).into();
+        colors.primary_active = rgb(PRIMARY_ACTIVE).into();
+        colors.primary_foreground = rgb(ACCENT_INK).into();
+        colors.button_primary = colors.primary;
+        colors.button_primary_hover = colors.primary_hover;
+        colors.button_primary_active = colors.primary_active;
+        colors.button_primary_foreground = colors.primary_foreground;
+        colors.progress_bar = colors.primary;
+        colors.slider_thumb = accent;
+        colors.sidebar_primary = colors.primary;
+        colors.sidebar_primary_foreground = colors.primary_foreground;
+
+        colors.danger = rgb(palette.danger.ink).into();
+        colors.danger_foreground = rgb(palette.danger.on_fill).into();
+        colors.danger_hover = rgb(palette.danger_hover).into();
+        colors.danger_active = rgb(palette.danger_active).into();
+        colors.button_danger = colors.danger;
+        colors.button_danger_foreground = colors.danger_foreground;
+        colors.button_danger_hover = colors.danger_hover;
+        colors.button_danger_active = colors.danger_active;
+        colors.warning = rgb(palette.warning.ink).into();
+        colors.warning_foreground = rgb(palette.warning.on_fill).into();
+        colors.warning_hover = colors.warning;
+        colors.warning_active = colors.warning;
+        colors.button_warning = colors.warning;
+        colors.button_warning_foreground = colors.warning_foreground;
+        colors.button_warning_hover = colors.warning;
+        colors.button_warning_active = colors.warning;
+        colors.success = rgb(palette.success.ink).into();
+        colors.success_foreground = rgb(palette.success.on_fill).into();
+        colors.success_hover = colors.success;
+        colors.success_active = colors.success;
+        colors.button_success = colors.success;
+        colors.button_success_foreground = colors.success_foreground;
+        colors.button_success_hover = colors.success;
+        colors.button_success_active = colors.success;
+        colors.info = rgb(palette.info.ink).into();
+        colors.info_foreground = rgb(palette.info.on_fill).into();
+        colors.info_hover = colors.info;
+        colors.info_active = colors.info;
+        colors.button_info = colors.info;
+        colors.button_info_foreground = colors.info_foreground;
+        colors.button_info_hover = colors.info;
+        colors.button_info_active = colors.info;
+    });
+    let base = base::Theme::global_mut(cx);
+    let transparent = gpui_kit::transparent_black();
+    let thumb = |style: base::ScrollbarThumbStyle, active| {
+        style
+            .bg(rgb(if active {
+                palette.scrollbar_hover
+            } else {
+                palette.input
+            }))
+            .width(px(if active { 6. } else { 4. }))
+            .radius(px(if active { 3. } else { 2. }))
+            .min_length(px(28.))
+            .inset(px(2.))
+    };
+    let track = |style: base::ScrollbarTrackStyle| {
+        style
+            .width(px(12.))
+            .bg(transparent)
+            .border_color(transparent)
+    };
+    let styles = ScrollbarStyles::default()
+        .track(track)
+        .track_hover(track)
+        .track_active(track)
+        .thumb(|style| thumb(style, false))
+        .thumb_hover(|style| thumb(style, true))
+        .thumb_active(|style| thumb(style, true));
+    let motion = base
+        .scrollbar
+        .motion()
+        .clone()
+        .with_entrance(ScrollbarEntrance::Fade);
+    base.scrollbar = base
+        .scrollbar
+        .clone()
+        .with_styles(styles)
+        .with_motion(motion);
+}
+
+pub(crate) mod player {
+    pub const CANVAS: u32 = 0x0d0f11;
+    pub const STRIP: u32 = 0x14171b;
+    pub const OVERLAY: u32 = 0x14171bdb;
+    pub const INK: u32 = 0xf7f7f8;
+    pub const TRACK: u32 = 0x818995;
+    pub const HOVER: u32 = 0x424852;
+    pub const PRESSED: u32 = 0x515963;
+    pub const BORDER: u32 = 0x363d44;
+}
+
+pub(crate) const COVER_TIME: u32 = 0x111315d9;
+
+pub(crate) fn reduce_motion(enabled: bool, cx: &mut App) {
+    use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
+    let preference = if enabled {
+        ReduceMotionPreference::Reduce
+    } else {
+        ReduceMotionPreference::System
+    };
+    set_reduce_motion_preference(preference, cx);
+}

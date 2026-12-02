@@ -3,6 +3,7 @@ mod data;
 mod feed;
 mod maintenance;
 mod media;
+mod sections;
 mod segments;
 mod shortcuts;
 
@@ -10,6 +11,8 @@ pub(crate) use blacklist::BlacklistSettings;
 pub(crate) use data::{DataRestored, DataSettings};
 pub(crate) use feed::FeedSettings;
 pub(crate) use maintenance::MaintenanceSettings;
+use sections::Section;
+pub(crate) use sections::Sections;
 pub(crate) use segments::SegmentSettings;
 pub(crate) use shortcuts::ShortcutEditor;
 
@@ -24,6 +27,7 @@ use gpui_kit::{
         Disableable, Selectable,
         button::{Button, ButtonVariants},
         input::Input,
+        scroll::ScrollableElement,
     },
     div,
     prelude::*,
@@ -31,13 +35,16 @@ use gpui_kit::{
 };
 
 use crate::{
-    MainView,
+    MainView, PageState, account_view,
     detail::VideoIdentity,
-    navigation::{Destination, HomeTab},
+    navigation::{
+        Destination, HomeTab,
+        chrome::{INSET, content_width},
+    },
     preferences::{
         Appearance, NavigationLayout, NavigationPrefs, Placement, Settings, parse_keywords,
     },
-    ui::{Load, Palette},
+    ui::{self, Load, Palette},
 };
 
 const RESTART: &str = "下次启动生效";
@@ -50,56 +57,132 @@ pub(super) struct FavoritePicker {
 }
 
 impl MainView {
-    pub fn settings_header(&self, input: &Entity<InputState>, palette: Palette) -> Div {
-        let height = (34. * self.settings.scale()).clamp(28., 48.);
-        div()
-            .flex_none()
-            .p(px(7.))
-            .bg(rgb(palette.surface))
-            .border_b_1()
-            .border_color(rgb(palette.border))
-            .child(
-                div().w_full().max_w(rems(36.)).mx_auto().child(
-                    Input::new(input)
-                        .h(px(height))
-                        .cleanable(true)
-                        .accessibility_id("settings-search"),
-                ),
-            )
-    }
-
     pub fn settings_page(
         &self,
         input: &Entity<InputState>,
+        sections: &Sections,
+        page: &PageState,
+        width: f32,
         palette: Palette,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let settings = &self.settings;
+        let scale = settings.scale();
+        let available = content_width(width, scale);
+        let compact = available < 720.;
+        let reading_width = if compact {
+            available
+        } else {
+            available - 176. - INSET
+        }
+        .min(720.);
         let query = input.read(cx).value().trim().to_lowercase();
-        let row = |title: &'static str, timing: &'static str, controls: AnyElement| {
-            title.to_lowercase().contains(&query).then(|| {
+        let filtering = !query.is_empty();
+        let selected = sections.selected();
+        let matches = |section, title: &str| {
+            if filtering {
+                title.to_lowercase().contains(&query)
+            } else {
+                section == selected
+            }
+        };
+        let row = |section,
+                   title: &'static str,
+                   timing: &'static str,
+                   controls: AnyElement,
+                   stacked: bool| {
+            matches(section, title).then(|| {
+                let stacked = stacked || reading_width < 520.;
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3()
-                    .rounded_lg()
-                    .border_1()
-                    .bg(rgb(palette.surface))
-                    .border_color(rgb(palette.border))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(div().text_sm().text_color(rgb(palette.muted)).child(timing))
-                    .child(controls)
+                    .min_h(px(48. * scale))
+                    .gap(px(12. * scale))
+                    .py(px(8. * scale))
+                    .when(stacked, |row| row.flex_col())
+                    .when(!stacked, |row| row.items_center().justify_between())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(14. * scale))
+                                    .line_height(px(22. * scale))
+                                    .child(title),
+                            )
+                            .when(timing != IMMEDIATE, |label| {
+                                label.child(
+                                    div()
+                                        .text_size(px(12. * scale))
+                                        .line_height(px(18. * scale))
+                                        .text_color(rgb(palette.muted))
+                                        .child(timing),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .when(!stacked, |control| {
+                                control.flex_none().max_w(px(reading_width * 0.68 * scale))
+                            })
+                            .child(controls),
+                    )
             })
         };
+        let group = |section, title, timing, controls| row(section, title, timing, controls, true);
+        let row = |section, title, timing, controls| row(section, title, timing, controls, false);
         let options = [
             row(
+                Section::Appearance,
+                "界面主题",
+                IMMEDIATE,
+                choices(Appearance::ALL.map(|(theme, label)| {
+                    Button::new(label)
+                        .label(label)
+                        .selected(theme == settings.appearance)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.edit_settings(window, cx, |settings| settings.appearance = theme)
+                        }))
+                }))
+                .into_any_element(),
+            ),
+            row(
+                Section::Appearance,
+                "减少动态效果",
+                "关闭此选项时跟随系统偏好",
+                self.settings_toggle(
+                    "reduce-motion",
+                    settings.reduce_motion,
+                    |settings| settings.reduce_motion = !settings.reduce_motion,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            row(
+                Section::Community,
+                "账号与用途",
+                "管理登录、推荐、取流和观看记录使用的身份",
+                Button::new("open-settings-accounts")
+                    .label("管理账号")
+                    .icon(IconName::CircleUser)
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        account_view::open_or_focus(&mut view.account_window, cx)
+                    }))
+                    .into_any_element(),
+            ),
+            group(
+                Section::Desktop,
                 "快捷键",
                 IMMEDIATE,
                 self.shortcut_settings(palette, cx).into_any_element(),
             ),
             #[cfg(target_os = "linux")]
             row(
+                Section::Desktop,
                 "链接打开方式",
                 IMMEDIATE,
                 choices(crate::webview::BrowserMode::OPTIONS.map(|(mode, label)| {
@@ -114,6 +197,7 @@ impl MainView {
             ),
             #[cfg(any(target_os = "linux", windows))]
             row(
+                Section::Desktop,
                 "B 站深度链接",
                 "允许系统用 GiliGili 打开 bilibili:// 链接",
                 Button::new("register-bilibili-links")
@@ -121,79 +205,94 @@ impl MainView {
                     .on_click(|_, window, cx| crate::desktop::register_link_protocol(window, cx))
                     .into_any_element(),
             ),
-            row(
+            group(
+                Section::Playback,
                 "空降助手 · SponsorBlock",
                 IMMEDIATE,
                 self.segment_settings(palette, cx).into_any_element(),
             ),
-            row(
+            group(
+                Section::Playback,
                 "番剧片头与片尾",
                 IMMEDIATE,
                 self.pgc_segment_settings(cx).into_any_element(),
             ),
             row(
+                Section::Data,
                 "缓存路径",
                 IMMEDIATE,
                 self.cache_path_controls(palette, cx).into_any_element(),
             ),
             row(
+                Section::Data,
                 "设置备份与恢复",
                 "恢复后重启可应用全部设置",
                 self.json_backup_controls(app_core::backup::Format::Settings, cx)
                     .into_any_element(),
             ),
             row(
+                Section::Data,
                 "登录信息备份与恢复",
                 "备份含登录凭据，请妥善保管",
                 self.json_backup_controls(app_core::backup::Format::Accounts, cx)
                     .into_any_element(),
             ),
             row(
+                Section::Data,
                 "ZIP 数据包备份与恢复",
                 "数据包含登录凭据，请妥善保管",
                 self.archive_controls(cx).into_any_element(),
             ),
-            row(
+            group(
+                Section::Data,
                 "WebDAV 备份与恢复",
                 "备份应用设置和视频偏好",
                 self.webdav_controls(cx).into_any_element(),
             ),
             row(
+                Section::Network,
                 "图片与网络请求缓存",
                 IMMEDIATE,
                 self.request_cache_controls(cx).into_any_element(),
             ),
-            row(
+            group(
+                Section::Network,
                 "网络连接 · 代理、HTTP/2 与证书",
                 RESTART,
                 self.network_controls(cx).into_any_element(),
             ),
             row(
+                Section::Desktop,
                 "检查更新",
                 IMMEDIATE,
                 self.update_controls(cx).into_any_element(),
             ),
             row(
+                Section::Desktop,
                 "错误日志",
                 IMMEDIATE,
                 self.log_controls(cx).into_any_element(),
             ),
             row(
+                Section::Appearance,
                 "自定义字体文件",
                 RESTART,
                 self.font_file_controls(cx).into_any_element(),
             ),
-            row(
+            group(
+                Section::Data,
                 "重置设置与应用数据",
                 "重置全部数据时应用会重启",
                 self.reset_controls(cx).into_any_element(),
             ),
             row(
+                Section::Community,
                 "快速收藏与默认收藏夹",
                 IMMEDIATE,
                 self.video_favorite_settings(palette, cx).into_any_element(),
             ),
             row(
+                Section::Community,
                 "启用 AI 总结",
                 IMMEDIATE,
                 self.settings_toggle(
@@ -205,6 +304,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Appearance,
                 "Live Photo 预览",
                 IMMEDIATE,
                 choices(
@@ -222,6 +322,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Navigation,
                 "导航布局",
                 IMMEDIATE,
                 choices(
@@ -243,6 +344,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Navigation,
                 "侧栏仅显示图标",
                 RESTART,
                 self.settings_toggle(
@@ -257,6 +359,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Navigation,
                 "默认启动页",
                 RESTART,
                 choices(Destination::ALL.map(|destination| {
@@ -271,7 +374,8 @@ impl MainView {
                 }))
                 .into_any_element(),
             ),
-            row(
+            group(
+                Section::Navigation,
                 "全局导航入口显隐与排序",
                 RESTART,
                 self.order_editor(
@@ -294,7 +398,8 @@ impl MainView {
                 )
                 .into_any_element(),
             ),
-            row(
+            group(
+                Section::Navigation,
                 "首页标签页显隐与排序",
                 RESTART,
                 self.order_editor(
@@ -326,6 +431,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Navigation,
                 "我的页面功能卡片",
                 IMMEDIATE,
                 choices(settings.library.iter().enumerate().map(|(index, entry)| {
@@ -341,19 +447,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                "界面主题",
-                IMMEDIATE,
-                choices(Appearance::ALL.map(|(theme, label)| {
-                    Button::new(label)
-                        .label(label)
-                        .selected(theme == settings.appearance)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.edit_settings(window, cx, |settings| settings.appearance = theme)
-                        }))
-                }))
-                .into_any_element(),
-            ),
-            row(
+                Section::Appearance,
                 "界面缩放",
                 IMMEDIATE,
                 Self::stepper(
@@ -368,6 +462,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Appearance,
                 "横向布局",
                 IMMEDIATE,
                 self.settings_toggle(
@@ -379,6 +474,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Appearance,
                 "首页卡片宽度",
                 IMMEDIATE,
                 Self::stepper(
@@ -393,6 +489,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Appearance,
                 "其他列表卡片宽度",
                 IMMEDIATE,
                 Self::stepper(
@@ -407,6 +504,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Navigation,
                 "首页刷新按钮",
                 IMMEDIATE,
                 self.settings_toggle(
@@ -418,12 +516,21 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Feed,
                 "首页推荐来源",
                 IMMEDIATE,
-                self.recommendation_sources(settings.feed.source, cx)
-                    .into_any_element(),
+                choices(app_core::feed::Source::ALL.map(|source| {
+                    Button::new(("settings-recommendation-source", source as usize))
+                        .label(source.label())
+                        .selected(settings.feed.source == source)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.choose_recommendation_source(source, window, cx)
+                        }))
+                }))
+                .into_any_element(),
             ),
             row(
+                Section::Feed,
                 "刷新时保留已加载的推荐",
                 IMMEDIATE,
                 self.settings_toggle(
@@ -437,6 +544,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Feed,
                 "显示「上次看到这里」",
                 "刷新时保留推荐内容后生效",
                 self.settings_toggle(
@@ -449,17 +557,20 @@ impl MainView {
                 )
                 .into_any_element(),
             ),
-            row(
+            group(
+                Section::Feed,
                 "推荐与热门过滤",
                 IMMEDIATE,
                 self.feed_filter_controls(palette, cx).into_any_element(),
             ),
-            row(
+            group(
+                Section::Feed,
                 "黑名单管理",
                 "查看本地和主账号的平台黑名单",
                 self.blacklist_controls(palette, cx).into_any_element(),
             ),
             row(
+                Section::Navigation,
                 "首页滚动时收起顶栏",
                 IMMEDIATE,
                 self.settings_toggle(
@@ -471,6 +582,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Navigation,
                 "首页滚动时收起底栏",
                 IMMEDIATE,
                 self.settings_toggle(
@@ -482,6 +594,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Desktop,
                 "系统标题栏",
                 RESTART,
                 self.settings_toggle(
@@ -493,6 +606,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Desktop,
                 "托盘图标",
                 RESTART,
                 self.settings_toggle(
@@ -504,6 +618,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Desktop,
                 "退出时最小化",
                 "立即生效，托盘已启用时关闭窗口会隐藏到托盘",
                 self.settings_toggle(
@@ -517,6 +632,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Community,
                 "显示视频评论区",
                 IMMEDIATE,
                 self.settings_toggle(
@@ -530,6 +646,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Community,
                 "显示番剧评论区",
                 IMMEDIATE,
                 self.settings_toggle(
@@ -543,6 +660,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Community,
                 "长评论折叠行数",
                 "0 表示全文显示",
                 Self::stepper(
@@ -557,6 +675,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Community,
                 "评论线程折叠深度",
                 "0 表示展开所有子线程",
                 Self::stepper(
@@ -571,6 +690,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Community,
                 "动态和评论表情提示",
                 IMMEDIATE,
                 self.settings_toggle(
@@ -584,6 +704,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Community,
                 "动态图片底部显示来源",
                 IMMEDIATE,
                 self.settings_toggle(
@@ -597,6 +718,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Community,
                 "发布和转发后检查动态可见性",
                 "以游客身份查询公开动态",
                 self.settings_toggle(
@@ -611,6 +733,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Community,
                 "动态关键词过滤",
                 "隐藏标题、正文或转发原文包含任一关键词的动态",
                 self.keyword_control(
@@ -622,6 +745,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Community,
                 "屏蔽带货动态",
                 IMMEDIATE,
                 self.settings_toggle(
@@ -635,6 +759,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Community,
                 "评论图片底部显示来源",
                 IMMEDIATE,
                 self.settings_toggle(
@@ -648,6 +773,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Community,
                 "发评后检查评论可见性",
                 "发送后以游客身份查询评论",
                 self.settings_toggle(
@@ -661,6 +787,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Community,
                 "记录已发送评论",
                 IMMEDIATE,
                 self.settings_toggle(
@@ -674,6 +801,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Community,
                 "评论关键词过滤",
                 "隐藏包含任一关键词的评论",
                 self.keyword_control(
@@ -685,6 +813,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Community,
                 "屏蔽带货评论",
                 IMMEDIATE,
                 self.settings_toggle(
@@ -698,6 +827,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Community,
                 "屏蔽复制视频简介的评论",
                 IMMEDIATE,
                 self.settings_toggle(
@@ -711,6 +841,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Community,
                 "评论 @ 人数过滤",
                 "隐藏达到设置人数的评论，0 表示关闭",
                 Self::stepper(
@@ -725,6 +856,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
+                Section::Community,
                 "屏蔽只包含 @ 用户的评论",
                 IMMEDIATE,
                 self.settings_toggle(
@@ -740,6 +872,7 @@ impl MainView {
             ),
         ];
         let window_audio = row(
+            Section::Playback,
             "多窗口音频",
             IMMEDIATE,
             self.window_audio_controls(cx).into_any_element(),
@@ -747,39 +880,108 @@ impl MainView {
         let media = self
             .media_rows(cx)
             .into_iter()
-            .filter_map(|(title, controls)| row(title, "下次播放生效", controls))
+            .filter_map(|(title, controls)| {
+                group(Section::Playback, title, "下次播放生效", controls)
+            })
             .collect::<Vec<_>>();
+        let rows: Vec<_> = options
+            .into_iter()
+            .flatten()
+            .chain(window_audio)
+            .chain(media)
+            .collect();
+        let len = rows.len();
+        let scroll = &page.scroll;
+        let content = div()
+            .w_full()
+            .max_w(px(720. * scale))
+            .mx_auto()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .gap(px(16. * scale))
+            .child(
+                ui::input(input, palette)
+                    .h(px(34. * scale))
+                    .cleanable(true)
+                    .accessibility_id("settings-search"),
+            )
+            .when(compact, |content| {
+                content.child(
+                    div()
+                        .h(px(32. * scale))
+                        .flex_none()
+                        .child(sections.picker()),
+                )
+            })
+            .child(
+                div()
+                    .id("settings-options")
+                    .relative()
+                    .min_h_0()
+                    .min_w_0()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .vertical_scrollbar(scroll)
+                    .child(
+                        div()
+                            .pr(px(12. * scale))
+                            .flex()
+                            .flex_col()
+                            .gap(px(8. * scale))
+                            .child(
+                                div()
+                                    .text_size(px(16. * scale))
+                                    .line_height(px(24. * scale))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(if filtering {
+                                        "搜索结果"
+                                    } else {
+                                        selected.label()
+                                    }),
+                            )
+                            .children(self.settings_error.as_ref().map(|error| {
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(palette.danger.ink))
+                                    .child(error.clone())
+                            }))
+                            .children(self.data_settings.notice().map(|message| {
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(palette.muted))
+                                    .child(message.to_owned())
+                            }))
+                            .when(len == 0, |rows| {
+                                rows.child(ui::notice(
+                                    palette,
+                                    "没有匹配的设置",
+                                    Some("试试其他关键词。"),
+                                ))
+                            })
+                            .children(rows.into_iter().enumerate().map(|(index, row)| {
+                                row.when(index + 1 < len, |row| {
+                                    row.border_b_1().border_color(rgb(palette.border))
+                                })
+                            })),
+                    ),
+            );
         div()
             .id("settings")
+            .min_w_0()
+            .min_h_0()
+            .flex_1()
             .flex()
-            .flex_col()
-            .gap_3()
-            .children(self.settings_error.as_ref().map(|error| {
-                div()
-                    .text_sm()
-                    .text_color(rgb(palette.accent))
-                    .child(error.clone())
-            }))
-            .children(self.data_settings.notice().map(|message| {
-                div()
-                    .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .child(message.to_owned())
-            }))
-            .when(
-                options.iter().all(Option::is_none) && window_audio.is_none() && media.is_empty(),
-                |page| {
-                    page.child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(palette.muted))
-                            .child("没有匹配的设置"),
-                    )
-                },
-            )
-            .children(options.into_iter().flatten())
-            .children(window_audio)
-            .children(media)
+            .px(px(INSET * scale))
+            .py(px(INSET * scale))
+            .gap(px(INSET * scale))
+            .when(!compact, |layout| {
+                layout.child(sections.sidebar(palette, scale, cx))
+            })
+            .child(content)
     }
 
     fn video_favorite_settings(&self, palette: Palette, cx: &Context<Self>) -> Div {
@@ -855,7 +1057,9 @@ impl MainView {
                 .spawn(async move {
                     let identity = VideoIdentity::required(&api)?;
                     let account = identity.account();
-                    let folders = api.favorites().favorite_folders(account.mid, account.cookie)?;
+                    let folders = api
+                        .favorites()
+                        .favorite_folders(account.mid, account.cookie)?;
                     Ok((account.mid, folders))
                 })
                 .await;
@@ -875,7 +1079,9 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !VideoIdentity::required(&crate::application(cx)).is_ok_and(|identity| identity.mid() == mid) {
+        if !VideoIdentity::required(&crate::application(cx))
+            .is_ok_and(|identity| identity.mid() == mid)
+        {
             self.load_video_favorite_choices(cx);
             return;
         }

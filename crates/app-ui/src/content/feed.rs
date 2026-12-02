@@ -2,6 +2,7 @@ use app_core::list::{ListAction, PlaylistStart};
 use media_core::playlist::{Order, Playlist};
 mod account;
 mod actions;
+mod preview;
 mod render;
 
 use std::{
@@ -10,6 +11,7 @@ use std::{
     num::NonZeroU64,
     ops::Range,
     rc::Rc,
+    time::Duration,
 };
 
 use app_core::{
@@ -18,7 +20,7 @@ use app_core::{
     feed::{Card, CardTarget, Page as CardPage, PageRequest, RankCategory, Source, WeeklyIssue},
     links::{Bvid, VideoId, VideoLink},
 };
-use gpui_kit::{Context, Task, Window};
+use gpui_kit::{Context, FocusHandle, Task, Window};
 
 use crate::{
     Incognito, LocalHistory, MainView, PageContent, PageState,
@@ -90,7 +92,12 @@ enum LoadKind {
 }
 
 enum Status {
-    Loading { id: u64, _task: Task<()> },
+    Loading {
+        id: u64,
+        visible: bool,
+        _request: Task<()>,
+        _delay: Task<()>,
+    },
     Ready,
     Failed(LoadKind, RequestError),
 }
@@ -163,7 +170,14 @@ impl AccountRevision {
     }
 }
 
+#[derive(Clone)]
+struct CardFocus {
+    play: FocusHandle,
+    later: FocusHandle,
+}
+
 pub(crate) struct HomeFeed {
+    focus: RefCell<HashMap<CardTarget, CardFocus>>,
     lists: HashMap<Feed, FeedState>,
     next_request: u64,
     region: RankCategory,
@@ -175,6 +189,7 @@ pub(crate) struct HomeFeed {
 impl HomeFeed {
     pub(crate) fn new(source: Source) -> Self {
         Self {
+            focus: RefCell::default(),
             lists: HashMap::new(),
             next_request: 0,
             region: RankCategory::All,
@@ -207,6 +222,7 @@ pub(crate) struct HomeFeeds {
     platform_notice: Option<String>,
     platform_request: Option<Task<()>>,
     actions: CardActions,
+    preview: Option<preview::Preview>,
 }
 
 impl Default for HomeFeeds {
@@ -220,6 +236,7 @@ impl Default for HomeFeeds {
             platform_notice: None,
             platform_request: None,
             actions: CardActions::default(),
+            preview: None,
         }
     }
 }
@@ -486,7 +503,38 @@ impl MainView {
                 cx.notify();
             });
         });
-        let status = Status::Loading { id, _task: task };
+        let target = Rc::downgrade(page);
+        let delay = cx.spawn(async move |view, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
+            let Some(target) = target.upgrade() else {
+                return;
+            };
+            let _ = view.update(cx, |_, cx| {
+                let mut state = target.feed().borrow_mut();
+                if let Some(FeedState {
+                    status:
+                        Status::Loading {
+                            id: active,
+                            visible,
+                            ..
+                        },
+                    ..
+                }) = state.lists.get_mut(&feed)
+                    && *active == id
+                {
+                    *visible = true;
+                    cx.notify();
+                }
+            });
+        });
+        let status = Status::Loading {
+            id,
+            visible: false,
+            _request: task,
+            _delay: delay,
+        };
         if let Some(state) = state.lists.get_mut(&feed) {
             state.status = status;
         } else {

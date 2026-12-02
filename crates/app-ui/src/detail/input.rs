@@ -148,6 +148,23 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.keystroke.key == "tab"
+            && self.is_player_fullscreen(window)
+            && !self.fullscreen.visible
+            && !self.controls_locked(window)
+        {
+            self.show_controls(window, cx);
+            let shift = event.keystroke.modifiers.shift;
+            window.on_next_frame(move |window, cx| {
+                if shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+            });
+            cx.stop_propagation();
+            return;
+        }
         if !self.focus.is_focused(window) || self.player_window.in_pip() {
             return;
         }
@@ -232,6 +249,31 @@ impl DetailView {
             Shortcut::NextEpisode => self.step_episode(Direction::Forward, window, cx),
             Shortcut::TripleOrRefresh => self.triple_video(cx),
             _ => return false,
+        }
+        if fullscreen && self.is_player_fullscreen(window) {
+            let hint = match shortcut {
+                Shortcut::VolumeUp | Shortcut::VolumeDown | Shortcut::Mute => {
+                    Some(format!("音量 {}%", self.player_volume().level))
+                }
+                Shortcut::RateDown
+                | Shortcut::RateUp
+                | Shortcut::RateNormal
+                | Shortcut::RateDouble => Some(format!(
+                    "倍速 {}",
+                    super::options::rate_label(self.video_options().rate)
+                )),
+                Shortcut::Danmaku => Some(if self.danmaku_toggle_label() == "关闭弹幕" {
+                    "弹幕已开启".into()
+                } else {
+                    "弹幕已关闭".into()
+                }),
+                Shortcut::SeekBackward => Some(format!("后退 {} 秒", self.settings.seek_seconds)),
+                Shortcut::SeekForward => Some(format!("快进 {} 秒", self.settings.seek_seconds)),
+                _ => None,
+            };
+            if let Some(hint) = hint {
+                self.player_hint(hint, window, cx);
+            }
         }
         if fullscreen
             && matches!(
@@ -332,8 +374,10 @@ impl DetailView {
                 return false;
             }
             self.toggle_fullscreen(window, cx);
+            return true;
         }
         window.focus(&self.focus, cx);
+        self.show_controls(window, cx);
         cx.notify();
         true
     }

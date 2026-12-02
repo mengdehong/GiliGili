@@ -18,9 +18,7 @@ use gpui_kit::{
     px, rgb,
 };
 
-use crate::{
-    ui::{self, Load, Palette},
-};
+use crate::ui::{self, Load, Palette};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -419,7 +417,7 @@ impl SpaceAccountView {
                             .child(ui::cover(profile.face.as_ref(), ObjectFit::Cover)),
                     )
                     .child(
-                        ui::button(palette, "space-edit-avatar", "更换头像", false)
+                        ui::button("space-edit-avatar", "更换头像", false)
                             .when(locked, |button| button.opacity(0.55))
                             .when(!locked, |button| {
                                 button.on_click(
@@ -443,19 +441,14 @@ impl SpaceAccountView {
             .child(
                 field("性别").child(div().flex().gap_2().children(
                     Sex::ALL.into_iter().enumerate().map(|(index, sex)| {
-                        ui::button(
-                            palette,
-                            ("space-profile-sex", index),
-                            sex.label(),
-                            self.sex == sex,
-                        )
-                        .when(locked, |button| button.opacity(0.55))
-                        .when(!locked, |button| {
-                            button.on_click(cx.listener(move |this, _, _, cx| {
-                                this.sex = sex;
-                                cx.notify();
-                            }))
-                        })
+                        ui::button(("space-profile-sex", index), sex.label(), self.sex == sex)
+                            .when(locked, |button| button.opacity(0.55))
+                            .when(!locked, |button| {
+                                button.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.sex = sex;
+                                    cx.notify();
+                                }))
+                            })
                     }),
                 )),
             )
@@ -463,7 +456,6 @@ impl SpaceAccountView {
             .child(
                 div().flex().child(
                     ui::button(
-                        palette,
                         "space-save-profile",
                         if locked {
                             "处理中…"
@@ -525,7 +517,6 @@ impl SpaceAccountView {
             .child(
                 div().flex().child(
                     ui::button(
-                        palette,
                         "space-save-privacy",
                         if locked {
                             "保存中…"
@@ -571,7 +562,7 @@ impl Render for SpaceAccountView {
             Load::Loading => ui::notice(palette, "正在读取账号信息…", None),
             Load::Failed(error) => {
                 ui::notice(palette, "无法读取账号信息", Some(&error.to_string())).child(
-                    ui::button(palette, "space-account-retry", "重试", false).on_click(
+                    ui::button("space-account-retry", "重试", false).on_click(
                         cx.listener(move |this, _, window, cx| this.load(section, window, cx)),
                     ),
                 )
@@ -604,18 +595,18 @@ impl Render for SpaceAccountView {
                             .child(format!("UID {}", self.uid)),
                     )
                     .child(
-                        ui::button(palette, "space-copy-uid", "复制 UID", false).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        ui::button("space-copy-uid", "复制 UID", false).on_click(cx.listener(
+                            |this, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     this.uid.to_string(),
                                 ));
                                 this.status = Some("已复制 UID。".into());
                                 cx.notify();
-                            }),
-                        ),
+                            },
+                        )),
                     )
                     .child(
-                        ui::button(palette, "space-open-submission", "网页投稿", false)
+                        ui::button("space-open-submission", "网页投稿", false)
                             .on_click(|_, _, cx| cx.open_url(SUBMISSION_URL)),
                     ),
             )
@@ -626,7 +617,6 @@ impl Render for SpaceAccountView {
                         .enumerate()
                         .map(|(index, candidate)| {
                             ui::button(
-                                palette,
                                 ("space-account-section", index),
                                 candidate.label(),
                                 section == candidate,

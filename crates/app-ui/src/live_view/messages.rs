@@ -79,9 +79,10 @@ impl LiveView {
             return;
         }
         self.messages.error = None;
-        let events = crate::application(cx)
-            .live_events()
-            .live_events(room, account.uid, account.cookie);
+        let events =
+            crate::application(cx)
+                .live_events()
+                .live_events(room, account.uid, account.cookie);
         self.messages.listener = Some(cx.spawn_in(window, async move |view, cx| {
             while let Ok(event) = events.recv().await {
                 let result = view.update_in(cx, |view, _, cx| {
@@ -192,7 +193,6 @@ impl LiveView {
     }
 
     pub(super) fn super_chat_list(&self, cx: &Context<Self>) -> Option<Div> {
-        let palette = self.palette;
         let chats = self.visible_chats().rev().collect::<Vec<_>>();
         (!chats.is_empty()).then(|| {
             div()
@@ -210,7 +210,6 @@ impl LiveView {
                         .child(self.super_chat_card(chat).flex_1())
                         .child(
                             ui::button(
-                                palette,
                                 ("save-superchat", chat.id.get() as usize),
                                 "保存图片",
                                 false,
@@ -258,8 +257,8 @@ impl LiveView {
         let scale = f32::from(self.prefs.live_display.super_chat_scale) / 100.;
         div()
             .rounded_md()
-            .bg(rgb(0xfaf0d4))
-            .text_color(rgb(0x46391d))
+            .bg(rgb(self.palette.warning.tint))
+            .text_color(rgb(self.palette.warning.ink))
             .px_3()
             .py_2()
             .min_w_0()

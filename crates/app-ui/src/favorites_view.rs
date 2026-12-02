@@ -165,9 +165,9 @@ impl Source {
         cookie: Option<&HeaderValue>,
     ) -> Result<FavoritePage, RequestError> {
         match self {
-            Self::Favorites(scope, keyword, order) => {
-                api.favorites().favorite_page(*scope, keyword, *order, page, cookie)
-            }
+            Self::Favorites(scope, keyword, order) => api
+                .favorites()
+                .favorite_page(*scope, keyword, *order, page, cookie),
             Self::SubscribedSeason(id) => api.favorites().subscribed_season_page(*id, page, cookie),
             Self::MemberSeason { owner, id } => {
                 api.space_client()?.favorite_season(*owner, *id, page)
@@ -361,6 +361,7 @@ pub(crate) struct FavoritesView {
     panel: Option<Panel>,
     notice: Option<String>,
     palette: Palette,
+    width: f32,
     scroll: ScrollHandle,
 }
 
@@ -409,6 +410,7 @@ impl FavoritesView {
             panel: None,
             notice: None,
             palette: Palette::LIGHT,
+            width: 720.,
             scroll: ScrollHandle::new(),
         };
         view.load(cx);
@@ -419,9 +421,10 @@ impl FavoritesView {
         self.location.title()
     }
 
-    pub(crate) fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
-        if self.palette != palette {
+    pub(crate) fn set_layout(&mut self, width: f32, palette: Palette, cx: &mut Context<Self>) {
+        if self.palette != palette || self.width != width {
             self.palette = palette;
+            self.width = width;
             cx.notify();
         }
     }
@@ -441,7 +444,10 @@ impl FavoritesView {
         self.panel = None;
         self.notice = None;
         if self.uid.is_some_and(|uid| {
-            VideoIdentity::selected(&crate::application(cx)).ok().flatten().is_some_and(|identity| identity.mid() == uid)
+            VideoIdentity::selected(&crate::application(cx))
+                .ok()
+                .flatten()
+                .is_some_and(|identity| identity.mid() == uid)
         }) {
             self.load(cx);
         } else {
@@ -526,9 +532,13 @@ impl FavoritesView {
                     let mut last = last;
                     let loaded = match (&location, account.as_ref()) {
                         (_, None) if !location.public() => Page::SignIn,
-                        (Location::Subscriptions, Some(account)) => Page::Subscriptions(
-                            api.favorites().favorite_subscriptions(account.mid, page, account.cookie)?,
-                        ),
+                        (Location::Subscriptions, Some(account)) => {
+                            Page::Subscriptions(api.favorites().favorite_subscriptions(
+                                account.mid,
+                                page,
+                                account.cookie,
+                            )?)
+                        }
                         (Location::Favorites, Some(account)) if category.is_some() => {
                             Page::Entries(api.favorite_categories().favorite_entries(
                                 category.expect("selected favorite category"),
@@ -541,13 +551,15 @@ impl FavoritesView {
                         _ => {
                             if let Some(account) = &account {
                                 folders = match &location {
-                                    Location::Favorites => {
-                                        api.favorites().owned_favorite_folders(account.mid, account.cookie)?
-                                    }
+                                    Location::Favorites => api
+                                        .favorites()
+                                        .owned_favorite_folders(account.mid, account.cookie)?,
                                     Location::Detail {
                                         id: SubscriptionId::Folder(_),
                                         ..
-                                    } => api.favorites().favorite_folders(account.mid, account.cookie)?,
+                                    } => api
+                                        .favorites()
+                                        .favorite_folders(account.mid, account.cookie)?,
                                     _ => Vec::new(),
                                 };
                             }
@@ -572,7 +584,10 @@ impl FavoritesView {
                                             data.info.as_ref().and_then(|info| info.subscribed),
                                         ) {
                                             (SubscriptionId::Folder(_), Some(state)) => Some(state),
-                                            _ => Some(api.favorites().is_favorite_subscription(account, *id)?),
+                                            _ => Some(
+                                                api.favorites()
+                                                    .is_favorite_subscription(account, *id)?,
+                                            ),
                                         }
                                     }
                                     (Location::Detail { .. }, None) => Some(false),
@@ -661,7 +676,9 @@ impl FavoritesView {
         &mut self,
         cx: &mut Context<Self>,
         notice: &'static str,
-        request: impl FnOnce(&Application, &VideoAccount<'_>) -> Result<(), RequestError> + Send + 'static,
+        request: impl FnOnce(&Application, &VideoAccount<'_>) -> Result<(), RequestError>
+        + Send
+        + 'static,
     ) {
         if self.uid.is_none() {
             cx.emit(Event::SignIn);
@@ -732,7 +749,12 @@ impl FavoritesView {
         cx.notify();
     }
 
-    fn confirm_note_deletion(&mut self, kind: NoteKind, ids: Vec<NonZeroU64>, cx: &mut Context<Self>) {
+    fn confirm_note_deletion(
+        &mut self,
+        kind: NoteKind,
+        ids: Vec<NonZeroU64>,
+        cx: &mut Context<Self>,
+    ) {
         self.panel = Some(Panel::Confirm(Confirmation::DeleteNotes { kind, ids }));
         self.notice = None;
         cx.notify();
@@ -751,7 +773,8 @@ impl FavoritesView {
             Transfer::Move => "已移动到收藏夹。",
         };
         self.change(cx, notice, move |api, account| {
-            api.favorites().transfer_favorite_resources(account, operation, from, to, &resources)
+            api.favorites()
+                .transfer_favorite_resources(account, operation, from, to, &resources)
         });
     }
 
@@ -833,7 +856,8 @@ impl FavoritesView {
             if let Some(path) = local {
                 draft.cover = Some(api.favorites().upload_favorite_cover(account, &path)?);
             }
-            api.favorites().save_favorite_folder(account, folder.as_ref(), draft)
+            api.favorites()
+                .save_favorite_folder(account, folder.as_ref(), draft)
         });
     }
 
@@ -886,7 +910,8 @@ impl FavoritesView {
         let folder = *folder;
         let desired: Vec<_> = items.iter().filter_map(|item| item.id).collect();
         self.change(cx, "已保存视频顺序。", move |api, account| {
-            api.favorites().sort_favorite_resources(account, folder, &desired)
+            api.favorites()
+                .sort_favorite_resources(account, folder, &desired)
         });
     }
 
@@ -935,9 +960,12 @@ impl FavoritesView {
         self.change(cx, notice, move |api, account| match confirm {
             Confirmation::Clean(id) => api.favorites().clean_favorite_folder(account, id),
             Confirmation::Remove { folder, resources } => {
-                api.favorites().set_favorite_resources(account, &resources, &[], &[folder])
+                api.favorites()
+                    .set_favorite_resources(account, &resources, &[], &[folder])
             }
-            Confirmation::DeleteNotes { kind, ids } => api.favorite_categories().delete_notes(account, kind, &ids),
+            Confirmation::DeleteNotes { kind, ids } => {
+                api.favorite_categories().delete_notes(account, kind, &ids)
+            }
             Confirmation::Delete(_) => unreachable!(),
         });
     }

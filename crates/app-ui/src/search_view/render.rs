@@ -44,19 +44,19 @@ impl Render for SearchView {
                 ),
             )
             .child(
-                ui::button(self.palette, "submit-search", "搜索", true).on_click(cx.listener(
+                ui::button("submit-search", "搜索", true).on_click(cx.listener(
                     |view, _, window, cx| {
                         view.submit(window, cx);
                     },
                 )),
             )
             .child(
-                ui::button(self.palette, "search-options", "选项", self.options_open).on_click(
-                    cx.listener(|view, _, _, cx| {
+                ui::button("search-options", "选项", self.options_open).on_click(cx.listener(
+                    |view, _, _, cx| {
                         view.options_open = !view.options_open;
                         cx.notify();
-                    }),
-                ),
+                    },
+                )),
             );
         let suggestions = &self.hints[SearchHint::Suggestions as usize].words;
         let body = match &self.results {
@@ -87,15 +87,16 @@ impl Render for SearchView {
                             .child(bar)
                             .children(uid.map(|uid| {
                                 div().flex().child(
-                                    ui::button(self.palette, "open-uid", "打开 UID 主页", false)
-                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                    ui::button("open-uid", "打开 UID 主页", false).on_click(
+                                        cx.listener(move |view, _, _, cx| {
                                             view.open_target(
                                                 LinkTarget::Page(LinkTarget::user_home(uid)),
                                                 None,
                                                 false,
                                                 cx,
                                             );
-                                        })),
+                                        }),
+                                    ),
                                 )
                             }))
                             .children(
@@ -151,7 +152,7 @@ impl SearchView {
                         .child(title("搜索历史"))
                         .when(!history.terms.is_empty(), |row| {
                             row.child(
-                                ui::button(self.palette, "clear-search-history", "清空", false)
+                                ui::button("clear-search-history", "清空", false)
                                     .min_h_8()
                                     .on_click(cx.listener(|view, _, _, cx| {
                                         view.change_history(
@@ -180,7 +181,7 @@ impl SearchView {
                             .border_1()
                             .border_color(rgb(self.palette.border))
                             .child(
-                                ui::button(self.palette, ("history-word", index), term, false)
+                                ui::button(("history-word", index), term, false)
                                     .min_h_8()
                                     .max_w(px(220.))
                                     .border_0()
@@ -190,11 +191,11 @@ impl SearchView {
                                     })),
                             )
                             .child(
-                                ui::button(self.palette, ("remove-history", index), "×", false)
+                                ui::button(("remove-history", index), "×", false)
                                     .min_h_8()
                                     .border_0()
                                     .px_2()
-                                    .aria_label(format!("删除搜索历史 {term}"))
+                                    .accessibility_label(format!("删除搜索历史 {term}"))
                                     .on_click(cx.listener(move |view, _, _, cx| {
                                         view.change_history(
                                             |store| store.remove_search(&removed),
@@ -248,7 +249,7 @@ impl SearchView {
             .gap_2()
             .children(words.iter().enumerate().map(|(index, word)| {
                 let word = word.clone();
-                ui::button(self.palette, (id, index), &word, false)
+                ui::button((id, index), &word, false)
                     .min_h_8()
                     .max_w(px(260.))
                     .overflow_hidden()
@@ -265,7 +266,6 @@ impl SearchView {
             .gap_2()
             .children(Category::ALL.into_iter().map(|category| {
                 ui::button(
-                    self.palette,
                     category.label(),
                     category.label(),
                     category == self.category,
@@ -302,24 +302,24 @@ impl SearchView {
                         .py_2()
                         .when(results.page > 1, |row| {
                             row.child(
-                                ui::button(self.palette, "previous-search-page", "上一页", false)
-                                    .on_click(cx.listener(|view, _, _, cx| {
+                                ui::button("previous-search-page", "上一页", false).on_click(
+                                    cx.listener(|view, _, _, cx| {
                                         if let Some(results) = &view.results {
                                             view.change_page(results.page - 1, cx);
                                         }
-                                    })),
+                                    }),
+                                ),
                             )
                         })
                         .child(self.note(format!("第 {} 页", results.page)))
                         .when(next, |row| {
-                            row.child(
-                                ui::button(self.palette, "next-search-page", "下一页", false)
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        if let Some(results) = &view.results {
-                                            view.change_page(results.page.saturating_add(1), cx);
-                                        }
-                                    })),
-                            )
+                            row.child(ui::button("next-search-page", "下一页", false).on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    if let Some(results) = &view.results {
+                                        view.change_page(results.page.saturating_add(1), cx);
+                                    }
+                                }),
+                            ))
                         }),
                 )
             })
@@ -336,26 +336,25 @@ impl SearchView {
                     .expect("search page URL is valid");
                 url.query_pairs_mut()
                     .append_pair("keyword", &results.keyword);
-                let actions = div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_center()
-                    .gap_2()
-                    .when(matches!(error, RequestError::Retryable(_)), |row| {
-                        row.child(
-                            ui::button(self.palette, "retry-search", "重试", true).on_click(
+                let actions =
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .justify_center()
+                        .gap_2()
+                        .when(matches!(error, RequestError::Retryable(_)), |row| {
+                            row.child(ui::button("retry-search", "重试", true).on_click(
                                 cx.listener(|view, _, _, cx| {
                                     if let Some(results) = &view.results {
                                         view.change_page(results.page, cx);
                                     }
                                 }),
-                            ),
-                        )
-                    })
-                    .child(
-                        ui::button(self.palette, "open-search-web", "在浏览器中搜索", false)
-                            .on_click(move |_, _, cx| cx.open_url(url.as_str())),
-                    );
+                            ))
+                        })
+                        .child(
+                            ui::button("open-search-web", "在浏览器中搜索", false)
+                                .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+                        );
                 (
                     ui::notice(self.palette, "搜索未完成", Some(&error.to_string()))
                         .child(actions)
@@ -385,7 +384,6 @@ impl SearchView {
                                 |list| {
                                     list.child(div().flex().flex_wrap().gap_2().children(
                                         list_playback_buttons(
-                                            self.palette,
                                             false,
                                             |view: &mut SearchView, action, _, cx| {
                                                 view.play_results(action, cx)
@@ -395,9 +393,12 @@ impl SearchView {
                                     ))
                                 },
                             )
-                            .child(div().flex().flex_wrap().gap(px(self.grid.0)).children(
-                                items.map(|(index, item)| self.result_row(index, item, cx)),
-                            ))
+                            .child(
+                                self.grid
+                                    .container()
+                                    .gap_y(px(self.grid.gap))
+                                    .children(items.map(|(index, item)| self.result_row(index, item, cx))),
+                            )
                     };
                 (body.into_any_element(), page.has_next)
             }
@@ -411,7 +412,7 @@ impl SearchView {
                 && app_core::article::ArticleSource::from_url(url).is_none()
                 && SpaceLink::from_url(url).is_none()
                 && app_core::comments::Source::from_url(url).is_none());
-        let width = self.grid.1;
+        let width = self.grid.width;
         let stacked = width < 320.;
         let accent = self.palette.accent;
         let creator = VideoCreator::known(item.uid, item.author.as_deref().unwrap_or_default());
@@ -419,13 +420,14 @@ impl SearchView {
         let video = VideoCardMenu::from_link(&target, &item.title, item.cover.as_deref(), creator)
             .map(|video| {
                 let target = target.clone();
-                video.on_play(cx.listener(move |view, _, _, cx| {
-                    view.open_result(index, &target, true, cx)
-                }))
+                video.on_play(
+                    cx.listener(move |view, _, _, cx| view.open_result(index, &target, true, cx)),
+                )
             });
-        let element = div().id(("search-result", index))
-            .w(px(width))
-            .flex_none()
+        let element = div()
+            .id(("search-result", index))
+            .w_full()
+            .min_w_0()
             .focusable()
             .tab_stop(true)
             .cursor_pointer()
@@ -440,9 +442,9 @@ impl SearchView {
             .when(stacked, |row| row.flex_col().items_start())
             .hover(move |row| row.border_color(rgb(accent)))
             .focus(move |row| row.border_color(rgb(accent)))
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.open_result(index, &target, false, cx)
-            }))
+            .on_click(
+                cx.listener(move |view, _, _, cx| view.open_result(index, &target, false, cx)),
+            )
             .children(item.cover.as_ref().map(|cover| {
                 div()
                     .flex_none()
@@ -535,12 +537,9 @@ impl SearchView {
                                     .max_w(px(220.))
                                     .child(Input::new(&self.block_input)),
                             )
-                            .child(
-                                ui::button(self.palette, "block-search-uid", "屏蔽", false)
-                                    .on_click(cx.listener(|view, _, window, cx| {
-                                        view.block_user(window, cx)
-                                    })),
-                            ),
+                            .child(ui::button("block-search-uid", "屏蔽", false).on_click(
+                                cx.listener(|view, _, window, cx| view.block_user(window, cx)),
+                            )),
                     )
                     .child(
                         div()
@@ -549,13 +548,12 @@ impl SearchView {
                             .gap_2()
                             .children(history.blocked.iter().map(|&uid| {
                                 ui::button(
-                                    self.palette,
                                     ("unblock-search-uid", uid.get()),
                                     &format!("{uid} ×"),
                                     false,
                                 )
                                 .min_h_8()
-                                .aria_label(format!("解除对 UID {uid} 的屏蔽"))
+                                .accessibility_label(format!("解除对 UID {uid} 的屏蔽"))
                                 .on_click(cx.listener(
                                     move |view, _, _, cx| {
                                         view.change_history(

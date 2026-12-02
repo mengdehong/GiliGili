@@ -5,9 +5,13 @@ use app_core::{
         EmoteAction, MedalDisplayOption, RankPeriod, ReportReason, ShieldEdit, ShieldUser,
     },
 };
+use gpui_kit::component::button::Button;
 use gpui_kit::{
-    ClipboardItem, Context, Div, FontWeight, ObjectFit, Stateful, component::input::Input, div,
-    prelude::*, px, rgb,
+    ClipboardItem, Context, Div, FontWeight, ObjectFit, Stateful,
+    component::{input::Input, scroll::ScrollableElement},
+    div,
+    prelude::*,
+    px, rgb,
 };
 
 use crate::{OpenSpace, preferences::media::ChatMedals, ui};
@@ -15,7 +19,13 @@ use crate::{OpenSpace, preferences::media::ChatMedals, ui};
 use super::{LiveView, Load, Pane, Selection};
 
 impl LiveView {
-    pub(in crate::live_view) fn chat_panel(&self, width: f32, cx: &Context<Self>) -> Div {
+    pub(in crate::live_view) fn chat_panel(
+        &self,
+        width: f32,
+        height: f32,
+        beside: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let palette = self.palette;
         let state = &self.chat.session;
         let count = state.likes.pending.saturating_add(state.likes.sending);
@@ -33,27 +43,33 @@ impl LiveView {
         let empty = messages.clone().next().is_none();
         div()
             .w(px(width))
-            .h(px(484.))
+            .h(px(height))
+            .flex_none()
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded_lg()
-            .border_1()
+            .when(beside, |chat| chat.border_l_1())
+            .when(!beside, |chat| chat.border_t_1())
             .border_color(rgb(palette.border))
-            .bg(rgb(palette.surface))
+            .bg(rgb(palette.background))
             .child(
                 div()
                     .p_2()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_1()
+                    .flex_none()
+                    .min_h(px(52.))
                     .border_b_1()
                     .border_color(rgb(palette.border))
                     .child(
                         div()
                             .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("直播聊天"),
+                            .min_w_0()
+                            .text_size(px(16.))
+                            .line_height(px(24.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("聊天"),
                     )
                     .child(
                         self.chat_button("live-shields", "屏蔽", state.pane == Some(Pane::Shields))
@@ -86,6 +102,8 @@ impl LiveView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .vertical_scrollbar(&self.chat.scroll)
+                    .px_2()
                     .py_1()
                     .children(empty.then(|| self.chat_caption("等待直播间弹幕…").p_2()))
                     .children(messages.map(|(id, message)| self.chat_row(id, message, cx))),
@@ -178,7 +196,7 @@ impl LiveView {
             )
     }
 
-    pub(in crate::live_view) fn rank_button(&self, cx: &Context<Self>) -> Stateful<Div> {
+    pub(in crate::live_view) fn rank_button(&self, cx: &Context<Self>) -> Button {
         self.chat_button(
             "live-rank",
             "贡献榜",
@@ -802,10 +820,8 @@ impl LiveView {
         id: impl Into<gpui_kit::ElementId>,
         label: &str,
         primary: bool,
-    ) -> Stateful<Div> {
-        ui::button(self.palette, id, label, primary)
-            .min_h_7()
-            .px_2()
+    ) -> Button {
+        ui::button(id, label, primary).min_h_7().px_2()
     }
 
     fn chat_caption(&self, label: impl Into<gpui_kit::SharedString>) -> Div {

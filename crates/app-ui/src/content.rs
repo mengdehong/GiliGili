@@ -5,11 +5,12 @@ pub(crate) use feed::{HomeFeed, HomeFeeds, local_blocks, related_videos};
 
 
 use gpui_kit::{
-    Context, Div, ScrollEvent, Stateful, Window,
+    Context, Div, ScrollEvent, Window,
     assets::IconName,
     component::{
-        Selectable,
         button::{Button, ButtonVariants},
+        scroll::ScrollableElement,
+        tab::{Tab, TabBar},
     },
     div,
     prelude::*,
@@ -19,24 +20,26 @@ use gpui_kit::{
 use crate::{
     MainView, PageContent, PageState, account_view,
     library_view::LibraryList,
-    navigation::{Destination, HomeTab, Library, Page},
+    navigation::{
+        Destination, HomeTab, Library, Page,
+        chrome::{CARD_GAP, INSET},
+    },
     pgc_browse::BrowseKind,
     ui::{self, Palette},
 };
 
 pub(crate) fn list_playback_buttons<T: 'static>(
-    palette: Palette,
     reverse: bool,
     on_click: impl Fn(&mut T, ListAction, &mut Window, &mut Context<T>) + Copy + 'static,
     cx: &Context<T>,
-) -> [Stateful<Div>; 3] {
+) -> [Button; 3] {
     [
         (ListAction::All, "list-play-all", "播放全部"),
         (ListAction::Continue, "list-continue", "继续播放"),
         (ListAction::Reverse, "list-reverse", "倒序播放"),
     ]
     .map(|(action, id, label)| {
-        ui::button(palette, id, label, reverse && action == ListAction::Reverse)
+        ui::button(id, label, reverse && action == ListAction::Reverse)
             .on_click(cx.listener(move |view, _, window, cx| on_click(view, action, window, cx)))
     })
 }
@@ -48,21 +51,24 @@ impl MainView {
         state: &PageState,
         width: f32,
         palette: Palette,
+        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let scale = self.settings.scale();
-        let inset = if width / scale < 580. {
-            12.
-        } else {
-            24. * scale
-        };
-        let inner = (width - 2. * inset).clamp(1., 1280. * scale);
+        let inset = INSET * scale;
+        let inner = (width - 2. * inset).max(1.);
+        if let PageContent::Settings {
+            input, sections, ..
+        } = &state.content
+        {
+            return self
+                .settings_page(input, sections, state, width, palette, cx)
+                .into_any_element();
+        }
         let body = match page {
-            Page::Home(tab) => self.home(tab, inner, palette, cx).into_any_element(),
-            Page::Section(Destination::Settings) => {
-                let PageContent::Settings { input, .. } = &state.content else { unreachable!() };
-                self.settings_page(input, palette, cx).into_any_element()
-            }
+            Page::Home(tab) => self
+                .home(tab, inner, palette, window, cx)
+                .into_any_element(),
             Page::Section(Destination::Me) => self.me(inner, palette, cx).into_any_element(),
             Page::Section(Destination::Anime) => self.pgc_contents(BrowseKind::Anime, inner, palette, cx).into_any_element(),
             Page::Section(Destination::Live) => self.live_browse_contents(inner, palette, cx).into_any_element(),
@@ -74,8 +80,8 @@ impl MainView {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .children(match &state.content {
-                PageContent::Settings { input, .. } => Some(self.settings_header(input, palette)),
+            .children(match page {
+                Page::Home(tab) => Some(self.home_tabs(tab, inner, palette, cx)),
                 _ => None,
             })
             .children(match page {
@@ -90,7 +96,7 @@ impl MainView {
                     .overflow_y_scroll()
                     .track_scroll(&state.scroll)
                     .px(px(inset))
-                    .py_3()
+                    .py(px(inset))
                     .when(matches!(page, Page::Home(_)), |scroll| {
                         scroll.on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
                             let delta = event.delta.pixel_delta(px(24.)).y;
@@ -102,7 +108,51 @@ impl MainView {
                             }
                         }))
                     })
-                    .child(div().w_full().max_w(px(inner)).mx_auto().child(body)),
+                    .child(div().w_full().max_w(px(inner)).mx_auto().child(body))
+                    .vertical_scrollbar(&state.scroll),
+            )
+            .into_any_element()
+    }
+
+    fn home_tabs(
+        &self,
+        tab: HomeTab,
+        width: f32,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> gpui_kit::Div {
+        let items: Vec<_> = self
+            .launch_navigation
+            .home_tabs
+            .iter()
+            .filter(|entry| entry.visible)
+            .map(|entry| entry.item)
+            .collect();
+        let selected = items
+            .iter()
+            .position(|item| *item == tab)
+            .unwrap_or_default();
+        let scale = self.settings.scale();
+        div()
+            .flex_none()
+            .min_w_0()
+            .px(px(INSET * scale))
+            .border_b_1()
+            .border_color(rgb(palette.border))
+            .child(
+                TabBar::new("home-tabs")
+                    .underline()
+                    .w_full()
+                    .h(px(36. * scale))
+                    .menu(width < 380. * scale)
+                    .selected_index(selected)
+                    .children(items.iter().map(|item| Tab::new().label(item.label())))
+                    .suffix(self.home_feed_actions(tab, cx))
+                    .on_click(cx.listener(move |view, index: &usize, window, cx| {
+                        if let Some(tab) = items.get(*index) {
+                            view.open_page(Page::Home(*tab), window, cx);
+                        }
+                    })),
             )
     }
 
@@ -111,27 +161,12 @@ impl MainView {
         tab: HomeTab,
         width: f32,
         palette: Palette,
+        window: &Window,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let tabs = div().flex().flex_wrap().gap_1().children(
-            self.launch_navigation
-                .home_tabs
-                .iter()
-                .filter(|entry| entry.visible)
-                .map(|entry| {
-                    let item = entry.item;
-                    Button::new(("home-tab", item as usize))
-                        .ghost()
-                        .label(item.label())
-                        .selected(tab == item)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.open_page(Page::Home(item), window, cx)
-                        }))
-                }),
-        );
-        let content = match tab {
+    ) -> gpui_kit::AnyElement {
+        match tab {
             HomeTab::Recommend | HomeTab::Popular | HomeTab::Ranking => self
-                .feed_contents(tab, width, palette, cx)
+                .feed_contents(tab, width, palette, window, cx)
                 .into_any_element(),
             HomeTab::Live => self.live_browse_contents(width, palette, cx).into_any_element(),
             HomeTab::Anime => self
@@ -140,11 +175,10 @@ impl MainView {
             HomeTab::Film => self
                 .pgc_contents(BrowseKind::Film, width, palette, cx)
                 .into_any_element(),
-        };
-        div().flex().flex_col().gap_3().child(tabs).child(content)
+        }
     }
 
-    fn card_dimensions(&self, width: f32, home: bool) -> (f32, f32) {
+    fn card_dimensions(&self, width: f32, home: bool) -> CardGrid {
         card_dimensions(width, &self.settings, home)
     }
 
@@ -158,7 +192,7 @@ impl MainView {
     }
 
     fn me(&self, width: f32, palette: Palette, cx: &Context<Self>) -> impl IntoElement {
-        let (gap, card_width) = self.card_dimensions(width, false);
+        let grid = self.card_dimensions(width, false);
         div().flex().flex_col().gap_3()
             .child(div().flex().flex_wrap().gap_2()
                 .child(Button::new("my-space").icon(IconName::CircleUser).label("我的主页")
@@ -166,9 +200,9 @@ impl MainView {
                 .child(self.account_button(cx))
                 .child(Button::new("me-settings").icon(IconName::Settings).label("设置")
                     .on_click(cx.listener(|view, _, window, cx| view.navigate(Destination::Settings, window, cx)))))
-            .child(div().flex().flex_wrap().gap(px(gap)).children(self.settings.library.iter().filter(|entry| entry.visible).map(|entry| {
+            .child(grid.container().gap_y(px(grid.gap)).children(self.settings.library.iter().filter(|entry| entry.visible).map(|entry| {
                 let item = entry.item;
-                div().w(px(card_width)).p_2().rounded_lg().border_1().border_color(rgb(palette.border)).bg(rgb(palette.surface))
+                div().w_full().min_w_0().p_2().rounded_lg().border_1().border_color(rgb(palette.border)).bg(rgb(palette.surface))
                     .child(Button::new(("library", item as usize)).ghost().icon(item.icon()).label(item.label())
                         .w_full().justify_start()
                         .on_click(cx.listener(move |view, _, window, cx| {
@@ -184,18 +218,31 @@ impl MainView {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct CardGrid {
+    pub(crate) columns: u16,
+    pub(crate) gap: f32,
+    pub(crate) width: f32,
+}
+
+impl CardGrid {
+    pub(crate) fn container(self) -> Div {
+        div().grid().grid_cols(self.columns).w_full().gap_x(px(self.gap))
+    }
+}
+
 pub(crate) fn card_dimensions(
     width: f32,
     settings: &crate::preferences::Settings,
     home: bool,
-) -> (f32, f32) {
+) -> CardGrid {
     let minimum = if home {
         settings.home_card_width
     } else {
         settings.list_card_width
     };
     let scale = settings.scale();
-    let gap = 12. * scale;
+    let gap = CARD_GAP * scale;
     let columns = if settings.wide_layout {
         ((width + gap) / (f32::from(minimum) * scale + gap))
             .floor()
@@ -203,8 +250,9 @@ pub(crate) fn card_dimensions(
     } else {
         1.
     };
-    (
+    CardGrid {
+        columns: columns as u16,
         gap,
-        ((width - gap * (columns - 1.)) / columns).floor().max(1.),
-    )
+        width: ((width - gap * (columns - 1.)) / columns).max(1.),
+    }
 }

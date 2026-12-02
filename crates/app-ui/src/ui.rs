@@ -3,57 +3,25 @@ pub(crate) mod export;
 use std::{collections::HashSet, sync::Arc};
 
 use gpui_kit::{
-    App, Asset, Div, ElementId, Global, ImageSource, ObjectFit, RenderImage, Stateful, div, img,
-    prelude::*, rgb,
+    App, Asset, Div, ElementId, FontWeight, Global, ImageSource, ObjectFit, RenderImage,
+    RenderOnce, Window,
+    assets::IconName,
+    component::{
+        ActiveTheme, Icon,
+        button::{Button, ButtonVariants},
+    },
+    div, img,
+    prelude::*,
+    px, rgb,
 };
 use smallvec::smallvec;
 
 use app_core::RequestError;
 
-pub const BACKGROUND: u32 = 0xf4f6fa;
-pub const INK: u32 = 0x192334;
-pub const MUTED: u32 = 0x526075;
-pub const BORDER: u32 = 0xdde3ed;
-pub const ACCENT: u32 = 0xbf2960;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Palette {
-    pub background: u32,
-    pub surface: u32,
-    pub ink: u32,
-    pub muted: u32,
-    pub border: u32,
-    pub accent: u32,
-    pub hover: u32,
-}
-
-impl Palette {
-    pub const LIGHT: Self = Self {
-        background: BACKGROUND,
-        surface: 0xffffff,
-        ink: INK,
-        muted: MUTED,
-        border: BORDER,
-        accent: ACCENT,
-        hover: 0xf0f3f8,
-    };
-
-    pub const DARK: Self = Self {
-        background: 0x16191f,
-        surface: 0x20242d,
-        ink: 0xecf0f7,
-        muted: 0xa7b1c3,
-        border: 0x353c47,
-        accent: 0xf47ca6,
-        hover: 0x2c313c,
-    };
-
-    pub const BLACK: Self = Self {
-        background: 0x000000,
-        surface: 0x101113,
-        ..Self::DARK
-    };
-}
+pub(crate) mod icons;
+pub(crate) mod player;
+pub(crate) mod theme;
+pub use theme::{ACCENT, ACCENT_INK, Palette};
 
 pub enum Load<T> {
     Loading,
@@ -120,91 +88,218 @@ impl Asset for CoverImage {
 }
 
 pub fn cover(url: Option<&String>, fit: ObjectFit) -> Div {
-    cover_image(url.cloned().map(CoverSource::Thumbnail), fit)
+    cover_image(url.cloned().map(CoverSource::Thumbnail), fit, px(4.))
 }
 
 pub(crate) fn original_image(url: &str, fit: ObjectFit) -> Div {
-    cover_image(Some(CoverSource::Original(url.to_owned())), fit)
+    cover_image(Some(CoverSource::Original(url.to_owned())), fit, px(0.))
 }
 
-fn cover_image(source: Option<CoverSource>, fit: ObjectFit) -> Div {
-    div()
-        .size_full()
-        .bg(rgb(0xe4e9f2))
-        .overflow_hidden()
-        .children(source.map(move |source| {
-            img(ImageSource::Custom(Arc::new(move |window, cx| {
-                let assets = cx.default_global::<CoverAssets>();
-                if !assets.0.contains(&source) {
-                    assets.0.insert(source.clone());
-                }
-                window
-                    .use_asset::<CoverImage>(&source, cx)
-                    .flatten()
-                    .map(Ok)
-            })))
+pub(crate) fn avatar(url: Option<&String>) -> Div {
+    cover_image(
+        url.cloned().map(CoverSource::Thumbnail),
+        ObjectFit::Cover,
+        px(64.),
+    )
+}
+
+fn cover_image(source: Option<CoverSource>, fit: ObjectFit, radius: gpui_kit::Pixels) -> Div {
+    div().size_full().overflow_hidden().child(Cover {
+        source,
+        fit,
+        radius,
+    })
+}
+
+#[derive(IntoElement)]
+struct Cover {
+    source: Option<CoverSource>,
+    fit: ObjectFit,
+    radius: gpui_kit::Pixels,
+}
+
+impl RenderOnce for Cover {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        div()
             .size_full()
-            .object_fit(fit)
-        }))
+            .bg(cx.theme().skeleton)
+            .rounded(self.radius)
+            .children(self.source.map(move |source| {
+                img(ImageSource::Custom(Arc::new(move |window, cx| {
+                    let assets = cx.default_global::<CoverAssets>();
+                    if !assets.0.contains(&source) {
+                        assets.0.insert(source.clone());
+                    }
+                    window
+                        .use_asset::<CoverImage>(&source, cx)
+                        .flatten()
+                        .map(Ok)
+                })))
+                .size_full()
+                .object_fit(self.fit)
+                .rounded(self.radius)
+            }))
+    }
 }
 
-pub fn button(
-    palette: Palette,
-    id: impl Into<ElementId>,
-    label: &str,
-    primary: bool,
-) -> Stateful<Div> {
-    let (background, foreground, outline, hover) = if primary {
-        (ACCENT, 0xffffff, ACCENT, 0xa52051)
-    } else {
-        (palette.surface, palette.ink, palette.border, palette.hover)
-    };
-    div()
-        .id(id)
-        .focusable()
-        .tab_stop(true)
-        .cursor_pointer()
+pub fn button(id: impl Into<ElementId>, label: &str, primary: bool) -> Button {
+    Button::new(id)
+        .label(label.to_owned())
+        .when(primary, |button| button.primary())
+        .min_h(px(32.))
         .max_w_full()
-        .px_3()
-        .min_h_9()
+        .flex_none()
+        .text_size(px(13.))
+        .line_height(px(18.))
+}
+
+pub fn badge(
+    palette: Palette,
+    label: impl Into<gpui_kit::SharedString>,
+    tone: Option<theme::StatusColor>,
+    account: bool,
+) -> Div {
+    let (background, foreground) = tone.map_or((palette.surface, palette.muted), |tone| {
+        (tone.tint, tone.ink)
+    });
+    div()
         .flex()
         .items_center()
-        .justify_center()
         .flex_none()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(outline))
+        .min_h(px(if account { 20. } else { 18. }))
+        .px(px(4.))
+        .rounded(px(4.))
         .bg(rgb(background))
-        .text_sm()
         .text_color(rgb(foreground))
-        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-        .hover(move |style| style.bg(rgb(hover)))
-        .focus(move |style| style.border_color(rgb(palette.accent)))
-        .child(div().min_w_0().text_center().child(label.to_string()))
+        .text_size(px(if account { 12. } else { 11. }))
+        .line_height(px(16.))
+        .child(label.into())
+}
+
+#[derive(Clone, Copy)]
+pub enum Notice {
+    Empty,
+    Error,
+    SignIn,
 }
 
 pub fn notice(palette: Palette, title: &str, message: Option<&str>) -> Div {
+    status(palette, Notice::Empty, title, message)
+}
+
+pub fn status(palette: Palette, state: Notice, title: &str, message: Option<&str>) -> Div {
+    let (icon, tint) = match state {
+        Notice::Empty => (IconName::Inbox, palette.muted),
+        Notice::Error => (IconName::CircleAlert, palette.danger.ink),
+        Notice::SignIn => (IconName::CircleUser, palette.accent),
+    };
     div()
         .flex()
         .flex_col()
-        .gap_3()
         .items_center()
         .justify_center()
-        .p_4()
+        .gap(px(8.))
+        .p(px(24.))
+        .min_h(px(192.))
+        .min_w_0()
         .text_center()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(palette.border))
-        .bg(rgb(palette.surface))
+        .child(Icon::new(icon).size(px(24.)).text_color(rgb(tint)))
         .child(
             div()
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .child(title.to_string()),
+                .text_size(px(16.))
+                .line_height(px(24.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(palette.ink))
+                .child(title.to_owned()),
         )
         .children(message.map(|message| {
             div()
-                .text_sm()
+                .max_w(px(400.))
+                .text_size(px(14.))
+                .line_height(px(22.))
                 .text_color(rgb(palette.muted))
-                .child(message.to_string())
+                .child(message.to_owned())
         }))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum DialogSize {
+    Small,
+    Medium,
+    Large,
+}
+
+pub(crate) fn dialog(
+    dialog: gpui_kit::component::dialog::Dialog,
+    window: &Window,
+    size: DialogSize,
+) -> gpui_kit::component::dialog::Dialog {
+    use gpui_kit::component::dialog::DialogEntrance;
+    let width = match size {
+        DialogSize::Small => 420.,
+        DialogSize::Medium => 560.,
+        DialogSize::Large => 720.,
+    };
+    let viewport = window.viewport_size();
+    dialog
+        .centered()
+        .entrance(DialogEntrance::Fade)
+        .width(px(width).min((viewport.width - px(48.)).max(px(1.))))
+        .max_h((viewport.height - px(48.)).max(px(1.)))
+        .p(px(24.))
+        .rounded(px(6.))
+        .border_1()
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MediaRow {
+    pub(crate) cover: gpui_kit::Size<gpui_kit::Pixels>,
+    pub(crate) height: gpui_kit::Pixels,
+}
+
+impl MediaRow {
+    pub(crate) fn new(width: f32, scale: f32) -> Self {
+        let (cover, height) = if width < 520. {
+            (96., 80.)
+        } else {
+            (128., 96.)
+        };
+        Self {
+            cover: gpui_kit::size(px(cover * scale), px(cover * scale * 9. / 16.)),
+            height: px(height * scale),
+        }
+    }
+
+    pub(crate) fn thumbnail(self, image: &String, progress: Option<f32>, palette: Palette) -> Div {
+        div()
+            .w(self.cover.width)
+            .h(self.cover.height)
+            .relative()
+            .flex_none()
+            .rounded(px(4.))
+            .overflow_hidden()
+            .child(cover(Some(image), ObjectFit::Cover))
+            .children(progress.map(|fraction| {
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(3.))
+                    .bg(rgb(theme::player::TRACK))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui_kit::relative(fraction.clamp(0., 1.)))
+                            .bg(rgb(palette.accent)),
+                    )
+            }))
+    }
+}
+
+pub(crate) fn input(
+    state: &gpui_kit::Entity<gpui_kit::base::input::InputState>,
+    palette: Palette,
+) -> gpui_kit::component::input::Input {
+    gpui_kit::component::input::Input::new(state).bg(rgb(palette.surface))
 }

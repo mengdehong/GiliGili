@@ -1,16 +1,17 @@
 use std::{io::Cursor, num::NonZeroU64, sync::Arc};
 
 use gpui_kit::{
-    Bounds, Context, Corners, DispatchPhase, Div, HitboxBehavior, IntoElement, MouseMoveEvent,
-    PathBuilder, Pixels, RenderImage, canvas,
+    Bounds, Context, Corners, DispatchPhase, Div, HitboxBehavior, IntoElement, MouseExitEvent,
+    MouseMoveEvent, PathBuilder, Pixels, RenderImage, Window,
+    base::slider::{Slider, SliderIndicator, SliderThumb, SliderTrack},
+    canvas,
     component::{
         button::Button,
         menu::{DropdownMenu, PopupMenuItem},
-        slider::Slider,
     },
     div, fill, point,
     prelude::*,
-    px, rgb, size,
+    px, relative, rgb, size,
 };
 use image::{ImageReader, Limits, imageops::FilterType};
 use smallvec::smallvec;
@@ -90,14 +91,21 @@ impl DetailView {
         self.timeline.video = Some((bvid, cid));
         if let Some(aid) = aid {
             self.request_timeline(cx, move |api, bvid, cid| {
-                api.timeline().video_heat(bvid, cid, aid).map(Metadata::Heat)
+                api.timeline()
+                    .video_heat(bvid, cid, aid)
+                    .map(Metadata::Heat)
             });
         }
         self.request_timeline(cx, |api, bvid, cid| {
-            api.timeline().video_chapters(bvid, cid).ok().map(Metadata::Chapters)
+            api.timeline()
+                .video_chapters(bvid, cid)
+                .ok()
+                .map(Metadata::Chapters)
         });
         self.request_timeline(cx, |api, bvid, cid| {
-            api.timeline().video_storyboard(bvid, cid).map(Metadata::Storyboard)
+            api.timeline()
+                .video_storyboard(bvid, cid)
+                .map(Metadata::Storyboard)
         });
     }
 
@@ -204,16 +212,77 @@ impl DetailView {
         }));
     }
 
-    pub(super) fn timeline(&self, status: &Status, cx: &Context<Self>) -> Div {
+    pub(super) fn timeline(&self, status: &Status, window: &Window, cx: &Context<Self>) -> Div {
         let duration = status.duration;
+        use crate::ui::theme::player as color;
+        let disabled = duration <= 0. || !status.seekable;
+        let percent = self.slider.read(cx).percentage().end.clamp(0., 1.);
+        let focused = self.progress_focus.is_focused(window);
         let slider = Slider::new(&self.slider)
             .accessibility_label("播放进度")
-            .bg(rgb(self.palette.accent))
-            .text_color(rgb(self.palette.accent));
+            .track_focus(&self.progress_focus.clone().tab_stop(!disabled || focused))
+            .disabled(disabled)
+            .h(px(24.))
+            .w_full()
+            .child(
+                SliderTrack::new(&self.slider)
+                    .disabled(disabled)
+                    .h_full()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .child(
+                        SliderIndicator::new(&self.slider)
+                            .relative()
+                            .w_full()
+                            .h(px(4.))
+                            .rounded(px(2.))
+                            .bg(rgb(color::TRACK))
+                            .child(
+                                div()
+                                    .w(relative(percent))
+                                    .h_full()
+                                    .rounded(px(2.))
+                                    .bg(rgb(color::INK)),
+                            )
+                            .when(!disabled, |track| {
+                                track.child(
+                                    SliderThumb::new(&self.slider)
+                                        .absolute()
+                                        .left(relative(percent))
+                                        .top(px(-3.))
+                                        .ml(px(-5.))
+                                        .size(px(10.))
+                                        .rounded_full()
+                                        .bg(rgb(color::INK))
+                                        .when(focused, |thumb| {
+                                            thumb.child(
+                                                div()
+                                                    .absolute()
+                                                    .inset(px(-3.))
+                                                    .rounded_full()
+                                                    .border_1()
+                                                    .border_color(rgb(color::INK)),
+                                            )
+                                        }),
+                                )
+                            }),
+                    ),
+            );
         let view = cx.weak_entity();
         let cursor = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
+                let moving = view.clone();
+                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = view.update(cx, |view, cx| {
+                            if view.timeline.hover.take().is_some() {
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture {
                         return;
@@ -223,7 +292,7 @@ impl DetailView {
                         fraction: ((event.position.x - bounds.left()) / width).clamp(0., 1.),
                         width,
                     });
-                    let _ = view.update(cx, |view, cx| {
+                    let _ = moving.update(cx, |view, cx| {
                         if view.timeline.hover != hover {
                             view.timeline.hover = hover;
                             view.load_hovered_sheet(cx);
@@ -239,73 +308,88 @@ impl DetailView {
         let heat = self.timeline.heat.clone();
         let chapters = self.timeline.chapters.clone();
         let segments = self.segment_markers(duration).collect::<Vec<_>>();
-        let accent = rgb(self.palette.accent);
-        let skip = rgb(0x21a877);
-        let mute = rgb(0x527df3);
-        let marker = rgb(self.palette.muted);
+        let accent = rgb(crate::ui::ACCENT);
+        let skip = rgb(crate::ui::Palette::DARK.success.ink);
+        let mute = rgb(crate::ui::Palette::DARK.info.ink);
+        let marker = rgb(color::INK);
         div()
             .relative()
             .w_full()
             .flex()
             .flex_col()
             .child(cursor)
-            .when(heat.is_some() || !chapters.is_empty() || !segments.is_empty(), move |bar| {
-                bar.child(
-                    canvas(
-                        |_, _, _| {},
-                        move |bounds, (), window, _| {
-                            if let Some(heat) = heat {
-                                let mut path = PathBuilder::fill();
-                                path.move_to(bounds.bottom_left());
-                                for (index, value) in heat.iter().enumerate() {
-                                    let fraction = index as f32 / (heat.len() - 1) as f32;
-                                    path.line_to(point(
-                                        bounds.left() + bounds.size.width * fraction,
-                                        bounds.bottom() - bounds.size.height * *value,
+            .when(
+                heat.is_some() || !chapters.is_empty() || !segments.is_empty(),
+                move |bar| {
+                    bar.child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, (), window, _| {
+                                if let Some(heat) = heat {
+                                    let mut path = PathBuilder::fill();
+                                    path.move_to(bounds.bottom_left());
+                                    for (index, value) in heat.iter().enumerate() {
+                                        let fraction = index as f32 / (heat.len() - 1) as f32;
+                                        path.line_to(point(
+                                            bounds.left() + bounds.size.width * fraction,
+                                            bounds.bottom() - bounds.size.height * *value,
+                                        ));
+                                    }
+                                    path.line_to(bounds.bottom_right());
+                                    path.close();
+                                    if let Ok(path) = path.build() {
+                                        window.paint_path(path, accent.opacity(0.36));
+                                    }
+                                }
+                                for (behavior, _) in &segments {
+                                    let [start, end] = behavior.times(duration);
+                                    let x = bounds.left()
+                                        + bounds.size.width * (start / duration) as f32;
+                                    let width = (bounds.size.width
+                                        * ((end - start) / duration) as f32)
+                                        .max(px(2.));
+                                    let (y, color) = match behavior {
+                                        Behavior::Skip(_) => (bounds.bottom() - px(3.), skip),
+                                        Behavior::Mute(_) => (bounds.bottom() - px(3.), mute),
+                                        Behavior::Full => (bounds.top(), accent.opacity(0.6)),
+                                        Behavior::Poi(_) => (bounds.bottom() - px(6.), accent),
+                                    };
+                                    let height = if matches!(behavior, Behavior::Poi(_)) {
+                                        px(6.)
+                                    } else {
+                                        px(2.)
+                                    };
+                                    let left = x.min(bounds.right() - px(2.)).max(bounds.left());
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(left, y),
+                                            size(width.min(bounds.right() - left), height),
+                                        ),
+                                        color,
                                     ));
                                 }
-                                path.line_to(bounds.bottom_right());
-                                path.close();
-                                if let Ok(path) = path.build() {
-                                    window.paint_path(path, accent.opacity(0.36));
+                                for chapter in
+                                    chapters.iter().filter(|chapter| chapter.start < duration)
+                                {
+                                    let x = bounds.left()
+                                        + bounds.size.width * (chapter.start / duration) as f32;
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(x, bounds.bottom() - px(5.)),
+                                            size(px(2.), px(5.)),
+                                        ),
+                                        marker,
+                                    ));
                                 }
-                            }
-                            for (behavior, _) in &segments {
-                                let [start, end] = behavior.times(duration);
-                                let x = bounds.left() + bounds.size.width * (start / duration) as f32;
-                                let width = (bounds.size.width * ((end - start) / duration) as f32).max(px(2.));
-                                let (y, color) = match behavior {
-                                    Behavior::Skip(_) => (bounds.bottom() - px(3.), skip),
-                                    Behavior::Mute(_) => (bounds.bottom() - px(3.), mute),
-                                    Behavior::Full => (bounds.top(), accent.opacity(0.6)),
-                                    Behavior::Poi(_) => (bounds.bottom() - px(6.), accent),
-                                };
-                                let height = if matches!(behavior, Behavior::Poi(_)) { px(6.) } else { px(2.) };
-                                let left = x.min(bounds.right() - px(2.)).max(bounds.left());
-                                window.paint_quad(fill(
-                                    Bounds::new(point(left, y), size(width.min(bounds.right() - left), height)),
-                                    color,
-                                ));
-                            }
-                            for chapter in
-                                chapters.iter().filter(|chapter| chapter.start < duration)
-                            {
-                                let x = bounds.left()
-                                    + bounds.size.width * (chapter.start / duration) as f32;
-                                window.paint_quad(fill(
-                                    Bounds::new(
-                                        point(x, bounds.bottom() - px(5.)),
-                                        size(px(2.), px(5.)),
-                                    ),
-                                    marker,
-                                ));
-                            }
-                        },
+                            },
+                        )
+                        .absolute()
+                        .top_0()
+                        .w_full()
+                        .h(px(10.)),
                     )
-                    .w_full()
-                    .h(px(14.)),
-                )
-            })
+                },
+            )
             .child(slider)
             .children(self.timeline_preview(duration))
     }
@@ -363,13 +447,16 @@ impl DetailView {
             caption.push_str(" · ");
             caption.push_str(&chapter.title);
         }
-        if let Some((_, label)) = self.segment_markers(duration).find(|(behavior, _)| {
-            match behavior {
-                Behavior::Skip(interval) | Behavior::Mute(interval) => interval.contains(position),
-                Behavior::Poi(point) => (position - point).abs() < duration * 0.005,
-                Behavior::Full => false,
-            }
-        }) {
+        if let Some((_, label)) =
+            self.segment_markers(duration)
+                .find(|(behavior, _)| match behavior {
+                    Behavior::Skip(interval) | Behavior::Mute(interval) => {
+                        interval.contains(position)
+                    }
+                    Behavior::Poi(point) => (position - point).abs() < duration * 0.005,
+                    Behavior::Full => false,
+                })
+        {
             caption.push_str(" · ");
             caption.push_str(label);
         }

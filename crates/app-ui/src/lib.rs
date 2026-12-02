@@ -44,14 +44,9 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyWindowHandle, Context, Div, Entity, FocusHandle, FontWeight, Global, PathPromptOptions,
-    QuitMode, ScrollHandle, Subscription, Task, Window, WindowVisibility, actions,
-    assets::{AllAssets, IconName},
+    AnyWindowHandle, Context, Entity, FocusHandle, Global, PathPromptOptions, QuitMode,
+    ScrollHandle, Subscription, Task, Window, WindowVisibility, actions,
     base::input::{InputEvent, InputState},
-    component::{
-        Disableable, Selectable, Sizable, Size, Theme, ThemeMode,
-        button::{Button, ButtonVariants},
-    },
     div,
     prelude::*,
     px, rgb,
@@ -84,7 +79,7 @@ use pgc_browse::{BrowseKind, PgcBrowse};
 use pgc_reviews::PgcReviews;
 pub use preferences::Settings;
 use preferences::media::MediaChange;
-use preferences::{Appearance, NavigationLayout, NavigationPrefs};
+use preferences::{Appearance, NavigationPrefs};
 use search_view::{OpenContent, SearchView};
 use space_view::{SpaceEvent, SpaceView};
 use ui::Palette;
@@ -183,6 +178,7 @@ impl LocalHistory {
 pub(crate) struct PageState {
     scroll: ScrollHandle,
     chrome_hidden: Cell<bool>,
+    resume_focus: RefCell<Option<FocusHandle>>,
     content: PageContent,
 }
 
@@ -201,6 +197,7 @@ enum PageContent {
     Offline(Rc<RefCell<CachePage>>),
     Settings {
         input: Entity<InputState>,
+        sections: settings_view::Sections,
         _events: Subscription,
     },
     Plain,
@@ -218,6 +215,8 @@ struct MainView {
     gallery: Option<Entity<Gallery>>,
     cover_press: Option<CoverPress>,
     account_window: Option<AnyWindowHandle>,
+    account_labels: navigation::chrome::AccountLabels,
+    bottom_navigation_focus: FocusHandle,
     history: History,
     last_home_tab: HomeTab,
     home_feeds: HomeFeeds,
@@ -226,6 +225,8 @@ struct MainView {
     data_settings: settings_view::DataSettings,
     maintenance: settings_view::MaintenanceSettings,
     live_input: Entity<InputState>,
+    toolbar_search: Entity<InputState>,
+    _toolbar_search_events: Subscription,
     live_input_invalid: bool,
     season_request: Option<Task<()>>,
     playback_link_status: Option<String>,
@@ -278,6 +279,20 @@ impl MainView {
         let shutdown_events = cx.subscribe(&timer, |view, timer, event: &shutdown::Expired, cx| {
             view.on_shutdown(timer, event, cx);
         });
+        let toolbar_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索视频、UP 主或 BV 号"));
+        let toolbar_search_events =
+            cx.subscribe_in(&toolbar_search, window, |view, input, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let term = input.read(cx).value().trim().to_owned();
+                    view.navigate(Destination::Search, window, cx);
+                    if let Some(search) = view.current_search()
+                        && !term.is_empty()
+                    {
+                        search.update(cx, |search, cx| search.submit_text(term, window, cx));
+                    }
+                }
+            });
         let mut keyword_input = |words: &[String]| {
             cx.new(|cx| {
                 let mut input = InputState::new(window, cx).placeholder("关键词，用逗号分隔");
@@ -300,6 +315,8 @@ impl MainView {
         });
         let account_events =
             cx.observe_global_in::<account_view::AccountChanges>(window, |view, window, cx| {
+                view.stop_feed_preview(window, cx);
+                view.account_labels = navigation::chrome::AccountLabels::read(cx);
                 view.home_accounts_changed(cx);
                 view.refresh_blacklist_account(window, cx);
                 view.refresh_incognito_hint(cx);
@@ -365,6 +382,8 @@ impl MainView {
             gallery: None,
             cover_press: None,
             account_window: None,
+            account_labels: navigation::chrome::AccountLabels::read(cx),
+            bottom_navigation_focus: cx.focus_handle(),
             history: History::new(initial_route),
             last_home_tab,
             home_feeds: HomeFeeds::default(),
@@ -373,6 +392,8 @@ impl MainView {
             data_settings,
             maintenance,
             live_input,
+            toolbar_search,
+            _toolbar_search_events: toolbar_search_events,
             live_input_invalid: false,
             season_request: None,
             playback_link_status: None,
@@ -418,25 +439,12 @@ impl MainView {
     }
 
     fn apply_theme(&self, window: &Window, cx: &mut Context<Self>) {
-        let mode = self.settings.appearance.mode(window);
-        if Theme::global(cx).mode != mode {
-            Theme::change(mode, None, cx);
-        }
-        if let Some(font) = cx.try_global::<LocalFont>()
-            && Theme::global(cx).font_family.as_str() != font.0
-        {
-            let family = font.0.clone();
-            Theme::update(cx, |theme| theme.font_family = family.into());
-        }
-        cx.notify();
+        let family = cx.global::<LocalFont>().0.clone();
+        ui::theme::apply(self.settings.appearance.mode(window), &family, cx);
     }
 
     fn palette(&self, window: &Window) -> Palette {
-        match self.settings.appearance.mode(window) {
-            ThemeMode::Light => Palette::LIGHT,
-            ThemeMode::Dark if self.settings.appearance == Appearance::Black => Palette::BLACK,
-            ThemeMode::Dark => Palette::DARK,
-        }
+        Palette::for_mode(self.settings.appearance.mode(window))
     }
 
     fn edit_settings(
@@ -473,11 +481,15 @@ impl MainView {
 
     fn publish_settings(next: Settings, cx: &mut gpui_kit::App) {
         let current = &cx.global::<CurrentSettings>().0;
+        let motion_changed = current.reduce_motion != next.reduce_motion;
         let minimize_changed = current.window.minimize_on_close != next.window.minimize_on_close;
         let cache_path_changed = current.offline_cache_path != next.offline_cache_path;
         let window_audio_changed = current.media.window_audio != next.media.window_audio;
         let cache_limit_changed = current.network.cache_max_bytes != next.network.cache_max_bytes;
         let application_keys_changed = next.shortcuts.application_changed(&current.shortcuts);
+        if motion_changed {
+            ui::theme::reduce_motion(next.reduce_motion, cx);
+        }
         if minimize_changed {
             desktop::Desktop::set_minimize_on_close(next.window.minimize_on_close, cx);
         }
@@ -655,6 +667,7 @@ impl MainView {
                 });
                 PageContent::Settings {
                     input,
+                    sections: settings_view::Sections::new(window, cx),
                     _events: events,
                 }
             }
@@ -666,6 +679,7 @@ impl MainView {
             Rc::new(PageState {
                 scroll,
                 chrome_hidden: Cell::default(),
+                resume_focus: RefCell::default(),
                 content,
             }),
         )
@@ -1164,6 +1178,7 @@ impl MainView {
 
     fn leave_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cover_press.take();
+        self.stop_feed_preview(window, cx);
         self.close_gallery(Some(window), cx);
         if let Route::Article { view, .. } = self.history.current() {
             view.update(cx, |article, _| article.deactivate());
@@ -1226,6 +1241,7 @@ impl MainView {
     }
 
     pub(crate) fn prepare_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_feed_preview(window, cx);
         self.leave_current(window, cx);
     }
 
@@ -1246,11 +1262,15 @@ impl MainView {
                 view.refresh_local_blocks(cx);
                 cx.notify();
             }),
-            cx.observe_window_visibility(window, |view, visibility, _, cx| {
+            cx.observe_window_visibility(window, |view, visibility, window, cx| {
+                if !visibility.is_visible() {
+                    view.stop_feed_preview(window, cx);
+                }
                 view.visibility_changed(visibility, cx);
             }),
             cx.observe_window_activation(window, |view, window, cx| {
                 if !window.is_window_active() {
+                    view.stop_feed_preview(window, cx);
                     return;
                 }
                 match view.history.current() {
@@ -1267,8 +1287,14 @@ impl MainView {
     }
 
     pub(crate) fn visibility_changed(&self, visibility: WindowVisibility, cx: &mut Context<Self>) {
-        if let Route::Detail { view: detail, .. } = self.history.current() {
-            detail.update(cx, |detail, cx| detail.visibility_changed(visibility, cx));
+        match self.history.current() {
+            Route::Detail { view, .. } => {
+                view.update(cx, |detail, cx| detail.visibility_changed(visibility, cx))
+            }
+            Route::Live { view, .. } if !visibility.is_visible() => {
+                view.update(cx, |live, cx| live.hide_overlay(cx))
+            }
+            _ => {}
         }
     }
 
@@ -1343,6 +1369,11 @@ impl MainView {
                 }
                 if let Some(search) = self.current_search() {
                     search.update(cx, |search, cx| search.focus(window, cx));
+                } else if let Some(focus) = self
+                    .current_page()
+                    .and_then(|state| state.resume_focus.borrow_mut().take())
+                {
+                    window.focus(&focus, cx);
                 } else {
                     window.focus(&self.focus, cx);
                 }
@@ -1388,269 +1419,6 @@ impl MainView {
         }
         cx.notify();
     }
-
-    fn sidebar_width(&self, width: f32) -> Option<f32> {
-        if self.settings.navigation.layout == NavigationLayout::Bottom {
-            return None;
-        }
-        let scale = self.settings.scale();
-        Some(
-            if self.launch_navigation.sidebar_icons_only || width / scale < 680. {
-                (52. * scale).clamp(46., 62.)
-            } else {
-                148. * scale
-            },
-        )
-    }
-
-    fn navigation_bar(
-        &self,
-        active: Option<Destination>,
-        sidebar_width: Option<f32>,
-        viewport: f32,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let entries = self
-            .launch_navigation
-            .destinations
-            .iter()
-            .filter(|entry| entry.visible);
-        let entry_width = (viewport - 12.) / entries.clone().count() as f32;
-        let icons_only = match sidebar_width {
-            Some(width) => width <= 62.,
-            None => entry_width < 86. * self.settings.scale(),
-        };
-        let button_size = if let Some(width) = sidebar_width {
-            (width - 12.).clamp(28., 34.)
-        } else {
-            (entry_width - 2.).clamp(30., 45.)
-        };
-        let unread = self.messages.read(cx).badge(self.settings.messages);
-        div()
-            .id("global-navigation")
-            .flex_none()
-            .flex()
-            .bg(rgb(palette.surface))
-            .border_color(rgb(palette.border))
-            .when_some(sidebar_width, |bar, width| {
-                bar.w(px(width))
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(3.))
-                    .border_r_1()
-                    .py(px(4.))
-                    .px(px(5.))
-            })
-            .when(sidebar_width.is_none(), |bar| {
-                bar.justify_center()
-                    .items_center()
-                    .gap(px(2.))
-                    .py(px(4.))
-                    .border_t_1()
-            })
-            .children(entries.map(|entry| {
-                let destination = entry.item;
-                let count = if destination == Destination::Messages {
-                    unread
-                } else {
-                    0
-                };
-                let label = messages_view::count_label(destination.label(), count);
-                let button = Button::new(("navigate", destination as usize))
-                    .ghost()
-                    .icon(destination.icon())
-                    .selected(active == Some(destination))
-                    .when(icons_only, |button| {
-                        button
-                            .with_size(Size::Size(px(button_size)))
-                            .tooltip(label.clone())
-                            .accessibility_label(label.clone())
-                    })
-                    .when(!icons_only, |button| {
-                        button
-                            .label(label.clone())
-                            .when(sidebar_width.is_some(), |button| button.w_full())
-                    })
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.navigate(destination, window, cx);
-                    }));
-                div()
-                    .relative()
-                    .when(sidebar_width.is_some() && !icons_only, |item| item.w_full())
-                    .child(button)
-                    .children((icons_only && count > 0).then(|| Self::message_badge(count)))
-            }))
-    }
-
-    fn toolbar(
-        &self,
-        page: Option<Page>,
-        width: f32,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let available = (width - 32.) / 7.;
-        let size = (30. * self.settings.scale()).min(available).clamp(24., 44.);
-        let history = div()
-            .flex()
-            .items_center()
-            .gap(px(3.))
-            .child(
-                Self::icon_button("go-back", IconName::ArrowLeft, "后退", size)
-                    .disabled(!self.history.can_go(-1))
-                    .on_click(cx.listener(|view, _, window, cx| view.travel(-1, window, cx))),
-            )
-            .child(
-                Self::icon_button("go-forward", IconName::ArrowRight, "前进", size)
-                    .disabled(!self.history.can_go(1))
-                    .on_click(cx.listener(|view, _, window, cx| view.travel(1, window, cx))),
-            )
-            .child(
-                Self::icon_button("new-browser-window", IconName::Plus, "新窗口", size)
-                    .on_click(cx.listener(|view, _, _, cx| view.open_window(cx))),
-            )
-            .when(
-                !matches!(page, Some(Page::Home(_))) || width >= size * 9.,
-                |bar| {
-                    bar.child(
-                        div().ml_2().font_weight(FontWeight::SEMIBOLD).child(
-                            page.map(Page::title)
-                                .unwrap_or_else(|| match self.history.current() {
-                                    Route::Comments(_) => "内容详情",
-                                    Route::Article { .. } => "图文阅读",
-                                    Route::PgcReviews(_) => "作品评价",
-                                    Route::Dynamics { .. } => Destination::Dynamics.label(),
-                                    Route::Detail { view, .. } => view.read(cx).page_title(),
-                                    Route::Live { .. } => "直播间",
-                                    Route::Space { .. } => "用户空间",
-                                    Route::Library { view, .. } => view.read(cx).title(),
-                                    Route::Favorites { view, .. } => view.read(cx).title(),
-                                    _ => "视频详情",
-                                }),
-                        ),
-                    )
-                },
-            );
-        div()
-            .id("page-toolbar")
-            .w_full()
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(5.))
-            .px(px(6.))
-            .py(px(4.))
-            .border_b_1()
-            .border_color(rgb(palette.border))
-            .bg(rgb(palette.surface))
-            .child(history)
-            .child(
-                Self::icon_button(
-                    "open-local-file",
-                    IconName::FolderOpen,
-                    "打开本地视频",
-                    size,
-                )
-                .disabled(self.local_file_prompt.is_some())
-                .on_click(cx.listener(|view, _, window, cx| view.open_local_file(window, cx))),
-            )
-            .when(
-                cx.global::<Incognito>().is_enabled()
-                    || page == Some(Page::Section(Destination::Me)),
-                |bar| bar.child(self.incognito_button(width, cx)),
-            )
-            .when_some(
-                page.and_then(|page| match page {
-                    Page::Home(tab) => Some(tab),
-                    _ => None,
-                }),
-                |bar, tab| {
-                    bar.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(3.))
-                            .when(self.settings.home_refresh && tab.has_feed(), |actions| {
-                                actions.child(
-                                    Self::icon_button(
-                                        "home-refresh",
-                                        IconName::RefreshCw,
-                                        "刷新首页",
-                                        size,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |view, _, _, cx| view.refresh_home_tab(tab, cx),
-                                    )),
-                                )
-                            })
-                            .children(
-                                [Destination::Search, Destination::Messages, Destination::Me].map(
-                                    |destination| {
-                                        let count = if destination == Destination::Messages {
-                                            self.messages.read(cx).badge(self.settings.messages)
-                                        } else {
-                                            0
-                                        };
-                                        let label =
-                                            messages_view::count_label(destination.label(), count);
-                                        let button = Self::icon_button(
-                                            ("home-shortcut", destination as usize),
-                                            destination.icon(),
-                                            destination.label(),
-                                            size,
-                                        )
-                                        .tooltip(label.clone())
-                                        .accessibility_label(label)
-                                        .on_click(cx.listener(move |view, _, window, cx| {
-                                            view.navigate(destination, window, cx)
-                                        }));
-                                        div().relative().child(button).children(
-                                            (count > 0).then(|| Self::message_badge(count)),
-                                        )
-                                    },
-                                ),
-                            ),
-                    )
-                },
-            )
-    }
-
-    fn icon_button(
-        id: impl Into<gpui_kit::ElementId>,
-        icon: IconName,
-        label: &'static str,
-        size: f32,
-    ) -> Button {
-        Button::new(id)
-            .ghost()
-            .with_size(Size::Size(px(size)))
-            .icon(icon)
-            .tooltip(label)
-            .accessibility_label(label)
-    }
-
-    fn message_badge(count: u64) -> Div {
-        div()
-            .absolute()
-            .top_0()
-            .right_0()
-            .min_w(px(14.))
-            .px_1()
-            .rounded_full()
-            .bg(rgb(ui::ACCENT))
-            .text_xs()
-            .text_center()
-            .text_color(rgb(0xffffff))
-            .child(if count > 99 {
-                "99+".into()
-            } else {
-                count.to_string()
-            })
-    }
 }
 
 impl Render for MainView {
@@ -1667,8 +1435,29 @@ impl Render for MainView {
             self.sidebar_width(viewport)
         };
         let width = viewport - sidebar.unwrap_or(0.);
+        let scale = self.settings.scale();
+        let chrome = if player_fullscreen {
+            0.
+        } else {
+            navigation::chrome::TOP_HEIGHT
+                + if sidebar.is_none() {
+                    navigation::chrome::BOTTOM_HEIGHT
+                } else {
+                    0.
+                }
+        };
+        let height = (f32::from(window.viewport_size().height) - chrome * scale).max(1.);
         let palette = self.palette(window);
-        window.set_rem_size(px(16. * self.settings.scale()));
+        if let Some(state) = self.current_page()
+            && let PageContent::Settings { sections, .. } = &state.content
+        {
+            sections.update_layout(
+                navigation::chrome::content_width(width, self.settings.scale()) < 720.,
+                window,
+                cx,
+            );
+        }
+        window.set_rem_size(px(14. * self.settings.scale()));
         if self.appearance_observer.0 != window.window_handle() {
             self.appearance_observer = Self::observe_appearance(window, cx);
             cx.defer_in(window, |view, window, cx| view.apply_theme(window, cx));
@@ -1707,13 +1496,14 @@ impl Render for MainView {
             }
             Route::List(page, state) => (
                 Some(page),
-                self.page_view(page, &state, width, palette, cx)
+                self.page_view(page, &state, width, palette, window, cx)
                     .into_any_element(),
             ),
             Route::Detail { view: detail, .. } => {
                 detail.update(cx, |detail, cx| {
                     detail.set_layout(
                         width,
+                        height,
                         palette,
                         &self.settings.comments,
                         &self.settings.video,
@@ -1723,7 +1513,7 @@ impl Render for MainView {
                 (None, detail.into_any_element())
             }
             Route::Live { view, .. } => {
-                view.update(cx, |live, cx| live.set_layout(width, palette, cx));
+                view.update(cx, |live, cx| live.set_layout(width, height, palette, cx));
                 (None, view.into_any_element())
             }
             Route::Comments(comments) => {
@@ -1757,11 +1547,11 @@ impl Render for MainView {
                 (None, view.into_any_element())
             }
             Route::Library { view, .. } => {
-                view.update(cx, |list, cx| list.set_palette(palette, cx));
+                view.update(cx, |list, cx| list.set_layout(width, palette, cx));
                 (None, view.into_any_element())
             }
             Route::Favorites { view, .. } => {
-                view.update(cx, |favorites, cx| favorites.set_palette(palette, cx));
+                view.update(cx, |favorites, cx| favorites.set_layout(width, palette, cx));
                 (None, view.into_any_element())
             }
         };
@@ -1771,8 +1561,30 @@ impl Render for MainView {
             .is_some_and(|state| state.chrome_hidden.get());
         let bar = (!player_fullscreen
             && sidebar.is_none()
-            && !(hide_chrome && self.settings.hide_bottom_on_scroll))
-            .then(|| self.navigation_bar(active, None, viewport, palette, cx));
+            && (!hide_chrome
+                || !self.settings.hide_bottom_on_scroll
+                || self.bottom_navigation_focus.contains_focused(window, cx)))
+        .then(|| self.navigation_bar(active, None, palette, cx));
+        let titlebar = (!player_fullscreen)
+            .then(|| desktop::titlebar(window, cx))
+            .flatten();
+        let show_toolbar = !player_fullscreen && !(hide_chrome && self.settings.hide_top_on_scroll);
+        let toolbar = match titlebar {
+            Some(titlebar) => Some(
+                titlebar
+                    .h(px(navigation::chrome::TOP_HEIGHT * self.settings.scale()))
+                    .bg(rgb(palette.chrome))
+                    .border_b_1()
+                    .border_color(rgb(palette.border))
+                    .child(self.toolbar(page, viewport, true, palette, cx))
+                    .into_any_element(),
+            ),
+            None if show_toolbar => Some(
+                self.toolbar(page, viewport, false, palette, cx)
+                    .into_any_element(),
+            ),
+            None => None,
+        };
         div()
             .size_full()
             .relative()
@@ -1782,6 +1594,8 @@ impl Render for MainView {
             .bg(rgb(palette.background))
             .text_color(rgb(palette.ink))
             .text_base()
+            .font_family(cx.global::<LocalFont>().0.clone())
+            .line_height(px(22. * self.settings.scale()))
             .key_context("GiliGili")
             .track_focus(&self.focus)
             .capture_any_mouse_up(cx.listener(|view, event: &gpui_kit::MouseUpEvent, _, _| {
@@ -1796,11 +1610,13 @@ impl Render for MainView {
                 }),
             )
             .on_mouse_move(cx.listener(|view, event, _, _| view.move_cover_press(event)))
-            .on_mouse_exit(cx.listener(|view, _, _, _| {
+            .on_mouse_exit(cx.listener(|view, _, window, cx| {
                 view.cover_press.take();
+                view.stop_feed_preview(window, cx);
             }))
-            .on_scroll(cx.listener(|view, _, _, _| {
+            .on_scroll(cx.listener(|view, _, window, cx| {
                 view.cover_press.take();
+                view.stop_feed_preview(window, cx);
             }))
             .on_action(cx.listener(|view, _: &Back, window, cx| view.travel(-1, window, cx)))
             .on_action(cx.listener(|view, _: &Forward, window, cx| view.travel(1, window, cx)))
@@ -1871,17 +1687,15 @@ impl Render for MainView {
                 view.offline().borrow_mut().show_queue();
                 cx.notify();
             }))
-            .when(!player_fullscreen, |root| {
-                root.children(desktop::titlebar(window, cx))
-            })
+            .children(toolbar)
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .children(sidebar.map(|width| {
-                        self.navigation_bar(active, Some(width), viewport, palette, cx)
-                    }))
+                    .children(
+                        sidebar.map(|width| self.navigation_bar(active, Some(width), palette, cx)),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -1889,11 +1703,6 @@ impl Render for MainView {
                             .min_h_0()
                             .flex()
                             .flex_col()
-                            .when(
-                                !player_fullscreen
-                                    && !(hide_chrome && self.settings.hide_top_on_scroll),
-                                |column| column.child(self.toolbar(page, width, palette, cx)),
-                            )
                             .when(!player_fullscreen, |column| {
                                 column.children(self.render_incognito_hint(palette, cx))
                             })
@@ -1922,6 +1731,8 @@ fn register_local_font(
             .add_fonts(vec![Cow::Owned(font.bytes)])
             .map_err(|_| "无法加载自定义字体。".to_owned())?;
         cx.set_global(LocalFont(font.family));
+    } else {
+        cx.set_global(LocalFont(ui::theme::font_family(cx)));
     }
     Ok(())
 }
@@ -1962,11 +1773,12 @@ pub fn run(
         format!("应用数据重置未完成。{error}")
     });
     let app = gpui_kit::application()
-        .with_assets(AllAssets)
+        .with_assets(ui::icons::Icons)
         .with_quit_mode(QuitMode::Explicit);
     app.on_reopen(desktop::Desktop::show);
     app.run(move |cx| {
         gpui_kit::init(cx);
+        ui::icons::install(cx);
         let (settings, mut settings_error) = match local.load_settings() {
             Ok(mut settings) => {
                 settings.normalize();
@@ -1988,6 +1800,7 @@ pub fn run(
         if let Err(error) = register_local_font(local.as_ref(), cx) {
             local.record_error("自定义字体加载失败", &error);
             settings_error.get_or_insert(error);
+            cx.set_global(LocalFont(ui::theme::font_family(cx)));
         }
         cx.set_global(LocalHistory::open(&api, local.as_ref()));
         cx.set_global(Services {
@@ -2001,6 +1814,7 @@ pub fn run(
             downloads::cache_path(settings.offline_cache_path.as_ref(), cx),
             cx,
         );
+        ui::theme::reduce_motion(settings.reduce_motion, cx);
         let window_prefs = settings.window;
         cx.set_global(CurrentSettings(settings));
         if let Err(error) = desktop::Desktop::open(cx, window_prefs, |window, cx| {

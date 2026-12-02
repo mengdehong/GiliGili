@@ -319,60 +319,59 @@ impl DetailView {
             work.published.clone(),
             work.update.clone(),
         ];
-        let follow = match &season.follow.status {
-            None => ui::button(self.palette, "season-sign-in", follow_label, true)
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(SeasonEvent::SignIn)))
-                .into_any_element(),
-            Some(Load::Loading) => caption("正在查询追更状态…".into()).into_any_element(),
-            Some(Load::Failed(error)) => div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(caption(error.to_string()))
-                .child(
-                    ui::button(self.palette, "season-follow-retry", "重试", false).on_click(
-                        cx.listener(|view, _, _, cx| view.refresh_season_follow(true, cx)),
-                    ),
-                )
-                .into_any_element(),
-            Some(Load::Ready(status)) => {
-                let following = *status != FollowStatus::Unfollowed;
-                let pending = season.follow.pending.is_some();
-                let (next, label) = if following {
-                    (
-                        FollowStatus::Unfollowed,
-                        if work.kind == SeasonKind::Anime {
-                            "取消追番"
-                        } else {
-                            "取消追剧"
-                        },
-                    )
-                } else {
-                    (FollowStatus::Watching, follow_label)
-                };
-                div()
+        let follow =
+            match &season.follow.status {
+                None => ui::button("season-sign-in", follow_label, true)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SeasonEvent::SignIn)))
+                    .into_any_element(),
+                Some(Load::Loading) => caption("正在查询追更状态…".into()).into_any_element(),
+                Some(Load::Failed(error)) => div()
                     .flex()
-                    .flex_wrap()
+                    .items_center()
                     .gap_2()
-                    .child(
-                        ui::button(self.palette, "season-follow-action", label, !following)
-                            .when(pending, |button| button.opacity(0.5).tab_stop(false))
-                            .on_click(
-                                cx.listener(move |view, _, _, cx| view.set_season_follow(next, cx)),
-                            ),
-                    )
-                    .when(following, |row| {
-                        row.children(FollowStatus::FOLLOWING.map(|next| {
-                            ui::button(self.palette, next.label(), next.label(), *status == next)
+                    .child(caption(error.to_string()))
+                    .child(ui::button("season-follow-retry", "重试", false).on_click(
+                        cx.listener(|view, _, _, cx| view.refresh_season_follow(true, cx)),
+                    ))
+                    .into_any_element(),
+                Some(Load::Ready(status)) => {
+                    let following = *status != FollowStatus::Unfollowed;
+                    let pending = season.follow.pending.is_some();
+                    let (next, label) = if following {
+                        (
+                            FollowStatus::Unfollowed,
+                            if work.kind == SeasonKind::Anime {
+                                "取消追番"
+                            } else {
+                                "取消追剧"
+                            },
+                        )
+                    } else {
+                        (FollowStatus::Watching, follow_label)
+                    };
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            ui::button("season-follow-action", label, !following)
                                 .when(pending, |button| button.opacity(0.5).tab_stop(false))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.set_season_follow(next, cx)
-                                }))
-                        }))
-                    })
-                    .into_any_element()
-            }
-        };
+                                })),
+                        )
+                        .when(following, |row| {
+                            row.children(FollowStatus::FOLLOWING.map(|next| {
+                                ui::button(next.label(), next.label(), *status == next)
+                                    .when(pending, |button| button.opacity(0.5).tab_stop(false))
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.set_season_follow(next, cx)
+                                    }))
+                            }))
+                        })
+                        .into_any_element()
+                }
+            };
         let share = cx.listener(|view, _, window, cx| {
             let Some(season) = &view.season else { return };
             let work = &season.work;
@@ -422,22 +421,18 @@ impl DetailView {
                                 .child(follow)
                                 .children(work.media_id.map(|media| {
                                     let title = work.title.clone();
-                                    ui::button(self.palette, "season-reviews", "作品评价", false)
-                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                    ui::button("season-reviews", "作品评价", false).on_click(
+                                        cx.listener(move |_, _, _, cx| {
                                             cx.emit(SeasonEvent::Reviews {
                                                 media,
                                                 title: title.clone(),
                                             })
-                                        }))
+                                        }),
+                                    )
                                 }))
                                 .child(
-                                    ui::button(
-                                        self.palette,
-                                        "share-season-message",
-                                        "分享至站内私信",
-                                        false,
-                                    )
-                                    .on_click(share),
+                                    ui::button("share-season-message", "分享至站内私信", false)
+                                        .on_click(share),
                                 )
                                 .children(self.download_button(cx)),
                         )
@@ -534,21 +529,17 @@ impl DetailView {
                 column.child(div().flex().flex_wrap().gap_1().children(
                     work.seasons.iter().enumerate().map(|(index, choice)| {
                         let id = choice.id;
-                        ui::button(
-                            self.palette,
-                            ("season-choice", index),
-                            &choice.title,
-                            work.id == id,
+                        ui::button(("season-choice", index), &choice.title, work.id == id).on_click(
+                            cx.listener(move |view, _, _, cx| {
+                                if view
+                                    .season
+                                    .as_ref()
+                                    .is_some_and(|season| season.work.id != id)
+                                {
+                                    cx.emit(SeasonEvent::Open(SeasonLink::Season(id)));
+                                }
+                            }),
                         )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if view
-                                .season
-                                .as_ref()
-                                .is_some_and(|season| season.work.id != id)
-                            {
-                                cx.emit(SeasonEvent::Open(SeasonLink::Season(id)));
-                            }
-                        }))
                     }),
                 ))
             })
@@ -559,7 +550,6 @@ impl DetailView {
                     .gap_1()
                     .children(work.sections.iter().enumerate().map(|(index, section)| {
                         ui::button(
-                            self.palette,
                             ("season-group", index),
                             &section.title,
                             season.shown_section == index,
@@ -573,19 +563,14 @@ impl DetailView {
                         }))
                     }))
                     .child(
-                        ui::button(
-                            self.palette,
-                            "season-order",
-                            if reverse { "倒序" } else { "正序" },
-                            false,
-                        )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if let Some(season) = &mut view.season {
-                                season.queue.set_order(order);
-                                season.scroll.set_offset(Default::default());
-                                cx.notify();
-                            }
-                        })),
+                        ui::button("season-order", if reverse { "倒序" } else { "正序" }, false)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if let Some(season) = &mut view.season {
+                                    season.queue.set_order(order);
+                                    season.scroll.set_offset(Default::default());
+                                    cx.notify();
+                                }
+                            })),
                     ),
             );
         Some(

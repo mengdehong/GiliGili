@@ -1,10 +1,11 @@
 use crate::shortcuts::Shortcut;
+use gpui_kit::component::button::Button;
 
 use std::{fs, path::PathBuf, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    Context, Div, KeyDownEvent, ObjectFit, RenderImage, Stateful, Task, Window, div, img,
-    prelude::*, px, rgb, rgba,
+    Context, Div, KeyDownEvent, ObjectFit, RenderImage, Task, Window, div, img, prelude::*, px,
+    rgb, rgba,
 };
 
 use crate::ui;
@@ -26,8 +27,8 @@ pub(super) enum Screenshot {
 }
 
 impl DetailView {
-    pub(super) fn screenshot_button(&self, cx: &Context<Self>) -> Stateful<Div> {
-        ui::button(self.palette, "screenshot", "截图", false)
+    pub(super) fn screenshot_button(&self, cx: &Context<Self>) -> Button {
+        ui::button("screenshot", "截图", false)
             .on_click(cx.listener(|view, _, window, cx| view.take_screenshot(window, cx)))
     }
 
@@ -138,7 +139,7 @@ impl DetailView {
                                 .w_full()
                                 .h(px(180.))
                                 .overflow_hidden()
-                                .bg(rgb(0x0e121a))
+                                .bg(rgb(ui::theme::player::CANVAS))
                                 .cursor_pointer()
                                 .child(
                                     img(frame.clone())
@@ -157,13 +158,12 @@ impl DetailView {
                                 .pt_2()
                                 .gap_2()
                                 .child(div().text_sm().child("点击图片或按 S / Enter 保存"))
-                                .child(
-                                    ui::button(self.palette, "close-screenshot", "关闭", false)
-                                        .on_click(cx.listener(|view, _, _, cx| {
-                                            view.clear_screenshot(cx);
-                                            cx.notify();
-                                        })),
-                                ),
+                                .child(ui::button("close-screenshot", "关闭", false).on_click(
+                                    cx.listener(|view, _, _, cx| {
+                                        view.clear_screenshot(cx);
+                                        cx.notify();
+                                    }),
+                                )),
                         ),
                 ),
         })
@@ -181,11 +181,11 @@ fn screenshot_status(text: String) -> Div {
         .child(
             div()
                 .rounded_md()
-                .bg(rgba(0x10151ded))
+                .bg(rgba(ui::theme::player::OVERLAY))
                 .px_3()
                 .py_2()
                 .text_sm()
-                .text_color(rgb(0xffffff))
+                .text_color(rgb(ui::theme::player::INK))
                 .child(text),
         )
 }

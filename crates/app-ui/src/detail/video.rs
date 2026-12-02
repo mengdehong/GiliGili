@@ -1,3 +1,4 @@
+use gpui_kit::component::button::Button;
 mod actions;
 mod panels;
 
@@ -6,15 +7,14 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Local};
 use app_core::{
     VideoDetail,
     links::{SpaceLink, VideoId, VideoLink},
     video::{Tag, VideoTarget},
 };
+use chrono::{DateTime, Local};
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Div, Entity, FontWeight, Stateful, Task, div, prelude::*,
-    rems, rgb,
+    AnyElement, ClipboardItem, Context, Div, Entity, FontWeight, Task, div, prelude::*, px, rgb,
 };
 
 use crate::{
@@ -38,6 +38,8 @@ pub(super) struct VideoTools {
     panel_revision: u64,
     cover_request: Option<Task<()>>,
     notice: Option<Result<String, String>>,
+    related: Option<Load<Vec<crate::VideoCard>>>,
+    related_request: Option<Task<()>>,
     actions: ActionState,
 }
 
@@ -62,29 +64,33 @@ impl DetailView {
     }
 
     fn video_target(&self) -> Option<VideoTarget> {
-        if self.season.as_ref().is_some_and(|season| season.is_course()) {
+        if self
+            .season
+            .as_ref()
+            .is_some_and(|season| season.is_course())
+        {
             return None;
         }
         self.video()?.target()
     }
 
-    pub(super) fn video_header(
-        &self,
-        comments: Option<&Entity<CommentsView>>,
-        cx: &Context<Self>,
-    ) -> Div {
-        let title = match (&self.detail, &self.card, self.source.video_link().map(|link| &link.id)) {
+    pub(super) fn video_header(&self, cx: &Context<Self>) -> Div {
+        let title = match (
+            &self.detail,
+            &self.card,
+            self.source.video_link().map(|link| &link.id),
+        ) {
             (Load::Ready(video), _, _) => video.detail.title.clone(),
             (_, Some(card), _) => card.title.clone(),
             (_, None, Some(VideoId::Bv(bvid))) => bvid.to_string(),
             (_, None, Some(VideoId::Av(aid))) => format!("av{aid}"),
             (_, None, None) => return div(),
         };
-        let header = div().flex().flex_col().gap_3().child(
+        let header = div().flex().flex_col().gap_2().child(
             div()
-                .text_xl()
-                .line_height(rems(1.75))
-                .font_weight(FontWeight::BOLD)
+                .text_size(px(20.))
+                .line_height(px(30.))
+                .font_weight(FontWeight::MEDIUM)
                 .child(title),
         );
         let Some(video) = self.video() else {
@@ -95,6 +101,15 @@ impl DetailView {
             );
         };
 
+        header.child(self.video_byline(video, cx))
+    }
+
+    pub(super) fn video_actions(
+        &self,
+        comments: Option<&Entity<CommentsView>>,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let video = self.video()?;
         let tools = button_row()
             .children(self.reaction_buttons(cx))
             .children(self.download_button(cx))
@@ -116,14 +131,6 @@ impl DetailView {
             }))
             .child(
                 self.video_button(
-                    "related-videos",
-                    "相关推荐",
-                    matches!(self.tools.panel, Some(Panel::Related(_))),
-                )
-                .on_click(cx.listener(|view, _, _, cx| view.open_related_videos(cx))),
-            )
-            .child(
-                self.video_button(
                     "video-more",
                     "更多",
                     matches!(self.tools.panel, Some(Panel::More)),
@@ -137,21 +144,25 @@ impl DetailView {
                     cx.notify();
                 })),
             );
-        header
-            .child(self.video_byline(video, cx))
-            .children(video.warning.as_ref().map(|warning| {
-                self.video_caption(warning)
-                    .p_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(self.palette.accent))
-            }))
-            .child(tools)
-            .children(self.video_feedback())
-            .children(self.video_panel(cx))
-            .when(self.tools.expanded, |header| {
-                header.child(self.expanded_video(video, cx))
-            })
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .children(video.warning.as_ref().map(|warning| {
+                    self.video_caption(warning)
+                        .p_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(self.palette.accent))
+                }))
+                .child(tools)
+                .children(self.video_feedback())
+                .children(self.video_panel(cx))
+                .when(self.tools.expanded, |header| {
+                    header.child(self.expanded_video(video, cx))
+                }),
+        )
     }
 
     pub(super) fn video_feedback(&self) -> impl Iterator<Item = AnyElement> {
@@ -317,7 +328,7 @@ impl DetailView {
         id: impl Into<gpui_kit::ElementId>,
         label: &str,
         mid: Option<NonZeroU64>,
-    ) -> Stateful<Div> {
+    ) -> Button {
         let person = self.video_button(id, label, false);
         match mid {
             Some(mid) => person.on_click(move |_, window, cx| {
@@ -327,12 +338,7 @@ impl DetailView {
         }
     }
 
-    fn copy_video_button(
-        &self,
-        id: &'static str,
-        value: &str,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    fn copy_video_button(&self, id: &'static str, value: &str, cx: &Context<Self>) -> Button {
         let value = value.to_owned();
         self.video_button(id, &format!("复制 {value}"), false)
             .on_click(cx.listener(move |view, _, _, cx| {
@@ -424,8 +430,8 @@ impl DetailView {
         id: impl Into<gpui_kit::ElementId>,
         label: &str,
         selected: bool,
-    ) -> Stateful<Div> {
-        ui::button(self.palette, id, label, selected)
+    ) -> Button {
+        ui::button(id, label, selected)
     }
 
     fn video_caption(&self, text: &str) -> Div {

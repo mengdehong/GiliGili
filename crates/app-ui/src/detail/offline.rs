@@ -9,7 +9,7 @@ use app_core::{
     links::{VideoId, VideoLink},
 };
 use gpui_kit::{
-    Context, Div, Entity, Stateful, Subscription, Window,
+    Context, Div, Entity, Subscription, Window,
     component::{
         Disableable, Selectable,
         button::{Button, ButtonVariants},
@@ -240,7 +240,7 @@ impl DetailView {
         true
     }
 
-    pub(super) fn download_button(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn download_button(&self, cx: &Context<Self>) -> Option<Button> {
         let Load::Ready(video) = &self.detail else {
             return None;
         };
@@ -270,15 +270,12 @@ impl DetailView {
             "缓存视频"
         };
         Some(
-            ui::button(self.palette, "cache-video", label, false).on_click(cx.listener(
-                move |view, _, _, cx| {
-                    if view.download_panel.take().is_none() {
-                        view.download_panel =
-                            Some(cx.new(|cx| DownloadPanel::new(source.clone(), cx)));
-                    }
-                    cx.notify();
-                },
-            )),
+            ui::button("cache-video", label, false).on_click(cx.listener(move |view, _, _, cx| {
+                if view.download_panel.take().is_none() {
+                    view.download_panel = Some(cx.new(|cx| DownloadPanel::new(source.clone(), cx)));
+                }
+                cx.notify();
+            })),
         )
     }
 

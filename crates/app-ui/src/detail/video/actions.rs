@@ -1,3 +1,4 @@
+use gpui_kit::component::Disableable;
 use std::{num::NonZeroU64, time::Duration};
 
 use app_core::{
@@ -135,7 +136,8 @@ impl Change {
                     (false, Vote::Dislike) => VoteAction::Undislike,
                     (false, _) => VoteAction::Dislike,
                 };
-                api.video_actions().set_video_vote(target, account, action)?;
+                api.video_actions()
+                    .set_video_vote(target, account, action)?;
                 relation.vote = match action {
                     VoteAction::Like => Vote::Like,
                     VoteAction::Dislike => Vote::Dislike,
@@ -203,16 +205,21 @@ impl Change {
                         RequestError::Unavailable("默认收藏夹已移除，请重新选择。".into())
                     })?;
                 if folder.contains_video {
-                    api.video_actions().set_video_folders(target, account, &[], &[default])?;
+                    api.video_actions()
+                        .set_video_folders(target, account, &[], &[default])?;
                     relation.favorited = folders
                         .iter()
                         .any(|folder| folder.id != default && folder.contains_video);
                     format!("已从 {} 取消收藏", folder.title)
                 } else {
                     if folder.is_full() {
-                        return Err(RequestError::Unavailable(format!("收藏夹「{}」已满。", folder.title)));
+                        return Err(RequestError::Unavailable(format!(
+                            "收藏夹「{}」已满。",
+                            folder.title
+                        )));
                     }
-                    api.video_actions().set_video_folders(target, account, &[default], &[])?;
+                    api.video_actions()
+                        .set_video_folders(target, account, &[default], &[])?;
                     relation.favorited = true;
                     format!("已收藏到 {}", folder.title)
                 }
@@ -223,9 +230,14 @@ impl Change {
                     Some(status) => !status,
                     None => !api.favorites().is_favorite_subscription(account, id)?,
                 };
-                api.favorites().set_favorite_subscription(account, id, subscribed)?;
+                api.favorites()
+                    .set_favorite_subscription(account, id, subscribed)?;
                 relation.season_favored = Some(subscribed);
-                if subscribed { "已订阅合集".into() } else { "已取消合集订阅".into() }
+                if subscribed {
+                    "已订阅合集".into()
+                } else {
+                    "已取消合集订阅".into()
+                }
             }
             Self::Folders {
                 add,
@@ -233,7 +245,8 @@ impl Change {
                 favorited,
                 ..
             } => {
-                api.video_actions().set_video_folders(target, account, &add, &remove)?;
+                api.video_actions()
+                    .set_video_folders(target, account, &add, &remove)?;
                 relation.favorited = favorited;
                 close_panel = true;
                 "已更新收藏夹".into()
@@ -298,10 +311,7 @@ impl DetailView {
             self.tools.actions.account_revision = revision;
             self.tools.actions.relation_request = None;
             self.tools.actions.viewer = Viewer::Guest;
-            if matches!(
-                self.tools.panel,
-                Some(Panel::Folders(_) | Panel::Coins)
-            ) {
+            if matches!(self.tools.panel, Some(Panel::Folders(_) | Panel::Coins)) {
                 self.tools.close_panel();
             }
             cx.notify();
@@ -416,7 +426,9 @@ impl DetailView {
         self.tools.actions.change_request = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { change.apply(&api, &target, &identity.account(), previous, episode) })
+                .spawn(async move {
+                    change.apply(&api, &target, &identity.account(), previous, episode)
+                })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.tools.actions.change_request = None;
@@ -469,11 +481,8 @@ impl DetailView {
         video.aid()?;
         let relation = self.relation().unwrap_or_default();
         let stats = video.stats.as_ref();
-        let disabled = |button: Stateful<gpui_kit::Div>| {
-            button.when(self.video_busy(), |button| {
-                button.tab_stop(false).opacity(0.6)
-            })
-        };
+        let disabled =
+            |button: gpui_kit::component::button::Button| button.disabled(self.video_busy());
         let error = match &self.tools.actions.viewer {
             Viewer::Failed(error)
             | Viewer::Signed {
@@ -508,20 +517,22 @@ impl DetailView {
                             view.run_video_change(Change::ToggleLike, cx)
                         })),
                 )
-                .when(self.season.is_none(), |row| row.child(
-                    disabled(self.video_button(
-                        "video-dislike",
-                        if relation.vote == Vote::Dislike {
-                            "已点踩"
-                        } else {
-                            "点踩"
-                        },
-                        relation.vote == Vote::Dislike,
-                    ))
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.run_video_change(Change::ToggleDislike, cx);
-                    })),
-                ))
+                .when(self.season.is_none(), |row| {
+                    row.child(
+                        disabled(self.video_button(
+                            "video-dislike",
+                            if relation.vote == Vote::Dislike {
+                                "已点踩"
+                            } else {
+                                "点踩"
+                            },
+                            relation.vote == Vote::Dislike,
+                        ))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.run_video_change(Change::ToggleDislike, cx);
+                        })),
+                    )
+                })
                 .child(
                     disabled(self.video_button(
                         "video-coin",
@@ -558,9 +569,8 @@ impl DetailView {
                     )
                 })
                 .child(
-                    disabled(self.video_button("triple-video", "一键三连", false)).on_click(
-                        cx.listener(|view, _, _, cx| view.triple_video(cx)),
-                    ),
+                    disabled(self.video_button("triple-video", "一键三连", false))
+                        .on_click(cx.listener(|view, _, _, cx| view.triple_video(cx))),
                 )
                 .children(error.map(|error| {
                     button_row()
@@ -606,30 +616,34 @@ impl DetailView {
         let api = self.api.clone();
         let account_revision = AccountChanges::revision(cx, Purpose::Main);
         self.tools.actions.change_request = Some(cx.spawn(async move |view, cx| {
-            let result = cx.background_executor().spawn(async move {
-                let client = api.space_client()?;
-                if client.uid() != Some(uid) {
-                    return Err(RequestError::Unavailable("主账号已切换，请重试。".into()));
-                }
-                if uid == owner {
-                    return Err(RequestError::Unavailable("无法关注自己。".into()));
-                }
-                let relationship = client.relationship(uid, owner)?;
-                if relationship.blocked() {
-                    return Err(RequestError::Unavailable("请先在用户主页解除拉黑。".into()));
-                }
-                let (change, notice) = if relationship.follows() {
-                    (RelationshipChange::Unfollow, "已取消关注。")
-                } else {
-                    (RelationshipChange::Follow, "已关注。")
-                };
-                client.edit_relations(uid, RelationEdit::Relationship(owner, change))?;
-                Ok(notice.to_owned())
-            }).await;
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let client = api.space_client()?;
+                    if client.uid() != Some(uid) {
+                        return Err(RequestError::Unavailable("主账号已切换，请重试。".into()));
+                    }
+                    if uid == owner {
+                        return Err(RequestError::Unavailable("无法关注自己。".into()));
+                    }
+                    let relationship = client.relationship(uid, owner)?;
+                    if relationship.blocked() {
+                        return Err(RequestError::Unavailable("请先在用户主页解除拉黑。".into()));
+                    }
+                    let (change, notice) = if relationship.follows() {
+                        (RelationshipChange::Unfollow, "已取消关注。")
+                    } else {
+                        (RelationshipChange::Follow, "已关注。")
+                    };
+                    client.edit_relations(uid, RelationEdit::Relationship(owner, change))?;
+                    Ok(notice.to_owned())
+                })
+                .await;
             let _ = view.update(cx, |view, cx| {
                 view.tools.actions.change_request = None;
                 if account_revision == AccountChanges::revision(cx, Purpose::Main) {
-                    view.tools.notice = Some(result.map_err(|error: RequestError| error.to_string()));
+                    view.tools.notice =
+                        Some(result.map_err(|error: RequestError| error.to_string()));
                 }
                 cx.notify();
             });

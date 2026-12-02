@@ -1,5 +1,6 @@
 use app_core::streams::{AudioTranslation, StreamOptions};
-use gpui_kit::{Context, Div, Stateful, Task, Window, div, prelude::*, rgb};
+use gpui_kit::component::button::Button;
+use gpui_kit::{Context, Div, Task, Window, div, prelude::*, rgb};
 
 use crate::ui;
 
@@ -19,16 +20,13 @@ impl DetailView {
             .is_some_and(|streams| !streams.catalog.translations.is_empty())
     }
 
-    pub(in crate::detail) fn translation_button(
-        &self,
-        cx: &Context<Self>,
-    ) -> Option<Stateful<Div>> {
+    pub(in crate::detail) fn translation_button(&self, cx: &Context<Self>) -> Option<Button> {
         if !self.has_translation() {
             return None;
         }
         let open = self.settings_open && self.options_page == OptionsPage::Translation;
         Some(
-            ui::button(self.palette, "audio-translation", "原声翻译", open)
+            ui::button("audio-translation", "原声翻译", open)
                 .aria_expanded(open)
                 .on_click(cx.listener(|view, _, window, cx| {
                     view.open_media_page(OptionsPage::Translation, window, cx)
@@ -70,7 +68,6 @@ impl DetailView {
                 super::super::options::row("原声翻译").children(choices.enumerate().map(
                     |(index, (translation, label))| {
                         ui::button(
-                            self.palette,
                             ("translation-language", index),
                             &label,
                             translation == streams.catalog.translation,

@@ -14,11 +14,11 @@ use app_core::{
     links::LinkTarget,
     streams::{LiveRoom, LiveRoomInfo},
 };
-use media_core::playback::{PictureFit, VideoOptions};
 use gpui_kit::{
     Context, Entity, EventEmitter, FocusHandle, ScrollHandle, Subscription, Task, Window,
     component::input::Input, div, prelude::*, px, rgb,
 };
+use media_core::playback::{PictureFit, VideoOptions};
 
 use crate::{
     MainView,
@@ -104,6 +104,13 @@ pub struct LiveView {
     fullscreen: Option<FullscreenMode>,
     pressed_keys: PressedKeys,
     controls_locked: bool,
+    controls_visible: bool,
+    controls_hovered: bool,
+    controls_timer: Option<Task<()>>,
+    long_controls: bool,
+    fullscreen_button_focus: FocusHandle,
+    fullscreen_focus: Option<FocusHandle>,
+    hint: crate::ui::player::Hint,
     volume_input: volume_control::VolumeInput,
     screenshot: Option<Task<()>>,
     fit: PictureFit,
@@ -122,6 +129,7 @@ pub struct LiveView {
     volume_slider: Entity<gpui_kit::component::slider::SliderState>,
     palette: Palette,
     width: f32,
+    height: f32,
     timer: Entity<shutdown::Timer>,
     _volume_events: Subscription,
     _timer_events: Subscription,
@@ -178,6 +186,13 @@ impl LiveView {
             fullscreen: None,
             pressed_keys: PressedKeys::default(),
             controls_locked: false,
+            controls_visible: false,
+            controls_hovered: false,
+            controls_timer: None,
+            long_controls: false,
+            fullscreen_button_focus: cx.focus_handle().tab_stop(true),
+            fullscreen_focus: None,
+            hint: Default::default(),
             volume_input: volume_control::VolumeInput::default(),
             screenshot: None,
             fit: PictureFit::Auto,
@@ -196,6 +211,7 @@ impl LiveView {
             volume_slider,
             palette: Palette::LIGHT,
             width: f32::from(window.viewport_size().width),
+            height: f32::from(window.viewport_size().height),
             timer,
             _volume_events: volume_events,
             _timer_events: timer_events,
@@ -243,9 +259,16 @@ impl LiveView {
         cx.notify();
     }
 
-    pub fn set_layout(&mut self, width: f32, palette: Palette, cx: &mut Context<Self>) {
-        if self.width != width || self.palette != palette {
+    pub fn set_layout(
+        &mut self,
+        width: f32,
+        height: f32,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) {
+        if self.width != width || self.height != height || self.palette != palette {
             self.width = width;
+            self.height = height;
             self.palette = palette;
             cx.notify();
         }
@@ -255,6 +278,11 @@ impl LiveView {
         self.player_window.remove(cx);
         self.fullscreen = None;
         self.controls_locked = false;
+        self.controls_visible = false;
+        self.controls_hovered = false;
+        self.controls_timer.take();
+        self.fullscreen_focus = None;
+        self.hint.clear();
         self.volume_input = volume_control::VolumeInput::default();
         self.screenshot.take();
         self.state = State::Idle;
@@ -332,7 +360,8 @@ impl LiveView {
         let Some(fraction) = self.volume_input.stepped(self.prefs.volume, delta) else {
             return;
         };
-        self.volume_slider.update(cx, |slider, cx| slider.set_value(fraction, window, cx));
+        self.volume_slider
+            .update(cx, |slider, cx| slider.set_value(fraction, window, cx));
         self.adjust_volume(fraction, true, cx);
     }
 
@@ -419,8 +448,12 @@ impl LiveView {
                     .spawn(async move {
                         let account = api.playback_account()?;
                         let quality = quality.unwrap_or_else(|| prefs.stream_profile().live.code());
-                        let room =
-                            api.streams().live_room(room, quality, audio_only, account.cookie.as_ref())?;
+                        let room = api.streams().live_room(
+                            room,
+                            quality,
+                            audio_only,
+                            account.cookie.as_ref(),
+                        )?;
                         Ok::<_, RequestError>((room, account))
                     })
                     .await;
@@ -464,7 +497,9 @@ impl LiveView {
             qualities: std::mem::take(&mut stream.qualities),
             hosts: stream.cdn_hosts(),
         });
-        let mut output = self.prefs.output(true, media_core::playback::SuperResolution::Off);
+        let mut output = self
+            .prefs
+            .output(true, media_core::playback::SuperResolution::Off);
         output.volume = self.player_volume();
         let options = media_core::playback::Options {
             start: media_core::playback::Start {
@@ -480,15 +515,22 @@ impl LiveView {
         let mode = options.mode;
         let title = self.title();
         let backend = crate::playback_backend(cx);
-        let (player, updates) = backend.start(
-            media_core::source::Source::Online(stream.into_media(self.selected_host())),
-            title.clone(),
-            options,
-            crate::application(cx).catalog().user_agent(),
-        )
-        .map_err(|error| RequestError::Unavailable(format!("无法启动播放器（{error}）。")))?;
-        let media_track =
-            media_session::Track::new(title, mode, player.as_ref(), window, cx, Self::media_command);
+        let (player, updates) = backend
+            .start(
+                media_core::source::Source::Online(stream.into_media(self.selected_host())),
+                title.clone(),
+                options,
+                crate::application(cx).catalog().user_agent(),
+            )
+            .map_err(|error| RequestError::Unavailable(format!("无法启动播放器（{error}）。")))?;
+        let media_track = media_session::Track::new(
+            title,
+            mode,
+            player.as_ref(),
+            window,
+            cx,
+            Self::media_command,
+        );
         self.state = State::Active(Active {
             player,
             media_track,
@@ -608,11 +650,9 @@ impl MainView {
                             Input::new(&self.live_input).accessibility_id("live-room-number"),
                         ),
                     )
-                    .child(
-                        ui::button(palette, "open-live-room", "打开直播间", true).on_click(
-                            cx.listener(|view, _, window, cx| view.submit_live_room(window, cx)),
-                        ),
-                    ),
+                    .child(ui::button("open-live-room", "打开直播间", true).on_click(
+                        cx.listener(|view, _, window, cx| view.submit_live_room(window, cx)),
+                    )),
             )
             .children(self.live_input_invalid.then(|| {
                 div()

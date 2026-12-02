@@ -1,6 +1,5 @@
-use gpui_kit::{
-    ClickEvent, Context, Div, Stateful, component::checkbox::Checkbox, div, prelude::*, rgb,
-};
+use gpui_kit::component::button::Button;
+use gpui_kit::{ClickEvent, Context, Div, component::checkbox::Checkbox, div, prelude::*, rgb};
 
 use app_core::history::PlaybackSettings;
 
@@ -46,21 +45,16 @@ impl DetailView {
         cx.notify();
     }
 
-    pub(super) fn settings_button(&self, cx: &Context<Self>) -> Stateful<Div> {
-        ui::button(
-            self.palette,
-            "playback-settings",
-            "播放设置",
-            self.settings_open,
-        )
-        .aria_expanded(self.settings_open)
-        .on_click(cx.listener(|view, _, window, cx| {
-            view.settings_open = !view.settings_open;
-            if view.is_player_fullscreen(window) {
-                view.show_controls(window, cx);
-            }
-            cx.notify();
-        }))
+    pub(super) fn settings_button(&self, cx: &Context<Self>) -> Button {
+        ui::button("playback-settings", "播放设置", self.settings_open)
+            .aria_expanded(self.settings_open)
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.settings_open = !view.settings_open;
+                if view.is_player_fullscreen(window) {
+                    view.show_controls(window, cx);
+                }
+                cx.notify();
+            }))
     }
 
     pub(super) fn settings_panel(&self, cx: &Context<Self>) -> Div {
@@ -97,7 +91,6 @@ impl DetailView {
                             )
                             .children([5, 10, 15].map(|seconds| {
                                 ui::button(
-                                    self.palette,
                                     ("double-click-seconds", seconds as usize),
                                     &format!("{seconds} 秒"),
                                     self.settings.seek_seconds == seconds,

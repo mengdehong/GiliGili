@@ -13,11 +13,14 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rems, rgb,
+    px, rgb,
 };
 use url::Url;
 
-use crate::{gallery::{OpenGallery, Photo, VideoCardMenu, VideoCreator}, ui};
+use crate::{
+    gallery::{OpenGallery, Photo, VideoCardMenu, VideoCreator},
+    ui,
+};
 
 use super::{flow, heading};
 use crate::dynamics_view::{
@@ -36,19 +39,22 @@ enum TextAction {
 impl DynamicsView {
     pub(super) fn post_card(&self, post: &Post, detail: bool, cx: &Context<Self>) -> Stateful<Div> {
         let id = post.id;
-        let mut card = self
-            .section()
-            .id(format!("dynamic-{}", id.0))
-            .child(self.author_row(post, cx))
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap_2()
+            .pl(px(44.))
             .child(self.post_content(post, detail, cx));
         if let Some(original) = &post.original {
             let target = original.id;
-            card = card.child(
+            body = body.child(
                 div()
                     .id("dynamic-original")
-                    .p_3()
-                    .rounded_md()
-                    .bg(rgb(self.palette.hover))
+                    .pl(px(12.))
+                    .py_2()
+                    .border_l_1()
+                    .border_color(rgb(self.palette.border))
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -72,7 +78,7 @@ impl DynamicsView {
                 .folded
                 .clone()
                 .unwrap_or_else(|| format!("展开 {} 条折叠动态", ids.len()));
-            card = card.child(
+            body = body.child(
                 Button::new("dynamic-expand-folded")
                     .self_start()
                     .ghost()
@@ -80,13 +86,16 @@ impl DynamicsView {
                     .on_click(cx.listener(move |view, _, _, cx| view.open_folded(ids.clone(), cx))),
             );
         } else if let Some(reason) = &post.folded {
-            card = card.child(self.muted(reason.clone()));
+            body = body.child(self.muted(reason.clone()));
         }
-        card = card.child(self.post_actions(post, detail, cx));
+        body = body.child(self.post_actions(post, detail, cx));
         if self.menu == Some(id) {
-            card = card.child(self.post_menu(post, cx));
+            body = body.child(self.post_menu(post, cx));
         }
-        card
+        self.section()
+            .id(format!("dynamic-{}", id.0))
+            .child(self.author_row(post, cx))
+            .child(body)
     }
 
     fn author_row(&self, post: &Post, cx: &Context<Self>) -> Div {
@@ -97,7 +106,7 @@ impl DynamicsView {
                     .id("dynamic-author")
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(12.))
                     .when_some(author.map(|author| author.id), |row, uid| {
                         row.cursor_pointer()
                             .on_click(cx.listener(move |_, _, _, cx| {
@@ -118,7 +127,14 @@ impl DynamicsView {
                             ),
                     ),
             )
-            .when(post.pinned, |row| row.child(self.muted("置顶")))
+            .when(post.pinned, |row| {
+                row.child(ui::badge(
+                    self.palette,
+                    "置顶",
+                    Some(self.palette.info),
+                    false,
+                ))
+            })
             .when(post.private, |row| row.child(self.muted("仅自己可见")))
     }
 
@@ -164,7 +180,8 @@ impl DynamicsView {
             .when(!post.body.is_empty(), |body| {
                 body.child(
                     div()
-                        .line_height(rems(1.55))
+                        .text_size(px(14.))
+                        .line_height(px(22.))
                         .when(long && !expanded, |text| {
                             text.line_clamp(5).text_ellipsis().overflow_hidden()
                         })
@@ -194,23 +211,62 @@ impl DynamicsView {
             );
         }
         if !post.pictures.is_empty() {
-            let size = if self.width < 590. { 96. } else { 132. };
+            let count = post.pictures.len();
+            let available = (self.width.min(768.) - 92.).clamp(80., 520.);
+            let columns = match count {
+                1 => 1,
+                2 | 4 => 2,
+                _ => 3,
+            };
+            let cell = (available - 4. * (columns - 1) as f32) / columns as f32;
             let photos = Rc::new(post.pictures.iter().map(Photo::from).collect::<Vec<_>>());
-            content = content.child(flow().children(post.pictures.iter().enumerate().map(
-                |(index, picture)| {
-                    let photos = photos.clone();
-                    div()
-                        .id(format!("dynamic-image-{}-{index}", id.0))
-                        .size(px(size))
-                        .rounded_md()
-                        .overflow_hidden()
-                        .cursor_pointer()
-                        .child(ui::cover(Some(&picture.url), ObjectFit::Cover))
-                        .on_click(move |_, window, cx| {
-                            OpenGallery { photos: photos.as_ref().clone(), index }.open(window, cx);
-                        })
-                },
-            )));
+            let pictures = div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .max_w_full()
+                .w(px(available))
+                .children(
+                    post.pictures
+                        .chunks(columns)
+                        .enumerate()
+                        .map(|(row, pictures)| {
+                            div()
+                                .flex()
+                                .gap(px(4.))
+                                .children(pictures.iter().enumerate().map(|(column, picture)| {
+                                    let index = row * columns + column;
+                                    let photos = photos.clone();
+                                    let (width, height, fit) = if count == 1 {
+                                        let aspect = if picture.width > 0 && picture.height > 0 {
+                                            picture.width as f32 / picture.height as f32
+                                        } else {
+                                            4. / 3.
+                                        };
+                                        let width = available.min(360.).min(280. * aspect);
+                                        (width, width / aspect, ObjectFit::Contain)
+                                    } else {
+                                        (cell, cell, ObjectFit::Cover)
+                                    };
+                                    Button::new(format!("dynamic-image-{}-{index}", id.0))
+                                        .ghost()
+                                        .p_0()
+                                        .w(px(width))
+                                        .h(px(height))
+                                        .flex_none()
+                                        .accessibility_label(format!("查看图片 {}", index + 1))
+                                        .child(ui::cover(Some(&picture.url), fit))
+                                        .on_click(move |_, window, cx| {
+                                            OpenGallery {
+                                                photos: photos.as_ref().clone(),
+                                                index,
+                                            }
+                                            .open(window, cx);
+                                        })
+                                }))
+                        }),
+                );
+            content = content.child(pictures);
         }
         if let Some(media) = &post.media {
             let link = media.url.clone();
@@ -224,7 +280,8 @@ impl DynamicsView {
                 .and_then(|target| {
                     VideoCardMenu::from_link(&target, &media.label, media.cover.as_deref(), creator)
                 });
-            let card = div().id(format!("dynamic-media-{}", id.0))
+            let card = div()
+                .id(format!("dynamic-media-{}", id.0))
                 .flex()
                 .items_center()
                 .gap_3()

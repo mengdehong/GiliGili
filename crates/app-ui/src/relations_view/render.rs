@@ -1,3 +1,5 @@
+use gpui_kit::component::Disableable;
+use gpui_kit::component::button::Button;
 use std::num::NonZeroU64;
 
 use chrono::{DateTime, Local};
@@ -81,7 +83,7 @@ impl RelationsView {
         primary: bool,
         cx: &Context<Self>,
         run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Stateful<Div> {
+    ) -> Button {
         self.control(id, label, primary, true, cx, run)
     }
 
@@ -93,12 +95,12 @@ impl RelationsView {
         enabled: bool,
         cx: &Context<Self>,
         run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Stateful<Div> {
-        let button = ui::button(self.palette, id, label, primary);
+    ) -> Button {
+        let button = ui::button(id, label, primary);
         if enabled && self.pending.is_none() {
             button.on_click(cx.listener(move |view, _, window, cx| run(view, window, cx)))
         } else {
-            button.tab_stop(false).cursor_default().opacity(0.45)
+            button.disabled(true)
         }
     }
 
@@ -132,7 +134,10 @@ impl RelationsView {
         let actions = row();
         let extra = [
             self.action("space-message", "私信", false, cx, |view, window, cx| {
-                window.dispatch_action(Box::new(crate::MessageUser(view.uid, view.name.clone())), cx);
+                window.dispatch_action(
+                    Box::new(crate::MessageUser(view.uid, view.name.clone())),
+                    cx,
+                );
             }),
             hide,
             self.action("space-report", "举报", false, cx, |view, _, cx| {
@@ -265,7 +270,7 @@ impl RelationsView {
         change: RelationshipChange,
         primary: bool,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Button {
         self.action(id, label, primary, cx, move |view, _, cx| {
             let change_edit = RelationEdit::Relationship(view.uid, change);
             match change {
@@ -499,7 +504,7 @@ impl RelationsView {
         }
     }
 
-    fn page_button(&self, label: &'static str, page: u64, cx: &Context<Self>) -> Stateful<Div> {
+    fn page_button(&self, label: &'static str, page: u64, cx: &Context<Self>) -> Button {
         let page = NonZeroU64::new(page).expect("page number is positive");
         self.action(label, label, false, cx, move |view, _, cx| {
             view.close_editor(cx);
@@ -886,7 +891,7 @@ impl RelationsView {
         group: &FollowGroup,
         selected: bool,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Button {
         let id = group.id;
         self.action(
             ("space-assign-option", index),
