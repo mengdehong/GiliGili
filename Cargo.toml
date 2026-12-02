@@ -109,3 +109,6 @@ gpui-pre-linux = { git = "https://github.com/ShareX/gpui-pre-linux.git", rev = "
 
 [profile.dev]
 debug = "line-tables-only"
+
+[profile.release.package.giligili]
+strip = "symbols"
