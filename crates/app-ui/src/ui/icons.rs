@@ -36,6 +36,7 @@ icons! {
     "captions" => "chat-lines",
     "case-sensitive" => "text",
     "chart-pie" => "stats-report",
+    "chat-lines" => "chat-lines",
     "check" => "check",
     "check-circle" => "check-circle",
     "chevron-down" => "nav-arrow-down",

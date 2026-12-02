@@ -4,11 +4,13 @@ use std::{collections::HashSet, num::NonZeroU32, sync::Arc};
 
 use gpui_kit::{
     App, Asset, Div, ElementId, FontWeight, Global, ImageSource, ObjectFit, RenderImage,
-    RenderOnce, Task, Window,
+    RenderOnce, ScrollHandle, Stateful, Task, Window,
     assets::IconName,
     component::{
         ActiveTheme, Icon,
         button::{Button, ButtonVariants},
+        scroll::Scrollbar,
+        spinner::Spinner,
     },
     div, img,
     prelude::*,
@@ -20,8 +22,31 @@ use app_core::RequestError;
 
 pub(crate) mod icons;
 pub(crate) mod player;
+pub(crate) mod split;
 pub(crate) mod theme;
 pub use theme::{ACCENT, ACCENT_INK, Palette};
+
+pub(crate) fn scroll_area(scroll: &ScrollHandle, content: Stateful<Div>) -> Div {
+    let scrollbar = Scrollbar::vertical(scroll)
+        .when_some(gpui_kit::Element::id(&content), |bar, id| {
+            bar.id((id, "scrollbar"))
+        });
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .child(
+            content
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(scroll),
+        )
+        .child(scrollbar)
+}
 
 pub enum Load<T> {
     Loading,
@@ -80,10 +105,17 @@ impl Default for AppendPage {
 }
 
 impl AppendPage {
+    pub(crate) fn available(&self) -> Option<NonZeroU32> {
+        match self {
+            Self::Available(page) => Some(*page),
+            _ => None,
+        }
+    }
+
     pub(crate) fn page_to_load(&self) -> Option<NonZeroU32> {
         match self {
-            Self::Available(page) | Self::Failed { page, .. } => Some(*page),
-            _ => None,
+            Self::Failed { page, .. } => Some(*page),
+            _ => self.available(),
         }
     }
 
@@ -92,6 +124,17 @@ impl AppendPage {
             .filter(|_| has_next)
             .map_or(Self::Finished, Self::Available)
     }
+}
+
+pub(crate) fn append_loading(cx: &App) -> Div {
+    div()
+        .flex()
+        .justify_center()
+        .items_center()
+        .gap_2()
+        .py_2()
+        .when(!cx.reduce_motion(), |row| row.child(Spinner::new()))
+        .child("加载中")
 }
 
 struct CoverImage;

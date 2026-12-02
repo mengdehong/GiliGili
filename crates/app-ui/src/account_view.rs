@@ -15,7 +15,6 @@ use gpui_kit::{
         button::{Button, ButtonVariants},
         input::Input,
         menu::{DropdownMenu, PopupMenuItem},
-        scroll::ScrollableElement,
     },
     div,
     prelude::*,
@@ -820,16 +819,12 @@ impl Render for AccountView {
                             .border_color(rgb(palette.border))
                             .child(self.account_row(None, palette, cx)),
                     );
-                root.child(
+                root.child(ui::scroll_area(
+                    &self.scroll,
                     div()
                         .id("account-list")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll)
-                        .vertical_scrollbar(&self.scroll)
                         .child(groups),
-                )
+                ))
             }
             Err(error) => root.child(ui::status(
                 palette,

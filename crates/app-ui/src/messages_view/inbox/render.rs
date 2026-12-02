@@ -3,7 +3,7 @@ use app_core::{
     messages::{InboxEntry, InboxLink, MessageBody, NoticeKind, SessionGroup},
 };
 use gpui_kit::{
-    Context, Div, FontWeight, ObjectFit,
+    Context, Div, FontWeight, ObjectFit, Window,
     assets::IconName,
     component::{
         Disableable, Selectable,
@@ -17,63 +17,83 @@ use gpui_kit::{
 };
 use std::sync::LazyLock;
 
-use crate::{messages_view::MessageEvent, ui};
+use crate::{
+    messages_view::MessageEvent,
+    ui::{
+        self,
+        split::{HandleEdge, horizontal_split_handle},
+    },
+};
 
 use super::{
     Chat, ChatAction, ChatPane, Conversation, Load, Message, MessagesView, Peer, ReportReason,
 };
 
 impl MessagesView {
-    pub(in crate::messages_view) fn inbox_view(&self, cx: &Context<Self>) -> Div {
+    pub(in crate::messages_view) fn inbox_view(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let chat = self.inbox.chat.as_ref();
+        let narrow = self.layout.narrow();
+        let list_width = self.layout.inbox_width();
+        let compact_rows = list_width < 300.;
+        let width = px(list_width * self.layout.scale);
         div()
             .flex_1()
             .flex()
             .min_h_0()
             .min_w_0()
-            .when(!self.narrow || chat.is_none(), |row| {
+            .when(!narrow || chat.is_none(), |row| {
+                let sessions = self.scroll_panel(
+                    "session-list",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .children(self.inbox.entries.items.iter().enumerate().map(
+                            |(index, entry)| self.inbox_row(index, entry, compact_rows, cx),
+                        ))
+                        .child(self.list_status(
+                            &self.inbox.entries,
+                            "暂无会话",
+                            "加载更多会话",
+                            "more-sessions",
+                            Self::load_inbox,
+                            cx,
+                        )),
+                );
                 row.child(
                     div()
                         .flex()
                         .flex_col()
                         .min_h_0()
                         .min_w_0()
-                        .when(self.narrow, |column| column.flex_1())
-                        .when(!self.narrow, |column| {
-                            column
-                                .w(px(326.))
-                                .flex_none()
-                                .border_r_1()
-                                .border_color(rgb(self.palette.border))
-                        })
+                        .relative()
+                        .when(narrow, |column| column.flex_1())
+                        .when(!narrow, |column| column.w(width).flex_none())
                         .child(self.inbox_toolbar(cx))
                         .child(self.divider())
-                        .child(
-                            self.scroll_panel("session-list")
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .children(
-                                    self.inbox
-                                        .entries
-                                        .items
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(index, entry)| self.inbox_row(index, entry, cx)),
-                                )
-                                .child(self.list_status(
-                                    &self.inbox.entries,
-                                    "暂无会话",
-                                    "加载更多会话",
-                                    "more-sessions",
-                                    Self::load_inbox,
-                                    cx,
-                                )),
-                        ),
+                        .child(sessions.when(!narrow, |list| list.mr(px(5.))))
+                        .when(!narrow, |column| {
+                            column.child(horizontal_split_handle(
+                                "inbox-divider",
+                                width,
+                                HandleEdge::Trailing,
+                                window,
+                                cx,
+                                |view, width, _, cx| {
+                                    if view.layout.resize_inbox(*width) {
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                        }),
                 )
             })
             .children(chat.map(|chat| self.chat_view(chat, cx)))
-            .when(!self.narrow && chat.is_none(), |row| {
+            .when(!narrow && chat.is_none(), |row| {
                 row.child(
                     div()
                         .flex_1()
@@ -140,7 +160,13 @@ impl MessagesView {
             )
     }
 
-    fn inbox_row(&self, index: usize, entry: &InboxEntry, cx: &Context<Self>) -> Div {
+    fn inbox_row(
+        &self,
+        index: usize,
+        entry: &InboxEntry,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let (name, avatar, preview, count, selected) = match entry {
             InboxEntry::Conversation(conversation) => (
                 &conversation.name,
@@ -185,6 +211,35 @@ impl MessagesView {
             }
             _ => None,
         };
+        let metadata = (time.is_some() || count > 0).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .gap_1()
+                .when(compact, |row| row.flex_wrap().items_center())
+                .when(!compact, |column| column.flex_col().items_end())
+                .children(time.map(|time| self.caption(time).whitespace_nowrap()))
+                .children((count > 0).then(|| {
+                    ui::badge(
+                        self.palette,
+                        if count > 99 {
+                            "99+ 未读".into()
+                        } else {
+                            format!("{count} 未读")
+                        },
+                        Some(self.palette.info),
+                        false,
+                    )
+                    .whitespace_nowrap()
+                }))
+        });
+        let (below_preview, trailing) = if compact {
+            (metadata, None)
+        } else {
+            (None, metadata)
+        };
+        let scale = self.layout.scale;
+        let avatar_size = px(if compact { 32. } else { 36. } * scale);
         let entry = entry.clone();
         let row = div()
             .id(("session-row", index))
@@ -197,11 +252,12 @@ impl MessagesView {
             .gap_2()
             .items_center()
             .p_2()
+            .when(compact, |row| row.px_1().gap_1())
             .rounded_md()
-            .min_h(px(64.))
+            .min_h(px(64. * scale))
             .when(selected, |row| row.bg(rgb(self.palette.selection)))
             .hover(|style| style.bg(rgb(self.palette.hover)))
-            .child(self.avatar(avatar, name))
+            .child(self.avatar(avatar, name).size(avatar_size))
             .child(
                 div()
                     .flex_1()
@@ -209,32 +265,12 @@ impl MessagesView {
                     .flex()
                     .flex_col()
                     .gap_1()
+                    .when(compact, |details| details.gap(px(2. * scale)))
                     .child(self.title(name.clone()).truncate())
-                    .child(self.caption(preview.clone()).truncate()),
+                    .child(self.caption(preview.clone()).truncate())
+                    .children(below_preview),
             )
-            .when(time.is_some() || count > 0, |row| {
-                row.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .gap_1()
-                        .items_end()
-                        .children(time.map(|time| self.caption(time)))
-                        .children((count > 0).then(|| {
-                            ui::badge(
-                                self.palette,
-                                if count > 99 {
-                                    "99+ 未读".into()
-                                } else {
-                                    format!("{count} 未读")
-                                },
-                                Some(self.palette.info),
-                                false,
-                            )
-                        })),
-                )
-            })
+            .children(trailing)
             .on_click(cx.listener(move |view, _, window, cx| match &entry {
                 InboxEntry::Conversation(conversation) => {
                     view.open_chat(Peer::from(conversation), window, cx);
@@ -317,10 +353,11 @@ impl MessagesView {
             .child(
                 div()
                     .min_w_0()
+                    .flex_1()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .children(self.narrow.then(|| {
+                    .children(self.layout.narrow().then(|| {
                         Button::new("close-chat")
                             .ghost()
                             .icon(IconName::ArrowLeft)
@@ -335,6 +372,8 @@ impl MessagesView {
                         info.child(
                             Button::new("chat-peer")
                                 .ghost()
+                                .min_w_0()
+                                .flex_shrink(1.)
                                 .label(chat.peer.name.clone())
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(MessageEvent::Open(profile.clone()))
@@ -342,7 +381,7 @@ impl MessagesView {
                         )
                     })
                     .when(!chat.peer.id.is_direct(), |info| {
-                        info.child(self.title(chat.peer.name.clone()))
+                        info.child(self.title(chat.peer.name.clone()).truncate())
                     }),
             )
             .child(match chat.pane {
@@ -429,9 +468,11 @@ impl MessagesView {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(
-                self.scroll_panel("conversation-history")
-                    .track_scroll(&chat.scroll)
+            .child(ui::scroll_area(
+                &chat.scroll,
+                div()
+                    .id("conversation-history")
+                    .p_3()
                     .flex()
                     .flex_col()
                     .gap_3()
@@ -452,7 +493,7 @@ impl MessagesView {
                                 self.message_row(index, owner, chat, message, cx)
                             }),
                     ),
-            )
+            ))
             .child(self.divider())
             .child(
                 div()
@@ -841,8 +882,9 @@ impl MessagesView {
                 )
             }
         };
-        div().flex_1().min_h_0().flex().flex_col().child(
-            self.scroll_panel("conversation-settings")
+        div().flex_1().min_h_0().flex().flex_col().child(self.scroll_panel(
+            "conversation-settings",
+            div()
                 .flex()
                 .flex_col()
                 .gap_3()
@@ -872,7 +914,7 @@ impl MessagesView {
                             }),
                         )),
                 ),
-        )
+        ))
     }
 }
 

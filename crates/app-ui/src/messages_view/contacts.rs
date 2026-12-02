@@ -311,8 +311,9 @@ impl MessagesView {
                     }),
             )
             .child(self.divider())
-            .child(
-                self.scroll_panel("contacts-list")
+            .child(self.scroll_panel(
+                "contacts-list",
+                div()
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -365,6 +366,6 @@ impl MessagesView {
                         Self::load_contacts,
                         cx,
                     )),
-            )
+            ))
     }
 }

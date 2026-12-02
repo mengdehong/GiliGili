@@ -14,7 +14,7 @@ use app_core::{
     messages::{MessagesClient, NoticeKind, UnreadCounts},
 };
 use gpui_kit::{
-    Context, Div, ElementId, Entity, EventEmitter, FontWeight, PromptLevel, ScrollHandle, Stateful,
+    Context, Div, ElementId, Entity, EventEmitter, FontWeight, Pixels, PromptLevel, ScrollHandle,
     Task, Window,
     assets::IconName,
     base::input::InputState,
@@ -112,6 +112,56 @@ impl<T, C> Default for Paged<T, C> {
     }
 }
 
+const DEFAULT_INBOX_WIDTH: f32 = 326.;
+const MIN_INBOX_WIDTH: f32 = 216.;
+const MAX_INBOX_WIDTH: f32 = 440.;
+const MIN_CHAT_WIDTH: f32 = 360.;
+const MIN_SPLIT_WIDTH: f32 = 700.;
+
+#[derive(Clone, Copy, PartialEq)]
+struct MessageLayout {
+    width: f32,
+    scale: f32,
+    inbox_width: f32,
+}
+
+impl Default for MessageLayout {
+    fn default() -> Self {
+        Self {
+            width: 0.,
+            scale: 1.,
+            inbox_width: DEFAULT_INBOX_WIDTH,
+        }
+    }
+}
+
+impl MessageLayout {
+    fn narrow(self) -> bool {
+        self.width < MIN_SPLIT_WIDTH
+    }
+
+    fn inbox_width(self) -> f32 {
+        if self.narrow() {
+            self.width
+        } else {
+            self.inbox_width.min(self.inbox_width_limit())
+        }
+    }
+
+    fn inbox_width_limit(self) -> f32 {
+        (self.width - MIN_CHAT_WIDTH).clamp(MIN_INBOX_WIDTH, MAX_INBOX_WIDTH)
+    }
+
+    fn resize_inbox(&mut self, width: Option<Pixels>) -> bool {
+        let requested = width.map_or(DEFAULT_INBOX_WIDTH, |width| {
+            (f32::from(width) / self.scale).clamp(MIN_INBOX_WIDTH, self.inbox_width_limit())
+        });
+        let changed = self.inbox_width != requested;
+        self.inbox_width = requested;
+        changed
+    }
+}
+
 pub(crate) struct MessagesView {
     client: Result<MessagesClient, RequestError>,
     revision: u64,
@@ -127,7 +177,7 @@ pub(crate) struct MessagesView {
     feedback: Option<String>,
     palette: Palette,
     prefs: MessagePrefs,
-    narrow: bool,
+    layout: MessageLayout,
     scrolls: RefCell<HashMap<&'static str, ScrollHandle>>,
 }
 
@@ -154,7 +204,7 @@ impl MessagesView {
             feedback: None,
             palette: Palette::LIGHT,
             prefs,
-            narrow: false,
+            layout: MessageLayout::default(),
             scrolls: RefCell::default(),
         };
         view.start_unread(cx);
@@ -206,7 +256,11 @@ impl MessagesView {
             Screen::Contacts(contacts) => contacts.share_card().cloned(),
             _ => None,
         };
-        *self = Self::new(self.prefs, self.notifications_enabled, cx);
+        *self = Self {
+            layout: self.layout,
+            palette: self.palette,
+            ..Self::new(self.prefs, self.notifications_enabled, cx)
+        };
         cx.emit(MessageEvent::UnreadChanged);
         if active {
             if let Some(card) = share {
@@ -228,13 +282,18 @@ impl MessagesView {
     pub(crate) fn set_layout(
         &mut self,
         width: f32,
+        scale: f32,
         palette: Palette,
         prefs: MessagePrefs,
         cx: &mut Context<Self>,
     ) {
-        let narrow = width < 700.;
-        if (self.narrow, self.palette) != (narrow, palette) {
-            (self.narrow, self.palette) = (narrow, palette);
+        let layout = MessageLayout {
+            width: width / scale,
+            scale,
+            ..self.layout
+        };
+        if (self.layout, self.palette) != (layout, palette) {
+            (self.layout, self.palette) = (layout, palette);
             cx.notify();
         }
         self.set_preferences(prefs, cx);
@@ -454,18 +513,10 @@ impl MessagesView {
             .flex_none()
     }
 
-    fn scroll_panel(&self, id: &'static str) -> Stateful<Div> {
+    fn scroll_panel(&self, id: &'static str, content: Div) -> Div {
         let mut scrolls = self.scrolls.borrow_mut();
-        use gpui_kit::component::scroll::ScrollableElement;
         let scroll = scrolls.entry(id).or_default();
-        div()
-            .id(id)
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(scroll)
-            .vertical_scrollbar(scroll)
-            .p_3()
+        ui::scroll_area(scroll, content.id(id).p_3())
     }
 
     fn avatar(&self, image: Option<&String>, name: &str) -> Div {
@@ -491,7 +542,7 @@ impl MessagesView {
 }
 
 impl Render for MessagesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if matches!(self.screen, Screen::Inbox) {
             self.acknowledge_displayed_chat(cx);
         }
@@ -554,7 +605,7 @@ impl Render for MessagesView {
             );
         let body = match (&self.client, &self.screen) {
             (_, Screen::Settings(settings)) => self.settings_view(settings, cx),
-            (Ok(_), Screen::Inbox) => self.inbox_view(cx),
+            (Ok(_), Screen::Inbox) => self.inbox_view(window, cx),
             (Ok(_), Screen::Notices(page)) => self.notices_view(page, cx),
             (Ok(_), Screen::Contacts(page)) => self.contacts_view(page, cx),
             (Err(error), _) => div().flex_1().p_4().child(

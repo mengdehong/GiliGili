@@ -246,14 +246,15 @@ impl MessagesView {
                 .child(self.server_settings(settings, cx))
                 .child(self.keyword_settings(settings, cx))
         };
-        div().flex_1().min_h_0().flex().flex_col().child(
-            self.scroll_panel("message-settings-options")
+        div().flex_1().min_h_0().flex().flex_col().child(self.scroll_panel(
+            "message-settings-options",
+            div()
                 .flex()
                 .flex_col()
                 .gap_3()
                 .child(local)
                 .child(remote),
-        )
+        ))
     }
 
     fn server_settings(&self, settings: &SettingsPage, cx: &Context<Self>) -> Div {

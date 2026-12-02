@@ -191,8 +191,9 @@ impl MessagesView {
                     ),
             )
             .child(self.divider())
-            .child(
-                self.scroll_panel("notifications-list")
+            .child(self.scroll_panel(
+                "notifications-list",
+                div()
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -211,7 +212,7 @@ impl MessagesView {
                         Self::load_notices,
                         cx,
                     )),
-            )
+            ))
     }
 
     fn notice_row(
@@ -335,8 +336,9 @@ impl MessagesView {
                     .child(self.title("点赞详情")),
             )
             .child(self.divider())
-            .child(
-                self.scroll_panel("like-details")
+            .child(self.scroll_panel(
+                "like-details",
+                div()
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -374,6 +376,6 @@ impl MessagesView {
                         Self::load_likes,
                         cx,
                     )),
-            )
+            ))
     }
 }
