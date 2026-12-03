@@ -19,7 +19,7 @@ use media_core::source::{Media, MediaCandidate};
 use url::Url;
 
 use crate::{
-    detail::VideoFrame,
+    playback::VideoFrame,
     preferences::{LivePhotoPreview, media::MediaPrefs},
     ui::{self, Palette},
 };
@@ -162,9 +162,9 @@ impl Gallery {
 
     fn stop_motion(&mut self, cx: &mut Context<Self>) {
         if let Some(Ok(motion)) = self.motion.take()
-            && let Some(image) = motion.frame.read(cx).image.clone()
+            && let Some(image) = motion.frame.read(cx).current.clone()
         {
-            cx.defer(move |cx| cx.drop_image(image, None));
+            cx.defer(move |cx| cx.drop_image(image.image, None));
         }
     }
 
@@ -205,7 +205,6 @@ impl Gallery {
             mode: Mode::Video,
             video: Default::default(),
             output,
-            #[cfg(target_os = "linux")]
             target: window.video_target(),
         };
         let backend = crate::playback_backend(cx);
@@ -228,9 +227,7 @@ impl Gallery {
                                     let Some(Ok(motion)) = &mut gallery.motion else {
                                         return;
                                     };
-                                    if let Some(image) =
-                                        update.frame.map(crate::playback::render_frame)
-                                    {
+                                    if let Some(image) = update.frame {
                                         motion.frame.update(cx, |frame, cx| {
                                             frame.replace(Some(image), window, cx);
                                         });
@@ -409,7 +406,7 @@ impl Gallery {
                     .absolute()
                     .inset_0(),
                 );
-            if motion.frame.read(cx).image.is_some() {
+            if motion.frame.read(cx).current.is_some() {
                 return area;
             }
         }

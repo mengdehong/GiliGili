@@ -1,8 +1,8 @@
 use std::ptr;
 
-use image::RgbaImage;
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
+use media_core::playback::BgraImage;
 
 use super::renderer::{RenderContext, end_param, param, render_image};
 
@@ -21,7 +21,7 @@ impl<'mpv> SoftwareRenderer<'mpv> {
         })
     }
 
-    pub fn frame(&mut self, size: [u32; 2], rotation: i64) -> Result<Option<RgbaImage>, String> {
+    pub fn frame(&mut self, size: [u32; 2], rotation: i64) -> Result<Option<BgraImage>, String> {
         let layout = (size, rotation);
         if !self.context.has_frame() && self.layout.is_none_or(|previous| previous == layout) {
             return Ok(None);

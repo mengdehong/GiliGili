@@ -14,7 +14,9 @@ use crate::{
     ui::{self, Palette},
 };
 
-use super::{DetailView, Phase, Playback, VideoFrame, input::PressedKeys, video_layout};
+use crate::playback::VideoFrame;
+
+use super::{DetailView, Phase, Playback, input::PressedKeys, video_layout};
 
 const MIN_SIZE: Size<Pixels> = size(px(250.), px(140.));
 const HEADER: Pixels = px(38.);
@@ -315,7 +317,7 @@ impl PipSource for DetailView {
         };
         self.frame
             .read(cx)
-            .image
+            .current
             .is_some()
             .then(|| status.display_size.unwrap_or([16, 9]))
     }

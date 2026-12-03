@@ -182,7 +182,6 @@ fn run(
         mode,
         video,
         output,
-        #[cfg(target_os = "linux")]
         target,
     } = options;
     let audio_only = matches!(mode, Mode::Audio | Mode::Live { audio_only: true });
@@ -262,7 +261,6 @@ fn run(
                 &mpv,
                 output.hardware,
                 output.super_resolution,
-                #[cfg(target_os = "linux")]
                 target.as_ref(),
             )
         })
@@ -385,7 +383,6 @@ fn play_url(
                         *viewport = size;
                         continue;
                     }
-                    #[cfg(target_os = "linux")]
                     Command::CaptureFrame { frame, reply } => {
                         let result = renderer
                             .as_ref()
@@ -659,7 +656,6 @@ fn control(
             Ok(())
         }
         Command::SetSuperResolution(_) | Command::Resize(_) | Command::SetSubtitle { .. } => Ok(()),
-        #[cfg(target_os = "linux")]
         Command::CaptureFrame { .. } => Ok(()),
         Command::Rotate(degrees) => mpv.set_property("video-rotate", i64::from(degrees)),
         Command::SeekTo { position, .. } => {

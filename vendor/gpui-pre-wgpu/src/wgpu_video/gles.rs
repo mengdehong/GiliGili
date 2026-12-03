@@ -10,7 +10,7 @@ use std::{
     path::Path,
     ptr,
 };
-use video_frame::{Buffer, Frame, GpuUse, Target};
+use video_frame::linux::{Buffer, Frame, GpuUse, Target};
 use wgpu::hal::{self, api::Gles, gles::AdapterContext};
 
 use super::{FORMAT, VideoCompletions, VideoImports, VideoTexture, video_texture_extent};

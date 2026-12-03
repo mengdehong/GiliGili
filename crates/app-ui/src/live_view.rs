@@ -19,10 +19,11 @@ use gpui_kit::{
 };
 use media_core::playback::{PictureFit, VideoOptions};
 
+use crate::playback::VideoFrame;
+
 use crate::{
     account_view::AccountChanges,
     detail::{
-        VideoFrame,
         input::{FullscreenMode, PressedKeys},
         pip::PlayerWindow,
     },
@@ -511,7 +512,6 @@ impl LiveView {
             },
             video: VideoOptions::default(),
             output,
-            #[cfg(target_os = "linux")]
             target: window.video_target(),
         };
         let mode = options.mode;
@@ -569,7 +569,7 @@ impl LiveView {
         let State::Active(active) = &mut self.state else {
             return false;
         };
-        if let Some(frame) = update.frame.map(crate::playback::render_frame) {
+        if let Some(frame) = update.frame {
             self.frame
                 .update(cx, |entity, cx| entity.replace(Some(frame), window, cx));
         }

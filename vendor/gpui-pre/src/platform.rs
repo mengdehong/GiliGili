@@ -1905,16 +1905,14 @@ pub trait PlatformAtlas {
     ) -> Result<Option<AtlasTile>>;
     fn remove(&self, key: &AtlasKey);
 
-    #[cfg(target_os = "linux")]
     fn video_target(&self) -> Option<video_frame::Target> {
         None
     }
 
-    #[cfg(target_os = "linux")]
     fn get_or_insert_video_frame(
         &self,
         _key: AtlasKey,
-        _frame: Arc<video_frame::Frame>,
+        _frame: video_frame::SharedFrame,
     ) -> Result<Option<AtlasTile>> {
         anyhow::bail!("当前渲染器无法显示共享视频画面")
     }

@@ -5625,7 +5625,6 @@ impl Window {
         Ok(())
     }
 
-    #[cfg(target_os = "linux")]
     #[allow(missing_docs)]
     pub fn video_target(&self) -> Option<video_frame::Target> {
         self.sprite_atlas.video_target()
@@ -5675,7 +5674,6 @@ impl Window {
                 )))
             })
         };
-        #[cfg(target_os = "linux")]
         let tile = if let Some(frame) = data.video_frame() {
             match self
                 .sprite_atlas
@@ -5690,8 +5688,6 @@ impl Window {
         } else {
             raster_tile(key)?
         };
-        #[cfg(not(target_os = "linux"))]
-        let tile = raster_tile(key)?;
         let Some(tile) = tile else { return Ok(()) };
 
         let visible_bounds_snapped = self.snap_bounds(visible_bounds);

@@ -4998,7 +4998,6 @@ dependencies = [
  "async-channel",
  "async-io",
  "futures-util",
- "image",
  "serde",
  "video-frame",
 ]
@@ -8987,6 +8986,7 @@ name = "video-frame"
 version = "0.1.0"
 dependencies = [
  "drm-fourcc",
+ "image",
 ]
 
 [[package]]

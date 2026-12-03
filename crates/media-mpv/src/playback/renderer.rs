@@ -7,10 +7,11 @@ use std::{
     ptr::{self, NonNull},
 };
 
-use image::RgbaImage;
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
-use media_core::playback::{Frame, HardwareDecode, SuperResolution};
+use media_core::playback::{
+    BgraImage, Frame, HardwareDecode, SharedFrame, SuperResolution, Target,
+};
 
 use super::software::SoftwareRenderer;
 
@@ -32,12 +33,16 @@ impl<'mpv> Renderer<'mpv> {
         mpv: &'mpv Mpv,
         hardware_decode: HardwareDecode,
         super_resolution: SuperResolution,
-        #[cfg(target_os = "linux")] target: Option<&video_frame::Target>,
+        _target: Option<&Target>,
     ) -> Result<Self, String> {
         #[cfg(target_os = "linux")]
-        let gpu = gpu::GpuRenderer::new(mpv, hardware_decode, target)
-            .ok()
-            .map(Box::new);
+        let gpu = gpu::GpuRenderer::new(
+            mpv,
+            hardware_decode,
+            _target.map(|Target::DmaBuf(target)| target),
+        )
+        .ok()
+        .map(Box::new);
         #[cfg(target_os = "linux")]
         let output = match gpu {
             Some(renderer) => Output::Gpu(renderer),
@@ -103,10 +108,13 @@ impl<'mpv> Renderer<'mpv> {
         }
     }
 
-    #[cfg(target_os = "linux")]
-    pub fn capture(&self, frame: &video_frame::Frame) -> Result<RgbaImage, String> {
+    pub fn capture(&self, _frame: &SharedFrame) -> Result<BgraImage, String> {
         match &self.output {
-            Output::Gpu(renderer) => renderer.capture(frame),
+            #[cfg(target_os = "linux")]
+            Output::Gpu(renderer) => {
+                let SharedFrame::DmaBuf(frame) = _frame;
+                renderer.capture(frame)
+            }
             Output::Software(_) => Err("视频画面不可用".into()),
         }
     }
@@ -137,7 +145,7 @@ pub(super) fn render_image(
     size: [u32; 2],
     mut pixels: Vec<u8>,
     rotation: i64,
-) -> Result<RgbaImage, String> {
+) -> Result<BgraImage, String> {
     for alpha in pixels.iter_mut().skip(3).step_by(4) {
         *alpha = 255;
     }
@@ -148,7 +156,7 @@ pub(super) fn render_image(
         270 => image::imageops::rotate270(&image),
         _ => image,
     };
-    Ok(image)
+    Ok(BgraImage::from_bgra(image))
 }
 
 pub(super) struct RenderContext<'mpv> {

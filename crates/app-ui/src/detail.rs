@@ -29,7 +29,7 @@ use std::{
 
 use gpui_kit::{
     ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, MouseButton,
-    ObjectFit, RenderImage, ScrollHandle, Stateful, Subscription, Task, Window, WindowVisibility,
+    ObjectFit, ScrollHandle, Stateful, Subscription, Task, Window, WindowVisibility,
     base::{SelectableText, TextSelection, input::InputState},
     component::{
         menu::{ContextMenuExt, PopupMenuItem},
@@ -49,6 +49,8 @@ use app_core::{
     pgc::{Season, SeasonLink},
     streams::StreamOptions,
 };
+
+use crate::playback::VideoFrame;
 
 use crate::{
     Incognito, LocalHistory,
@@ -313,46 +315,6 @@ enum Playback {
 impl Playback {
     fn failed(error: RequestError) -> Self {
         Self::Failed { error, retry: None }
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct VideoFrame {
-    pub(crate) image: Option<Arc<RenderImage>>,
-    contained: bool,
-}
-
-impl VideoFrame {
-    pub(crate) fn contained() -> Self {
-        Self {
-            contained: true,
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn replace(
-        &mut self,
-        frame: Option<Arc<RenderImage>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(old) = std::mem::replace(&mut self.image, frame) {
-            cx.drop_image(old, Some(window));
-        }
-        cx.notify();
-    }
-}
-
-impl Render for VideoFrame {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().children(self.image.clone().map(|frame| {
-            let fit = if self.contained {
-                ObjectFit::Contain
-            } else {
-                ObjectFit::Fill
-            };
-            img(frame).size_full().object_fit(fit)
-        }))
     }
 }
 
@@ -963,7 +925,6 @@ impl DetailView {
             },
             video: self.video_options(),
             output,
-            #[cfg(target_os = "linux")]
             target: window.video_target(),
         };
         let mode = options.mode;
@@ -1310,8 +1271,8 @@ impl DetailView {
         else {
             return;
         };
-        if let Some(frame) = update.frame.map(crate::playback::render_frame) {
-            if self.frame.read(cx).image.is_none() {
+        if let Some(frame) = update.frame {
+            if self.frame.read(cx).current.is_none() {
                 cx.notify();
             }
             self.frame
@@ -2172,7 +2133,7 @@ impl DetailView {
                     )
                     .children(
                         cover
-                            .filter(|_| self.frame.read(cx).image.is_none())
+                            .filter(|_| self.frame.read(cx).current.is_none())
                             .map(|cover| self.player_poster(Some(cover))),
                     )
                     .child(video)

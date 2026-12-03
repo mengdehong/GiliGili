@@ -496,7 +496,7 @@ features = [
     "Win32_System_WindowsProgramming",
 ]
 
-[target.'cfg(target_os = "linux")'.dependencies.video-frame]
+[dependencies.video-frame]
 path = "../../crates/video-frame"
 
 [lints.cargo]

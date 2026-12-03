@@ -10,9 +10,12 @@ use std::{
 
 use gbm::{BufferObjectFlags, Device, Modifier};
 use glow::HasContext;
-use image::RgbaImage;
 use khronos_egl as egl;
-use video_frame::{Buffer, Frame, ImportFeedback};
+use media_core::playback::BgraImage;
+use video_frame::{
+    ImportFeedback,
+    linux::{Buffer, Frame},
+};
 
 use super::{Display, Framebuffer, procedure, read_pixels, render_image};
 
@@ -215,7 +218,7 @@ pub(super) struct Slot {
 }
 
 impl Slot {
-    pub(super) fn capture(slots: &[Self], frame: &Frame) -> Result<RgbaImage, String> {
+    pub(super) fn capture(slots: &[Self], frame: &Frame) -> Result<BgraImage, String> {
         let slot = slots
             .iter()
             .find(|slot| ptr::eq(slot.lease.as_ptr(), frame))

@@ -18,13 +18,12 @@ use std::{
 };
 
 use glow::HasContext;
-use image::RgbaImage;
 use khronos_egl as egl;
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
 use tempfile::TempDir;
 
-use media_core::playback::{Frame, HardwareDecode, SuperResolution};
+use media_core::playback::{BgraImage, Frame, HardwareDecode, SharedFrame, SuperResolution};
 
 use super::{RenderContext, check, end_param, fit, orient, param, render_image};
 use shared::{SharedPool, Slot};
@@ -88,7 +87,7 @@ impl<'mpv> GpuRenderer<'mpv> {
     pub(super) fn new(
         mpv: &'mpv Mpv,
         hardware_decode: HardwareDecode,
-        target: Option<&video_frame::Target>,
+        target: Option<&video_frame::linux::Target>,
     ) -> Result<Self, String> {
         if let Some(target) = target {
             match Self::open_shared(mpv, hardware_decode, target) {
@@ -128,7 +127,7 @@ impl<'mpv> GpuRenderer<'mpv> {
     fn open_shared(
         mpv: &'mpv Mpv,
         hardware_decode: HardwareDecode,
-        target: &video_frame::Target,
+        target: &video_frame::linux::Target,
     ) -> Result<Self, String> {
         let render_node = OpenOptions::new()
             .read(true)
@@ -287,7 +286,7 @@ impl<'mpv> GpuRenderer<'mpv> {
                     Err(error) => Err(error),
                 };
                 match frame {
-                    Ok(frame) => Frame::Shared(frame),
+                    Ok(frame) => Frame::Shared(SharedFrame::DmaBuf(frame)),
                     Err(error) => {
                         self.redraw = true;
                         self.output.fallback(&error)?.render(&self.context, size)?
@@ -300,7 +299,7 @@ impl<'mpv> GpuRenderer<'mpv> {
         Ok(Some(frame))
     }
 
-    pub(super) fn capture(&self, frame: &video_frame::Frame) -> Result<RgbaImage, String> {
+    pub(super) fn capture(&self, frame: &video_frame::linux::Frame) -> Result<BgraImage, String> {
         let slots = match &self.output {
             Output::Shared(pool) => &pool.slots,
             Output::Pixels { retired, .. } if !retired.is_empty() => retired,

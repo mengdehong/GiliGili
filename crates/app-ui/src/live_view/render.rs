@@ -906,7 +906,7 @@ impl PipSource for LiveView {
 
     fn pip_display_size(&self, cx: &App) -> Option<[u32; 2]> {
         let active = self.active()?;
-        self.frame.read(cx).image.as_ref()?;
+        self.frame.read(cx).current.as_ref()?;
         Some(active.status.display_size.unwrap_or([16, 9]))
     }
 

@@ -10,7 +10,7 @@ use std::{
     path::PathBuf,
     sync::Arc,
 };
-use video_frame::{Buffer, Frame, GpuUse, Target};
+use video_frame::linux::{Buffer, Frame, GpuUse, Target};
 use wgpu::hal::{api::Vulkan, vulkan};
 
 use super::{VideoCompletions, VideoImports, VideoTexture, video_texture_extent};
