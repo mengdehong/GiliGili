@@ -519,20 +519,6 @@ impl Text {
             ));
         }
         let mask = window.content_mask().bounds;
-        let outline_offsets: &[(f32, f32)] = if self.outline > 0. {
-            &[
-                (1., 0.),
-                (-1., 0.),
-                (0., 1.),
-                (0., -1.),
-                (0.707, 0.707),
-                (-0.707, 0.707),
-                (0.707, -0.707),
-                (-0.707, -0.707),
-            ]
-        } else {
-            &[]
-        };
         for part in &self.parts {
             let origin = origin + part.offset + point(self.padding_x, px(0.));
             let line = &part.line;
@@ -549,14 +535,16 @@ impl Text {
                     })
                 })
             };
-            if !outline_offsets.is_empty() {
-                let color = gpui_kit::black().opacity(opacity);
+            if self.outline > 0. {
                 for (font, glyph, at) in glyphs().filter(|(_, glyph, _)| !glyph.is_emoji) {
-                    for &(dx, dy) in outline_offsets {
-                        let offset = point(px(dx * self.outline), px(dy * self.outline));
-                        let _ =
-                            window.paint_glyph(at + offset, font, glyph.id, line.font_size, color);
-                    }
+                    let _ = window.paint_glyph_outline(
+                        at,
+                        font,
+                        glyph.id,
+                        line.font_size,
+                        px(self.outline),
+                        opacity,
+                    );
                 }
             }
             for (font, glyph, at) in glyphs() {
