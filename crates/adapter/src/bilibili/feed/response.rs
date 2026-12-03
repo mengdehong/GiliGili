@@ -8,8 +8,9 @@ use super::{
     WeeklyIssue, missing_data,
 };
 use crate::bilibili::{
-    comments, cover_url,
+    comments,
     links::{is_main_host, number},
+    original_image_url,
 };
 
 pub(super) fn array(value: &Value) -> Result<&[Value], RequestError> {
@@ -62,7 +63,9 @@ pub(super) fn video_card(row: &Value) -> Option<Card> {
     Some(Card {
         target,
         title: text(&row["title"])?.into(),
-        cover: text(&row["pic"]).and_then(cover_url).map(Into::into),
+        cover: text(&row["pic"])
+            .and_then(original_image_url)
+            .map(Into::into),
         owner: text(&owner["name"]).unwrap_or_default().into(),
         owner_id: id(&owner["mid"]),
         aid,
@@ -113,7 +116,9 @@ pub(super) fn app_card(row: &Value) -> Option<Card> {
     Some(Card {
         target,
         title: text(&row["title"])?.into(),
-        cover: text(&row["cover"]).and_then(cover_url).map(Into::into),
+        cover: text(&row["cover"])
+            .and_then(original_image_url)
+            .map(Into::into),
         owner: owner.into(),
         owner_id: id(&args["up_id"]),
         aid,
@@ -141,7 +146,7 @@ pub(super) fn season_card(row: &Value) -> Option<Card> {
         title: text(&row["title"])?.into(),
         cover: text(&row["ss_horizontal_cover"])
             .or_else(|| text(&row["cover"]))
-            .and_then(cover_url)
+            .and_then(original_image_url)
             .map(Into::into),
         owner: String::new(),
         owner_id: None,

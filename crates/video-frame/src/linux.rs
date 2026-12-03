@@ -55,6 +55,11 @@ impl Frame {
         Some(GpuUse(self))
     }
 
+    pub fn gpu_use(self: Arc<Self>) -> GpuUse {
+        *self.gpu_uses.lock().unwrap() += 1;
+        GpuUse(self)
+    }
+
     pub fn readback<T>(&self, timeout: Duration, read: impl FnOnce() -> T) -> Option<T> {
         let (uses, _) = self
             .idle

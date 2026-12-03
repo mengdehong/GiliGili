@@ -7,7 +7,7 @@ use app_core::{
 };
 use chrono::{DateTime, Local};
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Div, FontWeight, ObjectFit, Pixels, RenderOnce, SharedString,
+    Anchor, AnyElement, App, Context, Div, FontWeight, Pixels, RenderOnce, SharedString,
     TextOverflow, Window,
     assets::IconName,
     component::{
@@ -743,7 +743,7 @@ impl MainView {
             .h(layout.cover)
             .rounded(px(4.))
             .overflow_hidden()
-            .child(ui::cover(card.cover.as_ref(), ObjectFit::Cover))
+            .child(ui::feed_cover(card.cover.as_deref()))
             .children(preview.map(|frame| div().absolute().inset_0().child(frame)))
             .children(card.duration.map(|time| {
                 div()

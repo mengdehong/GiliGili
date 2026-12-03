@@ -59,6 +59,8 @@ const WEB_ORIGIN: &str = "https://www.bilibili.com";
 const API: &str = "https://api.bilibili.com";
 const LIVE_SITE: &str = "https://live.bilibili.com";
 const LIVE_API: &str = "https://api.live.bilibili.com";
+const COVER_WIDTH: u16 = 640;
+const COVER_HEIGHT: u16 = 360;
 
 #[derive(Clone)]
 pub(crate) struct Api {
@@ -328,6 +330,17 @@ impl app_core::Catalog for Api {
 impl app_core::Assets for Api {
     fn cover(&self, url: &str) -> Result<Vec<u8>, RequestError> {
         self.fetch_cover(cover_url(url), 4 * 1024 * 1024)
+    }
+
+    fn sized_cover(&self, url: &str, size: app_core::CoverSize) -> Result<Vec<u8>, RequestError> {
+        self.fetch_cover(
+            sized_cover_url(
+                url,
+                size.width.get().min(COVER_WIDTH),
+                size.height.get().min(COVER_HEIGHT),
+            ),
+            4 * 1024 * 1024,
+        )
     }
 
     fn original_cover(&self, url: &str) -> Result<Vec<u8>, RequestError> {
@@ -712,7 +725,7 @@ fn canonical_bvid(bvid: &str) -> Option<Bvid> {
 }
 
 fn cover_url(url: &str) -> Option<Url> {
-    sized_cover_url(url, 640, 360)
+    sized_cover_url(url, COVER_WIDTH, COVER_HEIGHT)
 }
 
 fn sized_cover_url(url: &str, width: u16, height: u16) -> Option<Url> {

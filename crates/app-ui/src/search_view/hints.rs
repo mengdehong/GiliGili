@@ -37,9 +37,8 @@ impl<T> BrowseHint<T> {
     }
 }
 
-pub(crate) struct BrowseHints {
+pub(super) struct BrowseHints {
     account: SearchAccount,
-    browse_opened: bool,
     pub(super) hot: Option<BrowseHint<Vec<String>>>,
     pub(super) discovery: Option<BrowseHint<Vec<String>>>,
     pub(super) default: Option<BrowseHint<Option<SearchDefault>>>,
@@ -49,34 +48,33 @@ pub(crate) struct BrowseHints {
 }
 
 impl BrowseHints {
-    pub(crate) fn init(cx: &mut App) {
-        let hints = cx.new(|cx| {
-            let mut hints = Self {
-                account: SearchAccount::current(cx),
-                browse_opened: false,
-                hot: None,
-                discovery: None,
-                default: None,
-                _account_changes: cx.observe_global::<AccountChanges>(Self::refresh_account),
-                _incognito_changes: cx.observe_global::<Incognito>(Self::refresh_account),
-                _restored: cx.observe_global::<DataRestored>(Self::refresh),
-            };
-            hints.refresh(cx);
-            hints
+    fn get_or_init(cx: &mut App) -> Entity<Self> {
+        if let Some(hints) = cx.try_global::<GlobalBrowseHints>() {
+            return hints.0.clone();
+        }
+        let hints = cx.new(|cx| Self {
+            account: SearchAccount::current(cx),
+            hot: None,
+            discovery: None,
+            default: None,
+            _account_changes: cx.observe_global::<AccountChanges>(Self::refresh_account),
+            _incognito_changes: cx.observe_global::<Incognito>(Self::refresh_account),
+            _restored: cx.observe_global::<DataRestored>(Self::refresh),
         });
-        cx.set_global(GlobalBrowseHints(hints));
+        cx.set_global(GlobalBrowseHints(hints.clone()));
+        hints
     }
 
     pub(super) fn entity(cx: &App) -> &Entity<Self> {
         &cx.global::<GlobalBrowseHints>().0
     }
 
-    pub(crate) fn input<V: 'static>(
+    pub(super) fn input<V: 'static>(
         fallback: &'static str,
         window: &mut Window,
         cx: &mut Context<V>,
     ) -> (Entity<InputState>, Subscription) {
-        let hints = Self::entity(cx).clone();
+        let hints = Self::get_or_init(cx);
         let placeholder = hints
             .read(cx)
             .default_candidate()
@@ -133,11 +131,6 @@ impl BrowseHints {
         }
     }
 
-    pub(super) fn open(&mut self, cx: &mut Context<Self>) {
-        self.browse_opened = true;
-        self.refresh(cx);
-    }
-
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
         let account = SearchAccount::current(cx);
         let mut changed = self.account != account;
@@ -154,20 +147,18 @@ impl BrowseHints {
             |search, cookie| search.search_default(cookie),
             cx,
         );
-        if self.browse_opened {
-            changed |= self.sync_hint(
-                SearchHint::Hot,
-                |hints| &mut hints.hot,
-                |search, cookie| search.search_hot(cookie),
-                cx,
-            );
-            changed |= self.sync_hint(
-                SearchHint::Discovery,
-                |hints| &mut hints.discovery,
-                |search, cookie| search.search_discovery(cookie),
-                cx,
-            );
-        }
+        changed |= self.sync_hint(
+            SearchHint::Hot,
+            |hints| &mut hints.hot,
+            |search, cookie| search.search_hot(cookie),
+            cx,
+        );
+        changed |= self.sync_hint(
+            SearchHint::Discovery,
+            |hints| &mut hints.discovery,
+            |search, cookie| search.search_discovery(cookie),
+            cx,
+        );
         if changed {
             cx.notify();
         }

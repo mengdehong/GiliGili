@@ -300,7 +300,7 @@ impl Application {
     }
 }
 
-pub trait QueueStore {
+pub trait QueueStore: Send {
     fn entries(&self) -> &[Entry];
     fn get(&self, key: &Key) -> Option<&Entry> {
         self.entries().iter().find(|entry| entry.has_key(key))

@@ -10,10 +10,10 @@ use std::{
     path::Path,
     ptr,
 };
-use video_frame::linux::{Buffer, Frame, GpuUse, Target};
+use video_frame::linux::{Buffer, Frame, Target};
 use wgpu::hal::{self, api::Gles, gles::AdapterContext};
 
-use super::{FORMAT, VideoCompletions, VideoImports, VideoTexture, video_texture_extent};
+use super::{FORMAT, VideoImports, video_texture_extent};
 
 const EGL_NONE: i32 = 0x3038;
 const EGL_EXTENSIONS: i32 = 0x3055;
@@ -56,7 +56,7 @@ struct EglInterop {
 pub(super) struct GlesVideo {
     egl: EglInterop,
     target: Target,
-    imports: VideoImports<wgpu::Texture>,
+    imports: VideoImports<wgpu::TextureView>,
 }
 
 impl EglInterop {
@@ -200,11 +200,14 @@ impl EglInterop {
                 &mut count,
             )
         } == 0
-            || !modifiers
-                .iter()
-                .zip(external_only)
-                .take(count as usize)
-                .any(|(modifier, external)| *modifier == Buffer::MODIFIER && external == 0)
+        {
+            return None;
+        }
+        if !modifiers
+            .iter()
+            .zip(external_only)
+            .take(count as usize)
+            .any(|(modifier, external)| *modifier == Buffer::MODIFIER && external == 0)
         {
             return None;
         }
@@ -342,17 +345,13 @@ impl GlesVideo {
         self.imports.clear();
     }
 
-    pub(super) fn copy_frame(
+    pub(super) fn import_frame(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        destination: &VideoTexture,
-        gpu_use: GpuUse,
-        completions: &VideoCompletions,
-    ) -> Result<()> {
-        let frame = gpu_use.frame();
+        frame: &Frame,
+    ) -> Result<wgpu::TextureView> {
         let extent = video_texture_extent(&frame.buffer);
-        let source = self.imports.get_or_insert(&frame.buffer, |buffer| {
+        let view = self.imports.get_or_insert(&frame.buffer, |buffer| {
             let hal_device = unsafe { device.as_hal::<Gles>() }.context("视频设备不是 EGL 设备")?;
             let texture = self.egl.import(hal_device.context(), buffer)?;
             let hal_texture = unsafe {
@@ -365,7 +364,7 @@ impl GlesVideo {
                         sample_count: 1,
                         dimension: wgpu::TextureDimension::D2,
                         format: FORMAT,
-                        usage: wgpu::TextureUses::COPY_SRC,
+                        usage: wgpu::TextureUses::RESOURCE,
                         memory_flags: hal::MemoryFlags::empty(),
                         view_formats: Vec::new(),
                     },
@@ -383,28 +382,16 @@ impl GlesVideo {
                         sample_count: 1,
                         dimension: wgpu::TextureDimension::D2,
                         format: FORMAT,
-                        usage: wgpu::TextureUsages::COPY_SRC,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[],
                     },
-                    wgpu::TextureUses::COPY_SRC,
+                    wgpu::TextureUses::RESOURCE,
                 )
             };
-            Ok(texture)
+            Ok(texture.create_view(&wgpu::TextureViewDescriptor::default()))
         })?;
         let hal_device = unsafe { device.as_hal::<Gles>() }.context("视频设备不是 EGL 设备")?;
         self.egl.wait_for_frame(hal_device.context(), frame)?;
-        drop(hal_device);
-
-        let mut copy = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("copy EGL video frame"),
-        });
-        copy.copy_texture_to_texture(
-            source.as_image_copy(),
-            destination.texture.as_image_copy(),
-            extent,
-        );
-        queue.submit([copy.finish()]);
-        completions.register(queue, gpu_use);
-        Ok(())
+        Ok(view)
     }
 }

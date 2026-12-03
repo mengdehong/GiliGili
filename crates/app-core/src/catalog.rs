@@ -6,7 +6,7 @@ use crate::{
 use http::HeaderValue;
 use std::{
     fmt,
-    num::{NonZeroU32, NonZeroU64},
+    num::{NonZeroU16, NonZeroU32, NonZeroU64},
     time::Duration,
 };
 use url::Url;
@@ -174,8 +174,15 @@ pub fn bili_image_host(url: &Url) -> bool {
         .is_some_and(|host| host == "hdslb.com" || host.ends_with(".hdslb.com"))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CoverSize {
+    pub width: NonZeroU16,
+    pub height: NonZeroU16,
+}
+
 pub trait Assets {
     fn cover(&self, url: &str) -> Result<Vec<u8>, RequestError>;
+    fn sized_cover(&self, url: &str, size: CoverSize) -> Result<Vec<u8>, RequestError>;
     fn original_cover(&self, url: &str) -> Result<Vec<u8>, RequestError>;
     fn write_live_photo(
         &self,

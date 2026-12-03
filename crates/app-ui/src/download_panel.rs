@@ -228,7 +228,12 @@ impl DownloadPanel {
 
     fn ready(&self, selection: &Selection, palette: Palette, cx: &Context<Self>) -> Div {
         let entity = downloads::global(cx);
-        let entries = entity.read(cx).entries().unwrap_or_default();
+        let queue = entity.read(cx);
+        let entries = match queue.entries() {
+            Ok(entries) => entries,
+            Err(message) if queue.opening() => return ui::notice(palette, message, None),
+            Err(_) => &[],
+        };
         let available = selection
             .catalog
             .episodes

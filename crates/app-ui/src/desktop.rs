@@ -44,7 +44,13 @@ impl gpui_kit::Global for VideoAssociation {}
 
 #[cfg(any(target_os = "linux", windows))]
 impl VideoAssociation {
-    pub(crate) fn load(cx: &mut App) {
+    pub(crate) fn ensure_loaded(cx: &mut App) {
+        if cx.try_global::<Self>().is_none() {
+            Self::load(cx);
+        }
+    }
+
+    fn load(cx: &mut App) {
         cx.set_global(Self::Loading);
         Self::refresh(None, cx);
     }
@@ -85,8 +91,9 @@ impl VideoAssociation {
 }
 
 pub(crate) fn open_browser(cx: &mut App) -> Result<()> {
+    let startup = MainView::prepare(cx);
     Desktop::open_browser(cx, |window, cx| {
-        cx.new(|cx| MainView::new(None, false, window, cx))
+        cx.new(|cx| MainView::new(startup, None, false, window, cx))
     })
 }
 

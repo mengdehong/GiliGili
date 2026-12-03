@@ -113,4 +113,4 @@ pub trait SearchRecords {
     fn set_search_user_blocked(&self, uid: NonZeroU64, blocked: bool) -> HistoryResult<()>;
 }
 
-pub trait History: CommentHistory + PlayerPreferences + PlaybackHistory + SearchRecords {}
+pub trait History: CommentHistory + PlayerPreferences + PlaybackHistory + SearchRecords + Send {}

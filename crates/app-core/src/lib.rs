@@ -34,8 +34,8 @@ pub mod updates;
 pub mod video;
 
 pub use catalog::{
-    Assets, Catalog, Collection, Episode, RequestError, VideoCard, VideoDetail, VideoPart,
-    bili_image_host, https_url, image_url, original_image_url,
+    Assets, Catalog, Collection, CoverSize, Episode, RequestError, VideoCard, VideoDetail,
+    VideoPart, bili_image_host, https_url, image_url, original_image_url,
 };
 pub use network::{NetworkPrefs, ProxyUrl};
 pub use sessions::Sessions;
