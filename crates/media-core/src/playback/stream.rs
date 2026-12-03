@@ -95,6 +95,15 @@ impl StreamState {
         self.load == Load::Ready
     }
 
+    pub fn reopen(&mut self) -> Option<Duration> {
+        self.load = Load::Opening;
+        self.playback_ready = false;
+        self.seek_restarted = false;
+        let seek = self.seek.as_mut()?;
+        seek.started = true;
+        Duration::try_from_secs_f64(seek.position).ok()
+    }
+
     pub fn retry(&self) -> Retry {
         match self.load {
             Load::Opening | Load::Loaded => Retry::NextCandidate,

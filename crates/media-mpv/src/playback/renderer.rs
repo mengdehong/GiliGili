@@ -29,6 +29,17 @@ pub struct Renderer<'mpv> {
 }
 
 impl<'mpv> Renderer<'mpv> {
+    pub fn software(mpv: &'mpv Mpv, hardware_decode: HardwareDecode) -> Result<Self, String> {
+        let output = Output::Software(SoftwareRenderer::new(mpv)?);
+        let mut renderer = Self { mpv, output };
+        renderer.set_hardware_decode(hardware_decode)?;
+        Ok(renderer)
+    }
+
+    pub fn has_gpu_output(&self) -> bool {
+        !matches!(self.output, Output::Software(_))
+    }
+
     pub fn new(
         mpv: &'mpv Mpv,
         hardware_decode: HardwareDecode,

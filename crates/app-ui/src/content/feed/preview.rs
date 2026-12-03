@@ -114,11 +114,7 @@ impl MainView {
                                         .update(cx, |frame, cx| frame.replace(None, window, cx));
                                 } else if let Some(frame) = update.frame {
                                     preview.frame.update(cx, |view, cx| {
-                                        view.replace(
-                                            Some(frame),
-                                            window,
-                                            cx,
-                                        );
+                                        view.replace(Some(frame), window, cx);
                                     });
                                 }
                             });
