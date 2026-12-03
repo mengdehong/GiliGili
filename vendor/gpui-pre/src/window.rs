@@ -5677,7 +5677,16 @@ impl Window {
         };
         #[cfg(target_os = "linux")]
         let tile = if let Some(frame) = data.video_frame() {
-            self.sprite_atlas.get_or_insert_video_frame(key, frame.clone())?
+            match self
+                .sprite_atlas
+                .get_or_insert_video_frame(key, frame.clone())
+            {
+                Ok(tile) => tile,
+                Err(error) => {
+                    frame.reject_import(|| format!("{error:#}"));
+                    None
+                }
+            }
         } else {
             raster_tile(key)?
         };

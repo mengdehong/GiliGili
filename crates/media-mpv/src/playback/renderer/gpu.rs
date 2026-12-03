@@ -27,7 +27,7 @@ use tempfile::TempDir;
 use media_core::playback::{Frame, HardwareDecode, SuperResolution};
 
 use super::{RenderContext, check, end_param, fit, orient, param, render_image};
-use shared::SharedPool;
+use shared::{SharedPool, Slot};
 
 type Egl = egl::DynamicInstance<egl::EGL1_5>;
 
@@ -58,8 +58,30 @@ pub(super) struct GpuRenderer<'mpv> {
 }
 
 enum Output {
-    Pixels(Framebuffer),
+    Pixels {
+        framebuffer: Framebuffer,
+        retired: Vec<Slot>,
+    },
     Shared(SharedPool),
+}
+
+impl Output {
+    fn fallback(&mut self, reason: &str) -> Result<&mut Framebuffer, String> {
+        if let Self::Shared(pool) = self {
+            let (framebuffer, retired) = pool.retire().map_err(|error| {
+                format!("视频共享失败（{reason}），无法切换到 OpenGL 像素输出（{error}）")
+            })?;
+            *self = Self::Pixels {
+                framebuffer,
+                retired,
+            };
+            eprintln!("视频共享失败（{reason}），已切换到 OpenGL 像素输出");
+        }
+        let Self::Pixels { framebuffer, .. } = self else {
+            unreachable!()
+        };
+        Ok(framebuffer)
+    }
 }
 
 impl<'mpv> GpuRenderer<'mpv> {
@@ -96,7 +118,10 @@ impl<'mpv> GpuRenderer<'mpv> {
             .display
             .render_node()
             .and_then(|path| OpenOptions::new().read(true).write(true).open(path).ok());
-        let output = Output::Pixels(Framebuffer::new(gl)?);
+        let output = Output::Pixels {
+            framebuffer: Framebuffer::new(gl)?,
+            retired: Vec::new(),
+        };
         Self::initialize(mpv, egl, render_node, output, max_size)
     }
 
@@ -224,6 +249,15 @@ impl<'mpv> GpuRenderer<'mpv> {
     }
 
     pub(super) fn frame(&mut self, size: [u32; 2], rotation: i64) -> Result<Option<Frame>, String> {
+        if let Output::Pixels { retired, .. } = &mut self.output {
+            retired.retain(Slot::is_leased);
+        }
+        if let Output::Shared(pool) = &self.output
+            && let Some(reason) = pool.import_failure().map(str::to_owned)
+        {
+            self.output.fallback(&reason)?;
+            self.redraw = true;
+        }
         let size = fit_within(size, self.max_size);
         let layout = (size, rotation);
         let has_frame = self.context.has_frame();
@@ -236,22 +270,29 @@ impl<'mpv> GpuRenderer<'mpv> {
         }
         self.update_shaders(size, rotation)?;
         let frame = match &mut self.output {
-            Output::Pixels(framebuffer) => {
-                framebuffer.resize(size)?;
-                draw(&self.context, size, framebuffer.fbo)?;
-                let pixels = read_pixels(&framebuffer.gl, framebuffer.fbo, size)?;
-                Frame::Pixels(render_image(size, pixels, 0)?)
-            }
+            Output::Pixels { framebuffer, .. } => framebuffer.render(&self.context, size)?,
             Output::Shared(pool) => {
-                let Some(slot) = pool.acquire(size)? else {
-                    if has_frame {
-                        skip(&self.context)?;
-                        self.redraw = true;
+                let frame = match pool.acquire(size) {
+                    Ok(Some(slot)) => {
+                        draw(&self.context, size, slot.fbo)?;
+                        slot.publish()
                     }
-                    return Ok(None);
+                    Ok(None) => {
+                        if has_frame {
+                            skip(&self.context)?;
+                            self.redraw = true;
+                        }
+                        return Ok(None);
+                    }
+                    Err(error) => Err(error),
                 };
-                draw(&self.context, size, slot.fbo)?;
-                Frame::Shared(slot.publish()?)
+                match frame {
+                    Ok(frame) => Frame::Shared(frame),
+                    Err(error) => {
+                        self.redraw = true;
+                        self.output.fallback(&error)?.render(&self.context, size)?
+                    }
+                }
             }
         };
         self.layout = Some(layout);
@@ -260,10 +301,12 @@ impl<'mpv> GpuRenderer<'mpv> {
     }
 
     pub(super) fn capture(&self, frame: &video_frame::Frame) -> Result<RgbaImage, String> {
-        match &self.output {
-            Output::Shared(pool) => pool.capture(frame),
-            Output::Pixels(_) => Err("视频画面不可用".into()),
-        }
+        let slots = match &self.output {
+            Output::Shared(pool) => &pool.slots,
+            Output::Pixels { retired, .. } if !retired.is_empty() => retired,
+            Output::Pixels { .. } => return Err("视频画面不可用".into()),
+        };
+        Slot::capture(slots, frame)
     }
 
     fn update_shaders(&mut self, size: [u32; 2], rotation: i64) -> Result<(), String> {
@@ -477,6 +520,13 @@ impl Framebuffer {
         }
         self.size = size;
         Ok(())
+    }
+
+    fn render(&mut self, context: &RenderContext<'_>, size: [u32; 2]) -> Result<Frame, String> {
+        self.resize(size)?;
+        draw(context, size, self.fbo)?;
+        let pixels = read_pixels(&self.gl, self.fbo, size)?;
+        Ok(Frame::Pixels(render_image(size, pixels, 0)?))
     }
 }
 

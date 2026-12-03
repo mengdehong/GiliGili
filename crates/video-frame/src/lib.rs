@@ -3,7 +3,7 @@
 use std::{
     os::fd::OwnedFd,
     path::PathBuf,
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -27,21 +27,36 @@ impl Buffer {
     pub const MODIFIER: u64 = 0;
 }
 
+#[derive(Default)]
+pub struct ImportFeedback(OnceLock<String>);
+
+impl ImportFeedback {
+    pub fn failure(&self) -> Option<&str> {
+        self.0.get().map(String::as_str)
+    }
+}
+
 pub struct Frame {
     pub buffer: Arc<Buffer>,
     pub ready: OwnedFd,
+    import_feedback: Arc<ImportFeedback>,
     gpu_uses: Mutex<usize>,
     idle: Condvar,
 }
 
 impl Frame {
-    pub fn new(buffer: Arc<Buffer>, ready: OwnedFd) -> Self {
+    pub fn new(buffer: Arc<Buffer>, ready: OwnedFd, import_feedback: Arc<ImportFeedback>) -> Self {
         Self {
             buffer,
             ready,
+            import_feedback,
             gpu_uses: Mutex::new(0),
             idle: Condvar::new(),
         }
+    }
+
+    pub fn reject_import(&self, reason: impl FnOnce() -> String) {
+        self.import_feedback.0.get_or_init(reason);
     }
 
     pub fn try_gpu_use(self: Arc<Self>) -> Option<GpuUse> {
@@ -83,6 +98,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn frames_report_only_the_first_import_failure_to_their_pool() {
+        let fd = || std::fs::File::open("/dev/null").unwrap().into();
+        let buffer = Arc::new(Buffer {
+            fd: fd(),
+            width: 1,
+            height: 1,
+            stride: 4,
+            offset: 0,
+        });
+        let feedback = Arc::<ImportFeedback>::default();
+        let first = Frame::new(buffer.clone(), fd(), feedback.clone());
+        let next = Frame::new(buffer.clone(), fd(), feedback.clone());
+        let other_feedback = Arc::<ImportFeedback>::default();
+        let other = Frame::new(buffer, fd(), other_feedback.clone());
+
+        assert_eq!(feedback.failure(), None);
+        first.reject_import(|| "sync import failed".into());
+        next.reject_import(|| "buffer import failed".into());
+        other.reject_import(|| "texture import failed".into());
+
+        assert_eq!(feedback.failure(), Some("sync import failed"));
+        assert_eq!(other_feedback.failure(), Some("texture import failed"));
+    }
+
+    #[test]
     fn screenshot_excludes_gpu_copy_until_readback_finishes() {
         let fd = || std::fs::File::open("/dev/null").unwrap().into();
         let buffer = Arc::new(Buffer {
@@ -92,7 +132,7 @@ mod tests {
             stride: 4,
             offset: 0,
         });
-        let frame = Arc::new(Frame::new(buffer, fd()));
+        let frame = Arc::new(Frame::new(buffer, fd(), Arc::default()));
         let gpu_use = frame.clone().try_gpu_use().unwrap();
         assert_eq!(frame.readback(Duration::ZERO, || ()), None);
         drop(gpu_use);
