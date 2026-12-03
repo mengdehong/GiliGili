@@ -66,7 +66,6 @@ impl<T: Copy + PartialEq> Placement<T> {
 #[serde(default)]
 pub struct NavigationPrefs {
     pub layout: NavigationLayout,
-    pub sidebar_icons_only: bool,
     pub destinations: Vec<Placement<Destination>>,
     pub home_tabs: Vec<Placement<HomeTab>>,
     pub startup: Destination,
@@ -76,7 +75,6 @@ impl Default for NavigationPrefs {
     fn default() -> Self {
         Self {
             layout: NavigationLayout::Sidebar,
-            sidebar_icons_only: false,
             destinations: Placement::defaults(&Destination::ALL),
             home_tabs: Placement::defaults(&HomeTab::ALL),
             startup: Destination::Home,

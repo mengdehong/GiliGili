@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, mem};
 use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, OperatingSystem};
 use serde::{Deserialize, Serialize};
 
-use crate::{Back, CurrentSettings, Dismiss, Forward, NewWindow, Quit, Search};
+use crate::{Back, CurrentSettings, Dismiss, Forward, NewWindow, Quit, Search, ToggleSidebar};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,6 +36,7 @@ pub(crate) enum Shortcut {
     Forward,
     Search,
     NewWindow,
+    ToggleSidebar,
     Quit,
     RefreshRecommendations,
 }
@@ -88,6 +89,11 @@ const NEW_WINDOW: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-n"
 };
+const TOGGLE_SIDEBAR: &str = if cfg!(target_os = "macos") {
+    "cmd-\\"
+} else {
+    "ctrl-\\"
+};
 pub(crate) const DISMISS: &str = "escape";
 
 pub(crate) const RESERVED: &[(&str, &str)] = &[
@@ -129,6 +135,11 @@ const APPLICATION: &[ApplicationShortcut] = &[
     ApplicationShortcut {
         spec: (Shortcut::NewWindow, "新窗口", &[NEW_WINDOW]),
         action: || Box::new(NewWindow),
+        global: false,
+    },
+    ApplicationShortcut {
+        spec: (Shortcut::ToggleSidebar, "展开／收起侧栏", &[TOGGLE_SIDEBAR]),
+        action: || Box::new(ToggleSidebar),
         global: false,
     },
     ApplicationShortcut {

@@ -48,10 +48,7 @@ use gpui_kit::{
     AnyWindowHandle, Context, DispatchPhase, Entity, ExternalPaths, FocusHandle, Global,
     MouseButton, MouseDownEvent, NavigationDirection, QuitMode, ScrollHandle, Subscription, Task,
     WeakEntity, Window, WindowVisibility, actions,
-    base::{
-        input::{InputEvent, InputState},
-        motion::TransitionState,
-    },
+    base::input::{InputEvent, InputState},
     canvas, component::WindowExt, div,
     prelude::*,
     px, rgb,
@@ -78,7 +75,7 @@ use gallery::{CloseGallery, CoverActivation, CoverPress, Gallery, OpenGallery};
 use incognito::{Incognito, IncognitoHint};
 use live_view::LiveView;
 use messages_view::{MessageEvent, MessagesView};
-use navigation::{Destination, History, HomeTab, Page, Route};
+use navigation::{Destination, History, HomeTab, Page, Route, chrome::Sidebar};
 use offline_view::CachePage;
 use pgc_browse::{BrowseKind, PgcBrowse};
 use pgc_reviews::PgcReviews;
@@ -143,7 +140,8 @@ actions!(
         Search,
         ShowOffline,
         RefreshRecommendations,
-        NewWindow
+        NewWindow,
+        ToggleSidebar
     ]
 );
 
@@ -267,8 +265,7 @@ struct MainView {
     settings: Settings,
     incognito_hint: Option<IncognitoHint>,
     launch_navigation: NavigationPrefs,
-    sidebar_requested_width: Option<f32>,
-    sidebar_width_transition: TransitionState<f32>,
+    sidebar: Sidebar,
     settings_error: Option<String>,
     appearance_observer: (AnyWindowHandle, Subscription),
     window_events: Option<[Subscription; 3]>,
@@ -447,8 +444,7 @@ impl MainView {
             timer,
             incognito_hint: None,
             launch_navigation: settings.navigation.clone(),
-            sidebar_requested_width: None,
-            sidebar_width_transition: Default::default(),
+            sidebar: Sidebar::default(),
             settings,
             settings_error,
             appearance_observer: Self::observe_appearance(window, cx),
@@ -1520,7 +1516,7 @@ impl Render for MainView {
         let sidebar = if player_fullscreen {
             None
         } else {
-            self.sidebar_width(viewport, window, cx)
+            self.sidebar_width(viewport)
         };
         let width = viewport - sidebar.unwrap_or(0.);
         let scale = self.settings.scale();
@@ -1651,23 +1647,27 @@ impl Render for MainView {
             && (!hide_chrome
                 || !self.settings.hide_bottom_on_scroll
                 || self.bottom_navigation_focus.contains_focused(window, cx)))
-        .then(|| self.navigation_bar(active, None, palette, window, cx));
-        let sidebar_bar =
-            sidebar.map(|width| self.navigation_bar(active, Some(width), palette, window, cx));
+        .then(|| self.bottom_navigation_bar(active, palette, cx));
         let titlebar = (!player_fullscreen)
             .then(|| desktop::titlebar(window, cx))
             .flatten();
+        let sidebar_titlebar = cfg!(target_os = "macos") && sidebar.is_some() && titlebar.is_some();
+        let sidebar_bar = sidebar
+            .map(|width| self.sidebar_bar(active, width, sidebar_titlebar, palette, window, cx));
         let toolbar = (!player_fullscreen)
             .then(|| self.toolbar(page, sidebar, titlebar.is_some(), palette, window, cx));
-        let (titlebar, toolbar) = match titlebar {
-            Some(titlebar) => (
-                Some(
-                    self.style_toolbar_titlebar(titlebar, page, palette, cx)
-                        .children(toolbar),
-                ),
-                None,
-            ),
-            None => (None, toolbar),
+        let (titlebar, toolbar) = if let Some(titlebar) = titlebar {
+            let titlebar = self
+                .style_toolbar_titlebar(titlebar, page, sidebar_titlebar, palette, cx)
+                .children(toolbar);
+            (Some(titlebar), None)
+        } else {
+            (None, toolbar)
+        };
+        let (titlebar, column_titlebar) = if sidebar_titlebar {
+            (None, titlebar)
+        } else {
+            (titlebar, None)
         };
         let view = cx.weak_entity();
         let mouse_navigation = canvas(
@@ -1734,6 +1734,7 @@ impl Render for MainView {
             .on_action(cx.listener(|view, _: &Back, window, cx| view.travel(-1, window, cx)))
             .on_action(cx.listener(|view, _: &Forward, window, cx| view.travel(1, window, cx)))
             .on_action(cx.listener(|view, _: &NewWindow, _, cx| view.open_window(cx)))
+            .on_action(cx.listener(|view, _: &ToggleSidebar, _, cx| view.toggle_sidebar(cx)))
             .on_action(cx.listener(|view, _: &RefreshRecommendations, _, cx| {
                 if matches!(
                     view.history.current(),
@@ -1815,6 +1816,7 @@ impl Render for MainView {
                             .min_h_0()
                             .flex()
                             .flex_col()
+                            .children(column_titlebar)
                             .children(toolbar)
                             .when(!player_fullscreen, |column| {
                                 column.children(self.render_incognito_hint(palette, cx))

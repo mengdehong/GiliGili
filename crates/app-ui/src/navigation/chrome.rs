@@ -1,23 +1,22 @@
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use app_core::{
     RequestError,
     accounts::{Identity, Purpose},
 };
 use gpui_kit::{
-    Anchor, App, Context, Div, ElementId, Focusable, Stateful, Task, Window,
+    Anchor, App, BoxShadow, Context, Div, ElementId, Focusable, Stateful, Task, Window,
     WindowButton, WindowButtonLayout,
     assets::IconName,
-    base::{LayoutDirection, LogicalStyledExt, motion::Transition},
+    base::{LayoutDirection, LogicalStyledExt, Tab, Tabs, spring},
     component::{
         ActiveTheme, Icon, Selectable, Sizable, Size, TITLE_BAR_HEIGHT, TitleBar,
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenuItem},
-        tab::{Tab, TabBar},
     },
-    div,
+    div, point,
     prelude::*,
-    px, rgb,
+    px, relative, rgb,
 };
 
 use super::{Destination, HomeTab, Page};
@@ -42,12 +41,14 @@ const TOOLBAR_INSET: f32 = 8.;
 const TOOLBAR_BUTTON: f32 = 32.;
 const TOOLBAR_GAP: f32 = 4.;
 const TITLEBAR_START_INSET: f32 = if cfg!(target_os = "macos") { 80. } else { 12. };
-const LARGE_UNDERLINE_TAB_GAP: f32 = 20.;
+const HOME_TAB_GAP: f32 = 20.;
 pub(crate) const BOTTOM_HEIGHT: f32 = 56.;
-const SIDEBAR: f32 = 120.;
-const COMPACT_SIDEBAR: f32 = 52.;
-const MAX_SIDEBAR: f32 = 280.;
-const MIN_PAGE: f32 = 440.;
+const SIDEBAR: f32 = 144.;
+const MIN_SIDEBAR: f32 = 128.;
+const RAIL: f32 = 76.;
+const MAX_SIDEBAR_SHARE: f32 = 1. / 10.;
+const SIDEBAR_ROW: f32 = 45.;
+const SIDEBAR_ICON: f32 = 20.;
 
 fn toolbar_height(page: Option<Page>) -> f32 {
     if matches!(page, Some(Page::Home(_))) {
@@ -57,9 +58,16 @@ fn toolbar_height(page: Option<Page>) -> f32 {
     }
 }
 
-fn titlebar_insets(window: &Window, cx: &App) -> (f32, f32) {
+fn titlebar_insets(sidebar: f32, window: &Window, cx: &App) -> (f32, f32) {
     if cfg!(target_os = "macos") {
-        return (TITLEBAR_START_INSET, 0.);
+        return (
+            if sidebar > 0. {
+                sidebar
+            } else {
+                TITLEBAR_START_INSET
+            },
+            0.,
+        );
     }
     #[cfg(target_os = "linux")]
     let layout = cx
@@ -102,8 +110,88 @@ pub(crate) fn content_width(width: f32, scale: f32) -> f32 {
     (width / scale - 2. * INSET).max(1.)
 }
 
-fn sidebar_limit(viewport: f32, scale: f32) -> f32 {
-    (viewport / scale - MIN_PAGE).clamp(COMPACT_SIDEBAR, MAX_SIDEBAR)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SidebarMode {
+    Expanded,
+    Rail,
+}
+
+struct SidebarLayout {
+    mode: SidebarMode,
+    width: f32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Sidebar {
+    requested_mode: SidebarMode,
+    expanded_width: f32,
+}
+
+impl Default for Sidebar {
+    fn default() -> Self {
+        Self {
+            requested_mode: SidebarMode::Rail,
+            expanded_width: SIDEBAR,
+        }
+    }
+}
+
+impl Sidebar {
+    fn toggle(&mut self) {
+        self.requested_mode = match self.requested_mode {
+            SidebarMode::Expanded => SidebarMode::Rail,
+            SidebarMode::Rail => SidebarMode::Expanded,
+        };
+    }
+
+    fn control_scale(scale: f32) -> f32 {
+        if cfg!(target_os = "macos") {
+            scale.max(1.)
+        } else {
+            scale
+        }
+    }
+
+    fn expanded_width_range(viewport: f32, scale: f32) -> Option<RangeInclusive<f32>> {
+        let minimum = MIN_SIDEBAR * Self::control_scale(scale);
+        let maximum = viewport * MAX_SIDEBAR_SHARE;
+        (minimum <= maximum).then_some(minimum..=maximum)
+    }
+
+    fn layout(&self, viewport: f32, scale: f32) -> SidebarLayout {
+        if self.requested_mode == SidebarMode::Expanded
+            && let Some(widths) = Self::expanded_width_range(viewport, scale)
+        {
+            return SidebarLayout {
+                mode: SidebarMode::Expanded,
+                width: (self.expanded_width * scale).clamp(*widths.start(), *widths.end()),
+            };
+        }
+        SidebarLayout {
+            mode: SidebarMode::Rail,
+            width: RAIL * Self::control_scale(scale),
+        }
+    }
+
+    fn resized(self, width: Option<f32>, viewport: f32, scale: f32) -> Self {
+        let Some(width) = width else {
+            return Self::default();
+        };
+        let snap_at = (RAIL + MIN_SIDEBAR) * Self::control_scale(scale) / 2.;
+        if width < snap_at {
+            return Self {
+                requested_mode: SidebarMode::Rail,
+                ..self
+            };
+        }
+        let Some(widths) = Self::expanded_width_range(viewport, scale) else {
+            return self;
+        };
+        Self {
+            requested_mode: SidebarMode::Expanded,
+            expanded_width: width.clamp(*widths.start(), *widths.end()) / scale,
+        }
+    }
 }
 
 pub(crate) struct NavigationAccount {
@@ -193,45 +281,134 @@ impl NavigationAccount {
 }
 
 impl MainView {
-    pub(crate) fn sidebar_width(
-        &self,
-        viewport: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<f32> {
-        if self.settings.navigation.layout == NavigationLayout::Bottom {
-            return None;
-        }
-        let scale = self.settings.scale();
-        if self.launch_navigation.sidebar_icons_only {
-            return Some(COMPACT_SIDEBAR * scale);
-        }
-        let expanded_at =
-            SIDEBAR + 2. * INSET + 3. * f32::from(self.settings.home_card_width) + 2. * CARD_GAP;
-        let automatic = if viewport / scale < expanded_at {
-            COMPACT_SIDEBAR
-        } else {
-            SIDEBAR
-        };
-        let limit = sidebar_limit(viewport, scale);
-        let target = self.sidebar_requested_width.unwrap_or(automatic).min(limit);
-        let tokens = cx.theme().motion_tokens();
-        let transition = Transition::new(tokens.duration_fast).easing(tokens.easing_move.clone());
-        let width = self
-            .sidebar_width_transition
-            .sample(target, transition, window, cx)
-            .value
-            .clamp(COMPACT_SIDEBAR, limit);
-        Some(width * scale)
+    pub(crate) fn sidebar_width(&self, viewport: f32) -> Option<f32> {
+        (self.settings.navigation.layout == NavigationLayout::Sidebar)
+            .then(|| self.sidebar.layout(viewport, self.settings.scale()).width)
     }
 
-    pub(crate) fn navigation_bar(
+    pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        if self.settings.navigation.layout == NavigationLayout::Sidebar {
+            self.sidebar.toggle();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn sidebar_bar(
         &self,
         active: Option<Destination>,
-        sidebar: Option<f32>,
+        width: f32,
+        titlebar: bool,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
+    ) -> Div {
+        let scale = self.settings.scale();
+        let mode = self
+            .sidebar
+            .layout(f32::from(window.viewport_size().width), scale)
+            .mode;
+        let destinations = self
+            .launch_navigation
+            .destinations
+            .iter()
+            .filter(|entry| entry.visible)
+            .map(|entry| entry.item);
+        let main = destinations.clone().filter(|destination| {
+            matches!(
+                destination,
+                Destination::Home | Destination::Dynamics | Destination::Live | Destination::Anime
+            )
+        });
+        let tools = destinations
+            .clone()
+            .filter(|destination| {
+                matches!(destination, Destination::Messages | Destination::Settings)
+            })
+            .chain(destinations.filter(|&destination| destination == Destination::Me));
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .min_h_0()
+            .w(px(width))
+            .relative()
+            .bg(rgb(palette.chrome))
+            .when(titlebar, |bar| {
+                bar.child(
+                    div().id("sidebar-titlebar").child(
+                        TitleBar::new()
+                            .pl_0()
+                            .bg(rgb(palette.chrome))
+                            .border_b_0()
+                            .rounded_none(),
+                    ),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .p(px(12. * scale))
+                    .child(
+                        div()
+                            .id("sidebar-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(div().flex().flex_col().gap(px(15. * scale)).children(
+                                main.map(|destination| {
+                                    self.navigation_item(
+                                        destination,
+                                        active,
+                                        Some(mode),
+                                        palette,
+                                        cx,
+                                    )
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .flex_col()
+                            .mt(px(10. * scale))
+                            .pt(px(10. * scale))
+                            .gap(px(10. * scale))
+                            .border_t_1()
+                            .border_color(rgb(palette.border))
+                            .children(tools.map(|destination| {
+                                self.navigation_item(destination, active, Some(mode), palette, cx)
+                            })),
+                    ),
+            )
+            .child(horizontal_split_handle(
+                "sidebar-divider",
+                px(width),
+                HandleEdge::Trailing,
+                window,
+                cx,
+                |view, width, window, cx| {
+                    let sidebar = view.sidebar.resized(
+                        width.map(f32::from),
+                        f32::from(window.viewport_size().width),
+                        view.settings.scale(),
+                    );
+                    if view.sidebar != sidebar {
+                        view.sidebar = sidebar;
+                        cx.notify();
+                    }
+                },
+            ))
+    }
+
+    pub(crate) fn bottom_navigation_bar(
+        &self,
+        active: Option<Destination>,
+        palette: Palette,
+        cx: &Context<Self>,
     ) -> Div {
         let scale = self.settings.scale();
         let mut destinations: Vec<_> = self
@@ -241,87 +418,6 @@ impl MainView {
             .filter(|entry| entry.visible)
             .map(|entry| entry.item)
             .collect();
-        let chrome = div()
-            .flex()
-            .flex_none()
-            .bg(rgb(palette.chrome))
-            .border_color(rgb(palette.border));
-        if let Some(width) = sidebar {
-            let pinned = self.launch_navigation.sidebar_icons_only;
-            let me_visible = destinations.contains(&Destination::Me);
-            destinations.retain(|destination| {
-                !matches!(destination, Destination::Me | Destination::Settings)
-            });
-            destinations.push(Destination::Settings);
-            return chrome
-                .w(px(width))
-                .relative()
-                .when(pinned, |bar| bar.border_r_1())
-                .flex_col()
-                .min_h_0()
-                .p(px(8. * scale))
-                .child(
-                    div()
-                        .id("sidebar-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .flex_col()
-                                .my_auto()
-                                .gap(px(12. * scale))
-                                .children(destinations.into_iter().map(|destination| {
-                                    self.navigation_item(destination, active, sidebar, palette, cx)
-                                })),
-                        ),
-                )
-                .when(me_visible, |bar| {
-                    bar.child(
-                        div()
-                            .flex_none()
-                            .border_t_1()
-                            .border_color(rgb(palette.border))
-                            .pt(px(TOOLBAR_INSET * scale))
-                            .child(self.navigation_item(
-                                Destination::Me,
-                                active,
-                                sidebar,
-                                palette,
-                                cx,
-                            )),
-                    )
-                })
-                .when(!pinned, |bar| {
-                    bar.child(horizontal_split_handle(
-                        "sidebar-divider",
-                        px(width),
-                        HandleEdge::Trailing,
-                        window,
-                        cx,
-                        |view, width, window, cx| {
-                            let requested = width.map(|width| {
-                                let scale = view.settings.scale();
-                                let viewport = f32::from(window.viewport_size().width);
-                                (f32::from(width) / scale)
-                                    .clamp(COMPACT_SIDEBAR, sidebar_limit(viewport, scale))
-                            });
-                            if view.sidebar_requested_width != requested {
-                                view.sidebar_requested_width = requested;
-                                if requested.is_some() {
-                                    view.sidebar_width_transition = Default::default();
-                                }
-                                cx.notify();
-                            }
-                        },
-                    ))
-                });
-        }
-
         let overflow = if destinations.len() > 5 {
             destinations.split_off(4)
         } else {
@@ -329,7 +425,11 @@ impl MainView {
         };
         let overflow_selected = active.is_some_and(|active| overflow.contains(&active));
         let weak = cx.weak_entity();
-        chrome
+        div()
+            .flex()
+            .flex_none()
+            .bg(rgb(palette.chrome))
+            .border_color(rgb(palette.border))
             .w_full()
             .h(px(BOTTOM_HEIGHT * scale))
             .border_t_1()
@@ -350,7 +450,7 @@ impl MainView {
                             nav_button(
                                 "navigation-more",
                                 Icon::new(IconName::Ellipsis).size(px(16. * scale)),
-                                Some("更多"),
+                                "更多",
                                 overflow_selected,
                                 None,
                                 scale,
@@ -375,7 +475,7 @@ impl MainView {
                                 },
                             ),
                         )
-                        .children(overflow_selected.then(|| marker(true, scale, palette))),
+                        .children(overflow_selected.then(|| bottom_marker(scale, palette))),
                 )
             })
     }
@@ -384,30 +484,35 @@ impl MainView {
         &self,
         destination: Destination,
         active: Option<Destination>,
-        sidebar: Option<f32>,
+        sidebar: Option<SidebarMode>,
         palette: Palette,
         cx: &Context<Self>,
     ) -> Div {
         let scale = self.settings.scale();
         let selected = active == Some(destination);
         let bottom = sidebar.is_none();
-        let compact_badge = sidebar.is_some_and(|width| width < 96. * scale);
+        let compact_badge = sidebar == Some(SidebarMode::Rail);
         let unread = if destination == Destination::Messages {
             self.messages.read(cx).badge(self.settings.messages)
         } else {
             0
         };
         let me = destination == Destination::Me;
-        let icon_size = px(16. * scale);
+        let icon_size = px(if bottom { 16. } else { SIDEBAR_ICON } * scale);
         let icon = match self.navigation_account.avatar.as_ref().filter(|_| me) {
             Some(url) => ui::avatar(Some(url))
                 .size(icon_size)
                 .flex_none()
                 .rounded_full()
                 .into_any_element(),
-            None => Icon::new(destination.icon())
-                .size(icon_size)
-                .into_any_element(),
+            None => {
+                let icon = if bottom {
+                    Icon::new(destination.icon())
+                } else {
+                    ui::icons::sidebar_icon(destination.icon())
+                };
+                icon.size(icon_size).into_any_element()
+            }
         };
         let label = if me {
             format!("{} · {}", destination.label(), self.navigation_account.name)
@@ -422,7 +527,7 @@ impl MainView {
                 nav_button(
                     ("navigate", destination as usize),
                     icon,
-                    (!me || bottom).then(|| destination.label()),
+                    destination.label(),
                     selected,
                     sidebar,
                     scale,
@@ -434,7 +539,7 @@ impl MainView {
                     cx.listener(move |view, _, window, cx| view.navigate(destination, window, cx)),
                 ),
             )
-            .children(selected.then(|| marker(bottom, scale, palette)))
+            .children((selected && bottom).then(|| bottom_marker(scale, palette)))
             .children((unread > 0).then(|| {
                 Self::message_badge(unread, compact_badge, if bottom { 1. } else { scale })
             }))
@@ -444,10 +549,15 @@ impl MainView {
         &self,
         titlebar: TitleBar,
         page: Option<Page>,
+        beside_sidebar: bool,
         palette: Palette,
         cx: &App,
     ) -> TitleBar {
-        let inset = px(TITLEBAR_START_INSET);
+        let inset = px(if beside_sidebar {
+            0.
+        } else {
+            TITLEBAR_START_INSET
+        });
         let titlebar = titlebar
             .h(px(toolbar_height(page) * self.settings.scale()))
             .bg(rgb(palette.chrome))
@@ -466,8 +576,8 @@ impl MainView {
         sidebar: Option<f32>,
         fused: bool,
         palette: Palette,
-        window: &Window,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let scale = self.settings.scale();
         let inset = TOOLBAR_INSET * scale;
@@ -486,7 +596,7 @@ impl MainView {
                     .border_color(rgb(palette.border))
             });
         let (start, end) = if fused {
-            titlebar_insets(window, cx)
+            titlebar_insets(sidebar, window, cx)
         } else {
             (sidebar, 0.)
         };
@@ -546,8 +656,8 @@ impl MainView {
         span: Range<f32>,
         content: Range<f32>,
         palette: Palette,
-        window: &Window,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> [Div; 3] {
         let items: Vec<_> = self
             .launch_navigation
@@ -569,7 +679,7 @@ impl MainView {
         let tabs_left = row_left + button + gap;
         let tabs_right = span.end - actions_width - inset - gap;
         let content_center = (content.start + content.end) / 2.;
-        let tab_gaps = items.len().saturating_sub(1) as f32 * LARGE_UNDERLINE_TAB_GAP;
+        let tab_gaps = items.len().saturating_sub(1) as f32 * HOME_TAB_GAP;
         let preferred_tab_width = 44. * scale;
         let minimum_tab_width = 2. * f32::from(window.rem_size()) + 2. * scale;
         let all_tabs = items.len() as f32;
@@ -612,25 +722,70 @@ impl MainView {
                 })
                 .into_any_element()
         } else {
-            let item_width = ((tabs_width - tab_gaps) / all_tabs.max(1.))
-                .clamp(minimum_tab_width, preferred_tab_width);
-            TabBar::new("home-tabs")
-                .underline()
-                .large()
+            let item_width = px(((tabs_width - tab_gaps) / all_tabs.max(1.))
+                .clamp(minimum_tab_width, preferred_tab_width));
+            let tab_gap = px(HOME_TAB_GAP);
+            let motion = cx.theme().motion_tokens().spring_move;
+            let indicator_start = spring(
+                ("home-tab-indicator", "start"),
+                (item_width + tab_gap) * selected as f32,
+                motion,
+                window,
+                cx,
+            );
+            let indicator_width = spring(
+                ("home-tab-indicator", "width"),
+                item_width,
+                motion,
+                window,
+                cx,
+            );
+            let theme = cx.theme();
+            let ring = theme.ring;
+            let active = theme.tab_active_foreground;
+            Tabs::new("home-tabs")
+                .relative()
+                .flex_row_dir(cx)
                 .w_full()
                 .h(tab_height)
-                .selected_index(selected)
-                .children(items.iter().map(|item| {
-                    Tab::new()
-                        .label(item.label())
-                        .w(px(item_width))
-                        .min_h(tab_height)
-                        .max_h(tab_height)
+                .gap(tab_gap)
+                .text_base()
+                .text_color(theme.tab_foreground)
+                .children((!items.is_empty()).then(|| {
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .inset_s(indicator_start, cx)
+                        .w(indicator_width)
+                        .h(px(2.))
+                        .bg(theme.tokens.primary)
                 }))
-                .on_click(cx.listener(move |view, index: &usize, window, cx| {
-                    if let Some(tab) = items.get(*index) {
-                        view.open_page(Page::Home(*tab), window, cx);
-                    }
+                .children(items.into_iter().enumerate().map(|(index, item)| {
+                    Tab::new(("home-tab", item as usize))
+                        .accessibility_label(item.label())
+                        .selected(index == selected)
+                        .w(item_width)
+                        .h_full()
+                        .flex_shrink_0()
+                        .pb(px(3.))
+                        .line_height(relative(1.25))
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .styles(|styles| styles.selected(|style| style.text_color(active)))
+                        .hover(move |style| style.text_color(active))
+                        .focus_visible(move |style| {
+                            style.shadow(vec![BoxShadow {
+                                color: ring,
+                                offset: point(px(0.), px(0.)),
+                                blur_radius: px(0.),
+                                spread_radius: px(2.),
+                                inset: true,
+                            }])
+                        })
+                        .child(item.label())
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.open_page(Page::Home(item), window, cx);
+                        }))
                 }))
                 .into_any_element()
         };
@@ -737,30 +892,31 @@ impl MainView {
 fn nav_button(
     id: impl Into<ElementId>,
     icon: impl IntoElement,
-    label: Option<&'static str>,
+    label: &'static str,
     selected: bool,
-    sidebar: Option<f32>,
+    sidebar: Option<SidebarMode>,
     scale: f32,
     palette: Palette,
 ) -> Button {
     let bottom = sidebar.is_none();
-    let label_opacity = sidebar.map_or(1., |width| ((width / scale - 64.) / 56.).clamp(0., 1.));
     let content = div()
         .flex()
+        .w_full()
+        .min_w_0()
         .items_center()
         .gap(px(if bottom { 2. } else { 8. } * scale))
         .when(bottom, |content| content.flex_col())
-        .when(!bottom, |content| content.min_w_0())
+        .when(sidebar == Some(SidebarMode::Rail), |content| {
+            content.justify_center()
+        })
         .child(icon)
-        .when_some(label.filter(|_| label_opacity > 0.), |content, label| {
+        .when(sidebar != Some(SidebarMode::Rail), |content| {
             content.child(
                 div()
                     .text_size(px(13. * scale))
                     .line_height(px(18. * scale))
                     .whitespace_nowrap()
-                    .when(!bottom, |label| {
-                        label.min_w_0().truncate().opacity(label_opacity)
-                    })
+                    .when(!bottom, |label| label.min_w_0().truncate())
                     .child(label),
             )
         });
@@ -768,7 +924,7 @@ fn nav_button(
         .ghost()
         .selected(selected)
         .w_full()
-        .h(px(if bottom { BOTTOM_HEIGHT } else { 36. } * scale))
+        .h(px(if bottom { BOTTOM_HEIGHT } else { SIDEBAR_ROW } * scale))
         .px(px(if bottom { 0. } else { 10. } * scale))
         .rounded(px(if bottom { 0. } else { 4. }))
         .when(selected, |button| {
@@ -777,27 +933,18 @@ fn nav_button(
                 .text_color(rgb(palette.accent))
         })
         .tooltip_show_delay(std::time::Duration::from_millis(400))
-        .when_some(label, |button, label| {
-            button.tooltip(label).accessibility_label(label)
-        })
+        .tooltip(label)
+        .accessibility_label(label)
         .child(content)
 }
 
-fn marker(bottom: bool, scale: f32, palette: Palette) -> Div {
+fn bottom_marker(scale: f32, palette: Palette) -> Div {
     div()
         .absolute()
         .bg(rgb(palette.accent))
-        .when(bottom, |mark| {
-            mark.top(px(4. * scale))
-                .left_1_2()
-                .ml(px(-12. * scale))
-                .w(px(24. * scale))
-                .h(px(2. * scale))
-        })
-        .when(!bottom, |mark| {
-            mark.left_0()
-                .top(px(6. * scale))
-                .bottom(px(6. * scale))
-                .w(px(2. * scale))
-        })
+        .top(px(4. * scale))
+        .left_1_2()
+        .ml(px(-12. * scale))
+        .w(px(24. * scale))
+        .h(px(2. * scale))
 }

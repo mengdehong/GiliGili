@@ -50,6 +50,12 @@ impl Default for WindowPrefs {
     }
 }
 
+impl WindowPrefs {
+    fn uses_system_titlebar(self) -> bool {
+        !cfg!(target_os = "macos") && self.system_titlebar
+    }
+}
+
 pub struct Desktop<T: DesktopView> {
     prefs: WindowPrefs,
     placement: Option<Placement>,
@@ -157,7 +163,7 @@ impl<T: DesktopView> Desktop<T> {
 
     fn window_options(desktop: &Self, placement: Option<&Placement>) -> WindowOptions {
         let (bounds, display_id, min_size) = geometry::restore(&desktop.screens, placement);
-        let (defaults, decorations) = if desktop.prefs.system_titlebar {
+        let (defaults, decorations) = if desktop.prefs.uses_system_titlebar() {
             (WindowOptions::default(), WindowDecorations::Server)
         } else {
             (TitleBar::window_options(), WindowDecorations::Client)
@@ -193,16 +199,11 @@ impl<T: DesktopView> Desktop<T> {
     }
 
     pub fn draws_custom_titlebar(window: &Window, cx: &App) -> bool {
-        let system_titlebar = cx.global::<Self>().prefs.system_titlebar;
         if cfg!(target_os = "linux") {
             matches!(window.window_decorations(), Decorations::Client { .. })
         } else {
-            !system_titlebar
+            !cx.global::<Self>().prefs.uses_system_titlebar()
         }
-    }
-
-    pub fn prefers_system_titlebar(cx: &App) -> bool {
-        cx.global::<Self>().prefs.system_titlebar
     }
 
     pub fn set_minimize_on_close(enable: bool, cx: &mut App) {

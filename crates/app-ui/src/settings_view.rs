@@ -351,21 +351,6 @@ impl MainView {
             ),
             row(
                 Section::Navigation,
-                "侧栏仅显示图标",
-                RESTART,
-                self.settings_toggle(
-                    "sidebar-icons",
-                    settings.navigation.sidebar_icons_only,
-                    |settings| {
-                        settings.navigation.sidebar_icons_only =
-                            !settings.navigation.sidebar_icons_only;
-                    },
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            row(
-                Section::Navigation,
                 "默认启动页",
                 RESTART,
                 choices(Destination::ALL.map(|destination| {
@@ -383,7 +368,11 @@ impl MainView {
             group(
                 Section::Navigation,
                 "全局导航入口显隐与排序",
-                RESTART,
+                if settings.navigation.layout == NavigationLayout::Sidebar {
+                    "下次启动生效 · 侧栏分组排序，搜索位于顶栏，头像位于底部"
+                } else {
+                    RESTART
+                },
                 self.order_editor(
                     &settings.navigation.destinations,
                     |settings| &mut settings.navigation.destinations,
@@ -599,6 +588,7 @@ impl MainView {
                 )
                 .into_any_element(),
             ),
+            #[cfg(not(target_os = "macos"))]
             row(
                 Section::Desktop,
                 "系统标题栏",

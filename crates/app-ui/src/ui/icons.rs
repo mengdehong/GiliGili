@@ -1,6 +1,12 @@
 use std::borrow::Cow;
 
-use gpui_kit::{App, AssetSource, Result, SharedString, component::set_icon_resolver};
+use gpui_kit::{
+    App, AssetSource, Result, SharedString,
+    assets::IconName,
+    component::{Icon, set_icon_resolver},
+};
+
+const SIDEBAR_PREFIX: &str = "sidebar/";
 
 macro_rules! icons {
     ($($name:literal => $asset:literal),+ $(,)?) => {
@@ -177,6 +183,19 @@ pub(crate) struct Icons;
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if let Some(name) = path
+            .strip_prefix(SIDEBAR_PREFIX)
+            .and_then(|path| path.strip_prefix("icons/"))
+        {
+            let Some(bytes) = icon(name) else {
+                return Ok(None);
+            };
+            let svg = std::str::from_utf8(bytes)?;
+            return Ok(Some(Cow::Owned(
+                svg.replace(r#"stroke-width="1.5""#, r#"stroke-width="2""#)
+                    .into_bytes(),
+            )));
+        }
+        if let Some(name) = path
             .strip_prefix("iconoir/")
             .or_else(|| path.strip_prefix("icons/"))
         {
@@ -201,6 +220,10 @@ impl AssetSource for Icons {
         }
         Ok(Vec::new())
     }
+}
+
+pub(crate) fn sidebar_icon(name: IconName) -> Icon {
+    Icon::default().path(format!("{SIDEBAR_PREFIX}{}", name.path()))
 }
 
 fn icon(name: &str) -> Option<&'static [u8]> {
