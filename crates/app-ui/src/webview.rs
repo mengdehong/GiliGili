@@ -21,14 +21,14 @@ pub(crate) fn open(value: &str, window: &mut Window, cx: &mut App) {
 }
 
 impl BrowserMode {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) const OPTIONS: [(Self, &'static str); 2] = [
         (Self::Embedded, "内嵌网页视图"),
         (Self::External, "系统浏览器"),
     ];
 
     pub(crate) fn open(self, address: &WebAddress, window: &Window, cx: &App) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if self == Self::Embedded {
             use gpui_kit::component::WindowExt;
 
@@ -43,7 +43,7 @@ impl BrowserMode {
                 .detach();
             return;
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let _ = (self, window);
         cx.open_url(address.as_str());
     }

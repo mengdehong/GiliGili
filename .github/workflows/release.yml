@@ -83,12 +83,20 @@ jobs:
           rustup toolchain install --profile minimal --no-self-update --target "$RUST_TARGET"
           cargo build --locked --release --package giligili --bin giligili --target "$RUST_TARGET"
 
-      - name: Archive Unix executable
-        if: runner.os != 'Windows'
+      - name: Archive Linux executable
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           mkdir -p dist
           tar -czf "dist/$ARTIFACT_NAME.tar.gz" -C "target/$RUST_TARGET/release" giligili
+
+      - name: Archive macOS application
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p dist
+          sh scripts/macos/bundle.sh "target/$RUST_TARGET/release/giligili" "$RUNNER_TEMP/GiliGili.app"
+          tar -czf "dist/$ARTIFACT_NAME.tar.gz" -C "$RUNNER_TEMP" GiliGili.app
 
       - name: Archive Windows executable and libraries
         if: runner.os == 'Windows'

@@ -1858,7 +1858,7 @@ pub fn run(
     if let Some(entry) = web_login::window_entry() {
         std::process::exit(web_login::run_window(entry));
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(address) = platform::webview::window_entry() {
         let result = address
             .ok_or("无效的网页地址")
@@ -1889,6 +1889,24 @@ pub fn run(
         .with_assets(ui::icons::Icons)
         .with_quit_mode(QuitMode::Explicit);
     app.on_reopen(desktop::Desktop::show);
+    #[cfg(target_os = "macos")]
+    let activations = {
+        use platform::desktop::links::Activation;
+
+        let (sender, receiver) = async_channel::unbounded();
+        if let Some(activation) = std::env::args_os()
+            .nth(1)
+            .and_then(|arg| Activation::from_url(arg.to_str()?))
+        {
+            let _ = sender.try_send(activation);
+        }
+        app.on_open_urls(move |urls| {
+            for activation in urls.iter().filter_map(|url| Activation::from_url(url)) {
+                let _ = sender.try_send(activation);
+            }
+        });
+        receiver
+    };
     app.run(move |cx| {
         gpui_kit::init(cx);
         #[cfg(any(target_os = "linux", windows))]
@@ -1941,7 +1959,6 @@ pub fn run(
             std::process::exit(1);
         }
 
-        #[cfg(any(target_os = "linux", windows))]
         desktop::Desktop::listen(activations, cx);
         shortcuts::init(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());

@@ -176,7 +176,7 @@ impl MainView {
                 IMMEDIATE,
                 self.shortcut_settings(palette, cx).into_any_element(),
             ),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             row(
                 Section::Desktop,
                 "链接打开方式",
@@ -198,11 +198,14 @@ impl MainView {
                 "在系统菜单中用 GiliGili 打开常用视频文件",
                 self.video_association_control(palette, cx).into_any_element(),
             ),
-            #[cfg(any(target_os = "linux", windows))]
             row(
                 Section::Desktop,
                 "B 站深度链接",
-                "允许系统用 GiliGili 打开 bilibili:// 链接",
+                if cfg!(target_os = "macos") {
+                    "从 GiliGili.app 启动后，可将 bilibili:// 链接交给 GiliGili 打开"
+                } else {
+                    "允许系统用 GiliGili 打开 bilibili:// 链接"
+                },
                 Button::new("register-bilibili-links")
                     .label("设为默认应用")
                     .on_click(|_, window, cx| crate::desktop::register_link_protocol(window, cx))

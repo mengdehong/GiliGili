@@ -1,5 +1,4 @@
 mod geometry;
-#[cfg(any(target_os = "linux", windows))]
 pub mod links;
 mod topmost;
 mod tray;
@@ -71,7 +70,6 @@ impl<T: DesktopView> Global for Desktop<T> {}
 pub trait DesktopView: Render {
     fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>);
     fn prepare_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>);
-    #[cfg(any(target_os = "linux", windows))]
     fn open_target(
         &mut self,
         target: links::Target,
@@ -233,7 +231,6 @@ impl<T: DesktopView> Desktop<T> {
         }
     }
 
-    #[cfg(any(target_os = "linux", windows))]
     pub fn listen(receiver: async_channel::Receiver<links::Activation>, cx: &mut App) {
         cx.spawn(async move |cx| {
             while let Ok(activation) = receiver.recv().await {
@@ -243,7 +240,6 @@ impl<T: DesktopView> Desktop<T> {
         .detach();
     }
 
-    #[cfg(any(target_os = "linux", windows))]
     fn open_activation(mut activation: links::Activation, cx: &mut App) {
         Self::show_window(cx, move |window, cx| {
             activation.focus(window);

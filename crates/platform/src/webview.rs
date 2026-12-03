@@ -40,11 +40,11 @@ pub(super) fn build(
     builder.build(window)
 }
 
-#[cfg(target_os = "linux")]
-pub use linux::{open_window, run_window, window_entry};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use window::{open_window, run_window, window_entry};
 
-#[cfg(target_os = "linux")]
-mod linux {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod window {
     use std::{env, io, process::Stdio};
 
     use async_process::Command;
@@ -58,13 +58,15 @@ mod linux {
     use wry::{NewWindowResponse, PermissionResponse, WebViewBuilder};
 
     use super::WebAddress;
-    use crate::{APP_ID, APP_NAME};
+    use crate::APP_NAME;
 
     const WINDOW_ARG: &str = "--web-page-window";
 
     enum PageEvent {
         Open(WebAddress),
         Title(String),
+        #[cfg(target_os = "macos")]
+        ParentClosed,
     }
 
     pub fn window_entry() -> Option<Option<WebAddress>> {
@@ -79,16 +81,36 @@ mod linux {
     }
 
     pub async fn open_window(address: WebAddress) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        let mut command = Command::from(linux_command());
+        #[cfg(target_os = "macos")]
+        let mut command = Command::new(env::current_exe()?);
+        #[cfg(target_os = "linux")]
+        command.stdin(Stdio::null());
+        #[cfg(target_os = "macos")]
+        command.stdin(Stdio::piped());
+        let mut child = command
+            .arg(WINDOW_ARG)
+            .arg(address.as_str())
+            .kill_on_drop(true)
+            .spawn()?;
+        #[cfg(target_os = "macos")]
+        let _parent_pipe = child.stdin.take();
+        if child.status().await?.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other("系统网页视图启动失败"))
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn linux_command() -> std::process::Command {
         use std::os::unix::process::CommandExt;
 
         use rustix::process::{Signal, getpid, getppid, set_parent_process_death_signal};
 
         let mut command = std::process::Command::new("/proc/self/exe");
-        command
-            .arg0(APP_ID)
-            .arg(WINDOW_ARG)
-            .arg(address.0.as_str())
-            .stdin(Stdio::null());
+        command.arg0(crate::APP_ID);
         let parent = getpid();
         unsafe {
             command.pre_exec(move || {
@@ -99,16 +121,17 @@ mod linux {
                 Ok(())
             });
         }
-        let status = Command::from(command).kill_on_drop(true).status().await?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(io::Error::other("系统网页视图启动失败"))
-        }
+        command
     }
 
     pub fn run_window(address: WebAddress) -> Result<(), Box<dyn std::error::Error>> {
         let mut event_loop = EventLoopBuilder::<PageEvent>::with_user_event().build();
+        #[cfg(target_os = "macos")]
+        {
+            use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS};
+
+            event_loop.set_activation_policy(ActivationPolicy::Accessory);
+        }
         let window = WindowBuilder::new()
             .with_title(format!(
                 "{APP_NAME} · {}",
@@ -119,7 +142,7 @@ mod linux {
         let new_page = event_loop.create_proxy();
         let title = new_page.clone();
         let builder = WebViewBuilder::new()
-            .with_url(address.0.as_str())
+            .with_url(address.as_str())
             .with_incognito(true)
             .with_devtools(false)
             .with_navigation_handler(|address| WebAddress::parse(&address).is_some())
@@ -134,6 +157,16 @@ mod linux {
                 let _ = title.send_event(PageEvent::Title(value));
             });
         let webview = super::build(&window, builder)?;
+        #[cfg(target_os = "macos")]
+        {
+            use std::io::Read;
+
+            let parent = event_loop.create_proxy();
+            std::thread::Builder::new().spawn(move || {
+                let _ = io::stdin().read(&mut [0]);
+                let _ = parent.send_event(PageEvent::ParentClosed);
+            })?;
+        }
         event_loop.run_return(|event, _, control_flow| {
             *control_flow = ControlFlow::Wait;
             match event {
@@ -142,11 +175,13 @@ mod linux {
                     ..
                 } => *control_flow = ControlFlow::Exit,
                 Event::UserEvent(PageEvent::Open(address)) => {
-                    let _ = webview.load_url(address.0.as_str());
+                    let _ = webview.load_url(address.as_str());
                 }
                 Event::UserEvent(PageEvent::Title(value)) => {
                     window.set_title(&format!("{value} · {APP_NAME}"));
                 }
+                #[cfg(target_os = "macos")]
+                Event::UserEvent(PageEvent::ParentClosed) => *control_flow = ControlFlow::Exit,
                 _ => {}
             }
         });

@@ -13,7 +13,6 @@ impl platform::desktop::DesktopView for MainView {
         Self::prepare_window_close(self, window, cx);
     }
 
-    #[cfg(any(target_os = "linux", windows))]
     fn open_target(
         &mut self,
         target: platform::desktop::links::Target,
@@ -26,6 +25,7 @@ impl platform::desktop::DesktopView for MainView {
             Target::Link(target) => {
                 self.open_link_target(&target, self.settings.browser, window, cx);
             }
+            #[cfg(any(target_os = "linux", windows))]
             Target::LocalVideo(path) => self.open_local_video(path, window, cx),
         }
     }
@@ -101,17 +101,22 @@ pub(crate) fn titlebar(window: &Window, cx: &App) -> Option<TitleBar> {
     }))
 }
 
-#[cfg(any(target_os = "linux", windows))]
 pub(crate) fn register_link_protocol(window: &Window, cx: &App) {
     use gpui_kit::component::WindowExt;
 
+    #[cfg(target_os = "macos")]
+    let registration = cx.register_url_scheme(platform::desktop::links::SCHEME);
     window
         .spawn(cx, async |cx| {
-            let message = match cx
+            #[cfg(any(target_os = "linux", windows))]
+            let result = cx
                 .background_executor()
                 .spawn(async { platform::desktop::links::register_protocol() })
                 .await
-            {
+                .map_err(|error| error.to_string());
+            #[cfg(target_os = "macos")]
+            let result = registration.await.map_err(|error| error.to_string());
+            let message = match result {
                 Ok(()) => "GiliGili 已设为 B 站深度链接的默认应用。".to_owned(),
                 Err(error) => format!("无法注册 B 站深度链接：{error}"),
             };
