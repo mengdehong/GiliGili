@@ -82,6 +82,8 @@ impl MainView {
                         mode: Mode::Video,
                         video: VideoOptions::default(),
                         output,
+                        #[cfg(target_os = "linux")]
+                        target: window.video_target(),
                     };
                     let Ok((player, mut updates)) = playback_backend(cx).start(
                         source,

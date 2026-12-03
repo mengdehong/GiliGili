@@ -205,6 +205,8 @@ impl Gallery {
             mode: Mode::Video,
             video: Default::default(),
             output,
+            #[cfg(target_os = "linux")]
+            target: window.video_target(),
         };
         let backend = crate::playback_backend(cx);
         self.motion = Some(

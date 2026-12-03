@@ -76,6 +76,7 @@ tokio-tungstenite = { version = "0.29", features = ["native-tls"] }
 tray-icon = { version = "0.27.0", default-features = false }
 ureq = { version = "3.5.2", default-features = false, features = ["gzip", "json", "multipart", "native-tls-no-default"] }
 url = "2"
+video-frame = { path = "crates/video-frame" }
 uuid = { version = "1", features = ["v4"] }
 wayland-backend = { version = "0.3.17", features = ["client_system", "dlopen"] }
 wayland-client = "0.31.15"
@@ -105,7 +106,10 @@ storage.workspace = true
 serde_json.workspace = true
 
 [patch.crates-io]
-gpui-pre-linux = { git = "https://github.com/ShareX/gpui-pre-linux.git", rev = "4a9e3cc6a11aab14259025462553d487041f4298" }
+gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
+gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
+khronos-egl = { path = "vendor/khronos-egl" }
 
 [profile.dev]
 debug = "line-tables-only"

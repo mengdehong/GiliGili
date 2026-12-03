@@ -1807,6 +1807,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
+name = "drm-fourcc"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0aafbcdb8afc29c1a7ee5fbe53b5d62f4565b35a042a662ca9fecd0b54dae6f4"
+
+[[package]]
 name = "dtoa"
 version = "1.0.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2377,6 +2383,27 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "gbm"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce852e998d3ca5e4a97014fb31c940dc5ef344ec7d364984525fd11e8a547e6a"
+dependencies = [
+ "bitflags 2.13.2",
+ "drm-fourcc",
+ "gbm-sys",
+ "libc",
+]
+
+[[package]]
+name = "gbm-sys"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c13a5f2acc785d8fb6bf6b7ab6bfb0ef5dad4f4d97e8e70bb8e470722312f76f"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -3199,8 +3226,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre"
 version = "0.3.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "933811cd383807da1024c6804f7edc070075d2459c36b2f6981e159f11407086"
 dependencies = [
  "accesskit 0.25.2",
  "anyhow",
@@ -3258,6 +3283,7 @@ dependencies = [
  "url",
  "usvg",
  "uuid",
+ "video-frame",
  "waker-fn",
  "windows 0.62.2",
  "zed-scap",
@@ -3368,7 +3394,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-linux"
 version = "0.3.15"
-source = "git+https://github.com/ShareX/gpui-pre-linux.git?rev=4a9e3cc6a11aab14259025462553d487041f4298#4a9e3cc6a11aab14259025462553d487041f4298"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_unix 0.24.1",
@@ -3622,18 +3647,19 @@ dependencies = [
 [[package]]
 name = "gpui-pre-wgpu"
 version = "0.3.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84c135df80a9c3d2b359653561b47c2ff07658bfab0f87ca68ef2ee3ce44b696"
 dependencies = [
  "anyhow",
+ "ash",
  "bytemuck",
  "cosmic-text",
  "etagere",
+ "glow",
  "gpui-pre",
  "gpui-pre-collections",
  "gpui-pre-util",
  "itertools 0.14.0",
  "js-sys",
+ "libc",
  "log",
  "parking_lot",
  "profiling",
@@ -3642,6 +3668,7 @@ dependencies = [
  "swash",
  "unicode-bidi",
  "unicode-segmentation",
+ "video-frame",
  "web-sys",
  "wgpu",
  "zed-font-kit",
@@ -4601,8 +4628,6 @@ dependencies = [
 [[package]]
 name = "khronos-egl"
 version = "6.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6aae1df220ece3c0ada96b8153459b67eebe9ae9212258bb0134ae60416fdf76"
 dependencies = [
  "libc",
  "libloading",
@@ -4975,12 +5000,14 @@ dependencies = [
  "futures-util",
  "image",
  "serde",
+ "video-frame",
 ]
 
 [[package]]
 name = "media-mpv"
 version = "0.1.0"
 dependencies = [
+ "gbm",
  "glow",
  "image",
  "khronos-egl",
@@ -4990,6 +5017,7 @@ dependencies = [
  "smallvec",
  "tempfile",
  "url",
+ "video-frame",
 ]
 
 [[package]]
@@ -8953,6 +8981,13 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "video-frame"
+version = "0.1.0"
+dependencies = [
+ "drm-fourcc",
+]
 
 [[package]]
 name = "vswhom"

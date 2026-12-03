@@ -1,0 +1,9 @@
+[package]
+name = "video-frame"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+drm-fourcc = "2.2"

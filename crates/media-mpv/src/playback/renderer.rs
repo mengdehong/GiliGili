@@ -10,7 +10,7 @@ use std::{
 use image::RgbaImage;
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
-use media_core::playback::{HardwareDecode, SuperResolution};
+use media_core::playback::{Frame, HardwareDecode, SuperResolution};
 
 use super::software::SoftwareRenderer;
 
@@ -32,9 +32,10 @@ impl<'mpv> Renderer<'mpv> {
         mpv: &'mpv Mpv,
         hardware_decode: HardwareDecode,
         super_resolution: SuperResolution,
+        #[cfg(target_os = "linux")] target: Option<&video_frame::Target>,
     ) -> Result<Self, String> {
         #[cfg(target_os = "linux")]
-        let gpu = gpu::GpuRenderer::new(mpv, hardware_decode)
+        let gpu = gpu::GpuRenderer::new(mpv, hardware_decode, target)
             .ok()
             .map(Box::new);
         #[cfg(target_os = "linux")]
@@ -90,13 +91,23 @@ impl<'mpv> Renderer<'mpv> {
         display_size: Option<[u32; 2]>,
         rotation: i64,
         viewport: [u32; 2],
-    ) -> Result<Option<RgbaImage>, String> {
+    ) -> Result<Option<Frame>, String> {
         let video_size = display_size.unwrap_or(DEFAULT_SIZE);
         let size = fit(video_size, orient(viewport, rotation));
         match &mut self.output {
             #[cfg(target_os = "linux")]
             Output::Gpu(renderer) => renderer.frame(orient(size, rotation), rotation),
-            Output::Software(renderer) => renderer.frame(size, rotation),
+            Output::Software(renderer) => renderer
+                .frame(size, rotation)
+                .map(|frame| frame.map(Frame::Pixels)),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn capture(&self, frame: &video_frame::Frame) -> Result<RgbaImage, String> {
+        match &self.output {
+            Output::Gpu(renderer) => renderer.capture(frame),
+            Output::Software(_) => Err("视频画面不可用".into()),
         }
     }
 }

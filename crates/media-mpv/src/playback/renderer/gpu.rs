@@ -1,10 +1,19 @@
+mod shared;
+
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     ffi::{CStr, CString, c_char, c_void},
     fs::{self, File, OpenOptions},
-    os::{fd::AsRawFd, unix::ffi::OsStrExt},
+    os::{
+        fd::AsRawFd,
+        unix::{
+            ffi::OsStrExt,
+            fs::{FileTypeExt, MetadataExt},
+        },
+    },
     path::{Path, PathBuf},
     ptr,
+    rc::Rc,
     sync::{Mutex, OnceLock},
 };
 
@@ -15,14 +24,16 @@ use libmpv2::Mpv;
 use libmpv2_sys as sys;
 use tempfile::TempDir;
 
-use media_core::playback::{HardwareDecode, SuperResolution};
+use media_core::playback::{Frame, HardwareDecode, SuperResolution};
 
 use super::{RenderContext, check, end_param, fit, orient, param, render_image};
+use shared::SharedPool;
 
 type Egl = egl::DynamicInstance<egl::EGL1_5>;
 
 const PLATFORM_WAYLAND_KHR: egl::Enum = 0x31d8;
 const PLATFORM_SURFACELESS_MESA: egl::Enum = 0x31dd;
+const PLATFORM_DEVICE_EXT: egl::Enum = 0x313f;
 const DEVICE_EXT: egl::Int = 0x322c;
 const DRM_RENDER_NODE_FILE_EXT: egl::Int = 0x3377;
 const EFFICIENCY_SHADER: &str = "Anime4K_Upscale_CNN_x2_S.glsl";
@@ -34,7 +45,8 @@ static SURFACELESS_RENDER_NODE: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 pub(super) struct GpuRenderer<'mpv> {
     context: RenderContext<'mpv>,
-    framebuffer: Framebuffer,
+    output: Output,
+    max_size: u32,
     mpv: &'mpv Mpv,
     shaders: Option<TempDir>,
     requested: SuperResolution,
@@ -45,16 +57,32 @@ pub(super) struct GpuRenderer<'mpv> {
     _egl: EglContext,
 }
 
+enum Output {
+    Pixels(Framebuffer),
+    Shared(SharedPool),
+}
+
 impl<'mpv> GpuRenderer<'mpv> {
-    pub(super) fn new(mpv: &'mpv Mpv, hardware_decode: HardwareDecode) -> Result<Self, String> {
-        let (egl, framebuffer) = if !dri_prime_requested()
+    pub(super) fn new(
+        mpv: &'mpv Mpv,
+        hardware_decode: HardwareDecode,
+        target: Option<&video_frame::Target>,
+    ) -> Result<Self, String> {
+        if let Some(target) = target {
+            match Self::open_shared(mpv, hardware_decode, target) {
+                Ok(renderer) => return Ok(renderer),
+                Err(error) => eprintln!("视频共享初始化失败（{error}）"),
+            }
+        }
+        let (egl, gl) = if !dri_prime_requested()
             && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|display| !display.is_empty())
         {
-            Self::open_framebuffer(EglPlatform::Wayland)
-                .or_else(|_| Self::open_framebuffer(EglPlatform::Surfaceless))?
+            Self::open_gl(EglPlatform::Wayland)
+                .or_else(|_| Self::open_gl(EglPlatform::Surfaceless))?
         } else {
-            Self::open_framebuffer(EglPlatform::Surfaceless)?
+            Self::open_gl(EglPlatform::Surfaceless)?
         };
+        let max_size = max_texture_size(&gl);
         if hardware_decode == HardwareDecode::Auto
             && egl.surface.is_none()
             && let Some(path) = SURFACELESS_RENDER_NODE
@@ -68,6 +96,49 @@ impl<'mpv> GpuRenderer<'mpv> {
             .display
             .render_node()
             .and_then(|path| OpenOptions::new().read(true).write(true).open(path).ok());
+        let output = Output::Pixels(Framebuffer::new(gl)?);
+        Self::initialize(mpv, egl, render_node, output, max_size)
+    }
+
+    fn open_shared(
+        mpv: &'mpv Mpv,
+        hardware_decode: HardwareDecode,
+        target: &video_frame::Target,
+    ) -> Result<Self, String> {
+        let render_node = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&target.render_node)
+            .map_err(|error| format!("打开显卡渲染节点失败（{error}）"))?;
+        let node = render_node
+            .metadata()
+            .ok()
+            .and_then(node_id)
+            .ok_or("EGL 渲染节点无效")?;
+        let (egl, gl) = Self::open_gl(EglPlatform::Device(node))?;
+        let max_size = max_texture_size(&gl);
+        let pool = SharedPool::new(
+            &egl.display,
+            gl,
+            render_node.try_clone().map_err(|error| error.to_string())?,
+        )?;
+        let renderer =
+            Self::initialize(mpv, egl, Some(render_node), Output::Shared(pool), max_size)?;
+        if hardware_decode != HardwareDecode::Off
+            && let Some(path) = target.render_node.to_str()
+        {
+            let _ = mpv.set_property("vaapi-device", path);
+        }
+        Ok(renderer)
+    }
+
+    fn initialize(
+        mpv: &'mpv Mpv,
+        egl: EglContext,
+        render_node: Option<File>,
+        output: Output,
+        max_size: u32,
+    ) -> Result<Self, String> {
         let mut drm = sys::mpv_opengl_drm_params_v2 {
             fd: -1,
             crtc_id: -1,
@@ -92,7 +163,8 @@ impl<'mpv> GpuRenderer<'mpv> {
         let context = RenderContext::new(mpv, c"opengl", &extra)?;
         Ok(Self {
             context,
-            framebuffer,
+            output,
+            max_size,
             mpv,
             shaders: None,
             requested: SuperResolution::Off,
@@ -104,7 +176,7 @@ impl<'mpv> GpuRenderer<'mpv> {
         })
     }
 
-    fn open_framebuffer(platform: EglPlatform) -> Result<(EglContext, Framebuffer), String> {
+    fn open_gl(platform: EglPlatform) -> Result<(EglContext, Rc<glow::Context>), String> {
         let egl = EglContext::open(platform)?;
         let gl = unsafe {
             glow::Context::from_loader_function(|name| {
@@ -121,7 +193,7 @@ impl<'mpv> GpuRenderer<'mpv> {
         {
             return Err("OpenGL 硬件加速不可用".into());
         }
-        Ok((egl, Framebuffer::new(gl)?))
+        Ok((egl, Rc::new(gl)))
     }
 
     pub(super) fn set_super_resolution(&mut self, mode: SuperResolution) -> Result<(), String> {
@@ -151,14 +223,11 @@ impl<'mpv> GpuRenderer<'mpv> {
         self.effective
     }
 
-    pub(super) fn frame(
-        &mut self,
-        size: [u32; 2],
-        rotation: i64,
-    ) -> Result<Option<RgbaImage>, String> {
-        let size = fit_within(size, self.framebuffer.max_size);
+    pub(super) fn frame(&mut self, size: [u32; 2], rotation: i64) -> Result<Option<Frame>, String> {
+        let size = fit_within(size, self.max_size);
         let layout = (size, rotation);
-        if !self.context.has_frame()
+        let has_frame = self.context.has_frame();
+        if !has_frame
             && self
                 .layout
                 .is_none_or(|previous| previous == layout && !self.redraw)
@@ -166,29 +235,35 @@ impl<'mpv> GpuRenderer<'mpv> {
             return Ok(None);
         }
         self.update_shaders(size, rotation)?;
-        self.framebuffer.resize(size)?;
-        let mut fbo = sys::mpv_opengl_fbo {
-            fbo: self.framebuffer.fbo.0.get() as i32,
-            w: size[0] as i32,
-            h: size[1] as i32,
-            internal_format: glow::RGBA8 as i32,
+        let frame = match &mut self.output {
+            Output::Pixels(framebuffer) => {
+                framebuffer.resize(size)?;
+                draw(&self.context, size, framebuffer.fbo)?;
+                let pixels = read_pixels(&framebuffer.gl, framebuffer.fbo, size)?;
+                Frame::Pixels(render_image(size, pixels, 0)?)
+            }
+            Output::Shared(pool) => {
+                let Some(slot) = pool.acquire(size)? else {
+                    if has_frame {
+                        skip(&self.context)?;
+                        self.redraw = true;
+                    }
+                    return Ok(None);
+                };
+                draw(&self.context, size, slot.fbo)?;
+                Frame::Shared(slot.publish()?)
+            }
         };
-        let mut block = 0_i32;
-        self.context.render(&mut [
-            param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_OPENGL_FBO,
-                ptr::from_mut(&mut fbo).cast(),
-            ),
-            param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
-                ptr::from_mut(&mut block).cast(),
-            ),
-            end_param(),
-        ])?;
-        let pixels = self.framebuffer.read()?;
         self.layout = Some(layout);
         self.redraw = false;
-        render_image(size, pixels, 0).map(Some)
+        Ok(Some(frame))
+    }
+
+    pub(super) fn capture(&self, frame: &video_frame::Frame) -> Result<RgbaImage, String> {
+        match &self.output {
+            Output::Shared(pool) => pool.capture(frame),
+            Output::Pixels(_) => Err("视频画面不可用".into()),
+        }
     }
 
     fn update_shaders(&mut self, size: [u32; 2], rotation: i64) -> Result<(), String> {
@@ -236,8 +311,8 @@ impl<'mpv> GpuRenderer<'mpv> {
         };
         width * 5 > video_width * 6
             && height * 5 > video_height * 6
-            && video_width * 2 <= i64::from(self.framebuffer.max_size)
-            && video_height * 2 <= i64::from(self.framebuffer.max_size)
+            && video_width * 2 <= i64::from(self.max_size)
+            && video_height * 2 <= i64::from(self.max_size)
     }
 }
 
@@ -278,30 +353,99 @@ fn fit_within(size: [u32; 2], max: u32) -> [u32; 2] {
     fit(size, [max, max])
 }
 
+fn max_texture_size(gl: &glow::Context) -> u32 {
+    unsafe {
+        gl.get_parameter_i32(glow::MAX_RENDERBUFFER_SIZE)
+            .min(gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE)) as u32
+    }
+}
+
+fn draw(
+    context: &RenderContext<'_>,
+    size: [u32; 2],
+    fbo: glow::NativeFramebuffer,
+) -> Result<(), String> {
+    let mut fbo = sys::mpv_opengl_fbo {
+        fbo: fbo.0.get() as i32,
+        w: size[0] as i32,
+        h: size[1] as i32,
+        internal_format: glow::RGBA8 as i32,
+    };
+    let mut block = 0_i32;
+    context.render(&mut [
+        param(
+            sys::mpv_render_param_type_MPV_RENDER_PARAM_OPENGL_FBO,
+            ptr::from_mut(&mut fbo).cast(),
+        ),
+        param(
+            sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+            ptr::from_mut(&mut block).cast(),
+        ),
+        end_param(),
+    ])
+}
+
+fn skip(context: &RenderContext<'_>) -> Result<(), String> {
+    let mut skip = 1_i32;
+    let mut block = 0_i32;
+    context.render(&mut [
+        param(
+            sys::mpv_render_param_type_MPV_RENDER_PARAM_SKIP_RENDERING,
+            ptr::from_mut(&mut skip).cast(),
+        ),
+        param(
+            sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+            ptr::from_mut(&mut block).cast(),
+        ),
+        end_param(),
+    ])
+}
+
+fn read_pixels(
+    gl: &glow::Context,
+    fbo: glow::NativeFramebuffer,
+    [width, height]: [u32; 2],
+) -> Result<Vec<u8>, String> {
+    let mut pixels = vec![0_u8; width as usize * height as usize * 4];
+    let error = unsafe {
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fbo));
+        gl.read_pixels(
+            0,
+            0,
+            width as i32,
+            height as i32,
+            glow::BGRA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelPackData::Slice(Some(&mut pixels)),
+        );
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
+        gl.get_error()
+    };
+    if error != glow::NO_ERROR {
+        return Err(format!("OpenGL 读取画面失败（{error:#x}）"));
+    }
+    Ok(pixels)
+}
+
 struct Framebuffer {
-    gl: glow::Context,
+    gl: Rc<glow::Context>,
     fbo: glow::NativeFramebuffer,
     color: glow::NativeRenderbuffer,
     size: [u32; 2],
-    max_size: u32,
 }
 
 impl Framebuffer {
-    fn new(gl: glow::Context) -> Result<Self, String> {
+    fn new(gl: Rc<glow::Context>) -> Result<Self, String> {
         unsafe {
             let fbo = gl.create_framebuffer()?;
             let color = gl
                 .create_renderbuffer()
                 .inspect_err(|_| gl.delete_framebuffer(fbo))?;
-            let max_size =
-                gl.get_parameter_i32(glow::MAX_RENDERBUFFER_SIZE)
-                    .min(gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE)) as u32;
             Ok(Self {
                 gl,
                 fbo,
                 color,
                 size: [0, 0],
-                max_size,
             })
         }
     }
@@ -334,30 +478,6 @@ impl Framebuffer {
         self.size = size;
         Ok(())
     }
-
-    fn read(&self) -> Result<Vec<u8>, String> {
-        let [width, height] = self.size.map(|axis| axis as i32);
-        let mut pixels = vec![0_u8; width as usize * height as usize * 4];
-        let error = unsafe {
-            self.gl
-                .bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.fbo));
-            self.gl.read_pixels(
-                0,
-                0,
-                width,
-                height,
-                glow::BGRA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelPackData::Slice(Some(&mut pixels)),
-            );
-            self.gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
-            self.gl.get_error()
-        };
-        if error != glow::NO_ERROR {
-            return Err(format!("OpenGL 读取画面失败（{error:#x}）"));
-        }
-        Ok(pixels)
-    }
 }
 
 impl Drop for Framebuffer {
@@ -376,6 +496,7 @@ fn dri_prime_requested() -> bool {
 enum EglPlatform {
     Wayland,
     Surfaceless,
+    Device(u64),
 }
 
 struct Display {
@@ -385,13 +506,58 @@ struct Display {
 
 impl Display {
     fn open(platform: egl::Enum) -> Result<Self, String> {
-        let api = EGL
-            .get_or_init(|| unsafe { Egl::load_required() }.map_err(|error| error.to_string()))
+        Self::open_platform(platform, ptr::null_mut())
+    }
+
+    fn open_device(node: u64) -> Result<Self, String> {
+        type QueryDevices =
+            unsafe extern "system" fn(egl::Int, *mut *mut c_void, *mut egl::Int) -> egl::Boolean;
+
+        let api = Self::api()?;
+        let query_devices: QueryDevices =
+            unsafe { std::mem::transmute(procedure(api, "eglQueryDevicesEXT")?) };
+        let mut count = 0;
+        if unsafe { query_devices(0, ptr::null_mut(), &mut count) } == egl::FALSE || count <= 0 {
+            return Err("EGL 没有可用的显卡设备".into());
+        }
+        let mut devices = vec![ptr::null_mut(); count as usize];
+        if unsafe { query_devices(count, devices.as_mut_ptr(), &mut count) } == egl::FALSE {
+            return Err("EGL 无法枚举显卡设备".into());
+        }
+        let device = devices
+            .into_iter()
+            .take(count as usize)
+            .filter(|device| !device.is_null())
+            .find(|&device| {
+                Self::device_render_node(api, device)
+                    .and_then(|path| fs::metadata(path).ok())
+                    .and_then(node_id)
+                    == Some(node)
+            })
+            .ok_or("EGL 无法匹配 Vulkan 渲染节点")?;
+        let display = Self::open_platform(PLATFORM_DEVICE_EXT, device)?;
+        if display
+            .display_render_node()
+            .and_then(|path| fs::metadata(path).ok())
+            .and_then(node_id)
+            != Some(node)
+        {
+            return Err("EGL 显示设备与 Vulkan 渲染节点不一致".into());
+        }
+        Ok(display)
+    }
+
+    fn api() -> Result<&'static Egl, String> {
+        EGL.get_or_init(|| unsafe { Egl::load_required() }.map_err(|error| error.to_string()))
             .as_ref()
-            .map_err(Clone::clone)?;
+            .map_err(Clone::clone)
+    }
+
+    fn open_platform(platform: egl::Enum, native_display: *mut c_void) -> Result<Self, String> {
+        let api = Self::api()?;
         let mut users = DISPLAY_USERS.lock().unwrap();
         let handle =
-            unsafe { api.get_platform_display(platform, ptr::null_mut(), &[egl::ATTRIB_NONE]) }
+            unsafe { api.get_platform_display(platform, native_display, &[egl::ATTRIB_NONE]) }
                 .map_err(|error| error.to_string())?;
         match users.entry(handle.as_ptr() as usize) {
             Entry::Occupied(mut users) => *users.get_mut() += 1,
@@ -407,26 +573,46 @@ impl Display {
         if dri_prime_requested() {
             return None;
         }
+        self.display_render_node()
+    }
+
+    fn display_render_node(&self) -> Option<PathBuf> {
         type QueryDisplay =
             unsafe extern "system" fn(egl::EGLDisplay, egl::Int, *mut egl::Attrib) -> egl::Boolean;
-        type QueryDevice = unsafe extern "system" fn(*mut c_void, egl::Int) -> *const c_char;
         let query_display = self.api.get_proc_address("eglQueryDisplayAttribEXT")?;
-        let query_device = self.api.get_proc_address("eglQueryDeviceStringEXT")?;
         let query_display: QueryDisplay = unsafe { std::mem::transmute(query_display) };
-        let query_device: QueryDevice = unsafe { std::mem::transmute(query_device) };
         let mut device = 0;
         if unsafe { query_display(self.handle.as_ptr(), DEVICE_EXT, &mut device) } == egl::FALSE
             || device == 0
         {
             return None;
         }
-        let node = unsafe { query_device(device as *mut c_void, DRM_RENDER_NODE_FILE_EXT) };
+        Self::device_render_node(self.api, device as *mut c_void)
+    }
+
+    fn device_render_node(api: &Egl, device: *mut c_void) -> Option<PathBuf> {
+        type QueryDevice = unsafe extern "system" fn(*mut c_void, egl::Int) -> *const c_char;
+        let query_device: QueryDevice =
+            unsafe { std::mem::transmute(api.get_proc_address("eglQueryDeviceStringEXT")?) };
+        let node = unsafe { query_device(device, DRM_RENDER_NODE_FILE_EXT) };
         if node.is_null() {
             return None;
         }
         let node = unsafe { CStr::from_ptr(node) };
         Some(std::ffi::OsStr::from_bytes(node.to_bytes()).into())
     }
+}
+
+fn node_id(metadata: fs::Metadata) -> Option<u64> {
+    metadata
+        .file_type()
+        .is_char_device()
+        .then(|| metadata.rdev())
+}
+
+fn procedure(api: &Egl, name: &str) -> Result<extern "system" fn(), String> {
+    api.get_proc_address(name)
+        .ok_or_else(|| format!("EGL 缺少 {name}"))
 }
 
 impl Drop for Display {
@@ -450,12 +636,15 @@ struct EglContext {
 
 impl EglContext {
     fn open(platform: EglPlatform) -> Result<Self, String> {
-        let (platform, surface_type) = match platform {
-            EglPlatform::Wayland => (PLATFORM_WAYLAND_KHR, egl::WINDOW_BIT),
-            EglPlatform::Surfaceless => (PLATFORM_SURFACELESS_MESA, egl::PBUFFER_BIT),
+        let (display, surface_type) = match platform {
+            EglPlatform::Wayland => (Display::open(PLATFORM_WAYLAND_KHR)?, egl::WINDOW_BIT),
+            EglPlatform::Surfaceless => {
+                (Display::open(PLATFORM_SURFACELESS_MESA)?, egl::PBUFFER_BIT)
+            }
+            EglPlatform::Device(node) => (Display::open_device(node)?, egl::PBUFFER_BIT),
         };
         let mut state = Self {
-            display: Display::open(platform)?,
+            display,
             surface: None,
             context: None,
         };

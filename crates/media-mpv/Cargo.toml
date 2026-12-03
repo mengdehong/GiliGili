@@ -15,5 +15,7 @@ tempfile.workspace = true
 url.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+gbm = { version = "0.18", default-features = false }
 glow.workspace = true
 khronos-egl.workspace = true
+video-frame.workspace = true

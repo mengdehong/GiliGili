@@ -55,10 +55,16 @@ impl AudioGate {
     }
 }
 
+pub enum Frame {
+    Pixels(RgbaImage),
+    #[cfg(target_os = "linux")]
+    Shared(Arc<video_frame::Frame>),
+}
+
 #[derive(Default)]
 pub struct Update {
     pub status: Option<Status>,
-    pub frame: Option<RgbaImage>,
+    pub frame: Option<Frame>,
 }
 
 #[derive(Default)]
@@ -144,7 +150,7 @@ impl Reporter {
         let _ = self.changed.try_send(());
     }
 
-    pub fn publish(&self, status: Option<Status>, frame: Option<RgbaImage>) {
+    pub fn publish(&self, status: Option<Status>, frame: Option<Frame>) {
         if status.is_none() && frame.is_none() {
             return;
         }
@@ -215,6 +221,11 @@ pub enum Command {
     SetSegmentMute(bool),
     SetSuperResolution(SuperResolution),
     Resize([u32; 2]),
+    #[cfg(target_os = "linux")]
+    CaptureFrame {
+        frame: Arc<video_frame::Frame>,
+        reply: async_channel::Sender<Result<RgbaImage, String>>,
+    },
     Rotate(u16),
     SetSubtitle {
         file: Option<SubtitleFile>,
@@ -262,6 +273,8 @@ pub struct Options {
     pub mode: Mode,
     pub video: VideoOptions,
     pub output: OutputOptions,
+    #[cfg(target_os = "linux")]
+    pub target: Option<video_frame::Target>,
 }
 
 #[derive(Clone, Default, PartialEq)]

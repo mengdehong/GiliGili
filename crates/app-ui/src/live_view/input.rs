@@ -3,7 +3,7 @@ use gpui_kit::{Context, ScrollEvent, Window};
 use crate::{
     detail::{
         input::{FullscreenMode, ScrollAction},
-        screenshot::write_png,
+        screenshot::save_png,
     },
     shortcuts::Shortcut,
     volume_control,
@@ -224,11 +224,10 @@ impl LiveView {
             cx.notify();
             return;
         };
+        let player = self.active().map(|active| active.player.as_ref());
+        let saving = save_png(frame, player, cx.background_executor());
         self.screenshot = Some(cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { write_png(&frame) })
-                .await;
+            let result = saving.await;
             let _ = view.update(cx, |view, cx| {
                 view.screenshot = None;
                 view.feedback = Some(match result {

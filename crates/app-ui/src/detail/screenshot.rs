@@ -4,9 +4,10 @@ use gpui_kit::component::button::Button;
 use std::{fs, path::PathBuf, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    Context, Div, KeyDownEvent, ObjectFit, RenderImage, Task, Window, div, img, prelude::*, px,
-    rgb, rgba,
+    BackgroundExecutor, Context, Div, KeyDownEvent, ObjectFit, RenderImage, Task, Window, div, img,
+    prelude::*, px, rgb, rgba,
 };
+use media_core::playback::Player;
 
 use crate::ui;
 
@@ -69,12 +70,15 @@ impl DetailView {
         let Screenshot::Preview(frame) = &self.screenshot else {
             return;
         };
-        let frame = frame.clone();
+        let player = match &self.playback {
+            super::Playback::Active { player, .. } => Some(player.as_ref()),
+            _ => None,
+        };
+        let saving = save_png(frame.clone(), player, cx.background_executor());
         self.clear_screenshot(cx);
         self.screenshot = Screenshot::Saving {
             _task: cx.spawn(async move |view, cx| {
-                let result = cx.background_spawn(async move { write_png(&frame) }).await;
-                let message = match result {
+                let message = match saving.await {
                     Ok(path) => format!("截图已保存到 {}", path.display()),
                     Err(error) => format!("保存截图失败。{error}"),
                 };
@@ -190,18 +194,48 @@ fn screenshot_status(text: String) -> Div {
         )
 }
 
-pub(crate) fn write_png(frame: &RenderImage) -> Result<PathBuf, String> {
+pub(crate) fn save_png(
+    frame: Arc<RenderImage>,
+    _player: Option<&dyn Player>,
+    executor: &BackgroundExecutor,
+) -> Task<Result<PathBuf, String>> {
+    #[cfg(target_os = "linux")]
+    let readback = frame.video_frame().map(|shared| {
+        let player = _player.ok_or("播放器已关闭。")?;
+        let (reply, captured) = async_channel::bounded(1);
+        player.send(media_core::playback::Command::CaptureFrame {
+            frame: shared.clone(),
+            reply,
+        });
+        Ok::<_, &str>(captured)
+    });
+    executor.spawn(async move {
+        #[cfg(target_os = "linux")]
+        let image = match readback {
+            Some(captured) => captured?.recv().await.map_err(|_| "播放器已关闭。")??,
+            None => image_pixels(&frame)?,
+        };
+        #[cfg(not(target_os = "linux"))]
+        let image = image_pixels(&frame)?;
+        write_png(image)
+    })
+}
+
+fn image_pixels(frame: &RenderImage) -> Result<image::RgbaImage, String> {
+    let size = frame.size(0);
+    let pixels = frame.as_bytes(0).ok_or("截图中没有画面。")?.to_vec();
+    image::RgbaImage::from_raw(size.width.into(), size.height.into(), pixels)
+        .ok_or_else(|| "截图尺寸无效。".into())
+}
+
+fn write_png(mut image: image::RgbaImage) -> Result<PathBuf, String> {
     let directory = dirs::picture_dir()
         .or_else(|| dirs::home_dir().map(|home| home.join("Pictures")))
         .ok_or("找不到图片目录。")?
         .join("GiliGili");
-    let size = frame.size(0);
-    let mut pixels = frame.as_bytes(0).ok_or("截图中没有画面。")?.to_vec();
-    for pixel in pixels.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
+    for pixel in image.pixels_mut() {
+        pixel.0.swap(0, 2);
     }
-    let image = image::RgbaImage::from_raw(size.width.into(), size.height.into(), pixels)
-        .ok_or("截图尺寸无效。")?;
     fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     let path = directory.join(format!(
         "截图-{}.png",

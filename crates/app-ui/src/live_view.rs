@@ -513,6 +513,8 @@ impl LiveView {
             },
             video: VideoOptions::default(),
             output,
+            #[cfg(target_os = "linux")]
+            target: window.video_target(),
         };
         let mode = options.mode;
         let title = self.title();

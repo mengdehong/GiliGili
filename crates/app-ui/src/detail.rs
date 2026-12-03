@@ -959,6 +959,8 @@ impl DetailView {
             },
             video: self.video_options(),
             output,
+            #[cfg(target_os = "linux")]
+            target: window.video_target(),
         };
         let mode = options.mode;
         let previous_checkpoint = match &self.playback {
