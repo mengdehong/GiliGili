@@ -858,6 +858,11 @@ pub struct Hitbox {
 }
 
 impl Hitbox {
+    /// Checks whether the mouse is over this hitbox, even after a keyboard event.
+    pub fn is_hovered_ignoring_last_input(&self, window: &Window) -> bool {
+        self.id.is_hovered_ignoring_last_input(window)
+    }
+
     /// Checks if the hitbox is currently hovered. Returns `false` during keyboard input modality
     /// so that keyboard navigation suppresses hover highlights. Except when handling
     /// `ScrollEvent`, this is typically what you want when determining whether to handle mouse
@@ -1241,6 +1246,7 @@ pub struct Window {
     sprite_atlas: Arc<dyn PlatformAtlas>,
     text_system: Rc<WindowTextSystem>,
     text_rendering_mode: Rc<Cell<TextRenderingMode>>,
+    glyph_translation: TransformationMatrix,
     rem_size: Pixels,
     /// The stack of override values for the window's rem size.
     ///
@@ -1271,6 +1277,7 @@ pub struct Window {
     pub(crate) next_tooltip_id: TooltipId,
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
     pub(crate) next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
+    frame_time: Instant,
     pub(crate) dirty_views: FxHashSet<EntityId>,
     focus_listeners: SingleSubscriberSet<AnyWindowFocusListener>,
     pub(crate) focus_lost_listeners: SingleSubscriberSet<AnyObserver>,
@@ -2448,6 +2455,7 @@ impl Window {
             sprite_atlas,
             text_system,
             text_rendering_mode: cx.text_rendering_mode.clone(),
+            glyph_translation: TransformationMatrix::unit(),
             rem_size: px(16.),
             rem_size_override_stack: SmallVec::new(),
             viewport_size: content_size,
@@ -2470,6 +2478,7 @@ impl Window {
             next_native_view_id: 0,
             next_tooltip_id: TooltipId::default(),
             tooltip_bounds: None,
+            frame_time: Instant::now(),
             dirty_views: FxHashSet::default(),
             focus_listeners: SingleSubscriberSet::new(),
             focus_lost_listeners: SingleSubscriberSet::new(),
@@ -3849,10 +3858,17 @@ impl Window {
         self.capslock
     }
 
+    /// The monotonic time captured when drawing the current frame began.
+    /// Use this to sample animations at a common instant across paint callbacks.
+    pub fn frame_time(&self) -> Instant {
+        self.frame_time
+    }
+
     /// Produces a new frame and assigns it to `rendered_frame`. To actually show
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        self.frame_time = Instant::now();
         // Drain every draw in profiler builds so a previous frame's
         // first-invalidation timestamp can't be attributed to this one.
         #[cfg(feature = "profiler")]
@@ -5308,6 +5324,53 @@ impl Window {
         });
     }
 
+    /// Adds a logical-pixel offset to glyph fills, outlines, and emoji painted by `f`.
+    /// The offset moves the glyph sprites after rasterization, so callers can keep glyph origins
+    /// fixed for caching. The content mask remains in window coordinates.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn with_glyph_translation<R>(
+        &mut self,
+        translation: Point<Pixels>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint();
+        let previous_translation = self.glyph_translation;
+        self.glyph_translation =
+            previous_translation.translate(translation.scale(self.scale_factor()));
+        let result = f(self);
+        self.glyph_translation = previous_translation;
+        result
+    }
+
+    /// Paints with `f` and appends the clipped bounds of the resulting sprites in logical pixels.
+    pub fn with_sprite_bounds(
+        &mut self,
+        output: &mut Vec<Bounds<Pixels>>,
+        f: impl FnOnce(&mut Self),
+    ) {
+        use crate::{Primitive, scene::PaintOperation};
+
+        let first = self.next_frame.scene.paint_operations.len();
+        f(self);
+
+        let scale = self.scale_factor();
+        for operation in &self.next_frame.scene.paint_operations[first..] {
+            let PaintOperation::Primitive(primitive) = operation else {
+                continue;
+            };
+            let visible = match primitive {
+                Primitive::MonochromeSprite(sprite) => sprite.color.a > 0.,
+                Primitive::SubpixelSprite(sprite) => sprite.color.a > 0.,
+                Primitive::PolychromeSprite(sprite) => sprite.opacity > 0.,
+                _ => false,
+            };
+            if visible {
+                output.push(primitive.clipped_bounds().map(|value| px(value.0 / scale)));
+            }
+        }
+    }
+
     /// Paints a monochrome (non-emoji) glyph into the scene for the next frame at the current z-index.
     ///
     /// The y component of the origin is the baseline of the glyph.
@@ -5440,7 +5503,7 @@ impl Window {
                 content_mask,
                 color,
                 tile,
-                transformation: TransformationMatrix::unit(),
+                transformation: self.glyph_translation,
             });
         } else {
             self.next_frame.scene.insert_primitive(MonochromeSprite {
@@ -5450,7 +5513,7 @@ impl Window {
                 content_mask,
                 color,
                 tile,
-                transformation: TransformationMatrix::unit(),
+                transformation: self.glyph_translation,
             });
         }
     }
@@ -5517,8 +5580,11 @@ impl Window {
                 })?
                 .expect("Callback above only errors or returns Some");
 
+            let [x, y] = self.glyph_translation.translation;
             let bounds = Bounds {
-                origin: integer_origin + raster_bounds.origin.map(Into::into),
+                origin: integer_origin
+                    + raster_bounds.origin.map(Into::into)
+                    + point(ScaledPixels(x), ScaledPixels(y)),
                 size: tile.bounds.size.map(Into::into),
             };
             let content_mask = self.snapped_content_mask();

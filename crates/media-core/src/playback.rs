@@ -302,6 +302,7 @@ pub struct Status {
     pub seekable: bool,
     pub seek_revision: u64,
     pub confirmed_position: Option<Duration>,
+    pub danmaku_clock: crate::danmaku::Clock,
     pub display_size: Option<[u32; 2]>,
     pub info: Option<Arc<PlaybackInfo>>,
     pub subtitle_revision: u64,

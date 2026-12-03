@@ -450,6 +450,16 @@ fn play_url(
                     _ => {}
                 }
                 stream.command(&command);
+                if matches!(
+                    command,
+                    Command::TogglePause
+                        | Command::SetPaused(_)
+                        | Command::SetSpeed(_)
+                        | Command::Suspend
+                        | Command::Resume { .. }
+                ) {
+                    next_status = Instant::now();
+                }
                 control(mpv, command, mute, &mut poll_interval).map_err(stream_error)?;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -522,7 +532,7 @@ fn play_url(
         }
         let status_update = if stream.should_report(now >= next_status) {
             next_status = now + STATUS_INTERVAL;
-            let (mut current, mut sample) = read_status(mpv);
+            let (mut current, mut sample, observed_at) = read_status(mpv);
             current.display_size = display_size.map(|[width, height]| {
                 if matches!(rotation, 90 | 270) {
                     [height, width]
@@ -544,7 +554,7 @@ fn play_url(
                 current.supports_super_resolution = renderer.supports_super_resolution();
             }
             sample.seeking = mpv.get_property::<bool>("seeking").ok();
-            stream.update_status(&mut current, sample);
+            stream.update_status(&mut current, sample, observed_at);
             (status != current).then(|| {
                 status = current;
                 status.clone()
@@ -557,7 +567,7 @@ fn play_url(
     Ok(())
 }
 
-fn read_status(mpv: &Mpv) -> (Status, PositionSample) {
+fn read_status(mpv: &Mpv) -> (Status, PositionSample, Instant) {
     let flag = |name| mpv.get_property::<bool>(name).unwrap_or_default();
     let seconds = |name| {
         mpv.get_property::<f64>(name)
@@ -565,14 +575,16 @@ fn read_status(mpv: &Mpv) -> (Status, PositionSample) {
             .filter(|value| value.is_finite() && *value > 0.0)
             .unwrap_or_default()
     };
+    let position = mpv
+        .get_property::<f64>("time-pos")
+        .ok()
+        .filter(|value| value.is_finite() && *value >= 0.);
+    let observed_at = Instant::now();
     let sample = PositionSample {
         ended: flag("eof-reached"),
         paused: flag("pause"),
         buffering: flag("paused-for-cache"),
-        position: mpv
-            .get_property::<f64>("time-pos")
-            .ok()
-            .filter(|value| value.is_finite() && *value >= 0.),
+        position,
         duration: seconds("duration"),
         seeking: None,
     };
@@ -585,7 +597,7 @@ fn read_status(mpv: &Mpv) -> (Status, PositionSample) {
             .map(|volume| volume.round() as u16),
         ..Status::default()
     };
-    (status, sample)
+    (status, sample, observed_at)
 }
 
 fn dimensions(mpv: &Mpv, width: &str, height: &str) -> Option<[u32; 2]> {

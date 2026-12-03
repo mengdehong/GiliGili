@@ -322,7 +322,7 @@ impl PipSource for DetailView {
             .then(|| status.display_size.unwrap_or([16, 9]))
     }
 
-    fn pip_content(&self, available: [f32; 2], window: &mut Window, _: &App) -> PipContent {
+    fn pip_content(&self, available: [f32; 2], window: &mut Window, cx: &App) -> PipContent {
         let Playback::Active {
             player,
             status,
@@ -352,7 +352,7 @@ impl PipSource for DetailView {
                 .justify_center()
                 .child(frame)
                 .children(
-                    self.danmaku_overlay(status, progress, false, picture)
+                    self.danmaku_overlay(status, progress, false, picture, None, cx)
                         .map(|overlay| div().absolute().inset_0().child(overlay)),
                 ),
             controls: PipControls::Video {

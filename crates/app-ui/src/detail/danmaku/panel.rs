@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use app_core::danmaku::{Action, ActionResult, Danmaku, Mode, UserHash, segment_index};
 use gpui_kit::{
-    ClipboardItem, Context, Div, Entity,
+    App, ClipboardItem, Context, Div, Entity, MouseButton, WeakEntity,
     base::input::InputState,
     component::{Disableable, Selectable, Sizable, button::Button, input::Input},
     div,
@@ -10,9 +10,9 @@ use gpui_kit::{
     px, rgb, uniform_list,
 };
 
-use super::{Fetch, Id, SEGMENT_SECONDS, settings::RuleEditor};
+use super::{Fetch, Id, SEGMENT_SECONDS, SegmentRequest, settings::RuleEditor};
 use crate::{
-    detail::{DetailView, Playback, Progress, timestamp},
+    detail::{DetailView, Phase, Playback, Progress, timestamp},
     ui::{Load, player},
 };
 
@@ -31,6 +31,10 @@ const REPORT_REASONS: [(i32, &str); 13] = [
     (13, "违法信息外链"),
     (11, "其他"),
 ];
+
+pub(super) const HOVER_LIKE_WIDTH: f32 = 74.;
+pub(super) const HOVER_COPY_WIDTH: f32 = 54.;
+pub(super) const HOVER_HEIGHT: f32 = 30.;
 
 pub(super) enum Panel {
     Hidden,
@@ -95,7 +99,7 @@ impl DetailView {
                     .selected(settings_open)
                     .aria_expanded(settings_open)
                     .on_click(cx.listener(|view, _, _, cx| {
-                        if view.bind_danmaku().is_some() {
+                        if view.bind_danmaku(cx).is_some() {
                             view.danmaku.panel = match view.danmaku.panel {
                                 Panel::Settings(_) => Panel::Hidden,
                                 _ => Panel::Settings(None),
@@ -116,7 +120,7 @@ impl DetailView {
         .on_click(cx.listener(|view, _, _, cx| {
             if matches!(view.danmaku.panel, Panel::List(_)) {
                 view.danmaku.panel = Panel::Hidden;
-            } else if view.bind_danmaku().is_some() {
+            } else if view.bind_danmaku(cx).is_some() {
                 view.danmaku.refresh_account(&view.api);
                 let page = view.danmaku_position().map_or(1, segment_index);
                 view.open_danmaku_list(page, cx);
@@ -204,7 +208,7 @@ impl DetailView {
         });
         self.danmaku.notice = None;
         self.fetch_danmaku_index(false, cx);
-        self.fetch_danmaku_segment(page, false, cx);
+        self.fetch_danmaku_segment(page, SegmentRequest::Load, cx);
         cx.notify();
     }
 
@@ -216,7 +220,7 @@ impl DetailView {
             Some(Fetch::Ready) if data.is_some_and(|page| page.closed) => {
                 ("此分 P 已关闭弹幕。".into(), false)
             }
-            Some(Fetch::Failed(error)) => (format!("无法加载弹幕。{error}"), false),
+            Some(Fetch::Failed { error, .. }) => (format!("无法加载弹幕。{error}"), false),
             Some(Fetch::Ready) => (
                 format!("{} 条弹幕", data.map_or(0, |data| data.rows.len())),
                 false,
@@ -336,7 +340,7 @@ impl DetailView {
                                 view.danmaku.refresh_account(&view.api);
                                 view.danmaku.notice = None;
                                 view.fetch_danmaku_index(true, cx);
-                                view.fetch_danmaku_segment(page, true, cx);
+                                view.fetch_danmaku_segment(page, SegmentRequest::Refresh, cx);
                             })),
                     ),
             )
@@ -375,7 +379,6 @@ impl DetailView {
         let id = row.id;
         let uid = state.uid();
         let own = uid.is_some() && uid.map(UserHash::from_uid) == row.user_hash;
-        let liked = uid.is_some_and(|uid| state.liked.contains(&(uid, id)));
         let busy = state.write.is_some();
         let text = row.display_text().to_owned();
         let actions = div()
@@ -385,16 +388,12 @@ impl DetailView {
             .gap_2()
             .child(
                 panel_button("danmaku-copy", "复制").on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                    copy_danmaku(&text, cx);
                 }),
             )
             .child(
-                panel_button("danmaku-like", if liked { "取消点赞" } else { "点赞" })
-                    .selected(liked)
-                    .disabled(busy)
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.danmaku_row_action(id, Action::Like(!liked), cx)
-                    })),
+                self.danmaku_like_button("danmaku-like", id)
+                    .on_click(cx.listener(move |view, _, _, cx| view.toggle_danmaku_like(id, cx))),
             )
             .when(row.likes > 0, |actions| {
                 actions.child(div().text_sm().child(format!("{} 赞", row.likes)))
@@ -529,6 +528,72 @@ impl DetailView {
         }))
     }
 
+    pub(super) fn danmaku_hover_actions(&self, id: Id, view: WeakEntity<Self>) -> Div {
+        let copy_view = view.clone();
+        div()
+            .flex()
+            .size_full()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                self.danmaku_like_button(("danmaku-hover-like", id.get()), id)
+                    .w(px(HOVER_LIKE_WIDTH))
+                    .h(px(HOVER_HEIGHT))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ = view.update(cx, |view, cx| {
+                            if view.hovered_danmaku(id, cx).is_some() {
+                                view.toggle_danmaku_like(id, cx);
+                            }
+                        });
+                    }),
+            )
+            .child(
+                panel_button(("danmaku-hover-copy", id.get()), "复制")
+                    .w(px(HOVER_COPY_WIDTH))
+                    .h(px(HOVER_HEIGHT))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ = copy_view.update(cx, |view, cx| {
+                            if let Some(row) = view.hovered_danmaku(id, cx) {
+                                copy_danmaku(row.display_text(), cx);
+                            }
+                        });
+                    }),
+            )
+    }
+
+    fn hovered_danmaku(&self, id: Id, cx: &App) -> Option<&Danmaku> {
+        if !matches!(&self.playback, Playback::Active { status, progress, .. }
+            if status.phase != Phase::Ended && !matches!(progress, Progress::Seeking { .. }))
+            || !self.danmaku.prefs.enabled
+            || !self.danmaku.prefs.hover_actions
+            || !self.danmaku.overlay.read(cx).is_hovering(id)
+        {
+            return None;
+        }
+        self.danmaku
+            .pages
+            .values()
+            .find_map(|page| page.rows.iter().find(|row| row.id == id))
+    }
+
+    fn danmaku_like_button(&self, element: impl Into<gpui_kit::ElementId>, id: Id) -> Button {
+        let liked = self.danmaku_liked(id);
+        panel_button(element, if liked { "取消点赞" } else { "点赞" })
+            .selected(liked)
+            .disabled(self.danmaku.write.is_some())
+    }
+
+    fn danmaku_liked(&self, id: Id) -> bool {
+        self.danmaku
+            .uid()
+            .is_some_and(|uid| self.danmaku.liked.contains(&(uid, id)))
+    }
+
+    fn toggle_danmaku_like(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.danmaku_row_action(id, Action::Like(!self.danmaku_liked(id)), cx);
+    }
+
     fn danmaku_row_action(&mut self, id: Id, action: Action, cx: &mut Context<Self>) {
         let Some(account) = self.danmaku_writer(cx) else {
             return;
@@ -614,6 +679,10 @@ impl DetailView {
         }));
         cx.notify();
     }
+}
+
+fn copy_danmaku(text: &str, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
 }
 
 fn mode_label(mode: Mode) -> &'static str {

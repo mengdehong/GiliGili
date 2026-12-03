@@ -1,6 +1,8 @@
+mod hover;
+
 use std::{
     cell::RefCell,
-    num::NonZeroU32,
+    num::{NonZeroU32, NonZeroU64},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -11,13 +13,19 @@ use app_core::danmaku::{
     mask::{Coverage, Segment},
 };
 use gpui_kit::{
-    Bounds, ContentMask, Font, FontWeight, Hsla, IntoElement, LineLayout, ParentElement, Pixels,
-    Point, Rgba, Size, Styled, TextRun, Window, canvas, div, point, px, quad, rgb, size,
+    App, Bounds, ContentMask, Entity, EntityId, Font, FontWeight, Hsla, IntoElement, LineLayout,
+    ParentElement, Pixels, Point, Rgba, Size, Styled, TextRun, View, WeakEntity, Window, canvas,
+    div, point, px, quad, rgb, size,
 };
 use media_core::danmaku::Clock;
+use smallvec::SmallVec;
+
+use super::DetailView;
+use hover::Interaction;
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct Cue {
+    pub ids: SmallVec<[NonZeroU64; 1]>,
     pub position: f64,
     pub mode: Mode,
     pub font_size: Option<NonZeroU32>,
@@ -25,7 +33,6 @@ pub(crate) struct Cue {
     pub colorful: bool,
     pub text: String,
     pub advanced: Option<Arc<Advanced>>,
-    pub count: usize,
     pub own: bool,
 }
 
@@ -51,18 +58,39 @@ pub(crate) struct Overlay {
 
 #[derive(Default)]
 struct State {
-    clock: Clock,
+    seek_revision: u64,
     layout: Option<Layout>,
+    interaction: Interaction,
 }
 
 pub(crate) enum Timeline {
     Video {
-        position: f64,
-        playing: bool,
-        rate: f64,
+        clock: Clock,
+        seek_revision: u64,
+        stable_glyphs: bool,
+        interaction: Option<WeakEntity<DetailView>>,
         mask: Option<VideoMask>,
     },
     Live(Instant),
+}
+
+pub(super) struct VideoOverlay {
+    pub(super) overlay: Entity<Overlay>,
+    pub(super) cues: Arc<Vec<Cue>>,
+    pub(super) style: Style,
+    pub(super) timeline: Timeline,
+}
+
+impl View for VideoOverlay {
+    fn entity_id(&self) -> Option<EntityId> {
+        Some(self.overlay.entity_id())
+    }
+
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.overlay
+            .read(cx)
+            .element(self.cues, self.style, self.timeline)
+    }
 }
 
 pub(crate) struct VideoMask {
@@ -123,6 +151,18 @@ impl VisibleMask<'_> {
 }
 
 impl Overlay {
+    pub(super) fn clear_hover(&self) {
+        self.state.borrow_mut().interaction.clear();
+    }
+
+    pub(super) fn is_hovering(&self, id: NonZeroU64) -> bool {
+        self.state
+            .borrow()
+            .interaction
+            .hover
+            .is_some_and(|hover| hover.id == id)
+    }
+
     pub(crate) fn element(
         &self,
         cues: Arc<Vec<Cue>>,
@@ -130,94 +170,169 @@ impl Overlay {
         timeline: Timeline,
     ) -> impl IntoElement + use<> {
         let state = self.state.clone();
-        let content =
-            canvas(
-                |_, _, _| (),
-                move |bounds, (), window, cx| {
-                    if cues.is_empty()
-                        || style.opacity <= 0.
-                        || bounds.size.width <= px(0.)
-                        || bounds.size.height <= px(0.)
-                    {
-                        state.borrow_mut().clock.reset();
-                        return;
-                    }
+        let owner = match &timeline {
+            Timeline::Video { interaction, .. } => interaction.clone(),
+            Timeline::Live(_) => None,
+        };
+        let interactive = owner.is_some();
+        let controls = owner.map(|owner| hover::controls(self.state.clone(), owner));
+        let hitbox_state = state.clone();
+        let content = canvas(
+            move |bounds, window, _| {
+                interactive.then(|| {
+                    hitbox_state
+                        .borrow_mut()
+                        .interaction
+                        .prepaint(bounds, window)
+                })
+            },
+            move |bounds, hitbox, window, cx| {
+                let mut frame = state.borrow_mut();
+                let State {
+                    seek_revision: current_revision,
+                    layout,
+                    interaction,
+                } = &mut *frame;
+                if cues.is_empty()
+                    || style.opacity <= 0.
+                    || bounds.size.width <= px(0.)
+                    || bounds.size.height <= px(0.)
+                {
+                    interaction.clear();
+                    return;
+                }
 
-                    let mut state = state.borrow_mut();
-                    let (position, moving, mask) = match timeline {
-                        Timeline::Live(start) => (start.elapsed().as_secs_f64(), true, None),
-                        Timeline::Video {
-                            position,
-                            playing,
-                            rate,
-                            ref mask,
-                        } => {
-                            let (position, moving) =
-                                state
-                                    .clock
-                                    .position(position, playing, rate, Instant::now());
-                            let mask = mask.as_ref().and_then(|mask| mask.at(position, bounds));
-                            (position, moving, mask)
+                let frame_time = window.frame_time();
+                let (position, moving, mask, stable_glyphs) = match timeline {
+                    Timeline::Live(start) => (
+                        frame_time.saturating_duration_since(start).as_secs_f64(),
+                        true,
+                        None,
+                        false,
+                    ),
+                    Timeline::Video {
+                        clock,
+                        seek_revision,
+                        stable_glyphs,
+                        ref mask,
+                        ..
+                    } => {
+                        if *current_revision != seek_revision {
+                            *current_revision = seek_revision;
+                            *layout = None;
+                            interaction.clear();
                         }
-                    };
+                        let Some((position, moving)) = clock.position(frame_time) else {
+                            interaction.clear();
+                            return;
+                        };
+                        let mask = mask.as_ref().and_then(|mask| mask.at(position, bounds));
+                        (position, moving, mask, stable_glyphs)
+                    }
+                };
 
-                    let layout_style = Style {
-                        opacity: 1.,
-                        ..style
-                    };
-                    if state.layout.as_ref().is_none_or(|layout| {
-                        layout.size != bounds.size || layout.style != layout_style
-                    }) {
-                        state.layout = Some(Layout::new(cues.clone(), layout_style, bounds.size));
+                let layout_style = Style {
+                    opacity: 1.,
+                    ..style
+                };
+                let font = Font {
+                    weight: FontWeight(f32::from(style.font_weight)),
+                    ..window.text_style().font()
+                };
+                if layout.as_ref().is_none_or(|layout| {
+                    layout.size != bounds.size
+                        || layout.style != layout_style
+                        || layout.font != font
+                }) {
+                    *layout = Some(Layout::new(cues.clone(), layout_style, bounds.size, font));
+                    interaction.clear();
+                }
+                let Some(layout) = layout.as_mut() else {
+                    return;
+                };
+                if !Arc::ptr_eq(&layout.cues, &cues) {
+                    layout.update_cues(cues);
+                }
+                layout.update(position, window);
+                let hover = interaction.hover;
+                let mut held = None;
+                if interactive {
+                    interaction.begin_frame();
+                }
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    for item in &layout.active {
+                        if position < item.motion.start || position >= item.motion.end {
+                            continue;
+                        }
+                        if let Some(hover) = hover.filter(|hover| item.id == Some(hover.id)) {
+                            held = Some((item, hover.origin));
+                            continue;
+                        }
+                        let x = item.motion.x(position);
+                        let origin = bounds.origin + point(px(x as f32), px(item.motion.y));
+                        item.paint(
+                            origin,
+                            bounds,
+                            mask.as_ref(),
+                            stable_glyphs,
+                            interactive.then_some(&mut *interaction),
+                            window,
+                        );
                     }
-                    let Some(layout) = state.layout.as_mut() else {
-                        return;
-                    };
-                    if !Arc::ptr_eq(&layout.cues, &cues) {
-                        layout.update_cues(cues);
-                    }
-                    layout.update(position, window);
-                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                        for item in &layout.active {
-                            let x = item.motion.x(position);
-                            if position >= item.motion.start
-                                && position < item.motion.end
-                                && x < f64::from(bounds.size.width)
-                                && x + item.motion.width > 0.
+                    for item in &layout.advanced[layout.advanced_visible.clone()] {
+                        if let Some(text) = &item.text {
+                            let elapsed = position - layout.cues[item.cue].position;
+                            let ([x, y], opacity) = item.motion.sample(elapsed);
+                            let origin = bounds.origin
+                                + point(bounds.size.width * x, bounds.size.height * y);
+                            if !mask
+                                .as_ref()
+                                .is_some_and(|mask| mask.overlaps(text.bounds(origin)))
                             {
-                                let origin = bounds.origin + point(px(x as f32), px(item.motion.y));
-                                if !mask
-                                    .as_ref()
-                                    .is_some_and(|mask| mask.overlaps(item.text.bounds(origin)))
-                                {
-                                    item.text.paint(origin, 1., window);
+                                let paint =
+                                    |window: &mut Window| text.paint(origin, opacity, window, cx);
+                                if interactive {
+                                    interaction.record(None, origin, window, paint);
+                                } else {
+                                    paint(window);
                                 }
                             }
                         }
-                        for item in &layout.advanced[layout.advanced_visible.clone()] {
-                            if let Some(text) = &item.text {
-                                let elapsed = position - layout.cues[item.cue].position;
-                                let ([x, y], opacity) = item.motion.sample(elapsed);
-                                let origin = bounds.origin
-                                    + point(bounds.size.width * x, bounds.size.height * y);
-                                if !mask
-                                    .as_ref()
-                                    .is_some_and(|mask| mask.overlaps(text.bounds(origin)))
-                                {
-                                    text.paint(origin, opacity, window, cx);
-                                }
-                            }
-                        }
-                    });
-                    if moving && layout.has_animation() {
-                        window.request_animation_frame();
                     }
-                },
-            );
+                    if let Some((item, origin)) = held {
+                        item.paint(
+                            origin,
+                            bounds,
+                            mask.as_ref(),
+                            stable_glyphs,
+                            interactive.then_some(&mut *interaction),
+                            window,
+                        );
+                    }
+                });
+                let animate = moving && layout.has_animation();
+                let changed = hitbox.is_some_and(|hitbox| {
+                    interaction.finish_frame(hover, held.is_some(), hitbox, window)
+                });
+                drop(frame);
+                if interactive {
+                    hover::listen(state, window);
+                }
+                if changed || animate {
+                    window.request_animation_frame();
+                }
+            },
+        );
         div()
             .size_full()
-            .opacity(style.opacity)
-            .child(content.size_full())
+            .relative()
+            .child(
+                div()
+                    .size_full()
+                    .opacity(style.opacity)
+                    .child(content.size_full()),
+            )
+            .children(controls)
     }
 }
 
@@ -225,6 +340,7 @@ struct Layout {
     cues: Arc<Vec<Cue>>,
     size: Size<Pixels>,
     style: Style,
+    font: Font,
     position: f64,
     next: usize,
     active: Vec<Item>,
@@ -233,12 +349,13 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(cues: Arc<Vec<Cue>>, style: Style, size: Size<Pixels>) -> Self {
+    fn new(cues: Arc<Vec<Cue>>, style: Style, size: Size<Pixels>, font: Font) -> Self {
         let advanced = advanced_entries(&cues);
         Self {
             cues,
             size,
             style,
+            font,
             position: f64::NEG_INFINITY,
             next: 0,
             active: Vec::new(),
@@ -276,10 +393,6 @@ impl Layout {
             self.next = self.cues.partition_point(|cue| cue.position < from);
         }
         self.position = position;
-        let font = Font {
-            weight: FontWeight(f32::from(self.style.font_weight)),
-            ..window.text_style().font()
-        };
         let end = self.cues.partition_point(|cue| cue.position <= position);
         for index in self.next..end {
             let cue = &self.cues[index];
@@ -289,7 +402,7 @@ impl Layout {
                 Mode::Advanced | Mode::Other(_) => continue,
             };
             self.active.retain(|item| item.motion.end > cue.position);
-            let text = Text::regular(cue, self.style, &font, window);
+            let text = Text::regular(cue, self.style, &self.font, window);
             let mut motion = Motion::new(cue.position, mode, &text, self.size.width, self.style);
             if choose_lane(
                 &mut motion,
@@ -301,7 +414,10 @@ impl Layout {
                 if cue.own && !self.style.massive {
                     self.active.retain(|item| !motion.overlaps(&item.motion));
                 }
-                self.active.push(Item { text, motion });
+                let id = (motion.velocity != 0.)
+                    .then(|| cue.ids.first().copied())
+                    .flatten();
+                self.active.push(Item { id, text, motion });
             }
         }
         self.next = self.next.max(end);
@@ -328,7 +444,7 @@ impl Layout {
                     cue,
                     &entry.motion,
                     self.style,
-                    &font,
+                    &self.font,
                     window,
                 ));
             }
@@ -337,8 +453,12 @@ impl Layout {
     }
 
     fn has_animation(&self) -> bool {
-        self.active.iter().any(|item| item.motion.velocity != 0.)
-            || !self.advanced_visible.is_empty()
+        self.active
+            .iter()
+            .any(|item| item.motion.velocity != 0. && item.motion.end > self.position)
+            || self.advanced[self.advanced_visible.clone()]
+                .iter()
+                .any(|item| item.text.is_some())
             || self
                 .cues
                 .get(self.next)
@@ -347,8 +467,41 @@ impl Layout {
 }
 
 struct Item {
+    id: Option<NonZeroU64>,
     text: Text,
     motion: Motion,
+}
+
+impl Item {
+    fn paint(
+        &self,
+        origin: Point<Pixels>,
+        viewport: Bounds<Pixels>,
+        mask: Option<&VisibleMask<'_>>,
+        stable_glyphs: bool,
+        interaction: Option<&mut Interaction>,
+        window: &mut Window,
+    ) {
+        if origin.x >= viewport.right()
+            || origin.x + px(self.motion.width as f32) <= viewport.left()
+            || mask.is_some_and(|mask| mask.overlaps(self.text.bounds(origin)))
+        {
+            return;
+        }
+        let paint = |window: &mut Window| {
+            self.text.paint(
+                origin,
+                1.,
+                stable_glyphs && self.motion.velocity != 0.,
+                window,
+            );
+        };
+        if let Some(interaction) = interaction {
+            interaction.record(self.id, origin, window, paint);
+        } else {
+            paint(window);
+        }
+    }
 }
 
 struct Motion {
@@ -466,7 +619,7 @@ impl Text {
     fn regular(cue: &Cue, style: Style, font: &Font, window: &Window) -> Self {
         let font_size = cue_size(cue, style);
         let text = cue.text.replace(['\n', '\r'], " ");
-        let count = (cue.count > 1).then(|| format!("({})", cue.count));
+        let count = (cue.ids.len() > 1).then(|| format!("({})", cue.ids.len()));
         let color = rgb(cue.color).into();
         let body = shape(text, font_size, font, window);
         let count = count.map(|text| shape(text, font_size * 0.6, font, window));
@@ -504,7 +657,7 @@ impl Text {
         Bounds::new(origin, size(self.width, self.height)).dilate(px(self.outline + 1.))
     }
 
-    fn paint(&self, origin: Point<Pixels>, opacity: f32, window: &mut Window) {
+    fn paint(&self, origin: Point<Pixels>, opacity: f32, stable_glyphs: bool, window: &mut Window) {
         if opacity <= 0. {
             return;
         }
@@ -518,6 +671,22 @@ impl Text {
                 gpui_kit::BorderStyle::Solid,
             ));
         }
+        if stable_glyphs {
+            window.with_glyph_translation(point(origin.x, px(0.)), |window| {
+                self.paint_text(point(px(0.), origin.y), origin.x, opacity, window);
+            });
+        } else {
+            self.paint_text(origin, px(0.), opacity, window);
+        }
+    }
+
+    fn paint_text(
+        &self,
+        origin: Point<Pixels>,
+        offset_x: Pixels,
+        opacity: f32,
+        window: &mut Window,
+    ) {
         let mask = window.content_mask().bounds;
         for part in &self.parts {
             let origin = origin + part.offset + point(self.padding_x, px(0.));
@@ -529,8 +698,8 @@ impl Text {
                 line.runs.iter().flat_map(|run| {
                     run.glyphs.iter().filter_map(move |glyph| {
                         let at = origin + glyph.position;
-                        (at.x >= mask.left() - line.font_size
-                            && at.x <= mask.right() + line.font_size)
+                        let x = at.x + offset_x;
+                        (x >= mask.left() - line.font_size && x <= mask.right() + line.font_size)
                             .then_some((run.font_id, glyph, at))
                     })
                 })
@@ -674,7 +843,7 @@ impl AdvancedText {
 
     fn paint(&self, origin: Point<Pixels>, opacity: f32, window: &mut Window, cx: &gpui_kit::App) {
         match self {
-            Self::Plain(text) => text.paint(origin, opacity, window),
+            Self::Plain(text) => text.paint(origin, opacity, false, window),
             Self::Rotated(text) => text.paint(origin, opacity, window, cx),
         }
     }
