@@ -719,13 +719,10 @@ fn sized_cover_url(url: &str, width: u16, height: u16) -> Option<Url> {
 
 fn http_error(error: HttpError) -> RequestError {
     match error {
-        HttpError::RateLimited(_) => RequestError::Retryable(error.to_string()),
+        HttpError::Cooldown(..) => RequestError::Retryable(error.to_string()),
         HttpError::StatusCode(401) => RequestError::SignIn("请登录或重新登录哔哩哔哩。".into()),
         HttpError::StatusCode(404 | 410 | 451) => {
             RequestError::Unavailable("此内容在哔哩哔哩上不可用。".into())
-        }
-        HttpError::StatusCode(412 | 429) => {
-            RequestError::Retryable("哔哩哔哩限制了访问频率，请稍后重试。".into())
         }
         HttpError::StatusCode(code) => {
             RequestError::Retryable(format!("哔哩哔哩返回 HTTP {code}。"))
@@ -747,10 +744,11 @@ fn api_error(code: i32, message: Option<String>) -> RequestError {
         -404 | 62002 | 62004 | 62012 => (false, "此内容在哔哩哔哩上不可用"),
         60004 => (false, "直播间不存在"),
         87008 => (false, "此视频需要付费才能观看"),
-        code if network::api_rate_limited(code) => (true, "哔哩哔哩限制了访问频率，请稍后重试"),
         _ => (true, ""),
     };
-    let explanation = if explanation.is_empty() {
+    let explanation = if let Some(reason) = network::CooldownReason::from_api_code(code) {
+        format!("{}，请稍后重试", reason.explanation())
+    } else if explanation.is_empty() {
         format!("哔哩哔哩返回错误 {code}")
     } else {
         explanation.into()

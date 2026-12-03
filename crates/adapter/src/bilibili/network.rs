@@ -10,7 +10,7 @@ use std::{
 };
 
 use reqwest::{
-    IntoUrl, Method, Proxy,
+    IntoUrl, Method, Proxy, StatusCode,
     blocking::{Body, Client, RequestBuilder, Response, multipart::Form},
     header::{self, HeaderName, HeaderValue},
     redirect::Policy,
@@ -23,14 +23,13 @@ use url::Url;
 use super::USER_AGENT;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
-const DEFAULT_COOLDOWN: Duration = Duration::from_secs(30);
 
 pub(super) const BODY_LIMIT: u64 = 10 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub(super) enum HttpError {
     StatusCode(u16),
-    RateLimited(Duration),
+    Cooldown(CooldownReason, Duration),
     Timeout,
     InvalidResponse,
     InvalidJson {
@@ -60,11 +59,11 @@ impl fmt::Display for HttpError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::StatusCode(code) => write!(f, "请求返回 HTTP {code}。"),
-            Self::RateLimited(delay) => {
+            Self::Cooldown(reason, delay) => {
                 let seconds = delay
                     .as_secs()
                     .saturating_add(u64::from(delay.subsec_nanos() > 0));
-                write!(f, "哔哩哔哩限制了访问频率，请在 {seconds} 秒后重试。")
+                write!(f, "{}，请在 {seconds} 秒后重试。", reason.explanation())
             }
             Self::Timeout => f.write_str("网络请求超时。"),
             Self::InvalidResponse | Self::InvalidJson { .. } => {
@@ -124,7 +123,58 @@ pub(super) struct Transport {
     cooldowns: Arc<Mutex<Cooldowns>>,
 }
 
-type Cooldowns = HashMap<String, HashMap<String, Instant>>;
+type Cooldowns = HashMap<String, HashMap<String, Cooldown>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CooldownReason {
+    RiskControl,
+    RateLimited,
+}
+
+impl CooldownReason {
+    pub(super) fn from_api_code(code: i32) -> Option<Self> {
+        match code {
+            -352 | -412 => Some(Self::RiskControl),
+            -429 | -509 => Some(Self::RateLimited),
+            _ => None,
+        }
+    }
+
+    fn from_status(status: StatusCode) -> Option<Self> {
+        match status {
+            StatusCode::PRECONDITION_FAILED => Some(Self::RiskControl),
+            StatusCode::TOO_MANY_REQUESTS => Some(Self::RateLimited),
+            _ => None,
+        }
+    }
+
+    fn default_delay(self) -> Duration {
+        match self {
+            Self::RiskControl => Duration::from_secs(5),
+            Self::RateLimited => Duration::from_secs(10),
+        }
+    }
+
+    pub(super) fn explanation(self) -> &'static str {
+        match self {
+            Self::RiskControl => "哔哩哔哩风控检查拦截了请求",
+            Self::RateLimited => "哔哩哔哩限制了访问频率",
+        }
+    }
+}
+
+struct Cooldown {
+    reason: CooldownReason,
+    delay: Duration,
+    started: Instant,
+}
+
+impl Cooldown {
+    fn remaining(&self, now: Instant) -> Duration {
+        self.delay
+            .saturating_sub(now.saturating_duration_since(self.started))
+    }
+}
 
 impl Transport {
     pub(super) fn new(prefs: &NetworkPrefs) -> Result<Self, String> {
@@ -178,53 +228,61 @@ impl Transport {
 
     pub(super) fn check_cooldown(&self, url: &Url) -> Result<(), HttpError> {
         if let Some(host) = bilibili_host(url)
-            && let Some(expires) = self
+            && let Some(cooldown) = self
                 .cooldowns
                 .lock()
                 .unwrap()
                 .get(host)
                 .and_then(|paths| paths.get(url.path()))
-            && let Some(remaining) = expires.checked_duration_since(Instant::now())
-            && !remaining.is_zero()
         {
-            return Err(HttpError::RateLimited(remaining));
+            let remaining = cooldown.remaining(Instant::now());
+            if !remaining.is_zero() {
+                return Err(HttpError::Cooldown(cooldown.reason, remaining));
+            }
         }
         Ok(())
     }
 
     pub(super) fn observe_api_code(&self, url: &Url, code: i32) {
-        if api_rate_limited(code) {
-            self.cool_down(url, DEFAULT_COOLDOWN);
+        if let Some(reason) = CooldownReason::from_api_code(code) {
+            self.cool_down(url, reason, reason.default_delay());
         }
     }
 
-    fn cool_down(&self, url: &Url, delay: Duration) {
+    fn cool_down(&self, url: &Url, reason: CooldownReason, delay: Duration) {
         let Some(host) = bilibili_host(url) else {
             return;
         };
-        let now = Instant::now();
-        let expires = now.checked_add(delay).unwrap_or(now + DEFAULT_COOLDOWN);
         let mut cooldowns = self.cooldowns.lock().unwrap();
+        let now = Instant::now();
         cooldowns.retain(|_, paths| {
-            paths.retain(|_, expires| *expires > now);
+            paths.retain(|_, cooldown| !cooldown.remaining(now).is_zero());
             !paths.is_empty()
         });
-        let entry = cooldowns
-            .entry(host.to_owned())
-            .or_default()
-            .entry(url.path().to_owned())
-            .or_insert(expires);
-        *entry = (*entry).max(expires);
+        let paths = cooldowns.entry(host.to_owned()).or_default();
+        if paths
+            .get(url.path())
+            .is_none_or(|cooldown| cooldown.remaining(now) <= delay)
+        {
+            paths.insert(
+                url.path().to_owned(),
+                Cooldown {
+                    reason,
+                    delay,
+                    started: now,
+                },
+            );
+        }
     }
 
     fn check_status(&self, response: Response) -> Result<Response, HttpError> {
         let status = response.status();
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        if let Some(reason) = CooldownReason::from_status(status)
             && bilibili_host(response.url()).is_some()
         {
-            let delay = retry_after(&response).unwrap_or(DEFAULT_COOLDOWN);
-            self.cool_down(response.url(), delay);
-            Err(HttpError::RateLimited(delay))
+            let delay = retry_after(&response).unwrap_or_else(|| reason.default_delay());
+            self.cool_down(response.url(), reason, delay);
+            Err(HttpError::Cooldown(reason, delay))
         } else if status.is_client_error() || status.is_server_error() {
             Err(HttpError::StatusCode(status.as_u16()))
         } else {
@@ -375,19 +433,14 @@ impl Request<'_> {
                 break;
             };
             let delay = match client.execute(next) {
-                Ok(response)
-                    if retry_status(response.status().as_u16())
-                        || (response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-                            && bilibili_host(response.url()).is_none()) =>
-                {
-                    let delay = retry_after(&response).unwrap_or_default();
-                    if delay > REQUEST_TIMEOUT {
+                Ok(response) => {
+                    let Some(delay) = response_retry_delay(request.url(), &response) else {
                         return self.transport.check_status(response);
-                    }
+                    };
                     delay
                 }
-                Err(error) if retry_error(&error) => Duration::ZERO,
-                result => return self.transport.check_status(result?),
+                Err(error) if retry_error(request.url(), &error) => Duration::ZERO,
+                Err(error) => return Err(error.into()),
             };
             thread::sleep(delay.max(self.transport.retry_delay * u32::from(attempt)));
         }
@@ -401,12 +454,18 @@ fn bilibili_host(url: &Url) -> Option<&str> {
         .filter(|host| *host == "bilibili.com" || host.ends_with(".bilibili.com"))
 }
 
-pub(super) fn api_rate_limited(code: i32) -> bool {
-    matches!(code, -352 | -412 | -429 | -509)
-}
-
-fn retry_status(code: u16) -> bool {
-    matches!(code, 408 | 500 | 502 | 503 | 504)
+fn response_retry_delay(request_url: &Url, response: &Response) -> Option<Duration> {
+    if bilibili_host(request_url).is_some() || bilibili_host(response.url()).is_some() {
+        return None;
+    }
+    if matches!(
+        response.status().as_u16(),
+        408 | 429 | 500 | 502 | 503 | 504
+    ) {
+        let delay = retry_after(response).unwrap_or_default();
+        return (delay <= REQUEST_TIMEOUT).then_some(delay);
+    }
+    None
 }
 
 fn retry_after(response: &Response) -> Option<Duration> {
@@ -422,7 +481,10 @@ fn retry_after(response: &Response) -> Option<Duration> {
         .map(|date| date.duration_since(SystemTime::now()).unwrap_or_default())
 }
 
-fn retry_error(error: &reqwest::Error) -> bool {
+fn retry_error(request_url: &Url, error: &reqwest::Error) -> bool {
+    if bilibili_host(request_url).is_some() || error.url().and_then(bilibili_host).is_some() {
+        return error.is_connect();
+    }
     if error.is_timeout() {
         return true;
     }
@@ -491,6 +553,15 @@ pub(super) fn public_url(url: &Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reqwest::ResponseBuilderExt;
+
+    fn response(url: &Url, status: u16, retry_after: Option<&str>) -> Response {
+        let mut response = http::Response::builder().url(url.clone()).status(status);
+        if let Some(retry_after) = retry_after {
+            response = response.header(header::RETRY_AFTER, retry_after);
+        }
+        Response::from(response.body("").unwrap())
+    }
 
     #[test]
     fn cooldown_covers_other_queries_to_the_same_endpoint() {
@@ -503,12 +574,99 @@ mod tests {
 
         assert!(matches!(
             transport.clone().check_cooldown(&second),
-            Err(HttpError::RateLimited(_))
+            Err(HttpError::Cooldown(CooldownReason::RiskControl, _))
         ));
         assert!(transport.check_cooldown(&other_path).is_ok());
         assert!(transport.check_cooldown(&other_host).is_ok());
 
-        transport.cool_down(&other_path, Duration::ZERO);
+        transport.cool_down(&other_path, CooldownReason::RiskControl, Duration::ZERO);
         assert!(transport.check_cooldown(&other_path).is_ok());
+    }
+
+    #[test]
+    fn business_codes_set_their_own_cooldown_durations() {
+        use CooldownReason::{RateLimited, RiskControl};
+
+        let transport = Transport::new(&NetworkPrefs::default()).unwrap();
+        for (code, reason, seconds) in [
+            (-352, RiskControl, 5),
+            (-412, RiskControl, 5),
+            (-429, RateLimited, 10),
+            (-509, RateLimited, 10),
+        ] {
+            let path = format!("/x/feed/{code}");
+            let url = Url::parse(&format!("https://api.bilibili.com{path}")).unwrap();
+            transport.observe_api_code(&url, code);
+            let cooldowns = transport.cooldowns.lock().unwrap();
+            let cooldown = &cooldowns["api.bilibili.com"][&path];
+            let delay = Duration::from_secs(seconds);
+            assert_eq!(cooldown.reason, reason);
+            assert_eq!(cooldown.remaining(cooldown.started), delay);
+            assert_eq!(cooldown.remaining(cooldown.started + delay), Duration::ZERO);
+        }
+    }
+
+    #[test]
+    fn response_cooldown_uses_status_and_retry_after_from_bilibili() {
+        use CooldownReason::{RateLimited, RiskControl};
+
+        let transport = Transport::new(&NetworkPrefs::default()).unwrap();
+        let host = "api.bilibili.com";
+        for (index, (status, header, reason, seconds)) in [
+            (412, None, RiskControl, 5),
+            (429, None, RateLimited, 10),
+            (412, Some("45"), RiskControl, 45),
+            (429, Some("120"), RateLimited, 120),
+            (429, Some("18446744073709551615"), RateLimited, u64::MAX),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = format!("/x/feed/{index}");
+            let url = Url::parse(&format!("https://{host}{path}")).unwrap();
+            let delay = Duration::from_secs(seconds);
+            assert!(matches!(
+                transport.check_status(response(&url, status, header)),
+                Err(HttpError::Cooldown(actual_reason, actual_delay))
+                    if actual_reason == reason && actual_delay == delay
+            ));
+            let cooldowns = transport.cooldowns.lock().unwrap();
+            let cooldown = &cooldowns[host][&path];
+            assert_eq!(cooldown.reason, reason);
+            assert_eq!(cooldown.remaining(cooldown.started), delay);
+        }
+
+        let other = Url::parse("https://example.com/x/feed").unwrap();
+        for status in [412, 429] {
+            assert!(matches!(
+                transport.check_status(response(&other, status, Some("120"))),
+                Err(HttpError::StatusCode(actual)) if actual == status
+            ));
+        }
+    }
+
+    #[test]
+    fn response_retries_exclude_bilibili_requests_and_redirect_targets() {
+        let bilibili = Url::parse("https://api.bilibili.com/x/feed").unwrap();
+        let other = Url::parse("https://example.com/x/feed").unwrap();
+        for status in [408, 429, 500, 502, 503, 504] {
+            let bilibili_response = response(&bilibili, status, Some("1"));
+            let other_response = response(&other, status, Some("1"));
+            assert_eq!(response_retry_delay(&bilibili, &bilibili_response), None);
+            assert_eq!(response_retry_delay(&bilibili, &other_response), None);
+            assert_eq!(response_retry_delay(&other, &bilibili_response), None);
+            assert_eq!(
+                response_retry_delay(&other, &other_response),
+                Some(Duration::from_secs(1))
+            );
+        }
+        assert_eq!(
+            response_retry_delay(&other, &response(&other, 429, Some("120"))),
+            None
+        );
+        assert_eq!(
+            response_retry_delay(&other, &response(&other, 412, None)),
+            None
+        );
     }
 }

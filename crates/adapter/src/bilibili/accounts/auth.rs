@@ -333,7 +333,7 @@ fn checked_response(result: Result<Response, HttpError>) -> Result<Response, Aut
 fn http_error(error: HttpError) -> AuthError {
     match error {
         HttpError::StatusCode(401) => AuthError::Expired,
-        HttpError::StatusCode(412 | 429) | HttpError::RateLimited(_) => AuthError::RiskControl,
+        HttpError::StatusCode(412 | 429) | HttpError::Cooldown(..) => AuthError::RiskControl,
         HttpError::StatusCode(status) => AuthError::Http(status),
         HttpError::InvalidResponse | HttpError::InvalidJson { .. } => AuthError::InvalidResponse,
         _ => AuthError::Network,
