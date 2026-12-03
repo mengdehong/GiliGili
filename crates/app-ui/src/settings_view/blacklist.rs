@@ -4,7 +4,11 @@ use app_core::{accounts::Purpose, links::SpaceLink};
 use gpui_kit::{
     ClipboardItem, Context, Div, Entity, PathPromptOptions, Subscription, Task, Window,
     base::input::{InputEvent, InputState},
-    component::{Disableable, Selectable, Sizable, button::Button, input::Input},
+    component::{
+        Disableable, Sizable,
+        button::{Button, ButtonVariants},
+        input::Input,
+    },
     div,
     prelude::*,
     rgb,
@@ -97,29 +101,27 @@ impl MainView {
 
     pub(super) fn blacklist_controls(&self, palette: Palette, cx: &Context<Self>) -> Div {
         let local = matches!(self.blacklist.tab, Tab::Local);
-        let tabs = row()
-            .child(
-                Button::new("blacklist-local")
-                    .label("本地黑名单")
-                    .selected(local)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.blacklist.tab = Tab::Local;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                Button::new("blacklist-platform")
-                    .label("平台黑名单")
-                    .selected(!local)
-                    .on_click(
-                        cx.listener(|view, _, window, cx| view.show_platform_blacklist(window, cx)),
-                    ),
-            );
+        let tabs = super::segmented(
+            "blacklist-tabs",
+            [(true, "本地黑名单"), (false, "平台黑名单")],
+            local,
+            |view, local, window, cx| {
+                if local {
+                    view.blacklist.tab = Tab::Local;
+                    cx.notify();
+                } else {
+                    view.show_platform_blacklist(window, cx);
+                }
+            },
+            cx,
+        );
         let body = match &self.blacklist.tab {
             Tab::Local => self.local_blacklist_controls(palette, cx),
             Tab::Platform { list, .. } => match list {
                 PlatformList::SignIn => row().child("登录主账号以查看平台黑名单。").child(
                     Button::new("blacklist-sign-in")
+                        .secondary()
+                        .outline()
                         .label("账号与登录")
                         .on_click(cx.listener(|view, _, _, cx| {
                             account_view::open_or_focus(&mut view.account_window, cx);
@@ -150,6 +152,7 @@ impl MainView {
                     )
                     .child(
                         Button::new("blacklist-import-text")
+                            .primary()
                             .label("添加 / 导入文本")
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.import_blacklist_input(window, cx)
@@ -160,6 +163,8 @@ impl MainView {
                 row()
                     .child(
                         Button::new("blacklist-paste")
+                            .secondary()
+                            .outline()
                             .label("从剪贴板导入")
                             .on_click(cx.listener(|view, _, _, cx| {
                                 let parsed = cx
@@ -172,12 +177,15 @@ impl MainView {
                     )
                     .child(
                         Button::new("blacklist-open-file")
+                            .secondary()
+                            .outline()
                             .label("从文件导入")
                             .disabled(busy)
                             .on_click(cx.listener(|view, _, _, cx| view.import_blacklist_file(cx))),
                     )
                     .child(
                         Button::new("blacklist-copy")
+                            .ghost()
                             .label("复制 JSON")
                             .on_click(cx.listener(|view, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
@@ -188,6 +196,8 @@ impl MainView {
                     )
                     .child(
                         Button::new("blacklist-save-file")
+                            .secondary()
+                            .outline()
                             .label("导出 JSON 文件")
                             .disabled(busy)
                             .on_click(cx.listener(|view, _, _, cx| view.export_blacklist_file(cx))),
@@ -209,6 +219,8 @@ impl MainView {
             })
             .child(row().children(blocked.iter().map(|(&uid, label)| {
                 Button::new(("remove-local-block", uid.get()))
+                    .secondary()
+                    .outline()
                     .small()
                     .label(format!("解除屏蔽 · {label}"))
                     .on_click(cx.listener(move |view, _, _, cx| {

@@ -3,7 +3,12 @@ use app_core::updates::{Release, check_update, release_url};
 use gpui_kit::{
     Context, Div, Entity, Task, Window,
     base::input::{InputState, TextareaState},
-    component::{Disableable, WindowExt, button::Button, checkbox::Checkbox, input::Textarea},
+    component::{
+        Disableable, WindowExt,
+        button::{Button, ButtonVariants},
+        input::Textarea,
+        switch::Switch,
+    },
     div,
     prelude::*,
     rems,
@@ -105,7 +110,7 @@ impl MainView {
                     .flex_wrap()
                     .gap_3()
                     .child(
-                        Checkbox::new("network-http2")
+                        Switch::new("network-http2")
                             .label("启用 HTTP/2")
                             .checked(network.http2)
                             .on_change(cx.listener(|view, enabled: &bool, window, cx| {
@@ -115,7 +120,7 @@ impl MainView {
                             })),
                     )
                     .child(
-                        Checkbox::new("network-verify-cert")
+                        Switch::new("network-verify-cert")
                             .label("验证 TLS 证书")
                             .checked(network.verify_certificates)
                             .on_change(cx.listener(|view, enabled: &bool, window, cx| {
@@ -126,6 +131,7 @@ impl MainView {
                     ),
             )
             .child(choices([Button::new("save-network")
+                .primary()
                 .label("保存网络配置")
                 .disabled(DataSettings::busy(cx))
                 .on_click(cx.listener(|view, _, window, cx| {
@@ -158,13 +164,17 @@ impl MainView {
             ))
             .child(choices([
                 Button::new("save-request-cache-limit")
+                    .primary()
                     .label("保存缓存上限")
                     .disabled(DataSettings::busy(cx))
                     .on_click(cx.listener(|view, _, window, cx| view.save_cache_limit(window, cx))),
                 Button::new("refresh-request-cache")
+                    .ghost()
                     .label("刷新占用")
                     .on_click(cx.listener(|_, _, _, cx| cx.notify())),
                 Button::new("clear-request-cache")
+                    .danger()
+                    .outline()
                     .label("清除缓存")
                     .on_click(cx.listener(|view, _, _, cx| {
                         crate::application(cx).catalog().clear_cache();
@@ -195,7 +205,7 @@ impl MainView {
                 &self.maintenance.release_url,
             ))
             .child(
-                Checkbox::new("startup-update-check")
+                Switch::new("startup-update-check")
                     .label("启动时检查更新")
                     .checked(self.settings.updates.check_at_startup)
                     .disabled(busy || missing || settings_busy)
@@ -207,10 +217,13 @@ impl MainView {
             )
             .child(choices([
                 Button::new("save-release-url")
+                    .primary()
                     .label("保存发布地址")
                     .disabled(busy || settings_busy)
                     .on_click(cx.listener(|view, _, window, cx| view.save_release_url(window, cx))),
                 Button::new("check-update-now")
+                    .secondary()
+                    .outline()
                     .label("立即检查更新")
                     .disabled(busy || missing)
                     .on_click(
@@ -228,6 +241,7 @@ impl MainView {
             .children(self.maintenance.release.as_ref().map(|release| {
                 let url = release.page.clone();
                 Button::new("open-update-release")
+                    .ghost()
                     .label(format!("打开 {} 的发布页面", release.version))
                     .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url.as_str())))
             }))
@@ -240,9 +254,13 @@ impl MainView {
             .gap_2()
             .child(choices([
                 Button::new("read-error-log")
+                    .secondary()
+                    .outline()
                     .label("查看日志")
                     .on_click(cx.listener(|view, _, window, cx| view.show_error_log(window, cx))),
                 Button::new("clear-error-log")
+                    .danger()
+                    .outline()
                     .label("清理日志")
                     .on_click(cx.listener(|view, _, window, cx| {
                         match local_data(cx).clear_error_log() {

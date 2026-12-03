@@ -1,4 +1,5 @@
 mod blacklist;
+mod controls;
 mod data;
 mod feed;
 mod maintenance;
@@ -24,14 +25,17 @@ use gpui_kit::{
     assets::IconName,
     base::input::InputState,
     component::{
-        Disableable, Selectable,
+        Disableable,
         button::{Button, ButtonVariants},
         input::Input,
+        switch::Switch,
     },
     div,
     prelude::*,
     px, rems, rgb,
 };
+
+use controls::{dropdown, segmented};
 
 use crate::{
     MainView, PageContent, PageState, account_view,
@@ -136,14 +140,15 @@ impl MainView {
                 Section::Appearance,
                 "界面主题",
                 IMMEDIATE,
-                choices(Appearance::ALL.map(|(theme, label)| {
-                    Button::new(label)
-                        .label(label)
-                        .selected(theme == settings.appearance)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.edit_settings(window, cx, |settings| settings.appearance = theme)
-                        }))
-                }))
+                segmented(
+                    "appearance-theme",
+                    Appearance::ALL,
+                    settings.appearance,
+                    |view, theme, window, cx| {
+                        view.edit_settings(window, cx, |settings| settings.appearance = theme)
+                    },
+                    cx,
+                )
                 .into_any_element(),
             ),
             row(
@@ -152,8 +157,9 @@ impl MainView {
                 "关闭此选项时跟随系统偏好",
                 self.settings_toggle(
                     "reduce-motion",
+                    "减少动态效果",
                     settings.reduce_motion,
-                    |settings| settings.reduce_motion = !settings.reduce_motion,
+                    |settings| &mut settings.reduce_motion,
                     cx,
                 )
                 .into_any_element(),
@@ -165,6 +171,8 @@ impl MainView {
                 Button::new("open-settings-accounts")
                     .label("管理账号")
                     .icon(IconName::CircleUser)
+                    .secondary()
+                    .outline()
                     .on_click(cx.listener(|view, _, _, cx| {
                         account_view::open_or_focus(&mut view.account_window, cx)
                     }))
@@ -181,14 +189,15 @@ impl MainView {
                 Section::Desktop,
                 "链接打开方式",
                 IMMEDIATE,
-                choices(crate::webview::BrowserMode::OPTIONS.map(|(mode, label)| {
-                    Button::new(label)
-                        .label(label)
-                        .selected(settings.browser == mode)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.edit_settings(window, cx, |settings| settings.browser = mode);
-                        }))
-                }))
+                segmented(
+                    "browser-mode",
+                    crate::webview::BrowserMode::OPTIONS,
+                    settings.browser,
+                    |view, mode, window, cx| {
+                        view.edit_settings(window, cx, |settings| settings.browser = mode)
+                    },
+                    cx,
+                )
                 .into_any_element(),
             ),
             #[cfg(any(target_os = "linux", windows))]
@@ -196,7 +205,8 @@ impl MainView {
                 Section::Desktop,
                 "添加到系统打开方式",
                 "在系统菜单中用 GiliGili 打开常用视频文件",
-                self.video_association_control(palette, cx).into_any_element(),
+                self.video_association_control(palette, cx)
+                    .into_any_element(),
             ),
             row(
                 Section::Desktop,
@@ -207,6 +217,8 @@ impl MainView {
                     "允许系统用 GiliGili 打开 bilibili:// 链接"
                 },
                 Button::new("register-bilibili-links")
+                    .secondary()
+                    .outline()
                     .label("设为默认应用")
                     .on_click(|_, window, cx| crate::desktop::register_link_protocol(window, cx))
                     .into_any_element(),
@@ -303,8 +315,9 @@ impl MainView {
                 IMMEDIATE,
                 self.settings_toggle(
                     "ai-video-summary",
+                    "启用 AI 总结",
                     settings.video.ai_summary,
-                    |settings| settings.video.ai_summary = !settings.video.ai_summary,
+                    |settings| &mut settings.video.ai_summary,
                     cx,
                 )
                 .into_any_element(),
@@ -313,17 +326,14 @@ impl MainView {
                 Section::Appearance,
                 "Live Photo 预览",
                 IMMEDIATE,
-                choices(
-                    crate::preferences::LivePhotoPreview::ALL.map(|(preview, label)| {
-                        Button::new(label)
-                            .label(label)
-                            .selected(settings.live_photo == preview)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.edit_settings(window, cx, |settings| {
-                                    settings.live_photo = preview
-                                });
-                            }))
-                    }),
+                segmented(
+                    "live-photo",
+                    crate::preferences::LivePhotoPreview::ALL,
+                    settings.live_photo,
+                    |view, preview, window, cx| {
+                        view.edit_settings(window, cx, |settings| settings.live_photo = preview)
+                    },
+                    cx,
                 )
                 .into_any_element(),
             ),
@@ -331,21 +341,19 @@ impl MainView {
                 Section::Navigation,
                 "导航布局",
                 IMMEDIATE,
-                choices(
+                segmented(
+                    "navigation-layout",
                     [
                         (NavigationLayout::Sidebar, "左侧栏"),
                         (NavigationLayout::Bottom, "底部导航"),
-                    ]
-                    .map(|(layout, label)| {
-                        Button::new(label)
-                            .label(label)
-                            .selected(settings.navigation.layout == layout)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.edit_settings(window, cx, |settings| {
-                                    settings.navigation.layout = layout
-                                })
-                            }))
-                    }),
+                    ],
+                    settings.navigation.layout,
+                    |view, layout, window, cx| {
+                        view.edit_settings(window, cx, |settings| {
+                            settings.navigation.layout = layout
+                        })
+                    },
+                    cx,
                 )
                 .into_any_element(),
             ),
@@ -353,16 +361,21 @@ impl MainView {
                 Section::Navigation,
                 "默认启动页",
                 RESTART,
-                choices(Destination::ALL.map(|destination| {
-                    Button::new(("startup-page", destination as usize))
-                        .label(destination.label())
-                        .selected(settings.navigation.startup == destination)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.edit_settings(window, cx, |settings| {
-                                settings.navigation.startup = destination
-                            })
-                        }))
-                }))
+                dropdown(
+                    "startup-page",
+                    "默认启动页",
+                    Destination::ALL.map(|value| (value, value.label())),
+                    (
+                        settings.navigation.startup,
+                        settings.navigation.startup.label(),
+                    ),
+                    |view, destination, window, cx| {
+                        view.edit_settings(window, cx, |settings| {
+                            settings.navigation.startup = destination
+                        })
+                    },
+                    cx,
+                )
                 .into_any_element(),
             ),
             group(
@@ -383,6 +396,8 @@ impl MainView {
                 )
                 .child(
                     Button::new("reset-navigation")
+                        .secondary()
+                        .outline()
                         .label("恢复默认导航")
                         .on_click(cx.listener(|view, _, window, cx| {
                             view.edit_settings(window, cx, |settings| {
@@ -416,6 +431,8 @@ impl MainView {
                 )
                 .child(
                     Button::new("reset-home-tabs")
+                        .secondary()
+                        .outline()
                         .label("恢复默认标签")
                         .on_click(cx.listener(|view, _, window, cx| {
                             view.edit_settings(window, cx, |settings| {
@@ -425,21 +442,25 @@ impl MainView {
                 )
                 .into_any_element(),
             ),
-            row(
+            group(
                 Section::Navigation,
                 "我的页面功能卡片",
                 IMMEDIATE,
-                choices(settings.library.iter().enumerate().map(|(index, entry)| {
-                    Button::new(("library-setting", index))
-                        .label(entry.item.label())
-                        .selected(entry.visible)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.edit_settings(window, cx, |settings| {
-                                settings.library[index].visible = !settings.library[index].visible;
-                            })
-                        }))
-                }))
-                .into_any_element(),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .children(settings.library.iter().enumerate().map(|(index, entry)| {
+                        Switch::new(("library-setting", index))
+                            .label(entry.item.label())
+                            .checked(entry.visible)
+                            .on_change(cx.listener(move |view, &checked, window, cx| {
+                                view.edit_settings(window, cx, |settings| {
+                                    settings.library[index].visible = checked;
+                                })
+                            }))
+                    }))
+                    .into_any_element(),
             ),
             row(
                 Section::Appearance,
@@ -462,8 +483,9 @@ impl MainView {
                 IMMEDIATE,
                 self.settings_toggle(
                     "wide-layout",
+                    "横向布局",
                     settings.wide_layout,
-                    |settings| settings.wide_layout = !settings.wide_layout,
+                    |settings| &mut settings.wide_layout,
                     cx,
                 )
                 .into_any_element(),
@@ -504,8 +526,9 @@ impl MainView {
                 IMMEDIATE,
                 self.settings_toggle(
                     "home-refresh",
+                    "首页刷新按钮",
                     settings.home_refresh,
-                    |settings| settings.home_refresh = !settings.home_refresh,
+                    |settings| &mut settings.home_refresh,
                     cx,
                 )
                 .into_any_element(),
@@ -514,14 +537,15 @@ impl MainView {
                 Section::Feed,
                 "首页推荐来源",
                 IMMEDIATE,
-                choices(app_core::feed::Source::ALL.map(|source| {
-                    Button::new(("settings-recommendation-source", source as usize))
-                        .label(source.label())
-                        .selected(settings.feed.source == source)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.choose_recommendation_source(source, window, cx)
-                        }))
-                }))
+                segmented(
+                    "settings-recommendation-source",
+                    app_core::feed::Source::ALL.map(|value| (value, value.label())),
+                    settings.feed.source,
+                    |view, source, window, cx| {
+                        view.choose_recommendation_source(source, window, cx)
+                    },
+                    cx,
+                )
                 .into_any_element(),
             ),
             row(
@@ -530,10 +554,9 @@ impl MainView {
                 IMMEDIATE,
                 self.settings_toggle(
                     "keep-feed-on-refresh",
+                    "刷新时保留已加载的推荐",
                     settings.feed.keep_on_refresh,
-                    |settings| {
-                        settings.feed.keep_on_refresh = !settings.feed.keep_on_refresh;
-                    },
+                    |settings| &mut settings.feed.keep_on_refresh,
                     cx,
                 )
                 .into_any_element(),
@@ -544,10 +567,9 @@ impl MainView {
                 "刷新时保留推荐内容后生效",
                 self.settings_toggle(
                     "show-feed-marker",
+                    "显示「上次看到这里」",
                     settings.feed.show_marker,
-                    |settings| {
-                        settings.feed.show_marker = !settings.feed.show_marker;
-                    },
+                    |settings| &mut settings.feed.show_marker,
                     cx,
                 )
                 .into_any_element(),
@@ -570,8 +592,9 @@ impl MainView {
                 IMMEDIATE,
                 self.settings_toggle(
                     "hide-top",
+                    "首页滚动时隐藏搜索与刷新",
                     settings.hide_top_on_scroll,
-                    |settings| settings.hide_top_on_scroll = !settings.hide_top_on_scroll,
+                    |settings| &mut settings.hide_top_on_scroll,
                     cx,
                 )
                 .into_any_element(),
@@ -582,8 +605,9 @@ impl MainView {
                 IMMEDIATE,
                 self.settings_toggle(
                     "hide-bottom",
+                    "首页滚动时收起底栏",
                     settings.hide_bottom_on_scroll,
-                    |settings| settings.hide_bottom_on_scroll = !settings.hide_bottom_on_scroll,
+                    |settings| &mut settings.hide_bottom_on_scroll,
                     cx,
                 )
                 .into_any_element(),
@@ -595,8 +619,9 @@ impl MainView {
                 RESTART,
                 self.settings_toggle(
                     "system-titlebar",
+                    "系统标题栏",
                     settings.window.system_titlebar,
-                    |settings| settings.window.system_titlebar = !settings.window.system_titlebar,
+                    |settings| &mut settings.window.system_titlebar,
                     cx,
                 )
                 .into_any_element(),
@@ -607,8 +632,9 @@ impl MainView {
                 RESTART,
                 self.settings_toggle(
                     "tray",
+                    "托盘图标",
                     settings.window.tray,
-                    |settings| settings.window.tray = !settings.window.tray,
+                    |settings| &mut settings.window.tray,
                     cx,
                 )
                 .into_any_element(),
@@ -619,10 +645,9 @@ impl MainView {
                 "立即生效，托盘已启用时关闭窗口会隐藏到托盘",
                 self.settings_toggle(
                     "minimize-on-close",
+                    "退出时最小化",
                     settings.window.minimize_on_close,
-                    |settings| {
-                        settings.window.minimize_on_close = !settings.window.minimize_on_close
-                    },
+                    |settings| &mut settings.window.minimize_on_close,
                     cx,
                 )
                 .into_any_element(),
@@ -633,10 +658,9 @@ impl MainView {
                 IMMEDIATE,
                 self.settings_toggle(
                     "show-video-comments",
+                    "显示视频评论区",
                     settings.comments.show_video,
-                    |settings| {
-                        settings.comments.show_video = !settings.comments.show_video;
-                    },
+                    |settings| &mut settings.comments.show_video,
                     cx,
                 )
                 .into_any_element(),
@@ -647,10 +671,9 @@ impl MainView {
                 IMMEDIATE,
                 self.settings_toggle(
                     "show-bangumi-comments",
+                    "显示番剧评论区",
                     settings.comments.show_bangumi,
-                    |settings| {
-                        settings.comments.show_bangumi = !settings.comments.show_bangumi;
-                    },
+                    |settings| &mut settings.comments.show_bangumi,
                     cx,
                 )
                 .into_any_element(),
@@ -691,10 +714,9 @@ impl MainView {
                 IMMEDIATE,
                 self.settings_toggle(
                     "comment-emote-hints",
+                    "动态和评论表情提示",
                     settings.comments.emote_hints,
-                    |settings| {
-                        settings.comments.emote_hints = !settings.comments.emote_hints;
-                    },
+                    |settings| &mut settings.comments.emote_hints,
                     cx,
                 )
                 .into_any_element(),
@@ -705,10 +727,9 @@ impl MainView {
                 IMMEDIATE,
                 self.settings_toggle(
                     "dynamic-export-footer",
+                    "动态图片底部显示来源",
                     settings.dynamics.export_footer,
-                    |settings| {
-                        settings.dynamics.export_footer = !settings.dynamics.export_footer;
-                    },
+                    |settings| &mut settings.dynamics.export_footer,
                     cx,
                 )
                 .into_any_element(),
@@ -719,11 +740,9 @@ impl MainView {
                 "以游客身份查询公开动态",
                 self.settings_toggle(
                     "dynamic-visibility-check",
+                    "发布和转发后检查动态可见性",
                     settings.dynamics.check_after_publish,
-                    |settings| {
-                        settings.dynamics.check_after_publish =
-                            !settings.dynamics.check_after_publish;
-                    },
+                    |settings| &mut settings.dynamics.check_after_publish,
                     cx,
                 )
                 .into_any_element(),
@@ -746,10 +765,9 @@ impl MainView {
                 IMMEDIATE,
                 self.settings_toggle(
                     "hide-commercial-dynamics",
+                    "屏蔽带货动态",
                     settings.dynamics.hide_commercial,
-                    |settings| {
-                        settings.dynamics.hide_commercial = !settings.dynamics.hide_commercial;
-                    },
+                    |settings| &mut settings.dynamics.hide_commercial,
                     cx,
                 )
                 .into_any_element(),
@@ -760,10 +778,9 @@ impl MainView {
                 IMMEDIATE,
                 self.settings_toggle(
                     "comment-export-footer",
+                    "评论图片底部显示来源",
                     settings.comments.export_footer,
-                    |settings| {
-                        settings.comments.export_footer = !settings.comments.export_footer;
-                    },
+                    |settings| &mut settings.comments.export_footer,
                     cx,
                 )
                 .into_any_element(),
@@ -774,10 +791,9 @@ impl MainView {
                 "发送后以游客身份查询评论",
                 self.settings_toggle(
                     "comment-visibility-check",
+                    "发评后检查评论可见性",
                     settings.comments.check_after_send,
-                    |settings| {
-                        settings.comments.check_after_send = !settings.comments.check_after_send;
-                    },
+                    |settings| &mut settings.comments.check_after_send,
                     cx,
                 )
                 .into_any_element(),
@@ -788,10 +804,9 @@ impl MainView {
                 IMMEDIATE,
                 self.settings_toggle(
                     "record-sent-comments",
+                    "记录已发送评论",
                     settings.comments.record_sent,
-                    |settings| {
-                        settings.comments.record_sent = !settings.comments.record_sent;
-                    },
+                    |settings| &mut settings.comments.record_sent,
                     cx,
                 )
                 .into_any_element(),
@@ -814,10 +829,9 @@ impl MainView {
                 IMMEDIATE,
                 self.settings_toggle(
                     "hide-commercial-comments",
+                    "屏蔽带货评论",
                     settings.comments.hide_commercial,
-                    |settings| {
-                        settings.comments.hide_commercial = !settings.comments.hide_commercial;
-                    },
+                    |settings| &mut settings.comments.hide_commercial,
                     cx,
                 )
                 .into_any_element(),
@@ -828,10 +842,9 @@ impl MainView {
                 IMMEDIATE,
                 self.settings_toggle(
                     "hide-copied-description",
+                    "屏蔽复制视频简介的评论",
                     settings.comments.hide_description,
-                    |settings| {
-                        settings.comments.hide_description = !settings.comments.hide_description;
-                    },
+                    |settings| &mut settings.comments.hide_description,
                     cx,
                 )
                 .into_any_element(),
@@ -857,11 +870,9 @@ impl MainView {
                 IMMEDIATE,
                 self.settings_toggle(
                     "hide-mention-only-comments",
+                    "屏蔽只包含 @ 用户的评论",
                     settings.comments.hide_mentions_only,
-                    |settings| {
-                        settings.comments.hide_mentions_only =
-                            !settings.comments.hide_mentions_only;
-                    },
+                    |settings| &mut settings.comments.hide_mentions_only,
                     cx,
                 )
                 .into_any_element(),
@@ -914,51 +925,48 @@ impl MainView {
             })
             .child(ui::scroll_area(
                 scroll,
-                div()
-                    .id("settings-options")
-                    .min_w_0()
-                    .child(
-                        div()
-                            .pr(px(12. * scale))
-                            .flex()
-                            .flex_col()
-                            .gap(px(8. * scale))
-                            .child(
-                                div()
-                                    .text_size(px(16. * scale))
-                                    .line_height(px(24. * scale))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(if filtering {
-                                        "搜索结果"
-                                    } else {
-                                        selected.label()
-                                    }),
-                            )
-                            .children(self.settings_error.as_ref().map(|error| {
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(palette.danger.ink))
-                                    .child(error.clone())
-                            }))
-                            .children(self.data_settings.notice().map(|message| {
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(palette.muted))
-                                    .child(message.to_owned())
-                            }))
-                            .when(len == 0, |rows| {
-                                rows.child(ui::notice(
-                                    palette,
-                                    "没有匹配的设置",
-                                    Some("试试其他关键词。"),
-                                ))
+                div().id("settings-options").min_w_0().child(
+                    div()
+                        .pr(px(12. * scale))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8. * scale))
+                        .child(
+                            div()
+                                .text_size(px(16. * scale))
+                                .line_height(px(24. * scale))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(if filtering {
+                                    "搜索结果"
+                                } else {
+                                    selected.label()
+                                }),
+                        )
+                        .children(self.settings_error.as_ref().map(|error| {
+                            div()
+                                .text_sm()
+                                .text_color(rgb(palette.danger.ink))
+                                .child(error.clone())
+                        }))
+                        .children(self.data_settings.notice().map(|message| {
+                            div()
+                                .text_sm()
+                                .text_color(rgb(palette.muted))
+                                .child(message.to_owned())
+                        }))
+                        .when(len == 0, |rows| {
+                            rows.child(ui::notice(
+                                palette,
+                                "没有匹配的设置",
+                                Some("试试其他关键词。"),
+                            ))
+                        })
+                        .children(rows.into_iter().enumerate().map(|(index, row)| {
+                            row.when(index + 1 < len, |row| {
+                                row.border_b_1().border_color(rgb(palette.border))
                             })
-                            .children(rows.into_iter().enumerate().map(|(index, row)| {
-                                row.when(index + 1 < len, |row| {
-                                    row.border_b_1().border_color(rgb(palette.border))
-                                })
-                            })),
-                    ),
+                        })),
+                ),
             ));
         div()
             .id("settings")
@@ -1003,14 +1011,20 @@ impl MainView {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(self.settings_toggle(
-                    "quick-video-favorite",
-                    self.settings.video.quick_favorite,
-                    |settings| settings.video.quick_favorite = !settings.video.quick_favorite,
-                    cx,
-                ))
+                .child(
+                    self.settings_toggle(
+                        "quick-video-favorite",
+                        "快速收藏",
+                        self.settings.video.quick_favorite,
+                        |settings| &mut settings.video.quick_favorite,
+                        cx,
+                    )
+                    .label("快速收藏"),
+                )
                 .child(
                     Button::new("load-video-favorite-default")
+                        .secondary()
+                        .outline()
                         .label("选择默认收藏夹")
                         .disabled(matches!(picker, Read::Loading { .. }))
                         .on_click(
@@ -1020,33 +1034,36 @@ impl MainView {
         );
         let choices = match picker {
             Read::Idle => return content,
-            Read::Loading { .. } => muted("正在加载收藏夹…".into()),
-            Read::Failed(error) => muted(error.to_string()).text_color(rgb(palette.accent)),
-            Read::Ready((_, folders)) if folders.is_empty() => muted("当前账号暂无收藏夹。".into()),
+            Read::Loading { .. } => muted("正在加载收藏夹…".into()).into_any_element(),
+            Read::Failed(error) => muted(error.to_string())
+                .text_color(rgb(palette.accent))
+                .into_any_element(),
+            Read::Ready((_, folders)) if folders.is_empty() => {
+                muted("当前账号暂无收藏夹。".into()).into_any_element()
+            }
             Read::Ready((mid, folders)) => {
                 let mid = *mid;
                 let selected = self.settings.video.default_folders.get(&mid).copied();
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .children(folders.iter().enumerate().map(|(index, folder)| {
-                        let id = folder.id;
-                        Button::new(("default-video-folder", index))
-                            .label(folder.title.clone())
-                            .selected(selected == Some(id))
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.set_video_favorite_folder(mid, Some(id), window, cx);
-                            }))
-                    }))
-                    .children(selected.map(|_| {
-                        Button::new("clear-default-video-folder")
-                            .label("清除默认收藏夹")
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.set_video_favorite_folder(mid, None, window, cx);
-                            }))
-                    }))
+                let label = folders
+                    .iter()
+                    .find(|folder| Some(folder.id) == selected)
+                    .map(|folder| folder.title.clone())
+                    .unwrap_or_else(|| "未设置".into());
+                dropdown(
+                    "default-video-folder",
+                    "默认收藏夹",
+                    std::iter::once((None, "未设置".into())).chain(
+                        folders
+                            .iter()
+                            .map(|folder| (Some(folder.id), folder.title.clone())),
+                    ),
+                    (selected, label),
+                    move |view, folder, window, cx| {
+                        view.set_video_favorite_folder(mid, folder, window, cx)
+                    },
+                    cx,
+                )
+                .into_any_element()
             }
         };
         content.child(choices)
@@ -1117,6 +1134,7 @@ impl MainView {
             .child(Input::new(input).w(rems(16.)).accessibility_id(id))
             .child(
                 Button::new(format!("save-{id}"))
+                    .primary()
                     .label("保存")
                     .on_click(cx.listener(move |view, _, window, cx| {
                         let words = parse_keywords(&field.read(cx).value());
@@ -1125,37 +1143,29 @@ impl MainView {
             )
     }
 
-    fn settings_toggle(
-        &self,
-        id: &'static str,
-        enabled: bool,
-        update: fn(&mut Settings),
-        cx: &Context<Self>,
-    ) -> Div {
-        div().flex().child(
-            Button::new(id)
-                .label(if enabled { "已开启" } else { "已关闭" })
-                .toggled(enabled)
-                .on_click(
-                    cx.listener(move |view, _, window, cx| view.edit_settings(window, cx, update)),
-                ),
-        )
-    }
-
     #[cfg(any(target_os = "linux", windows))]
     fn video_association_control(&self, palette: Palette, cx: &Context<Self>) -> Div {
         use crate::desktop::VideoAssociation;
 
-        let (label, enabled, busy, error) = match cx.global::<VideoAssociation>() {
-            VideoAssociation::Loading => ("正在读取…", false, true, None),
-            VideoAssociation::Ready(enabled, error) => (
-                if *enabled { "已开启" } else { "已关闭" },
-                *enabled,
-                false,
-                error.as_ref(),
-            ),
-            VideoAssociation::Changing(enabled) => ("正在更新…", *enabled, true, None),
-            VideoAssociation::Unavailable(error) => ("重试", false, false, Some(error)),
+        let (enabled, status, error) = match cx.global::<VideoAssociation>() {
+            VideoAssociation::Loading => (false, Some("正在读取…"), None),
+            VideoAssociation::Ready(enabled, error) => (*enabled, None, error.as_ref()),
+            VideoAssociation::Changing(enabled) => (*enabled, Some("正在更新…"), None),
+            VideoAssociation::Unavailable(error) => {
+                return div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_1()
+                    .child(
+                        Button::new("retry-video-open-with")
+                            .secondary()
+                            .outline()
+                            .label("重试")
+                            .on_click(|_, _, cx| VideoAssociation::toggle(cx)),
+                    )
+                    .child(div().text_color(rgb(palette.muted)).child(error.clone()));
+            }
         };
         div()
             .flex()
@@ -1163,13 +1173,13 @@ impl MainView {
             .items_start()
             .gap_1()
             .child(
-                Button::new("video-open-with")
-                    .label(label)
+                Switch::new("video-open-with")
                     .accessibility_label("添加到系统打开方式")
-                    .toggled(enabled)
-                    .disabled(busy)
-                    .on_click(|_, _, cx| VideoAssociation::toggle(cx)),
+                    .checked(enabled)
+                    .disabled(status.is_some())
+                    .on_change(|_, _, cx| VideoAssociation::toggle(cx)),
             )
+            .children(status.map(|status| div().text_sm().child(status)))
             .children(error.map(|error| div().text_color(rgb(palette.muted)).child(error.clone())))
     }
 
@@ -1190,29 +1200,13 @@ impl MainView {
             .children(entries.iter().enumerate().map(|(index, entry)| {
                 let title = label(entry.item);
                 let required = keep_visible(entry);
-                let change_visibility = Button::new(("visibility", index))
-                    .ghost()
-                    .label(if required {
-                        "保留"
-                    } else if entry.visible {
-                        "显示"
-                    } else {
-                        "隐藏"
-                    })
+                let change_visibility = Switch::new(("visibility", index))
                     .disabled(required)
-                    .accessibility_label(format!(
-                        "{title}{}",
-                        if entry.visible {
-                            "，当前显示"
-                        } else {
-                            "，当前隐藏"
-                        }
-                    ))
-                    .toggled(entry.visible)
-                    .on_click(cx.listener(move |view, _, window, cx| {
+                    .accessibility_label(format!("显示{title}"))
+                    .checked(entry.visible)
+                    .on_change(cx.listener(move |view, &checked, window, cx| {
                         view.edit_settings(window, cx, |settings| {
-                            let entry = &mut entries_mut(settings)[index];
-                            entry.visible = !entry.visible;
+                            entries_mut(settings)[index].visible = checked;
                         });
                     }));
                 div()
@@ -1255,44 +1249,6 @@ impl MainView {
                             ),
                     )
             }))
-    }
-
-    fn stepper(
-        id: &'static str,
-        label: &'static str,
-        value_mut: fn(&mut Settings) -> &mut u16,
-        value: u16,
-        range: (u16, u16, u16),
-        unit: &'static str,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let (minimum, maximum, step) = range;
-        let adjust = |name, icon, next| {
-            Button::new(name)
-                .ghost()
-                .icon(icon)
-                .disabled(next == value)
-                .accessibility_label(format!("{name}{label}"))
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.edit_settings(window, cx, |settings| *value_mut(settings) = next);
-                }))
-        };
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(adjust(
-                "减小",
-                IconName::Minus,
-                value.saturating_sub(step).max(minimum),
-            ))
-            .child(div().text_sm().child(format!("{value}{unit}")))
-            .child(adjust(
-                "增大",
-                IconName::Plus,
-                value.saturating_add(step).min(maximum),
-            ))
     }
 }
 

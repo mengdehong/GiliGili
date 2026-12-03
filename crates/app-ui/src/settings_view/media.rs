@@ -3,7 +3,7 @@ use gpui_kit::{
     AnyElement, Context, Div,
     assets::IconName,
     component::{
-        Disableable, Selectable,
+        Disableable,
         button::{Button, ButtonVariants},
     },
     div,
@@ -16,18 +16,29 @@ use crate::{
 };
 use media_core::playback::{Buffer, HardwareDecode, SuperResolution, VideoSync, Volume};
 
-use super::choices;
+use super::{choices, dropdown, segmented};
 
 impl MainView {
     pub(super) fn window_audio_controls(&self, cx: &Context<Self>) -> Div {
-        select(
-            "window-audio",
-            WindowAudio::ALL,
-            self.settings.media.window_audio,
-            |prefs, value| prefs.window_audio = value,
-            cx,
-        )
-        .child(div().text_sm().child("切换到另一个播放器时，后台画面继续播放。"))
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .child(segmented(
+                "window-audio",
+                WindowAudio::ALL,
+                self.settings.media.window_audio,
+                |view, value, window, cx| {
+                    view.edit_settings(window, cx, |settings| settings.media.window_audio = value)
+                },
+                cx,
+            ))
+            .child(
+                div()
+                    .text_sm()
+                    .child("切换到另一个播放器时，后台画面继续播放。"),
+            )
     }
 
     pub(super) fn media_rows(&self, cx: &Context<Self>) -> Vec<(&'static str, AnyElement)> {
@@ -35,64 +46,87 @@ impl MainView {
         let mut rows = vec![
             (
                 "播放网络配置",
-                select(
-                    "media-network",
-                    NetworkProfile::ALL,
-                    prefs.network,
-                    |prefs, value| prefs.network = value,
-                    cx,
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .child("自动根据系统报告的计量连接选择蜂窝配置"),
-                )
-                .into_any_element(),
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_2()
+                    .child(segmented(
+                        "media-network",
+                        NetworkProfile::ALL,
+                        prefs.network,
+                        |view, value, window, cx| {
+                            view.edit_settings(window, cx, |settings| {
+                                settings.media.network = value
+                            })
+                        },
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .child("自动根据系统报告的计量连接选择蜂窝配置"),
+                    )
+                    .into_any_element(),
             ),
             (
                 "免登录 1080P",
                 self.settings_toggle(
                     "guest-1080",
+                    "免登录 1080P",
                     prefs.guest_1080,
-                    |settings| settings.media.guest_1080 = !settings.media.guest_1080,
+                    |settings| &mut settings.media.guest_1080,
                     cx,
                 )
                 .into_any_element(),
             ),
             (
                 "硬件解码模式",
-                select(
+                segmented(
                     "hardware-decode",
                     HardwareDecode::ALL.map(|mode| (mode, mode.label())),
                     prefs.hardware,
-                    |prefs, value| prefs.hardware = value,
+                    |view, value, window, cx| {
+                        view.edit_settings(window, cx, |settings| settings.media.hardware = value)
+                    },
                     cx,
                 )
                 .into_any_element(),
             ),
             (
                 "番剧默认超分辨率",
-                select(
-                    "default-super-resolution",
-                    SuperResolution::ALL.map(|mode| (mode, mode.label())),
-                    prefs.bangumi_super_resolution,
-                    |prefs, value| prefs.bangumi_super_resolution = value,
-                    cx,
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .child("超分辨率需要硬件解码。普通视频默认关闭，可在播放时单独开启。"),
-                )
-                .into_any_element(),
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap_2()
+                    .child(segmented(
+                        "default-super-resolution",
+                        SuperResolution::ALL.map(|mode| (mode, mode.label())),
+                        prefs.bangumi_super_resolution,
+                        |view, value, window, cx| {
+                            view.edit_settings(window, cx, |settings| {
+                                settings.media.bangumi_super_resolution = value
+                            })
+                        },
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_sm()
+                            .child("超分辨率需要硬件解码。普通视频默认关闭，可在播放时单独开启。"),
+                    )
+                    .into_any_element(),
             ),
             (
                 "音视频同步方式",
-                select(
+                segmented(
                     "video-sync",
                     VideoSync::ALL,
                     prefs.sync,
-                    |prefs, value| prefs.sync = value,
+                    |view, value, window, cx| {
+                        view.edit_settings(window, cx, |settings| settings.media.sync = value)
+                    },
                     cx,
                 )
                 .into_any_element(),
@@ -101,8 +135,9 @@ impl MainView {
                 "音频跟随视频 CDN",
                 self.settings_toggle(
                     "audio-cdn",
+                    "音频跟随视频 CDN",
                     prefs.audio_follows_cdn,
-                    |settings| settings.media.audio_follows_cdn = !settings.media.audio_follows_cdn,
+                    |settings| &mut settings.media.audio_follows_cdn,
                     cx,
                 )
                 .into_any_element(),
@@ -110,6 +145,8 @@ impl MainView {
             (
                 "首选视频 CDN",
                 choices([Button::new("reset-cdn")
+                    .secondary()
+                    .outline()
                     .label("恢复自动")
                     .disabled(prefs.cdn_host.is_none())
                     .on_click(cx.listener(|view, _, window, cx| {
@@ -126,6 +163,8 @@ impl MainView {
             (
                 "首选直播 CDN",
                 choices([Button::new("reset-live-cdn")
+                    .secondary()
+                    .outline()
                     .label("恢复自动")
                     .disabled(prefs.live_cdn.is_none())
                     .on_click(cx.listener(|view, _, window, cx| {
@@ -195,8 +234,9 @@ impl MainView {
                 "滚轮调节播放器音量",
                 self.settings_toggle(
                     "wheel-volume",
+                    "滚轮调节播放器音量",
                     prefs.wheel_volume,
-                    |settings| settings.media.wheel_volume = !settings.media.wheel_volume,
+                    |settings| &mut settings.media.wheel_volume,
                     cx,
                 )
                 .into_any_element(),
@@ -208,13 +248,16 @@ impl MainView {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(select(
+                    .child(dropdown(
                         "volume-limit-preset",
-                        [100_u16, 150, 200, 250, 300]
-                            .into_iter()
-                            .zip(["100%", "150%", "200%", "250%", "300%"]),
-                        prefs.volume.limit,
-                        |prefs, value| prefs.volume.limit = value,
+                        "最高音量预设",
+                        [100_u16, 150, 200, 250, 300].map(|value| (value, format!("{value}%"))),
+                        (prefs.volume.limit, format!("{}%", prefs.volume.limit)),
+                        |view, value, window, cx| {
+                            view.edit_settings(window, cx, |settings| {
+                                settings.media.volume.limit = value
+                            })
+                        },
                         cx,
                     ))
                     .child(Self::stepper(
@@ -259,7 +302,8 @@ fn profile_rows(
     [
         (
             labels[0],
-            select(
+            dropdown(
+                labels[0],
                 labels[0],
                 std::iter::once(VideoQualityPreference::Automatic)
                     .chain(
@@ -269,21 +313,30 @@ fn profile_rows(
                             .map(VideoQualityPreference::Fixed),
                     )
                     .map(|value| (value, value.label())),
-                profile.video_quality,
-                move |prefs, value| access(prefs).video_quality = value,
+                (profile.video_quality, profile.video_quality.label()),
+                move |view, value, window, cx| {
+                    view.edit_settings(window, cx, |settings| {
+                        access(&mut settings.media).video_quality = value;
+                    })
+                },
                 cx,
             )
             .into_any_element(),
         ),
         (
             labels[1],
-            select(
+            dropdown(
+                labels[1],
                 labels[1],
                 AudioQuality::ALL
                     .iter()
-                    .map(|&value| (value, value.label())),
-                profile.audio,
-                move |prefs, value| access(prefs).audio = value,
+                    .map(|&value| (value, audio_label(value))),
+                (profile.audio, audio_label(profile.audio)),
+                move |view, value, window, cx| {
+                    view.edit_settings(window, cx, |settings| {
+                        access(&mut settings.media).audio = value;
+                    })
+                },
                 cx,
             )
             .into_any_element(),
@@ -333,11 +386,16 @@ fn profile_rows(
         ),
         (
             labels[3],
-            select(
+            dropdown(
+                labels[3],
                 labels[3],
                 LiveQuality::ALL.iter().map(|&value| (value, value.label())),
-                profile.live,
-                move |prefs, value| access(prefs).live = value,
+                (profile.live, profile.live.label()),
+                move |view, value, window, cx| {
+                    view.edit_settings(window, cx, |settings| {
+                        access(&mut settings.media).live = value;
+                    })
+                },
                 cx,
             )
             .into_any_element(),
@@ -345,26 +403,11 @@ fn profile_rows(
     ]
 }
 
-fn select<T: Copy + Eq + 'static>(
-    id: &'static str,
-    values: impl IntoIterator<Item = (T, &'static str)>,
-    current: T,
-    change: impl Fn(&mut MediaPrefs, T) + Copy + 'static,
-    cx: &Context<MainView>,
-) -> Div {
-    choices(
-        values
-            .into_iter()
-            .enumerate()
-            .map(|(index, (value, label))| {
-                Button::new((id, index))
-                    .label(label)
-                    .selected(value == current)
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.edit_settings(window, cx, |settings| {
-                            change(&mut settings.media, value)
-                        });
-                    }))
-            }),
-    )
+fn audio_label(quality: AudioQuality) -> String {
+    match quality {
+        AudioQuality::Dolby | AudioQuality::Dolby30255 => {
+            format!("{} ({})", quality.label(), quality.code())
+        }
+        _ => quality.label().to_owned(),
+    }
 }

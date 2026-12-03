@@ -6,7 +6,7 @@ use gpui_kit::{
     base::input::{InputState, TextareaState},
     component::{
         Disableable, WindowExt,
-        button::{Button, ButtonVariant},
+        button::{Button, ButtonVariant, ButtonVariants},
         input::Textarea,
     },
     div,
@@ -114,7 +114,9 @@ impl MainView {
             .child(choices([
                 self.data_button("copy-json", "复制 JSON", cx, move |view, window, cx| {
                     view.copy_backup(format, window, cx);
-                }),
+                })
+                .secondary()
+                .outline(),
                 self.data_button(
                     "save-json",
                     "导出 JSON 文件",
@@ -122,7 +124,9 @@ impl MainView {
                     move |view, window, cx| {
                         view.save_backup(format, window, cx);
                     },
-                ),
+                )
+                .secondary()
+                .outline(),
                 self.data_button(
                     "paste-json",
                     "从剪贴板导入",
@@ -131,7 +135,9 @@ impl MainView {
                         let text = cx.read_from_clipboard().and_then(|item| item.text());
                         view.read_backup_text(format, text, window, cx);
                     },
-                ),
+                )
+                .secondary()
+                .outline(),
                 self.data_button(
                     "open-json",
                     "从 JSON 文件导入",
@@ -139,7 +145,9 @@ impl MainView {
                     move |view, window, cx| {
                         view.open_backup(format, window, cx);
                     },
-                ),
+                )
+                .secondary()
+                .outline(),
                 self.data_button(
                     "manual-json",
                     "手动输入 JSON",
@@ -149,7 +157,9 @@ impl MainView {
                         view.data_settings.manual = Some((format, input));
                         cx.notify();
                     },
-                ),
+                )
+                .secondary()
+                .outline(),
             ]))
             .children(manual.map(|(_, input)| {
                 div()
@@ -165,11 +175,13 @@ impl MainView {
                                 .as_ref()
                                 .map(|(_, input)| input.read(cx).value().to_string());
                             view.read_backup_text(format, text, window, cx);
-                        }),
+                        })
+                        .primary(),
                         self.data_button("dismiss-json", "取消", cx, |view, _, cx| {
                             view.data_settings.manual = None;
                             cx.notify();
-                        }),
+                        })
+                        .ghost(),
                     ]))
             }))
     }
@@ -178,7 +190,9 @@ impl MainView {
         choices([
             self.data_button("save-data-archive", "导出 ZIP", cx, |view, window, cx| {
                 view.save_backup(Format::Archive, window, cx);
-            }),
+            })
+            .secondary()
+            .outline(),
             self.data_button(
                 "open-data-archive",
                 "从 ZIP 恢复",
@@ -186,7 +200,9 @@ impl MainView {
                 |view, window, cx| {
                     view.open_backup(Format::Archive, window, cx);
                 },
-            ),
+            )
+            .secondary()
+            .outline(),
         ])
     }
 
@@ -205,7 +221,8 @@ impl MainView {
                 ),
             )
             .child(choices([
-                self.data_button("check-webdav", "保存并检查连接", cx, Self::save_webdav),
+                self.data_button("check-webdav", "保存并检查连接", cx, Self::save_webdav)
+                    .primary(),
                 self.data_button("put-webdav", "备份至 WebDAV", cx, |view, window, cx| {
                     let prefs = view.settings.webdav.clone();
                     let settings = view.settings.clone();
@@ -216,6 +233,8 @@ impl MainView {
                         Ok("已备份至 WebDAV。".into())
                     });
                 })
+                .secondary()
+                .outline()
                 .disabled(unconfigured || DataSettings::busy(cx)),
                 self.data_button("get-webdav", "从 WebDAV 恢复", cx, |view, window, cx| {
                     let prefs = view.settings.webdav.clone();
@@ -237,6 +256,8 @@ impl MainView {
                         Self::confirm_import,
                     );
                 })
+                .secondary()
+                .outline()
                 .disabled(unconfigured || DataSettings::busy(cx)),
             ]))
     }
@@ -251,7 +272,9 @@ impl MainView {
                     .map(|font| div().text_sm().child(font.0.clone())),
             )
             .child(choices([
-                self.data_button("import-font-file", "导入字体文件", cx, Self::open_font),
+                self.data_button("import-font-file", "导入字体文件", cx, Self::open_font)
+                    .secondary()
+                    .outline(),
                 self.data_button(
                     "reset-font-file",
                     "移除字体文件",
@@ -263,7 +286,9 @@ impl MainView {
                             Ok("已移除自定义字体，重启后生效。".into())
                         });
                     },
-                ),
+                )
+                .secondary()
+                .outline(),
             ]))
     }
 
@@ -276,13 +301,17 @@ impl MainView {
                 |view, window, cx| {
                     view.confirm_import(local_data(cx).prepare_settings_reset(), window, cx);
                 },
-            ),
+            )
+            .danger()
+            .outline(),
             self.data_button(
                 "reset-all-data",
                 "重置全部应用数据",
                 cx,
                 Self::confirm_reset,
-            ),
+            )
+            .danger()
+            .outline(),
         ])
     }
 

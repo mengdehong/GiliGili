@@ -4,6 +4,7 @@ use gpui_kit::{
     component::{
         button::{Button, ButtonVariants},
         input::Input,
+        switch::Switch,
     },
     div,
     prelude::*,
@@ -193,24 +194,22 @@ impl MainView {
                     .flex_wrap()
                     .gap_3()
                     .child(
-                        Button::new("followed-filter-exempt")
+                        Switch::new("followed-filter-exempt")
                             .label("首页推荐中的已关注 UP 主豁免")
-                            .toggled(self.settings.feed.filters.exempt_followed)
-                            .on_click(cx.listener(|view, _, window, cx| {
+                            .checked(self.settings.feed.filters.exempt_followed)
+                            .on_change(cx.listener(|view, &checked, window, cx| {
                                 view.edit_settings(window, cx, |settings| {
-                                    settings.feed.filters.exempt_followed =
-                                        !settings.feed.filters.exempt_followed;
+                                    settings.feed.filters.exempt_followed = checked;
                                 })
                             })),
                     )
                     .child(
-                        Button::new("filter-related")
+                        Switch::new("filter-related")
                             .label("同时过滤详情页相关视频")
-                            .toggled(self.settings.feed.filters.apply_to_related)
-                            .on_click(cx.listener(|view, _, window, cx| {
+                            .checked(self.settings.feed.filters.apply_to_related)
+                            .on_change(cx.listener(|view, &checked, window, cx| {
                                 view.edit_settings(window, cx, |settings| {
-                                    settings.feed.filters.apply_to_related =
-                                        !settings.feed.filters.apply_to_related;
+                                    settings.feed.filters.apply_to_related = checked;
                                 })
                             })),
                     ),

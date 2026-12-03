@@ -1,6 +1,9 @@
 use gpui_kit::{
     Context, FocusHandle, FontWeight, Subscription, Window,
-    component::{Disableable, button::Button},
+    component::{
+        Disableable,
+        button::{Button, ButtonVariants},
+    },
     div,
     prelude::*,
     rgb,
@@ -59,6 +62,8 @@ impl MainView {
                     .flex_wrap()
                     .child(
                         Button::new("toggle-shortcuts")
+                            .secondary()
+                            .outline()
                             .label(if editor.expanded {
                                 "收起快捷键"
                             } else {
@@ -73,6 +78,8 @@ impl MainView {
                     .when(editor.expanded, |row| {
                         row.child(
                             Button::new("reset-shortcuts")
+                                .secondary()
+                                .outline()
                                 .label("恢复默认设置")
                                 .disabled(bindings.is_default())
                                 .on_click(cx.listener(|view, _, window, cx| {
@@ -124,6 +131,7 @@ impl MainView {
             .child(
                 shortcut_row(label, keys, palette).child(
                     Button::new(("rebind-shortcut", action as usize))
+                        .ghost()
                         .label("重新绑定")
                         .accessibility_label(format!("重新绑定{label}"))
                         .on_click(cx.listener(move |view, _, window, cx| {

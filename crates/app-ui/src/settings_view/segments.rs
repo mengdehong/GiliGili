@@ -3,17 +3,16 @@ use gpui_kit::{
     Context, Div, Entity, Window,
     base::input::InputState,
     component::{
-        button::Button,
-        checkbox::Checkbox,
-        menu::{DropdownMenu, PopupMenuItem},
+        button::{Button, ButtonVariants},
+        switch::Switch,
     },
     div,
     prelude::*,
     rems, rgb,
 };
 
+use super::{dropdown, input_field};
 use crate::{MainView, ui::Palette};
-use super::input_field;
 
 pub(crate) struct SegmentSettings {
     server: Entity<InputState>,
@@ -94,7 +93,7 @@ impl MainView {
             .flex_col()
             .gap_3()
             .child(
-                Checkbox::new("sponsor-block-enabled")
+                Switch::new("sponsor-block-enabled")
                     .label("启用 SponsorBlock 空降助手")
                     .checked(self.settings.segments.enabled)
                     .on_change(cx.listener(|view, enabled: &bool, window, cx| {
@@ -132,6 +131,7 @@ impl MainView {
                     .gap_2()
                     .child(
                         Button::new("save-sponsor-block")
+                            .primary()
                             .label("保存空降助手设置")
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.save_segment_settings(window, cx)
@@ -162,7 +162,6 @@ impl MainView {
     fn segment_policy(&self, setting: PolicySetting, cx: &Context<Self>) -> Div {
         let label = setting.label();
         let current = setting.get(&self.settings.segments);
-        let view = cx.weak_entity();
         div()
             .flex()
             .justify_between()
@@ -171,27 +170,18 @@ impl MainView {
             .w(rems(15.))
             .max_w_full()
             .child(div().text_sm().child(label))
-            .child(
-                Button::new(format!("segment-policy-{label}"))
-                    .outline()
-                    .label(current.label())
-                    .accessibility_label(format!("{label} · {}", current.label()))
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for policy in Policy::ALL {
-                            let view = view.clone();
-                            menu = menu.item(PopupMenuItem::new(policy.label()).on_click(
-                                move |_, window, cx| {
-                                    let _ = view.update(cx, |view, cx| {
-                                        view.edit_settings(window, cx, |settings| {
-                                            setting.set(&mut settings.segments, policy)
-                                        });
-                                    });
-                                },
-                            ));
-                        }
-                        menu
-                    }),
-            )
+            .child(dropdown(
+                format!("segment-policy-{label}"),
+                label,
+                Policy::ALL.map(|policy| (policy, policy.label())),
+                (current, current.label()),
+                move |view, policy, window, cx| {
+                    view.edit_settings(window, cx, |settings| {
+                        setting.set(&mut settings.segments, policy)
+                    });
+                },
+                cx,
+            ))
     }
 
     fn save_segment_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -224,4 +214,3 @@ impl MainView {
         });
     }
 }
-
