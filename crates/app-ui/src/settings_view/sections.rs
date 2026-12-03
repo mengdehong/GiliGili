@@ -1,23 +1,29 @@
 use std::cell::Cell;
 
 use gpui_kit::{
-    Context, Div, Entity, FocusHandle, Focusable, FontWeight, Subscription, Window,
+    Context, Div, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Subscription, Window,
+    assets::IconName,
     component::{
-        IndexPath, Selectable,
+        ActiveTheme, IndexPath, Selectable,
         button::{Button, ButtonVariants},
         searchable_list::SearchableListItem,
         select::{Select, SelectEvent, SelectState},
     },
     div,
     prelude::*,
-    px, rgb,
+    px, rems, rgb,
 };
 
-use crate::{MainView, PageContent, navigation::chrome::INSET, ui::Palette};
+use crate::{
+    MainView, PageContent,
+    ui::{Palette, icons::sidebar_icon},
+};
+
+use super::{SCROLL_INSET, SIDEBAR_GAP, controls::control_border};
 
 const SIDEBAR_LAYOUT_MIN: f32 = 720.;
-const SIDEBAR_DEFAULT: f32 = 176.;
-const SIDEBAR_MIN: f32 = 120.;
+const SIDEBAR_DEFAULT: f32 = 196.;
+const SIDEBAR_MIN: f32 = 164.;
 const SIDEBAR_MAX: f32 = 280.;
 const SETTINGS_CONTENT_MIN: f32 = 440.;
 
@@ -56,6 +62,19 @@ impl Section {
             Self::Desktop => "窗口与快捷键",
             Self::Network => "网络",
             Self::Data => "数据与备份",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::Appearance => IconName::Palette,
+            Self::Navigation => IconName::PanelLeft,
+            Self::Playback => IconName::CirclePlay,
+            Self::Feed => IconName::SlidersHorizontal,
+            Self::Community => IconName::MessagesSquare,
+            Self::Desktop => IconName::Frame,
+            Self::Network => IconName::Globe,
+            Self::Data => IconName::HardDrive,
         }
     }
 }
@@ -108,7 +127,9 @@ impl Sections {
         (available >= SIDEBAR_LAYOUT_MIN).then(|| {
             Self::clamp_sidebar_width(
                 available,
-                self.requested_sidebar_width.get().unwrap_or(SIDEBAR_DEFAULT),
+                self.requested_sidebar_width
+                    .get()
+                    .unwrap_or(SIDEBAR_DEFAULT),
             )
         })
     }
@@ -121,13 +142,15 @@ impl Sections {
     fn clamp_sidebar_width(available: f32, width: f32) -> f32 {
         width.clamp(
             SIDEBAR_MIN,
-            (available - INSET - SETTINGS_CONTENT_MIN).clamp(SIDEBAR_MIN, SIDEBAR_MAX),
+            (available - SIDEBAR_GAP - SCROLL_INSET - SETTINGS_CONTENT_MIN)
+                .clamp(SIDEBAR_MIN, SIDEBAR_MAX),
         )
     }
 
     pub(super) fn sidebar(
         &self,
         width: f32,
+        search: impl IntoElement,
         palette: Palette,
         scale: f32,
         cx: &Context<MainView>,
@@ -136,43 +159,78 @@ impl Sections {
             .relative()
             .w(px(width * scale))
             .pr(px(12. * scale))
+            .border_r_1()
+            .border_color(control_border(cx))
             .flex()
             .flex_col()
             .flex_none()
-            .gap_1()
-            .children(
-                Section::ALL
-                    .into_iter()
-                    .zip(&self.focus)
-                    .map(|(section, focus)| {
-                        let selected = self.selected.get() == section;
-                        Button::new(("settings-section", section as usize))
-                            .ghost()
-                            .accessibility_label(section.label())
-                            .child(div().w_full().text_left().child(section.label()))
-                            .track_focus(focus)
-                            .w_full()
-                            .h(px(36. * scale))
-                            .justify_start()
-                            .selected(selected)
-                            .when(selected, |button| {
-                                button
-                                    .bg(rgb(palette.selection))
-                                    .text_color(rgb(palette.accent))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .border_l_2()
-                                    .border_color(rgb(palette.accent))
-                            })
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.select_settings_section(section, window, cx)
-                            }))
-                    }),
+            .gap(px(14. * scale))
+            .child(div().flex_none().child(search))
+            .child(
+                div()
+                    .id("settings-sections")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap_1()
+                    .children(
+                        Section::ALL
+                            .into_iter()
+                            .zip(&self.focus)
+                            .map(|(section, focus)| {
+                                let selected = self.selected.get() == section;
+                                let focus = focus.clone();
+                                Button::new(("settings-section", section as usize))
+                                    .ghost()
+                                    .accessibility_label(section.label())
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .w_full()
+                                            .items_center()
+                                            .gap(px(10. * scale))
+                                            .child(
+                                                sidebar_icon(section.icon())
+                                                    .size(px(16. * scale))
+                                                    .text_color(rgb(if selected {
+                                                        palette.ink
+                                                    } else {
+                                                        palette.muted
+                                                    })),
+                                            )
+                                            .child(div().text_left().child(section.label())),
+                                    )
+                                    .track_focus(&focus)
+                                    .flex_none()
+                                    .w_full()
+                                    .h(px(34. * scale))
+                                    .px(px(9. * scale))
+                                    .rounded(px(6. * scale))
+                                    .justify_start()
+                                    .selected(selected)
+                                    .when(selected, |button| {
+                                        button
+                                            .bg(control_border(cx))
+                                            .text_color(rgb(palette.ink))
+                                            .font_weight(FontWeight::MEDIUM)
+                                    })
+                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                        window.focus(&focus, cx);
+                                        view.select_settings_section(section, window, cx)
+                                    }))
+                            }),
+                    ),
             )
     }
 
-    pub(crate) fn picker(&self) -> Select<Vec<Section>> {
+    pub(super) fn picker(&self, cx: &Context<MainView>) -> Select<Vec<Section>> {
         Select::new(&self.picker)
             .w_full()
+            .bg(cx.theme().background)
+            .border_color(control_border(cx))
+            .rounded(rems(0.45))
             .accessibility_label("设置分类")
     }
 

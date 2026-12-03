@@ -25,20 +25,19 @@ use gpui_kit::{
     assets::IconName,
     base::input::InputState,
     component::{
-        Disableable,
+        ActiveTheme, Disableable, Icon, ThemeMode,
         button::{Button, ButtonVariants},
-        input::Input,
         switch::Switch,
     },
     div,
     prelude::*,
-    px, rems, rgb,
+    px, rems, rgb, white,
 };
 
-use controls::{dropdown, segmented};
+use controls::{control_border, dropdown, inset_input, segmented};
 
 use crate::{
-    MainView, PageContent, PageState, account_view,
+    LocalFont, MainView, PageContent, PageState, account_view,
     detail::VideoIdentity,
     navigation::{
         Destination, HomeTab,
@@ -54,9 +53,119 @@ use crate::{
 };
 
 const RESTART: &str = "下次启动生效";
-const IMMEDIATE: &str = "立即生效";
+const READING_WIDTH: f32 = 800.;
+const SIDEBAR_GAP: f32 = 44.;
+const CARD_PADDING: f32 = 16.;
+const SCROLL_INSET: f32 = 16.;
 
 pub(super) type FavoritePicker = Read<(NonZeroU64, Vec<Folder>)>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Card {
+    Theme,
+    Typography,
+    Display,
+    Navigation,
+    Home,
+    Library,
+    PlaybackQuality,
+    PlaybackOutput,
+    PlaybackNetwork,
+    CellularQuality,
+    Segments,
+    Recommendations,
+    FeedFilters,
+    Blacklist,
+    Account,
+    Interactions,
+    Comments,
+    CommentFilters,
+    Dynamics,
+    Window,
+    Shortcuts,
+    Links,
+    Maintenance,
+    Connection,
+    RequestCache,
+    Files,
+    Backup,
+    WebDav,
+    Reset,
+}
+
+impl Card {
+    fn section(self) -> Section {
+        match self {
+            Self::Theme | Self::Typography | Self::Display => Section::Appearance,
+            Self::Navigation | Self::Home | Self::Library => Section::Navigation,
+            Self::PlaybackQuality
+            | Self::PlaybackOutput
+            | Self::PlaybackNetwork
+            | Self::CellularQuality
+            | Self::Segments => Section::Playback,
+            Self::Recommendations | Self::FeedFilters | Self::Blacklist => Section::Feed,
+            Self::Account
+            | Self::Interactions
+            | Self::Comments
+            | Self::CommentFilters
+            | Self::Dynamics => Section::Community,
+            Self::Window | Self::Shortcuts | Self::Links | Self::Maintenance => Section::Desktop,
+            Self::Connection | Self::RequestCache => Section::Network,
+            Self::Files | Self::Backup | Self::WebDav | Self::Reset => Section::Data,
+        }
+    }
+
+    fn heading(self) -> &'static str {
+        match self {
+            Self::Theme => "主题与动效",
+            Self::Typography => "字体与缩放",
+            Self::Display => "布局与预览",
+            Self::Navigation => "全局导航",
+            Self::Home => "首页",
+            Self::Library => "我的页面功能卡片",
+            Self::PlaybackQuality => "画质与音质",
+            Self::PlaybackOutput => "播放与解码",
+            Self::PlaybackNetwork => "网络与缓冲",
+            Self::CellularQuality => "蜂窝网络策略",
+            Self::Segments => "片头片尾与空降助手",
+            Self::Recommendations => "推荐行为",
+            Self::FeedFilters => "内容过滤",
+            Self::Blacklist => "黑名单",
+            Self::Account => "账号",
+            Self::Interactions => "视频互动",
+            Self::Comments => "评论显示与行为",
+            Self::CommentFilters => "评论过滤",
+            Self::Dynamics => "动态",
+            Self::Window => "窗口与托盘",
+            Self::Shortcuts => "快捷键",
+            Self::Links => "链接与文件关联",
+            Self::Maintenance => "更新与诊断",
+            Self::Connection => "网络连接",
+            Self::RequestCache => "内存缓存",
+            Self::Files => "本地存储",
+            Self::Backup => "导入与导出",
+            Self::WebDav => "远程备份",
+            Self::Reset => "重置",
+        }
+    }
+
+    fn timing(self) -> Option<&'static str> {
+        match self {
+            Self::PlaybackQuality
+            | Self::PlaybackOutput
+            | Self::PlaybackNetwork
+            | Self::CellularQuality => Some("修改后下次播放生效"),
+            Self::Connection => Some(RESTART),
+            Self::Navigation => Some("启动页与入口排序修改后重启生效"),
+            Self::Window => Some(if cfg!(target_os = "macos") {
+                "托盘图标修改后重启生效"
+            } else {
+                "系统标题栏与托盘图标修改后重启生效"
+            }),
+            _ => None,
+        }
+    }
+}
 
 impl MainView {
     pub fn settings_page(
@@ -73,31 +182,35 @@ impl MainView {
         let scale = settings.scale();
         let available = content_width(width, scale);
         let sidebar = sections.sidebar_width(available);
-        let reading_width = sidebar
-            .map_or(available, |width| available - width - INSET)
-            .min(720.);
+        let reading_width = (sidebar.map_or(available, |width| available - width - SIDEBAR_GAP)
+            - SCROLL_INSET)
+            .clamp(0., READING_WIDTH);
+        let row_width = (reading_width - 2. * CARD_PADDING).max(0.);
         let query = input.read(cx).value().trim().to_lowercase();
         let filtering = !query.is_empty();
         let selected = sections.selected();
-        let matches = |section, title: &str| {
+        let muted = cx.theme().foreground.alpha(0.55);
+        let matches = |card: Card, title: &str| {
             if filtering {
                 title.to_lowercase().contains(&query)
+                    || card.heading().to_lowercase().contains(&query)
             } else {
-                section == selected
+                card.section() == selected
             }
         };
-        let row = |section,
+        let row = |card: Card,
                    title: &'static str,
-                   timing: &'static str,
+                   description: &str,
                    controls: AnyElement,
-                   stacked: bool| {
-            matches(section, title).then(|| {
-                let stacked = stacked || reading_width < 520.;
-                div()
+                   group: bool| {
+            matches(card, title).then(|| {
+                let stacked = group || (card != Card::Segments && row_width < 360.);
+                let row = div()
+                    .id(title)
                     .flex()
-                    .min_h(px(48. * scale))
+                    .min_h(px(52. * scale))
                     .gap(px(12. * scale))
-                    .py(px(8. * scale))
+                    .py(px(10. * scale))
                     .when(stacked, |row| row.flex_col())
                     .when(!stacked, |row| row.items_center().justify_between())
                     .child(
@@ -113,13 +226,13 @@ impl MainView {
                                     .line_height(px(22. * scale))
                                     .child(title),
                             )
-                            .when(timing != IMMEDIATE, |label| {
+                            .when(!description.is_empty(), |label| {
                                 label.child(
                                     div()
                                         .text_size(px(12. * scale))
                                         .line_height(px(18. * scale))
-                                        .text_color(rgb(palette.muted))
-                                        .child(timing),
+                                        .text_color(muted)
+                                        .child(description.to_owned()),
                                 )
                             }),
                     )
@@ -127,19 +240,25 @@ impl MainView {
                         div()
                             .min_w_0()
                             .when(!stacked, |control| {
-                                control.flex_none().max_w(px(reading_width * 0.68 * scale))
+                                control.flex_none().max_w(px(row_width * 0.68 * scale))
                             })
+                            .when(!group, |control| control.flex().justify_end())
                             .child(controls),
-                    )
+                    );
+                (card, row)
             })
         };
-        let group = |section, title, timing, controls| row(section, title, timing, controls, true);
-        let row = |section, title, timing, controls| row(section, title, timing, controls, false);
+        let group = |card, title, timing, controls| row(card, title, timing, controls, true);
+        let row = |card, title, timing, controls| row(card, title, timing, controls, false);
+        let font_description = cx.try_global::<LocalFont>().map_or_else(
+            || RESTART.to_owned(),
+            |font| format!("当前字体 {}。{RESTART}", font.0),
+        );
         let options = [
             row(
-                Section::Appearance,
+                Card::Theme,
                 "界面主题",
-                IMMEDIATE,
+                "",
                 segmented(
                     "appearance-theme",
                     Appearance::ALL,
@@ -152,7 +271,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Section::Appearance,
+                Card::Theme,
                 "减少动态效果",
                 "关闭此选项时跟随系统偏好",
                 self.settings_toggle(
@@ -165,167 +284,73 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Section::Community,
-                "账号与用途",
-                "管理登录、推荐、取流和观看记录使用的身份",
-                Button::new("open-settings-accounts")
-                    .label("管理账号")
-                    .icon(IconName::CircleUser)
-                    .secondary()
-                    .outline()
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        account_view::open_or_focus(&mut view.account_window, cx)
-                    }))
-                    .into_any_element(),
-            ),
-            group(
-                Section::Desktop,
-                "快捷键",
-                IMMEDIATE,
-                self.shortcut_settings(palette, cx).into_any_element(),
-            ),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            row(
-                Section::Desktop,
-                "链接打开方式",
-                IMMEDIATE,
-                segmented(
-                    "browser-mode",
-                    crate::webview::BrowserMode::OPTIONS,
-                    settings.browser,
-                    |view, mode, window, cx| {
-                        view.edit_settings(window, cx, |settings| settings.browser = mode)
-                    },
+                Card::Typography,
+                "界面缩放",
+                "",
+                Self::stepper(
+                    "scale",
+                    "界面缩放",
+                    |settings| &mut settings.scale,
+                    settings.scale,
+                    (50, 200, 10),
+                    "%",
                     cx,
                 )
                 .into_any_element(),
             ),
-            #[cfg(any(target_os = "linux", windows))]
             row(
-                Section::Desktop,
-                "添加到系统打开方式",
-                "在系统菜单中用 GiliGili 打开常用视频文件",
-                self.video_association_control(palette, cx)
-                    .into_any_element(),
-            ),
-            row(
-                Section::Desktop,
-                "B 站深度链接",
-                if cfg!(target_os = "macos") {
-                    "从 GiliGili.app 启动后，可将 bilibili:// 链接交给 GiliGili 打开"
-                } else {
-                    "允许系统用 GiliGili 打开 bilibili:// 链接"
-                },
-                Button::new("register-bilibili-links")
-                    .secondary()
-                    .outline()
-                    .label("设为默认应用")
-                    .on_click(|_, window, cx| crate::desktop::register_link_protocol(window, cx))
-                    .into_any_element(),
-            ),
-            group(
-                Section::Playback,
-                "空降助手 · SponsorBlock",
-                IMMEDIATE,
-                self.segment_settings(palette, cx).into_any_element(),
-            ),
-            group(
-                Section::Playback,
-                "番剧片头与片尾",
-                IMMEDIATE,
-                self.pgc_segment_settings(cx).into_any_element(),
-            ),
-            row(
-                Section::Data,
-                "缓存路径",
-                IMMEDIATE,
-                self.cache_path_controls(palette, cx).into_any_element(),
-            ),
-            row(
-                Section::Data,
-                "设置备份与恢复",
-                "恢复后重启可应用全部设置",
-                self.json_backup_controls(app_core::backup::Format::Settings, cx)
-                    .into_any_element(),
-            ),
-            row(
-                Section::Data,
-                "登录信息备份与恢复",
-                "备份含登录凭据，请妥善保管",
-                self.json_backup_controls(app_core::backup::Format::Accounts, cx)
-                    .into_any_element(),
-            ),
-            row(
-                Section::Data,
-                "ZIP 数据包备份与恢复",
-                "数据包含登录凭据，请妥善保管",
-                self.archive_controls(cx).into_any_element(),
-            ),
-            group(
-                Section::Data,
-                "WebDAV 备份与恢复",
-                "备份应用设置和视频偏好",
-                self.webdav_controls(cx).into_any_element(),
-            ),
-            row(
-                Section::Network,
-                "图片与网络请求缓存",
-                IMMEDIATE,
-                self.request_cache_controls(cx).into_any_element(),
-            ),
-            group(
-                Section::Network,
-                "网络连接 · 代理、HTTP/2 与证书",
-                RESTART,
-                self.network_controls(cx).into_any_element(),
-            ),
-            row(
-                Section::Desktop,
-                "检查更新",
-                IMMEDIATE,
-                self.update_controls(cx).into_any_element(),
-            ),
-            row(
-                Section::Desktop,
-                "错误日志",
-                IMMEDIATE,
-                self.log_controls(cx).into_any_element(),
-            ),
-            row(
-                Section::Appearance,
+                Card::Typography,
                 "自定义字体文件",
-                RESTART,
+                &font_description,
                 self.font_file_controls(cx).into_any_element(),
             ),
-            group(
-                Section::Data,
-                "重置设置与应用数据",
-                "重置全部数据时应用会重启",
-                self.reset_controls(cx).into_any_element(),
-            ),
             row(
-                Section::Community,
-                "快速收藏与默认收藏夹",
-                IMMEDIATE,
-                self.video_favorite_settings(palette, cx).into_any_element(),
-            ),
-            row(
-                Section::Community,
-                "启用 AI 总结",
-                IMMEDIATE,
+                Card::Display,
+                "横向布局",
+                "",
                 self.settings_toggle(
-                    "ai-video-summary",
-                    "启用 AI 总结",
-                    settings.video.ai_summary,
-                    |settings| &mut settings.video.ai_summary,
+                    "wide-layout",
+                    "横向布局",
+                    settings.wide_layout,
+                    |settings| &mut settings.wide_layout,
                     cx,
                 )
                 .into_any_element(),
             ),
             row(
-                Section::Appearance,
+                Card::Display,
+                "首页卡片宽度",
+                "",
+                Self::stepper(
+                    "home-width",
+                    "首页卡片宽度",
+                    |settings| &mut settings.home_card_width,
+                    settings.home_card_width,
+                    (160, 520, 20),
+                    " px",
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            row(
+                Card::Display,
+                "其他列表卡片宽度",
+                "",
+                Self::stepper(
+                    "list-width",
+                    "其他列表卡片宽度",
+                    |settings| &mut settings.list_card_width,
+                    settings.list_card_width,
+                    (160, 520, 20),
+                    " px",
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            row(
+                Card::Display,
                 "Live Photo 预览",
-                IMMEDIATE,
+                "",
                 segmented(
                     "live-photo",
                     crate::preferences::LivePhotoPreview::ALL,
@@ -338,9 +363,9 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Section::Navigation,
+                Card::Navigation,
                 "导航布局",
-                IMMEDIATE,
+                "",
                 segmented(
                     "navigation-layout",
                     [
@@ -358,9 +383,9 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Section::Navigation,
+                Card::Navigation,
                 "默认启动页",
-                RESTART,
+                "",
                 dropdown(
                     "startup-page",
                     "默认启动页",
@@ -379,12 +404,12 @@ impl MainView {
                 .into_any_element(),
             ),
             group(
-                Section::Navigation,
+                Card::Navigation,
                 "全局导航入口显隐与排序",
                 if settings.navigation.layout == NavigationLayout::Sidebar {
-                    "下次启动生效 · 侧栏分组排序，搜索位于顶栏，头像位于底部"
+                    "侧栏分组排序，搜索位于顶栏，头像位于底部"
                 } else {
-                    RESTART
+                    ""
                 },
                 self.order_editor(
                     &settings.navigation.destinations,
@@ -394,22 +419,59 @@ impl MainView {
                     "destination",
                     cx,
                 )
-                .child(
-                    Button::new("reset-navigation")
-                        .secondary()
-                        .outline()
-                        .label("恢复默认导航")
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.edit_settings(window, cx, |settings| {
-                                settings.navigation.destinations =
-                                    NavigationPrefs::default().destinations
-                            })
-                        })),
+                .child(choices([Button::new("reset-navigation")
+                    .secondary()
+                    .outline()
+                    .label("恢复默认导航")
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.edit_settings(window, cx, |settings| {
+                            settings.navigation.destinations =
+                                NavigationPrefs::default().destinations
+                        })
+                    }))]))
+                .into_any_element(),
+            ),
+            row(
+                Card::Home,
+                "首页刷新按钮",
+                "",
+                self.settings_toggle(
+                    "home-refresh",
+                    "首页刷新按钮",
+                    settings.home_refresh,
+                    |settings| &mut settings.home_refresh,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            row(
+                Card::Home,
+                "首页滚动时隐藏搜索与刷新",
+                "",
+                self.settings_toggle(
+                    "hide-top",
+                    "首页滚动时隐藏搜索与刷新",
+                    settings.hide_top_on_scroll,
+                    |settings| &mut settings.hide_top_on_scroll,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            row(
+                Card::Home,
+                "首页滚动时收起底栏",
+                "",
+                self.settings_toggle(
+                    "hide-bottom",
+                    "首页滚动时收起底栏",
+                    settings.hide_bottom_on_scroll,
+                    |settings| &mut settings.hide_bottom_on_scroll,
+                    cx,
                 )
                 .into_any_element(),
             ),
             group(
-                Section::Navigation,
+                Card::Home,
                 "首页标签页显隐与排序",
                 RESTART,
                 self.order_editor(
@@ -429,114 +491,21 @@ impl MainView {
                     "home-tab",
                     cx,
                 )
-                .child(
-                    Button::new("reset-home-tabs")
-                        .secondary()
-                        .outline()
-                        .label("恢复默认标签")
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.edit_settings(window, cx, |settings| {
-                                settings.navigation.home_tabs = NavigationPrefs::default().home_tabs
-                            })
-                        })),
-                )
-                .into_any_element(),
-            ),
-            group(
-                Section::Navigation,
-                "我的页面功能卡片",
-                IMMEDIATE,
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_3()
-                    .children(settings.library.iter().enumerate().map(|(index, entry)| {
-                        Switch::new(("library-setting", index))
-                            .label(entry.item.label())
-                            .checked(entry.visible)
-                            .on_change(cx.listener(move |view, &checked, window, cx| {
-                                view.edit_settings(window, cx, |settings| {
-                                    settings.library[index].visible = checked;
-                                })
-                            }))
-                    }))
-                    .into_any_element(),
-            ),
-            row(
-                Section::Appearance,
-                "界面缩放",
-                IMMEDIATE,
-                Self::stepper(
-                    "scale",
-                    "界面缩放",
-                    |settings| &mut settings.scale,
-                    settings.scale,
-                    (50, 200, 10),
-                    "%",
-                    cx,
-                )
+                .child(choices([Button::new("reset-home-tabs")
+                    .secondary()
+                    .outline()
+                    .label("恢复默认标签")
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.edit_settings(window, cx, |settings| {
+                            settings.navigation.home_tabs = NavigationPrefs::default().home_tabs
+                        })
+                    }))]))
                 .into_any_element(),
             ),
             row(
-                Section::Appearance,
-                "横向布局",
-                IMMEDIATE,
-                self.settings_toggle(
-                    "wide-layout",
-                    "横向布局",
-                    settings.wide_layout,
-                    |settings| &mut settings.wide_layout,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            row(
-                Section::Appearance,
-                "首页卡片宽度",
-                IMMEDIATE,
-                Self::stepper(
-                    "home-width",
-                    "首页卡片宽度",
-                    |settings| &mut settings.home_card_width,
-                    settings.home_card_width,
-                    (160, 520, 20),
-                    " px",
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            row(
-                Section::Appearance,
-                "其他列表卡片宽度",
-                IMMEDIATE,
-                Self::stepper(
-                    "list-width",
-                    "其他列表卡片宽度",
-                    |settings| &mut settings.list_card_width,
-                    settings.list_card_width,
-                    (160, 520, 20),
-                    " px",
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            row(
-                Section::Navigation,
-                "首页刷新按钮",
-                IMMEDIATE,
-                self.settings_toggle(
-                    "home-refresh",
-                    "首页刷新按钮",
-                    settings.home_refresh,
-                    |settings| &mut settings.home_refresh,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            row(
-                Section::Feed,
+                Card::Recommendations,
                 "首页推荐来源",
-                IMMEDIATE,
+                "",
                 segmented(
                     "settings-recommendation-source",
                     app_core::feed::Source::ALL.map(|value| (value, value.label())),
@@ -549,9 +518,9 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Section::Feed,
+                Card::Recommendations,
                 "刷新时保留已加载的推荐",
-                IMMEDIATE,
+                "",
                 self.settings_toggle(
                     "keep-feed-on-refresh",
                     "刷新时保留已加载的推荐",
@@ -562,9 +531,9 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Section::Feed,
+                Card::Recommendations,
                 "显示「上次看到这里」",
-                "刷新时保留推荐内容后生效",
+                "开启「刷新时保留已加载的推荐」后可设置",
                 self.settings_toggle(
                     "show-feed-marker",
                     "显示「上次看到这里」",
@@ -572,90 +541,104 @@ impl MainView {
                     |settings| &mut settings.feed.show_marker,
                     cx,
                 )
+                .disabled(!settings.feed.keep_on_refresh)
+                .into_any_element(),
+            ),
+            row(
+                Card::FeedFilters,
+                "已关注 UP 主豁免",
+                "首页推荐中的已关注 UP 主不受过滤规则限制",
+                self.settings_toggle(
+                    "followed-filter-exempt",
+                    "已关注 UP 主豁免",
+                    settings.feed.filters.exempt_followed,
+                    |settings| &mut settings.feed.filters.exempt_followed,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            row(
+                Card::FeedFilters,
+                "同时过滤详情页相关视频",
+                "",
+                self.settings_toggle(
+                    "filter-related",
+                    "同时过滤详情页相关视频",
+                    settings.feed.filters.apply_to_related,
+                    |settings| &mut settings.feed.filters.apply_to_related,
+                    cx,
+                )
                 .into_any_element(),
             ),
             group(
-                Section::Feed,
+                Card::FeedFilters,
                 "推荐与热门过滤",
-                IMMEDIATE,
-                self.feed_filter_controls(palette, cx).into_any_element(),
+                "",
+                self.feed_filter_controls(row_width, palette, cx)
+                    .into_any_element(),
             ),
             group(
-                Section::Feed,
+                Card::Blacklist,
                 "黑名单管理",
                 "查看本地和主账号的平台黑名单",
                 self.blacklist_controls(palette, cx).into_any_element(),
             ),
             row(
-                Section::Navigation,
-                "首页滚动时隐藏搜索与刷新",
-                IMMEDIATE,
+                Card::Account,
+                "账号与用途",
+                "管理登录、推荐、取流和观看记录使用的身份",
+                Button::new("open-settings-accounts")
+                    .label("管理账号")
+                    .icon(IconName::CircleUser)
+                    .secondary()
+                    .outline()
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        account_view::open_or_focus(&mut view.account_window, cx)
+                    }))
+                    .into_any_element(),
+            ),
+            row(
+                Card::Interactions,
+                "快速收藏",
+                "开启后可指定默认收藏夹",
                 self.settings_toggle(
-                    "hide-top",
-                    "首页滚动时隐藏搜索与刷新",
-                    settings.hide_top_on_scroll,
-                    |settings| &mut settings.hide_top_on_scroll,
+                    "quick-video-favorite",
+                    "快速收藏",
+                    settings.video.quick_favorite,
+                    |settings| &mut settings.video.quick_favorite,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            settings
+                .video
+                .quick_favorite
+                .then(|| {
+                    row(
+                        Card::Interactions,
+                        "默认收藏夹",
+                        "",
+                        self.video_favorite_settings(palette, cx).into_any_element(),
+                    )
+                })
+                .flatten(),
+            row(
+                Card::Interactions,
+                "启用 AI 总结",
+                "",
+                self.settings_toggle(
+                    "ai-video-summary",
+                    "启用 AI 总结",
+                    settings.video.ai_summary,
+                    |settings| &mut settings.video.ai_summary,
                     cx,
                 )
                 .into_any_element(),
             ),
             row(
-                Section::Navigation,
-                "首页滚动时收起底栏",
-                IMMEDIATE,
-                self.settings_toggle(
-                    "hide-bottom",
-                    "首页滚动时收起底栏",
-                    settings.hide_bottom_on_scroll,
-                    |settings| &mut settings.hide_bottom_on_scroll,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            #[cfg(not(target_os = "macos"))]
-            row(
-                Section::Desktop,
-                "系统标题栏",
-                RESTART,
-                self.settings_toggle(
-                    "system-titlebar",
-                    "系统标题栏",
-                    settings.window.system_titlebar,
-                    |settings| &mut settings.window.system_titlebar,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            row(
-                Section::Desktop,
-                "托盘图标",
-                RESTART,
-                self.settings_toggle(
-                    "tray",
-                    "托盘图标",
-                    settings.window.tray,
-                    |settings| &mut settings.window.tray,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            row(
-                Section::Desktop,
-                "退出时最小化",
-                "立即生效，托盘已启用时关闭窗口会隐藏到托盘",
-                self.settings_toggle(
-                    "minimize-on-close",
-                    "退出时最小化",
-                    settings.window.minimize_on_close,
-                    |settings| &mut settings.window.minimize_on_close,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            row(
-                Section::Community,
+                Card::Comments,
                 "显示视频评论区",
-                IMMEDIATE,
+                "",
                 self.settings_toggle(
                     "show-video-comments",
                     "显示视频评论区",
@@ -666,9 +649,9 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Section::Community,
+                Card::Comments,
                 "显示番剧评论区",
-                IMMEDIATE,
+                "",
                 self.settings_toggle(
                     "show-bangumi-comments",
                     "显示番剧评论区",
@@ -679,7 +662,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Section::Community,
+                Card::Comments,
                 "长评论折叠行数",
                 "0 表示全文显示",
                 Self::stepper(
@@ -694,7 +677,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Section::Community,
+                Card::Comments,
                 "评论线程折叠深度",
                 "0 表示展开所有子线程",
                 Self::stepper(
@@ -709,9 +692,9 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Section::Community,
+                Card::Comments,
                 "动态和评论表情提示",
-                IMMEDIATE,
+                "",
                 self.settings_toggle(
                     "comment-emote-hints",
                     "动态和评论表情提示",
@@ -722,60 +705,9 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Section::Community,
-                "动态图片底部显示来源",
-                IMMEDIATE,
-                self.settings_toggle(
-                    "dynamic-export-footer",
-                    "动态图片底部显示来源",
-                    settings.dynamics.export_footer,
-                    |settings| &mut settings.dynamics.export_footer,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            row(
-                Section::Community,
-                "发布和转发后检查动态可见性",
-                "以游客身份查询公开动态",
-                self.settings_toggle(
-                    "dynamic-visibility-check",
-                    "发布和转发后检查动态可见性",
-                    settings.dynamics.check_after_publish,
-                    |settings| &mut settings.dynamics.check_after_publish,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            row(
-                Section::Community,
-                "动态关键词过滤",
-                "隐藏标题、正文或转发原文包含任一关键词的动态",
-                self.keyword_control(
-                    &self.dynamic_keywords,
-                    "dynamic-keywords",
-                    |settings| &mut settings.dynamics.keywords,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            row(
-                Section::Community,
-                "屏蔽带货动态",
-                IMMEDIATE,
-                self.settings_toggle(
-                    "hide-commercial-dynamics",
-                    "屏蔽带货动态",
-                    settings.dynamics.hide_commercial,
-                    |settings| &mut settings.dynamics.hide_commercial,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            row(
-                Section::Community,
+                Card::Comments,
                 "评论图片底部显示来源",
-                IMMEDIATE,
+                "",
                 self.settings_toggle(
                     "comment-export-footer",
                     "评论图片底部显示来源",
@@ -786,7 +718,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Section::Community,
+                Card::Comments,
                 "发评后检查评论可见性",
                 "发送后以游客身份查询评论",
                 self.settings_toggle(
@@ -799,9 +731,9 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Section::Community,
+                Card::Comments,
                 "记录已发送评论",
-                IMMEDIATE,
+                "",
                 self.settings_toggle(
                     "record-sent-comments",
                     "记录已发送评论",
@@ -812,7 +744,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Section::Community,
+                Card::CommentFilters,
                 "评论关键词过滤",
                 "隐藏包含任一关键词的评论",
                 self.keyword_control(
@@ -824,9 +756,9 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Section::Community,
+                Card::CommentFilters,
                 "屏蔽带货评论",
-                IMMEDIATE,
+                "",
                 self.settings_toggle(
                     "hide-commercial-comments",
                     "屏蔽带货评论",
@@ -837,9 +769,9 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Section::Community,
+                Card::CommentFilters,
                 "屏蔽复制视频简介的评论",
-                IMMEDIATE,
+                "",
                 self.settings_toggle(
                     "hide-copied-description",
                     "屏蔽复制视频简介的评论",
@@ -850,7 +782,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Section::Community,
+                Card::CommentFilters,
                 "评论 @ 人数过滤",
                 "隐藏达到设置人数的评论，0 表示关闭",
                 Self::stepper(
@@ -865,9 +797,9 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Section::Community,
+                Card::CommentFilters,
                 "屏蔽只包含 @ 用户的评论",
-                IMMEDIATE,
+                "",
                 self.settings_toggle(
                     "hide-mention-only-comments",
                     "屏蔽只包含 @ 用户的评论",
@@ -877,96 +809,446 @@ impl MainView {
                 )
                 .into_any_element(),
             ),
+            row(
+                Card::Dynamics,
+                "动态图片底部显示来源",
+                "",
+                self.settings_toggle(
+                    "dynamic-export-footer",
+                    "动态图片底部显示来源",
+                    settings.dynamics.export_footer,
+                    |settings| &mut settings.dynamics.export_footer,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            row(
+                Card::Dynamics,
+                "发布和转发后检查动态可见性",
+                "以游客身份查询公开动态",
+                self.settings_toggle(
+                    "dynamic-visibility-check",
+                    "发布和转发后检查动态可见性",
+                    settings.dynamics.check_after_publish,
+                    |settings| &mut settings.dynamics.check_after_publish,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            row(
+                Card::Dynamics,
+                "动态关键词过滤",
+                "隐藏标题、正文或转发原文包含任一关键词的动态",
+                self.keyword_control(
+                    &self.dynamic_keywords,
+                    "dynamic-keywords",
+                    |settings| &mut settings.dynamics.keywords,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            row(
+                Card::Dynamics,
+                "屏蔽带货动态",
+                "",
+                self.settings_toggle(
+                    "hide-commercial-dynamics",
+                    "屏蔽带货动态",
+                    settings.dynamics.hide_commercial,
+                    |settings| &mut settings.dynamics.hide_commercial,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            #[cfg(not(target_os = "macos"))]
+            row(
+                Card::Window,
+                "系统标题栏",
+                "",
+                self.settings_toggle(
+                    "system-titlebar",
+                    "系统标题栏",
+                    settings.window.system_titlebar,
+                    |settings| &mut settings.window.system_titlebar,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            row(
+                Card::Window,
+                "托盘图标",
+                "",
+                self.settings_toggle(
+                    "tray",
+                    "托盘图标",
+                    settings.window.tray,
+                    |settings| &mut settings.window.tray,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            row(
+                Card::Window,
+                "退出时最小化",
+                "启用托盘图标后，关闭窗口时隐藏到托盘",
+                self.settings_toggle(
+                    "minimize-on-close",
+                    "退出时最小化",
+                    settings.window.minimize_on_close,
+                    |settings| &mut settings.window.minimize_on_close,
+                    cx,
+                )
+                .disabled(!settings.window.tray)
+                .into_any_element(),
+            ),
+            row(
+                Card::Shortcuts,
+                "应用与播放器按键",
+                "",
+                self.shortcut_actions(cx).into_any_element(),
+            ),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            row(
+                Card::Links,
+                "链接打开方式",
+                "",
+                segmented(
+                    "browser-mode",
+                    crate::webview::BrowserMode::OPTIONS,
+                    settings.browser,
+                    |view, mode, window, cx| {
+                        view.edit_settings(window, cx, |settings| settings.browser = mode)
+                    },
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            #[cfg(any(target_os = "linux", windows))]
+            row(
+                Card::Links,
+                "添加到系统打开方式",
+                "在系统菜单中用 GiliGili 打开常用视频文件",
+                self.video_association_control(palette, cx)
+                    .into_any_element(),
+            ),
+            row(
+                Card::Links,
+                "B 站深度链接",
+                if cfg!(target_os = "macos") {
+                    "从 GiliGili.app 启动后，可将 bilibili:// 链接交给 GiliGili 打开"
+                } else {
+                    "允许系统用 GiliGili 打开 bilibili:// 链接"
+                },
+                Button::new("register-bilibili-links")
+                    .secondary()
+                    .outline()
+                    .label("设为默认应用")
+                    .on_click(|_, window, cx| crate::desktop::register_link_protocol(window, cx))
+                    .into_any_element(),
+            ),
+            group(
+                Card::Maintenance,
+                "检查更新",
+                "",
+                self.update_controls(cx).into_any_element(),
+            ),
+            group(
+                Card::Maintenance,
+                "错误日志",
+                "",
+                self.log_controls(cx).into_any_element(),
+            ),
+            row(
+                Card::Connection,
+                "启用 HTTP/2",
+                "",
+                self.settings_toggle(
+                    "network-http2",
+                    "启用 HTTP/2",
+                    settings.network.http2,
+                    |settings| &mut settings.network.http2,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            row(
+                Card::Connection,
+                "验证 TLS 证书",
+                "",
+                self.settings_toggle(
+                    "network-verify-cert",
+                    "验证 TLS 证书",
+                    settings.network.verify_certificates,
+                    |settings| &mut settings.network.verify_certificates,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            group(
+                Card::Connection,
+                "代理与连接重试",
+                "",
+                self.network_controls(row_width, cx).into_any_element(),
+            ),
+            group(
+                Card::RequestCache,
+                "图片与网络请求缓存",
+                "",
+                self.request_cache_controls(cx).into_any_element(),
+            ),
+            group(
+                Card::Files,
+                "缓存路径",
+                "",
+                self.cache_path_controls(palette, cx).into_any_element(),
+            ),
+            row(
+                Card::Backup,
+                "ZIP 数据包备份与恢复",
+                "数据包含登录凭据，请妥善保管",
+                self.archive_controls(cx).into_any_element(),
+            ),
+            group(
+                Card::Backup,
+                "设置备份与恢复",
+                "恢复后重启可应用全部设置",
+                self.json_backup_controls(app_core::backup::Format::Settings, cx)
+                    .into_any_element(),
+            ),
+            group(
+                Card::Backup,
+                "登录信息备份与恢复",
+                "备份含登录凭据，请妥善保管",
+                self.json_backup_controls(app_core::backup::Format::Accounts, cx)
+                    .into_any_element(),
+            ),
+            group(
+                Card::WebDav,
+                "WebDAV 备份与恢复",
+                "备份应用设置和视频偏好",
+                self.webdav_controls(row_width, cx).into_any_element(),
+            ),
+            row(
+                Card::Reset,
+                "重置设置与应用数据",
+                "重置全部数据时应用会重启",
+                self.reset_controls(cx).into_any_element(),
+            ),
         ];
-        let window_audio = row(
-            Section::Playback,
-            "多窗口音频",
-            IMMEDIATE,
-            self.window_audio_controls(cx).into_any_element(),
+        let library = settings
+            .library
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| {
+                let label = entry.item.label();
+                row(
+                    Card::Library,
+                    label,
+                    "",
+                    Switch::new(("library-setting", index))
+                        .accessibility_label(label)
+                        .checked(entry.visible)
+                        .on_change(cx.listener(move |view, &checked, window, cx| {
+                            view.edit_settings(window, cx, |settings| {
+                                settings.library[index].visible = checked
+                            })
+                        }))
+                        .into_any_element(),
+                )
+            });
+        let media =
+            self.media_rows(cx)
+                .into_iter()
+                .filter_map(|(card, title, description, controls)| {
+                    row(card, title, description, controls)
+                });
+        let pgc_segments = row(
+            Card::Segments,
+            "番剧片头与片尾",
+            "",
+            self.pgc_segment_settings(cx).into_any_element(),
         );
-        let media = self
-            .media_rows(cx)
-            .into_iter()
-            .filter_map(|(title, controls)| {
-                group(Section::Playback, title, "下次播放生效", controls)
-            })
-            .collect::<Vec<_>>();
-        let rows: Vec<_> = options
+        let sponsor_block_title = "空降助手 · SponsorBlock";
+        let sponsor_block = row(
+            Card::Segments,
+            sponsor_block_title,
+            "",
+            self.sponsor_block_switch(cx).into_any_element(),
+        );
+        let mut cards: Vec<(Card, Vec<_>)> = Vec::new();
+        for (card, row) in options
             .into_iter()
             .flatten()
-            .chain(window_audio)
+            .chain(library)
             .chain(media)
-            .collect();
-        let len = rows.len();
-        let scroll = &page.scroll;
+            .chain(pgc_segments)
+            .chain(sponsor_block)
+        {
+            if let Some((_, rows)) = cards.iter_mut().find(|(group, _)| *group == card) {
+                rows.push(row);
+            } else {
+                cards.push((card, vec![row]));
+            }
+        }
+        let card_background = match cx.theme().mode {
+            ThemeMode::Light => white(),
+            ThemeMode::Dark => cx.theme().background.blend(white().alpha(0.045)),
+        };
+        let show_data_notice = cards
+            .iter()
+            .any(|(card, _)| card.section() == Section::Data || *card == Card::Typography);
+        let search = inset_input(input, cx)
+            .h(px(34. * scale))
+            .prefix(
+                Icon::new(IconName::Search)
+                    .size(px(14. * scale))
+                    .text_color(rgb(palette.muted)),
+            )
+            .when(input.read(cx).value().is_empty(), |input| {
+                input.suffix(
+                    div()
+                        .flex_none()
+                        .border_1()
+                        .border_color(control_border(cx))
+                        .rounded(px(4. * scale))
+                        .px_1()
+                        .text_size(px(11. * scale))
+                        .line_height(px(16. * scale))
+                        .text_color(rgb(palette.muted))
+                        .child(crate::shortcuts::display_key(
+                            crate::shortcuts::SEARCH,
+                            cx.platform_info().os,
+                        )),
+                )
+            })
+            .cleanable(true)
+            .accessibility_id("settings-search");
+        let (sidebar_search, compact_controls) = if let Some(width) = sidebar {
+            (Some((width, search)), None)
+        } else {
+            let controls = div()
+                .w_full()
+                .max_w(px(READING_WIDTH * scale))
+                .pr(px(SCROLL_INSET * scale))
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap_2()
+                .child(search)
+                .child(sections.picker(cx));
+            (None, Some(controls))
+        };
         let content = div()
-            .w_full()
-            .max_w(px(720. * scale))
-            .mx_auto()
             .min_w_0()
             .min_h_0()
             .flex()
             .flex_1()
             .flex_col()
-            .gap(px(16. * scale))
-            .child(
-                ui::input(input, palette)
-                    .h(px(34. * scale))
-                    .cleanable(true)
-                    .accessibility_id("settings-search"),
-            )
-            .when(sidebar.is_none(), |content| {
-                content.child(
-                    div()
-                        .h(px(32. * scale))
-                        .flex_none()
-                        .child(sections.picker()),
-                )
-            })
+            .gap(px(18. * scale))
+            .children(compact_controls)
             .child(ui::scroll_area(
-                scroll,
-                div().id("settings-options").min_w_0().child(
-                    div()
-                        .pr(px(12. * scale))
-                        .flex()
-                        .flex_col()
-                        .gap(px(8. * scale))
-                        .child(
-                            div()
-                                .text_size(px(16. * scale))
-                                .line_height(px(24. * scale))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(if filtering {
-                                    "搜索结果"
-                                } else {
-                                    selected.label()
-                                }),
-                        )
-                        .children(self.settings_error.as_ref().map(|error| {
-                            div()
-                                .text_sm()
-                                .text_color(rgb(palette.danger.ink))
-                                .child(error.clone())
-                        }))
-                        .children(self.data_settings.notice().map(|message| {
-                            div()
-                                .text_sm()
-                                .text_color(rgb(palette.muted))
-                                .child(message.to_owned())
-                        }))
-                        .when(len == 0, |rows| {
-                            rows.child(ui::notice(
-                                palette,
-                                "没有匹配的设置",
-                                Some("试试其他关键词。"),
-                            ))
-                        })
-                        .children(rows.into_iter().enumerate().map(|(index, row)| {
-                            row.when(index + 1 < len, |row| {
-                                row.border_b_1().border_color(rgb(palette.border))
+                &page.scroll,
+                div()
+                    .id("settings-options")
+                    .min_w_0()
+                    .pr(px(SCROLL_INSET * scale))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(READING_WIDTH * scale))
+                            .flex()
+                            .flex_col()
+                            .gap(px(20. * scale))
+                            .pb(px(INSET * scale))
+                            .child(
+                                div()
+                                    .text_size(px(26. * scale))
+                                    .line_height(px(34. * scale))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(if filtering {
+                                        "搜索结果"
+                                    } else {
+                                        selected.label()
+                                    }),
+                            )
+                            .children(self.settings_error.as_ref().map(|error| {
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(palette.danger.ink))
+                                    .child(error.clone())
+                            }))
+                            .when(show_data_notice, |content| {
+                                content.children(self.data_settings.notice().map(|message| {
+                                    div().text_sm().text_color(muted).child(message.to_owned())
+                                }))
                             })
-                        })),
-                ),
+                            .when(cards.is_empty(), |rows| {
+                                rows.child(ui::notice(
+                                    palette,
+                                    "没有匹配的设置",
+                                    Some("试试其他关键词。"),
+                                ))
+                            })
+                            .children(cards.into_iter().map(|(card, rows)| {
+                                let detail = match card {
+                                    Card::Segments
+                                        if settings.segments.enabled
+                                            && matches(card, sponsor_block_title) =>
+                                    {
+                                        Some(
+                                            self.segment_settings(row_width, palette, cx)
+                                                .into_any_element(),
+                                        )
+                                    }
+                                    Card::Shortcuts => self
+                                        .shortcut_settings(palette, cx)
+                                        .map(IntoElement::into_any_element),
+                                    _ => None,
+                                };
+                                let body = div()
+                                    .id(("settings-card", card as usize))
+                                    .bg(card_background)
+                                    .border_1()
+                                    .border_color(control_border(cx))
+                                    .rounded(px(10. * scale))
+                                    .px(px(CARD_PADDING * scale))
+                                    .flex()
+                                    .flex_col()
+                                    .children(rows.into_iter().enumerate().map(|(index, row)| {
+                                        row.when(index != 0, |row| {
+                                            row.border_t_1()
+                                                .border_color(cx.theme().foreground.alpha(0.05))
+                                        })
+                                    }))
+                                    .children(
+                                        detail
+                                            .map(|detail| div().pb(px(14. * scale)).child(detail)),
+                                    );
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8. * scale))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_x_3()
+                                            .px_1()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(card.heading()),
+                                            )
+                                            .children(card.timing().map(|timing| {
+                                                div().text_xs().text_color(muted).child(timing)
+                                            })),
+                                    )
+                                    .child(body)
+                            })),
+                    ),
             ));
         div()
             .id("settings")
@@ -975,10 +1257,10 @@ impl MainView {
             .flex_1()
             .flex()
             .px(px(INSET * scale))
-            .py(px(INSET * scale))
-            .gap(px(INSET * scale))
-            .when_some(sidebar, |layout, width| {
-                layout.child(sections.sidebar(width, palette, scale, cx).child(
+            .pt(px(INSET * scale))
+            .gap(px(SIDEBAR_GAP * scale))
+            .when_some(sidebar_search, |layout, (width, search)| {
+                layout.child(sections.sidebar(width, search, palette, scale, cx).child(
                     horizontal_split_handle(
                         "settings-split",
                         px(width * scale),
@@ -1005,32 +1287,13 @@ impl MainView {
     fn video_favorite_settings(&self, palette: Palette, cx: &Context<Self>) -> Div {
         let muted = |text: String| div().text_sm().text_color(rgb(palette.muted)).child(text);
         let picker = &self.favorite_picker;
-        let content = div().flex().flex_col().gap_2().child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(
-                    self.settings_toggle(
-                        "quick-video-favorite",
-                        "快速收藏",
-                        self.settings.video.quick_favorite,
-                        |settings| &mut settings.video.quick_favorite,
-                        cx,
-                    )
-                    .label("快速收藏"),
-                )
-                .child(
-                    Button::new("load-video-favorite-default")
-                        .secondary()
-                        .outline()
-                        .label("选择默认收藏夹")
-                        .disabled(matches!(picker, Read::Loading { .. }))
-                        .on_click(
-                            cx.listener(|view, _, _, cx| view.load_video_favorite_choices(cx)),
-                        ),
-                ),
+        let content = div().flex().flex_col().items_end().gap_2().child(
+            Button::new("load-video-favorite-default")
+                .secondary()
+                .outline()
+                .label("选择收藏夹")
+                .disabled(matches!(picker, Read::Loading { .. }))
+                .on_click(cx.listener(|view, _, _, cx| view.load_video_favorite_choices(cx))),
         );
         let choices = match picker {
             Read::Idle => return content,
@@ -1050,7 +1313,7 @@ impl MainView {
                     .map(|folder| folder.title.clone())
                     .unwrap_or_else(|| "未设置".into());
                 dropdown(
-                    "default-video-folder",
+                    ("default-video-folder", mid.get()),
                     "默认收藏夹",
                     std::iter::once((None, "未设置".into())).chain(
                         folders
@@ -1129,12 +1392,19 @@ impl MainView {
         div()
             .flex()
             .flex_wrap()
+            .justify_end()
             .items_center()
             .gap_2()
-            .child(Input::new(input).w(rems(16.)).accessibility_id(id))
+            .child(
+                inset_input(input, cx)
+                    .w(rems(16.))
+                    .max_w_full()
+                    .accessibility_id(id),
+            )
             .child(
                 Button::new(format!("save-{id}"))
-                    .primary()
+                    .secondary()
+                    .outline()
                     .label("保存")
                     .on_click(cx.listener(move |view, _, window, cx| {
                         let words = parse_keywords(&field.read(cx).value());
@@ -1192,63 +1462,96 @@ impl MainView {
         id: &'static str,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        div()
-            .id(id)
-            .flex()
-            .flex_col()
-            .gap_2()
-            .children(entries.iter().enumerate().map(|(index, entry)| {
-                let title = label(entry.item);
-                let required = keep_visible(entry);
-                let change_visibility = Switch::new(("visibility", index))
-                    .disabled(required)
-                    .accessibility_label(format!("显示{title}"))
-                    .checked(entry.visible)
-                    .on_change(cx.listener(move |view, &checked, window, cx| {
-                        view.edit_settings(window, cx, |settings| {
-                            entries_mut(settings)[index].visible = checked;
-                        });
-                    }));
-                div()
-                    .id(("placement", index))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(div().text_sm().child(title))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(change_visibility)
-                            .children(
-                                [
-                                    (-1isize, IconName::ArrowUp, "上移"),
-                                    (1, IconName::ArrowDown, "下移"),
-                                ]
-                                .map(|(step, icon, action)| {
-                                    let target = index
-                                        .checked_add_signed(step)
-                                        .filter(|&target| target < entries.len());
-                                    Button::new((action, index))
-                                        .ghost()
-                                        .icon(icon)
-                                        .disabled(target.is_none())
-                                        .tooltip(format!("{action} {title}"))
-                                        .accessibility_label(format!("{action} {title}"))
-                                        .on_click(cx.listener(move |view, _, window, cx| {
-                                            if let Some(target) = target {
-                                                view.edit_settings(window, cx, |settings| {
-                                                    entries_mut(settings).swap(index, target)
-                                                });
-                                            }
-                                        }))
-                                }),
-                            ),
-                    )
-            }))
+        div().id(id).flex().flex_col().gap_2().child(
+            div()
+                .flex()
+                .flex_col()
+                .rounded_md()
+                .border_1()
+                .border_color(control_border(cx))
+                .bg(cx.theme().background)
+                .children(entries.iter().enumerate().map(|(index, entry)| {
+                    let title = label(entry.item);
+                    let required = keep_visible(entry);
+                    let change_visibility = Switch::new(("visibility", index))
+                        .disabled(required)
+                        .accessibility_label(format!("显示{title}"))
+                        .checked(entry.visible)
+                        .on_change(cx.listener(move |view, &checked, window, cx| {
+                            view.edit_settings(window, cx, |settings| {
+                                entries_mut(settings)[index].visible = checked;
+                            });
+                        }));
+                    div()
+                        .id(("placement", index))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap_2()
+                        .px_2()
+                        .py_0p5()
+                        .when(index > 0, |row| {
+                            row.border_t_1().border_color(control_border(cx))
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w_6()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .child((index + 1).to_string()),
+                                )
+                                .child(div().text_sm().child(title)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(change_visibility)
+                                .children(
+                                    [
+                                        (-1isize, IconName::ArrowUp, "上移"),
+                                        (1, IconName::ArrowDown, "下移"),
+                                    ]
+                                    .map(
+                                        |(step, icon, action)| {
+                                            let target = index
+                                                .checked_add_signed(step)
+                                                .filter(|&target| target < entries.len());
+                                            Button::new((action, index))
+                                                .ghost()
+                                                .icon(icon)
+                                                .size(rems(1.75))
+                                                .disabled(target.is_none())
+                                                .tooltip(format!("{action} {title}"))
+                                                .accessibility_label(format!("{action} {title}"))
+                                                .on_click(cx.listener(
+                                                    move |view, _, window, cx| {
+                                                        if let Some(target) = target {
+                                                            view.edit_settings(
+                                                                window,
+                                                                cx,
+                                                                |settings| {
+                                                                    entries_mut(settings)
+                                                                        .swap(index, target)
+                                                                },
+                                                            );
+                                                        }
+                                                    },
+                                                ))
+                                        },
+                                    ),
+                                ),
+                        )
+                })),
+        )
     }
 }
 
@@ -1268,7 +1571,12 @@ fn settings_input(
     })
 }
 
-fn input_field(label: &'static str, id: &'static str, input: &Entity<InputState>) -> Div {
+fn input_field(
+    label: &'static str,
+    id: &'static str,
+    input: &Entity<InputState>,
+    cx: &Context<MainView>,
+) -> Div {
     div()
         .flex()
         .flex_col()
@@ -1276,7 +1584,7 @@ fn input_field(label: &'static str, id: &'static str, input: &Entity<InputState>
         .w(rems(15.))
         .max_w_full()
         .child(div().text_sm().child(label))
-        .child(Input::new(input).accessibility_id(id))
+        .child(inset_input(input, cx).accessibility_id(id))
 }
 
 fn choices(items: impl IntoIterator<Item = Button>) -> Div {
@@ -1284,6 +1592,7 @@ fn choices(items: impl IntoIterator<Item = Button>) -> Div {
         .flex()
         .flex_wrap()
         .items_center()
+        .justify_end()
         .gap_2()
         .children(items)
 }

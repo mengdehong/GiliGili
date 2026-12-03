@@ -1,5 +1,5 @@
 use gpui_kit::{
-    Context, FocusHandle, FontWeight, Subscription, Window,
+    Context, Div, FocusHandle, FontWeight, Subscription, Window,
     component::{
         Disableable,
         button::{Button, ButtonVariants},
@@ -31,12 +31,48 @@ struct Capture {
 }
 
 impl MainView {
-    pub(super) fn shortcut_settings(
-        &self,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let editor = &self.shortcut_editor;
+    pub(super) fn shortcut_actions(&self, cx: &Context<Self>) -> Div {
+        let expanded = self.shortcut_editor.expanded;
+        let reset = Button::new("reset-shortcuts")
+            .secondary()
+            .outline()
+            .label("恢复默认设置")
+            .disabled(self.settings.shortcuts.is_default())
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.shortcut_editor.capture = None;
+                view.edit_settings(window, cx, |settings| {
+                    settings.shortcuts = Default::default()
+                });
+            }));
+        super::choices(
+            expanded
+                .then_some(reset)
+                .into_iter()
+                .chain([Button::new("toggle-shortcuts")
+                    .secondary()
+                    .outline()
+                    .label(if expanded {
+                        "收起"
+                    } else {
+                        "查看和修改"
+                    })
+                    .accessibility_label(if expanded {
+                        "收起快捷键"
+                    } else {
+                        "查看和修改快捷键"
+                    })
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.shortcut_editor.expanded = !view.shortcut_editor.expanded;
+                        view.shortcut_editor.capture = None;
+                        cx.notify();
+                    }))]),
+        )
+    }
+
+    pub(super) fn shortcut_settings(&self, palette: Palette, cx: &Context<Self>) -> Option<Div> {
+        if !self.shortcut_editor.expanded {
+            return None;
+        }
         let bindings = &self.settings.shortcuts;
         let os = cx.platform_info().os;
         let binding = |(action, label, defaults)| {
@@ -51,64 +87,28 @@ impl MainView {
                 cx,
             )
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        Button::new("toggle-shortcuts")
-                            .secondary()
-                            .outline()
-                            .label(if editor.expanded {
-                                "收起快捷键"
-                            } else {
-                                "查看和修改快捷键"
-                            })
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.shortcut_editor.expanded = !view.shortcut_editor.expanded;
-                                view.shortcut_editor.capture = None;
-                                cx.notify();
-                            })),
-                    )
-                    .when(editor.expanded, |row| {
-                        row.child(
-                            Button::new("reset-shortcuts")
-                                .secondary()
-                                .outline()
-                                .label("恢复默认设置")
-                                .disabled(bindings.is_default())
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.shortcut_editor.capture = None;
-                                    view.edit_settings(window, cx, |settings| {
-                                        settings.shortcuts = Default::default();
-                                    });
-                                })),
-                        )
-                    }),
-            )
-            .when(editor.expanded, |panel| {
-                panel
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("播放器"))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(palette.muted))
-                            .child("播放器获得焦点时可用。可用 Tab 或 Shift+Tab 切换焦点。"),
-                    )
-                    .children(PLAYER.iter().copied().map(binding))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("应用"))
-                    .children(application_shortcuts().map(binding))
-                    .children(
-                        RESERVED.iter().map(|&(label, key)| {
-                            shortcut_row(label, display_key(key, os), palette)
-                        }),
-                    )
-            })
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .text_sm()
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("播放器"))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(palette.muted))
+                        .child("播放器获得焦点时可用。可用 Tab 或 Shift+Tab 切换焦点。"),
+                )
+                .children(PLAYER.iter().copied().map(binding))
+                .child(div().mt_2().font_weight(FontWeight::SEMIBOLD).child("应用"))
+                .children(application_shortcuts().map(binding))
+                .children(
+                    RESERVED
+                        .iter()
+                        .map(|&(label, key)| shortcut_row(label, display_key(key, os), palette)),
+                ),
+        )
     }
 
     fn shortcut_row(

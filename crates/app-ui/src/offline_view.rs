@@ -655,9 +655,15 @@ impl MainView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_sm().child(location))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(palette.muted))
+                    .child(location),
+            )
             .child(
                 flow()
+                    .justify_end()
                     .child(Button::new("pick-cache-path").label("选择目录").on_click(
                         cx.listener(|view, _, window, cx| view.pick_cache_path(window, cx)),
                     ))
@@ -716,17 +722,21 @@ impl MainView {
             )
             .when(editor.editing, |column| {
                 column.child(
-                    flow().child(Input::new(&editor.input).w(px(360.))).child(
-                        Button::new("apply-cache-path")
-                            .primary()
-                            .label("应用路径")
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                let path = PathBuf::from(
-                                    view.maintenance.cache_path.input.read(cx).value().trim(),
-                                );
-                                view.set_cache_path(Some(path), window, cx);
-                            })),
-                    ),
+                    flow()
+                        .justify_end()
+                        .child(Input::new(&editor.input).w(px(360.)).max_w_full())
+                        .child(
+                            Button::new("apply-cache-path")
+                                .secondary()
+                                .outline()
+                                .label("应用路径")
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    let path = PathBuf::from(
+                                        view.maintenance.cache_path.input.read(cx).value().trim(),
+                                    );
+                                    view.set_cache_path(Some(path), window, cx);
+                                })),
+                        ),
                 )
             })
             .children(editor.notice.as_ref().map(|notice| {

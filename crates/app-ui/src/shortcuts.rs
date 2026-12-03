@@ -3,7 +3,10 @@ use std::{collections::BTreeMap, mem};
 use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, OperatingSystem};
 use serde::{Deserialize, Serialize};
 
-use crate::{Back, CurrentSettings, Dismiss, Forward, NewWindow, Quit, Search, ToggleSidebar};
+use crate::{
+    Back, CurrentSettings, Dismiss, FocusSettingsSearch, Forward, NewWindow, Quit, Search,
+    ToggleSidebar,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -83,7 +86,7 @@ const QUIT: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-q"
 };
-const SEARCH: &str = if cfg!(target_os = "macos") {
+pub(crate) const SEARCH: &str = if cfg!(target_os = "macos") {
     "cmd-f"
 } else {
     "ctrl-f"
@@ -178,6 +181,7 @@ pub(crate) fn bind_application_keys(cx: &mut App) {
             !actions
                 .iter()
                 .any(|action| binding.action().partial_eq(action.as_ref()))
+                && !binding.action().partial_eq(&FocusSettingsSearch)
         })
         .cloned()
         .collect::<Vec<_>>();
@@ -203,7 +207,11 @@ pub(crate) fn bind_application_keys(cx: &mut App) {
         })
         .collect::<Vec<_>>();
     cx.clear_key_bindings();
-    cx.bind_keys(retained.into_iter().chain(keys));
+    cx.bind_keys(retained.into_iter().chain(keys).chain([KeyBinding::new(
+        SEARCH,
+        FocusSettingsSearch,
+        Some("Settings"),
+    )]));
 }
 
 pub(crate) fn init(cx: &mut App) {

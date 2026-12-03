@@ -152,7 +152,8 @@ impl MainView {
                     )
                     .child(
                         Button::new("blacklist-import-text")
-                            .primary()
+                            .secondary()
+                            .outline()
                             .label("添加 / 导入文本")
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.import_blacklist_input(window, cx)

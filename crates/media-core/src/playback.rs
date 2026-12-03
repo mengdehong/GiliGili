@@ -373,7 +373,7 @@ impl Default for Volume {
 }
 
 impl Volume {
-    pub const LIMIT_RANGE: (u16, u16, u16) = (100, 300, 1);
+    pub const LIMIT_RANGE: (u16, u16, u16) = (100, 300, 10);
 
     pub fn normalize(&mut self) {
         self.limit = self.limit.clamp(Self::LIMIT_RANGE.0, Self::LIMIT_RANGE.1);

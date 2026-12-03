@@ -138,6 +138,7 @@ actions!(
         Forward,
         Dismiss,
         Search,
+        FocusSettingsSearch,
         ShowOffline,
         RefreshRecommendations,
         NewWindow,
@@ -1709,7 +1710,11 @@ impl Render for MainView {
             .text_base()
             .font_family(cx.global::<LocalFont>().0.clone())
             .line_height(px(22. * self.settings.scale()))
-            .key_context("GiliGili")
+            .key_context(if page == Some(Page::Section(Destination::Settings)) {
+                "GiliGili Settings"
+            } else {
+                "GiliGili"
+            })
             .track_focus(&self.focus)
             .on_drop(cx.listener(|view, paths: &ExternalPaths, window, cx| {
                 if let [path] = paths.paths() {
@@ -1797,6 +1802,13 @@ impl Render for MainView {
                 }
             }))
             .on_action(cx.listener(|view, _: &Dismiss, window, cx| view.dismiss(window, cx)))
+            .on_action(cx.listener(|view, _: &FocusSettingsSearch, window, cx| {
+                if let Some(page) = view.current_page()
+                    && let PageContent::Settings { input, .. } = &page.content
+                {
+                    input.update(cx, |input, cx| input.focus(window, cx));
+                }
+            }))
             .on_action(cx.listener(|view, _: &Search, window, cx| {
                 view.navigate(Destination::Search, window, cx);
                 if let Some(search) = view.current_search() {

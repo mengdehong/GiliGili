@@ -14,8 +14,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    CurrentSettings, LocalFont, MainView, account_view::AccountChanges, local_data,
-    preferences::Settings,
+    CurrentSettings, MainView, account_view::AccountChanges, local_data, preferences::Settings,
 };
 
 use super::{choices, input_field, settings_input};
@@ -206,23 +205,28 @@ impl MainView {
         ])
     }
 
-    pub(super) fn webdav_controls(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn webdav_controls(&self, row_width: f32, cx: &Context<Self>) -> Div {
         let unconfigured = self.settings.webdav.address.is_empty();
         div()
             .flex()
             .flex_col()
             .gap_2()
             .child(
-                div().flex().flex_wrap().gap_3().children(
-                    WEBDAV_FIELDS
-                        .iter()
-                        .zip(&self.data_settings.webdav)
-                        .map(|(&(label, id), input)| input_field(label, id, input)),
-                ),
+                div()
+                    .grid()
+                    .grid_cols(if row_width >= 400. { 2 } else { 1 })
+                    .gap_x_6()
+                    .gap_y_2()
+                    .children(
+                        WEBDAV_FIELDS.iter().zip(&self.data_settings.webdav).map(
+                            |(&(label, id), input)| input_field(label, id, input, cx).w_full(),
+                        ),
+                    ),
             )
             .child(choices([
                 self.data_button("check-webdav", "保存并检查连接", cx, Self::save_webdav)
-                    .primary(),
+                    .secondary()
+                    .outline(),
                 self.data_button("put-webdav", "备份至 WebDAV", cx, |view, window, cx| {
                     let prefs = view.settings.webdav.clone();
                     let settings = view.settings.clone();
@@ -263,33 +267,25 @@ impl MainView {
     }
 
     pub(super) fn font_file_controls(&self, cx: &Context<Self>) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .children(
-                cx.try_global::<LocalFont>()
-                    .map(|font| div().text_sm().child(font.0.clone())),
-            )
-            .child(choices([
-                self.data_button("import-font-file", "导入字体文件", cx, Self::open_font)
-                    .secondary()
-                    .outline(),
-                self.data_button(
-                    "reset-font-file",
-                    "移除字体文件",
-                    cx,
-                    |view, window, cx| {
-                        let local = local_data(cx);
-                        view.run_data(window, cx, move || {
-                            local.remove_font()?;
-                            Ok("已移除自定义字体，重启后生效。".into())
-                        });
-                    },
-                )
+        choices([
+            self.data_button("import-font-file", "导入字体文件", cx, Self::open_font)
                 .secondary()
                 .outline(),
-            ]))
+            self.data_button(
+                "reset-font-file",
+                "移除字体文件",
+                cx,
+                |view, window, cx| {
+                    let local = local_data(cx);
+                    view.run_data(window, cx, move || {
+                        local.remove_font()?;
+                        Ok("已移除自定义字体，重启后生效。".into())
+                    });
+                },
+            )
+            .secondary()
+            .outline(),
+        ])
     }
 
     pub(super) fn reset_controls(&self, cx: &Context<Self>) -> Div {
