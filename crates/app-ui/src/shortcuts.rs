@@ -11,6 +11,7 @@ pub(crate) enum Shortcut {
     PlayPause,
     Fullscreen,
     InAppFullscreen,
+    Theater,
     VolumeUp,
     VolumeDown,
     SeekBackward,
@@ -43,10 +44,13 @@ pub(crate) enum Shortcut {
 
 type ShortcutSpec = (Shortcut, &'static str, &'static [&'static str]);
 
+pub(crate) const THEATER_KEYS: &[&str] = &["t"];
+
 pub(crate) const PLAYER: &[ShortcutSpec] = &[
     (Shortcut::PlayPause, "播放／暂停", &["space"]),
     (Shortcut::Fullscreen, "切换全屏", &["f"]),
     (Shortcut::InAppFullscreen, "切换应用内全屏", &["shift-f"]),
+    (Shortcut::Theater, "切换影院模式", THEATER_KEYS),
     (Shortcut::VolumeUp, "提高音量（可长按）", &["up"]),
     (Shortcut::VolumeDown, "降低音量（可长按）", &["down"]),
     (Shortcut::SeekBackward, "回退（可长按）", &["left"]),
@@ -67,7 +71,7 @@ pub(crate) const PLAYER: &[ShortcutSpec] = &[
     ),
     (Shortcut::Coin, "投币", &["w"]),
     (Shortcut::Favorite, "收藏", &["e"]),
-    (Shortcut::WatchLater, "稍后再看", &["t", "v"]),
+    (Shortcut::WatchLater, "稍后再看", &["v"]),
     (Shortcut::Follow, "切换关注", &["g"]),
     (Shortcut::PreviousEpisode, "上一集", &["["]),
     (Shortcut::NextEpisode, "下一集", &["]"]),

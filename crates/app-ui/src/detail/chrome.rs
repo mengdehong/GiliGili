@@ -1,21 +1,94 @@
 use gpui_kit::{
     Anchor, Context, Div, Window,
     component::{
-        Disableable,
+        Disableable, Icon, Selectable,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
         menu::{DropdownMenu, PopupMenuItem},
         popover::Popover,
     },
-    div,
+    div, linear_color_stop, linear_gradient,
     prelude::*,
-    px,
+    px, relative, rgb,
 };
 use media_core::playback::{Phase, Status};
 
-use crate::{ui::player, volume_control};
+use crate::{
+    CurrentSettings,
+    shortcuts::{Shortcut, THEATER_KEYS, display_key},
+    ui::{player, theme::player as player_color},
+    volume_control,
+};
 
 use super::{DetailView, Progress, SEEK_SECONDS, options::rate_label, seek};
 
 impl DetailView {
+    pub(super) fn poster_play(&self, hint: Option<String>, cx: &Context<Self>) -> Div {
+        let label = hint.as_deref().unwrap_or("播放视频").to_owned();
+        let play = Button::new("poster-play")
+            .custom(ButtonCustomVariant::new(cx).foreground(rgb(player_color::INK).into()))
+            .size(px(72.))
+            .px_0()
+            .rounded(px(36.))
+            .cursor_pointer()
+            .group("poster-play")
+            .accessibility_label(label)
+            .on_click(cx.listener(|view, _, window, cx| view.play(window, cx)))
+            .child(
+                div()
+                    .id("poster-play-surface")
+                    .absolute()
+                    .inset(px(5.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(rgb(player_color::INK).opacity(0.8))
+                    .bg(linear_gradient(
+                        180.,
+                        linear_color_stop(rgb(player_color::HOVER).opacity(0.48), 0.),
+                        linear_color_stop(rgb(player_color::CANVAS).opacity(0.78), 1.),
+                    ))
+                    .group_hover("poster-play", |circle| circle.inset_0()),
+            )
+            .child(Icon::empty().path("iconoir/play.svg").size(px(34.)));
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(play)
+            .children(hint.map(|hint| {
+                div()
+                    .absolute()
+                    .top(relative(0.5))
+                    .mt(px(44.))
+                    .max_w_full()
+                    .rounded_md()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .text_color(rgb(player_color::INK))
+                    .bg(rgb(player_color::CANVAS).opacity(0.64))
+                    .child(hint)
+            }))
+    }
+
+    fn has_danmaku_toolbar(&self) -> bool {
+        !self.media.audio_only && self.source.video_link().is_some()
+    }
+
+    fn stacks_controls(&self, width: f32) -> bool {
+        self.has_danmaku_toolbar() && width < 600.
+    }
+
+    pub(super) fn controls_height(&self, width: f32) -> f32 {
+        if self.stacks_controls(width) {
+            player::VOD_STRIP + player::CONTROL_SIZE + 4.
+        } else {
+            player::VOD_STRIP
+        }
+    }
+
     pub(super) fn controls(
         &self,
         active: Option<(&Status, &Progress)>,
@@ -34,9 +107,8 @@ impl DetailView {
             _ => ("play", "播放"),
         };
         let video = !self.media.audio_only;
-        let danmaku =
-            (video && self.source.video_link().is_some()).then(|| self.danmaku_toolbar(cx));
-        let stacked = danmaku.is_some() && width < 600.;
+        let danmaku = self.has_danmaku_toolbar().then(|| self.danmaku_toolbar(cx));
+        let stacked = self.stacks_controls(width);
         let quality_label_width = if danmaku.is_some() && !stacked {
             660.
         } else {
@@ -47,13 +119,9 @@ impl DetailView {
         } else {
             (danmaku, None)
         };
-        player::strip(player::VOD_STRIP, fullscreen)
+        player::strip(self.controls_height(width), fullscreen)
             .px(px(12.))
-            .when(stacked, |strip| {
-                strip
-                    .h(px(player::VOD_STRIP + player::CONTROL_SIZE + 4.))
-                    .pb_1()
-            })
+            .when(stacked, |strip| strip.pb_1())
             .child(self.timeline(status, window, cx))
             .child(
                 div()
@@ -109,6 +177,33 @@ impl DetailView {
                                 fullscreen,
                                 cx,
                             ))
+                            .when(self.theater_available(window), |row| {
+                                let label = if self.theater {
+                                    "退出影院模式"
+                                } else {
+                                    "影院模式"
+                                };
+                                let key = cx
+                                    .global::<CurrentSettings>()
+                                    .0
+                                    .shortcuts
+                                    .keys(Shortcut::Theater, THEATER_KEYS)
+                                    .next();
+                                row.child(
+                                    player::icon_button("theater", "media-video", label, cx)
+                                        .when_some(key, |button, key| {
+                                            button.tooltip(format!(
+                                                "{label} ({})",
+                                                display_key(key, cx.platform_info().os)
+                                            ))
+                                        })
+                                        .selected(self.theater)
+                                        .toggled(self.theater)
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            view.toggle_theater(window, cx);
+                                        })),
+                                )
+                            })
                             .when(video, |row| {
                                 row.child(self.fullscreen_button(fullscreen, cx))
                             }),

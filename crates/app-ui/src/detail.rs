@@ -79,7 +79,8 @@ use interactive::InteractiveState;
 use media::{MediaState, ResolvedPlayback};
 use media_core::{
     playback::{
-        Command, Phase, Player, PlayerOptions, SEEK_SECONDS, Start, Status, Update, VideoOptions,
+        Command, Phase, PictureFit, Player, PlayerOptions, SEEK_SECONDS, Start, Status, Update,
+        VideoOptions,
     },
     source::Source,
 };
@@ -403,6 +404,7 @@ pub struct DetailView {
     pressed_keys: PressedKeys,
     volume_input: volume_control::VolumeInput,
     fullscreen: Fullscreen,
+    theater: bool,
     player_window: pip::PlayerWindow<Self>,
     screenshot: screenshot::Screenshot,
     cast: cast::Cast,
@@ -595,6 +597,7 @@ impl DetailView {
             pressed_keys: PressedKeys::default(),
             volume_input: volume_control::VolumeInput::default(),
             fullscreen: Fullscreen::default(),
+            theater: false,
             player_window: pip::PlayerWindow::default(),
             screenshot: screenshot::Screenshot::default(),
             cast: cast::Cast::default(),
@@ -1025,6 +1028,27 @@ impl DetailView {
         if let Playback::Active { media_track, .. } = &self.playback {
             media_track.focus(window, cx);
         }
+    }
+
+    pub(crate) fn is_theater(&self, window: &Window) -> bool {
+        self.theater && self.theater_available(window)
+    }
+
+    fn theater_available(&self, window: &Window) -> bool {
+        !self.is_player_fullscreen(window)
+            && !self.media.audio_only
+            && !self.player_window.in_pip()
+            && (matches!(self.source, DetailSource::File(_))
+                || matches!(&self.detail, Load::Ready(video) if video.start.is_ok()))
+    }
+
+    fn toggle_theater(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.theater = !self.theater;
+        self.scroll.set_offset(Default::default());
+        if !window.last_input_was_keyboard() {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
     }
 
     pub fn set_layout(
@@ -1588,7 +1612,10 @@ impl Render for DetailView {
         let scale = cx.global::<crate::CurrentSettings>().0.scale();
         let inset = crate::navigation::chrome::INSET * scale;
         let local = matches!(self.source, DetailSource::File(_));
-        let (player_width, sidebar_width) = if local || self.media.audio_only {
+        let theater = self.is_theater(window);
+        let (player_width, sidebar_width) = if theater {
+            (self.content_width, None)
+        } else if local || self.media.audio_only {
             ((self.content_width - 2. * inset).max(1.), None)
         } else {
             MediaLayout::Video.columns(self.content_width, scale, self.sidebar_width)
@@ -1597,7 +1624,9 @@ impl Render for DetailView {
             Playback::Active { status, .. } => status.display_size,
             _ => None,
         };
-        let player_height = if self.media.audio_only {
+        let player_height = if theater {
+            (self.content_height - self.controls_height(player_width)).max(1.)
+        } else if self.media.audio_only {
             154.
         } else {
             let [width, height] = source_size
@@ -1609,8 +1638,18 @@ impl Render for DetailView {
             }
             (player_width * height as f32 / width as f32).min(max_height)
         };
-        let root = root.px(px(inset)).py(px(inset));
+        let root = root.when(!theater, |root| root.px(px(inset)).py(px(inset)));
         if let DetailSource::File(path) = &self.source {
+            let title = div()
+                .text_size(px(20.))
+                .line_height(px(30.))
+                .font_weight(FontWeight::MEDIUM)
+                .when(theater, |title| title.px(px(inset)).pb(px(inset)))
+                .child(local_title(path))
+                .into_any_element();
+            let player = self
+                .player(None, [player_width, player_height], None, window, cx)
+                .into_any_element();
             return root
                 .child(
                     div()
@@ -1618,22 +1657,21 @@ impl Render for DetailView {
                         .flex()
                         .flex_col()
                         .gap_3()
-                        .child(
-                            div()
-                                .text_size(px(20.))
-                                .line_height(px(30.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(local_title(path)),
-                        )
-                        .child(self.player(None, [player_width, player_height], None, window, cx)),
+                        .children(if theater { [player, title] } else { [title, player] }),
                 )
                 .map(|content| ui::scroll_area(&self.scroll, content))
                 .into_any_element();
         }
-        let comments = self.comments_for_video(player_width, window, cx);
+        let comment_width = if theater {
+            (player_width - 2. * inset).max(1.)
+        } else {
+            player_width
+        };
+        let comments = self.comments_for_video(comment_width, window, cx);
         let header = self
             .season_header(cx)
-            .unwrap_or_else(|| self.video_header(cx));
+            .unwrap_or_else(|| self.video_header(cx))
+            .into_any_element();
         let cover = self.player_cover();
         let body = match &self.detail {
             Load::Loading => div()
@@ -1701,7 +1739,7 @@ impl Render for DetailView {
                     .into_any_element()
             }
         };
-        let library = {
+        let library = (!theater).then(|| {
             let mut rail = div().flex().flex_col().gap_4().min_w_0();
             if self.season.is_some() {
                 rail = rail.children(self.season_episodes(sidebar_width.is_some(), cx));
@@ -1715,7 +1753,7 @@ impl Render for DetailView {
                     .children(self.related_videos(cx));
             }
             rail
-        };
+        });
         let (below_player, beside_player) = if let Some(width) = sidebar_width {
             let rail = div()
                 .relative()
@@ -1724,7 +1762,7 @@ impl Render for DetailView {
                 .min_w_0()
                 .min_h(px(player_height))
                 .pl_3()
-                .child(library)
+                .children(library)
                 .child(horizontal_split_handle(
                     "video-sidebar-split",
                     px(width),
@@ -1744,7 +1782,12 @@ impl Render for DetailView {
                 ));
             (None, Some(rail))
         } else {
-            (Some(library), None)
+            (library, None)
+        };
+        let (first, second) = if theater {
+            (body, header)
+        } else {
+            (header, body)
         };
         let main = div()
             .w(px(player_width))
@@ -1753,12 +1796,19 @@ impl Render for DetailView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(header)
-            .child(body)
-            .children(self.video_actions(cx))
-            .children(self.download_panel.clone())
-            .children(below_player)
-            .children(comments);
+            .child(first)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .when(theater, |details| details.px(px(inset)).pb(px(inset)))
+                    .child(second)
+                    .children(self.video_actions(cx))
+                    .children(self.download_panel.clone())
+                    .children(below_player)
+                    .children(comments),
+            );
         root.child(
             div()
                 .flex()
@@ -1911,6 +1961,7 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let fullscreen = self.is_player_fullscreen(window);
+        let theater = self.is_theater(window);
         let card = div()
             .relative()
             .bg(rgb(if fullscreen {
@@ -1962,36 +2013,24 @@ impl DetailView {
             }));
         let content = match &self.playback {
             Playback::Idle => {
-                let label = match start.map(|start| (start.position, start.part)) {
+                let hint = match start.map(|start| (start.position, start.part)) {
                     Some((StartPosition::Resume(position), _))
                         if self.season.is_some() || self.cached_audio() =>
                     {
-                        format!("继续播放 · {}", timestamp(position.as_secs_f64()))
+                        Some(format!("继续播放 · {}", timestamp(position.as_secs_f64())))
                     }
-                    Some((StartPosition::Resume(position), part)) => format!(
+                    Some((StartPosition::Resume(position), part)) => Some(format!(
                         "继续播放第 {} P · {}",
                         part,
                         timestamp(position.as_secs_f64())
-                    ),
-                    _ if self.media.audio_only => "播放音频".into(),
-                    _ => "播放视频".into(),
+                    )),
+                    _ if self.media.audio_only => Some("播放音频".into()),
+                    _ => None,
                 };
-                let play = ui::button("play", &label, true)
-                    .px_6()
-                    .h(px(44.))
-                    .on_click(cx.listener(|this, _, window, cx| this.play(window, cx)));
                 stage
                     .child(self.player_poster(cover))
                     .child(self.stage_clicks(cx))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(play),
-                    )
+                    .child(self.poster_play(hint, cx))
                     .into_any_element()
             }
             Playback::Resolving => stage
@@ -2065,12 +2104,13 @@ impl DetailView {
                     Phase::Buffering => Some("正在缓冲…"),
                     _ => None,
                 };
-                let (width, height) = video_layout(
-                    self.video_options().fit,
-                    size,
-                    status.display_size,
-                    window.scale_factor(),
-                );
+                let fit = if theater {
+                    PictureFit::Auto
+                } else {
+                    self.video_options().fit
+                };
+                let (width, height) =
+                    video_layout(fit, size, status.display_size, window.scale_factor());
                 player.resize(
                     width.min(size[0]),
                     height.min(size[1]),

@@ -1508,12 +1508,18 @@ impl MainView {
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = f32::from(window.viewport_size().width);
-        let player_fullscreen = match self.history.current() {
-            Route::Detail { view, .. } => view.read(cx).is_player_fullscreen(window),
-            Route::Live { view, .. } => view.read(cx).is_player_fullscreen(window),
-            _ => false,
+        let (player_fullscreen, theater) = match self.history.current() {
+            Route::Detail { view, .. } => {
+                let detail = view.read(cx);
+                (
+                    detail.is_player_fullscreen(window),
+                    detail.is_theater(window),
+                )
+            }
+            Route::Live { view, .. } => (view.read(cx).is_player_fullscreen(window), false),
+            _ => (false, false),
         };
-        let sidebar = if player_fullscreen {
+        let sidebar = if player_fullscreen || theater {
             None
         } else {
             self.sidebar_width(viewport)
@@ -1524,7 +1530,7 @@ impl Render for MainView {
             0.
         } else {
             navigation::chrome::TOP_HEIGHT
-                + if sidebar.is_none() {
+                + if sidebar.is_none() && !theater {
                     navigation::chrome::BOTTOM_HEIGHT
                 } else {
                     0.
@@ -1643,6 +1649,7 @@ impl Render for MainView {
             .current_page()
             .is_some_and(|state| state.chrome_hidden.get());
         let bar = (!player_fullscreen
+            && !theater
             && sidebar.is_none()
             && (!hide_chrome
                 || !self.settings.hide_bottom_on_scroll

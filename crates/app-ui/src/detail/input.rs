@@ -206,6 +206,7 @@ impl DetailView {
             Shortcut::InAppFullscreen if !self.media.audio_only => {
                 self.change_fullscreen(FullscreenMode::InApp, window, cx)
             }
+            Shortcut::Theater if self.theater_available(window) => self.toggle_theater(window, cx),
             Shortcut::VolumeUp => self.step_player_volume(volume_control::STEP, window, cx),
             Shortcut::VolumeDown => self.step_player_volume(-volume_control::STEP, window, cx),
             Shortcut::SeekBackward => self.seek(-self.settings.seek_seconds, cx),
@@ -349,7 +350,9 @@ impl DetailView {
             return false;
         }
         match ScrollAction::from_event(event, self.media_prefs.wheel_volume, size) {
-            Some(ScrollAction::Volume(delta)) => self.step_player_volume(delta, window, cx),
+            Some(ScrollAction::Volume(delta)) if !self.is_theater(window) => {
+                self.step_player_volume(delta, window, cx);
+            }
             Some(ScrollAction::Seek(seconds)) if !self.interaction_waiting() => {
                 self.seek_relative(seconds, cx);
             }
