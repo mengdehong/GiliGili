@@ -1,5 +1,7 @@
 #[cfg(target_os = "linux")]
 mod gpu;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -16,14 +18,18 @@ use media_core::playback::{
 };
 
 use super::software::SoftwareRenderer;
+#[cfg(target_os = "linux")]
+use gpu::GpuRenderer as NativeRenderer;
+#[cfg(target_os = "macos")]
+use macos::CglRenderer as NativeRenderer;
+#[cfg(target_os = "windows")]
+use windows::D3d11Renderer as NativeRenderer;
 
 const DEFAULT_SIZE: [u32; 2] = [640, 360];
 
 enum Output<'mpv> {
-    #[cfg(target_os = "linux")]
-    Gpu(Box<gpu::GpuRenderer<'mpv>>),
-    #[cfg(target_os = "windows")]
-    D3d11(Box<windows::D3d11Renderer<'mpv>>),
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    Gpu(Box<NativeRenderer<'mpv>>),
     Software(SoftwareRenderer<'mpv>),
 }
 
@@ -47,43 +53,41 @@ impl<'mpv> Renderer<'mpv> {
     pub fn new(
         mpv: &'mpv Mpv,
         hardware_decode: HardwareDecode,
-        super_resolution: SuperResolution,
+        _super_resolution: SuperResolution,
         _target: Option<&Target>,
     ) -> Result<Self, String> {
         #[cfg(target_os = "linux")]
-        let gpu = gpu::GpuRenderer::new(
+        let native = NativeRenderer::new(
             mpv,
             hardware_decode,
             _target.map(|Target::DmaBuf(target)| target),
-        )
-        .ok()
-        .map(Box::new);
-        #[cfg(target_os = "linux")]
-        let output = match gpu {
-            Some(renderer) => Output::Gpu(renderer),
-            None => Output::Software(SoftwareRenderer::new(mpv)?),
-        };
+        );
+        #[cfg(target_os = "macos")]
+        let native = NativeRenderer::new(mpv, matches!(_target, Some(Target::CoreVideo)));
         #[cfg(target_os = "windows")]
-        let output =
-            match windows::D3d11Renderer::new(mpv, _target.map(|Target::D3d11(target)| target)) {
-                Ok(renderer) => Output::D3d11(Box::new(renderer)),
+        let native = NativeRenderer::new(mpv, _target.map(|Target::D3d11(target)| target));
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        {
+            let output = match native {
+                Ok(renderer) => Output::Gpu(Box::new(renderer)),
                 Err(error) => {
-                    eprintln!("D3D11 视频渲染初始化失败（{error}），已切换到软件输出");
-                    Output::Software(SoftwareRenderer::new(mpv)?)
+                    eprintln!("GPU 视频渲染初始化失败（{error}），已切换到软件输出");
+                    return Self::software(mpv, hardware_decode);
                 }
             };
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-        let output = Output::Software(SoftwareRenderer::new(mpv)?);
-        let mut renderer = Self { mpv, output };
-        renderer.set_hardware_decode(hardware_decode)?;
-        renderer.set_super_resolution(super_resolution)?;
-        Ok(renderer)
+            let mut renderer = Self { mpv, output };
+            renderer.set_hardware_decode(hardware_decode)?;
+            renderer.set_super_resolution(_super_resolution)?;
+            Ok(renderer)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        Self::software(mpv, hardware_decode)
     }
 
     pub fn set_hardware_decode(&mut self, mode: HardwareDecode) -> Result<(), String> {
         let value = match mode {
             HardwareDecode::Off => "no",
-            HardwareDecode::Auto if self.supports_direct_hardware_decode() => "auto",
+            HardwareDecode::Auto if self.has_gpu_output() => "auto",
             HardwareDecode::Auto | HardwareDecode::AutoCopy => "auto-copy",
         };
         self.mpv
@@ -91,44 +95,24 @@ impl<'mpv> Renderer<'mpv> {
             .map_err(|error| error.to_string())
     }
 
-    pub fn set_super_resolution(&mut self, mode: SuperResolution) -> Result<(), String> {
-        match (&mut self.output, mode) {
-            #[cfg(target_os = "linux")]
-            (Output::Gpu(renderer), mode) => renderer.set_super_resolution(mode),
-            #[cfg(target_os = "windows")]
-            (Output::D3d11(_), _) => Ok(()),
-            (Output::Software(_), _) => Ok(()),
+    pub fn set_super_resolution(&mut self, _mode: SuperResolution) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        if let Output::Gpu(renderer) = &mut self.output {
+            return renderer.set_super_resolution(_mode);
         }
-    }
-
-    fn supports_direct_hardware_decode(&self) -> bool {
-        match &self.output {
-            #[cfg(target_os = "linux")]
-            Output::Gpu(_) => true,
-            #[cfg(target_os = "windows")]
-            Output::D3d11(_) => true,
-            Output::Software(_) => false,
-        }
+        Ok(())
     }
 
     pub fn supports_super_resolution(&self) -> bool {
-        match &self.output {
-            #[cfg(target_os = "linux")]
-            Output::Gpu(_) => true,
-            #[cfg(target_os = "windows")]
-            Output::D3d11(_) => false,
-            Output::Software(_) => false,
-        }
+        cfg!(target_os = "linux") && self.has_gpu_output()
     }
 
     pub fn super_resolution(&self) -> SuperResolution {
-        match &self.output {
-            #[cfg(target_os = "linux")]
-            Output::Gpu(renderer) => renderer.super_resolution(),
-            #[cfg(target_os = "windows")]
-            Output::D3d11(_) => SuperResolution::Off,
-            Output::Software(_) => SuperResolution::Off,
+        #[cfg(target_os = "linux")]
+        if let Output::Gpu(renderer) = &self.output {
+            return renderer.super_resolution();
         }
+        SuperResolution::Off
     }
 
     pub fn frame(
@@ -140,10 +124,8 @@ impl<'mpv> Renderer<'mpv> {
         let video_size = display_size.unwrap_or(DEFAULT_SIZE);
         let size = fit(video_size, orient(viewport, rotation));
         match &mut self.output {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
             Output::Gpu(renderer) => renderer.frame(orient(size, rotation), rotation),
-            #[cfg(target_os = "windows")]
-            Output::D3d11(renderer) => renderer.frame(orient(size, rotation), rotation),
             Output::Software(renderer) => renderer
                 .frame(size, rotation)
                 .map(|frame| frame.map(Frame::Pixels)),
@@ -151,14 +133,18 @@ impl<'mpv> Renderer<'mpv> {
     }
 
     pub fn capture(&self, _frame: &SharedFrame) -> Result<BgraImage, String> {
+        #[cfg(target_os = "macos")]
+        {
+            let SharedFrame::CoreVideo(frame) = _frame;
+            frame.capture()
+        }
+        #[cfg(not(target_os = "macos"))]
         match &self.output {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             Output::Gpu(renderer) => {
+                #[cfg(target_os = "linux")]
                 let SharedFrame::DmaBuf(frame) = _frame;
-                renderer.capture(frame)
-            }
-            #[cfg(target_os = "windows")]
-            Output::D3d11(renderer) => {
+                #[cfg(target_os = "windows")]
                 let SharedFrame::D3d11(frame) = _frame;
                 renderer.capture(frame)
             }

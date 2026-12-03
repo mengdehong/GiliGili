@@ -1,10 +1,12 @@
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
 use image::RgbaImage;
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::sync::Arc;
 use std::sync::OnceLock;
 
@@ -12,6 +14,8 @@ use std::sync::OnceLock;
 pub enum Target {
     #[cfg(target_os = "linux")]
     DmaBuf(linux::Target),
+    #[cfg(target_os = "macos")]
+    CoreVideo,
     #[cfg(target_os = "windows")]
     D3d11(windows::Target),
 }
@@ -20,6 +24,8 @@ pub enum Target {
 pub enum SharedFrame {
     #[cfg(target_os = "linux")]
     DmaBuf(Arc<linux::Frame>),
+    #[cfg(target_os = "macos")]
+    CoreVideo(Arc<macos::Frame>),
     #[cfg(target_os = "windows")]
     D3d11(Arc<windows::Frame>),
 }
@@ -29,6 +35,8 @@ impl SharedFrame {
         match *self {
             #[cfg(target_os = "linux")]
             Self::DmaBuf(ref frame) => frame.reject_import(_reason),
+            #[cfg(target_os = "macos")]
+            Self::CoreVideo(ref frame) => frame.reject_import(_reason),
             #[cfg(target_os = "windows")]
             Self::D3d11(ref frame) => frame.reject_import(_reason),
         }
@@ -38,13 +46,15 @@ impl SharedFrame {
         match *self {
             #[cfg(target_os = "linux")]
             Self::DmaBuf(ref frame) => [frame.buffer.width, frame.buffer.height],
+            #[cfg(target_os = "macos")]
+            Self::CoreVideo(ref frame) => frame.size(),
             #[cfg(target_os = "windows")]
             Self::D3d11(ref frame) => frame.size(),
         }
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct ImportFeedback(OnceLock<String>);
 
 impl ImportFeedback {

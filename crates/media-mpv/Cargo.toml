@@ -14,6 +14,14 @@ smallvec.workspace = true
 tempfile.workspace = true
 url.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+glow.workspace = true
+libc = "0.2"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFBase", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferIOSurface", "CVPixelBufferPool", "CVReturn", "objc2-io-surface"] }
+objc2-io-surface = { version = "0.3.2", default-features = false, features = ["IOSurfaceRef", "objc2-core-foundation"] }
+video-frame.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gbm = { version = "0.18", default-features = false }
 glow.workspace = true

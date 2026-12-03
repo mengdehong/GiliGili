@@ -5657,6 +5657,27 @@ impl Window {
             return Ok(());
         }
 
+        #[cfg(target_os = "macos")]
+        if let Some(video_frame::SharedFrame::CoreVideo(frame)) = data.video_frame() {
+            if !matches!(self.video_target(), Some(video_frame::Target::CoreVideo)) {
+                frame.reject_import(|| "CoreVideo video output is unavailable".into());
+                return Ok(());
+            }
+            let mut content_mask = self.snapped_content_mask();
+            content_mask.bounds = content_mask
+                .bounds
+                .intersect(&self.snap_bounds(visible_bounds));
+            let bounds = self.snap_bounds(image_bounds);
+            self.next_frame.scene.insert_primitive(crate::PaintSurface {
+                order: 0,
+                bounds,
+                content_mask,
+                image_buffer: frame.image_buffer().clone(),
+                video_frame: Some(frame.clone()),
+            });
+            return Ok(());
+        }
+
         let params = RenderImageParams {
             image_id: data.id,
             frame_index,
@@ -5771,6 +5792,8 @@ impl Window {
             bounds,
             content_mask,
             image_buffer,
+            #[cfg(target_os = "macos")]
+            video_frame: None,
         });
     }
 
