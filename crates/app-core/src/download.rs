@@ -50,6 +50,7 @@ impl Episode {
             },
             owner: String::new(),
             owner_id: None,
+            owner_avatar: None,
             published_at: None,
             stats: None,
             staff: Vec::new(),

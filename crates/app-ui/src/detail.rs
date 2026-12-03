@@ -1755,7 +1755,7 @@ impl Render for DetailView {
             .gap_3()
             .child(header)
             .child(body)
-            .children(self.video_actions(comments.as_ref(), cx))
+            .children(self.video_actions(cx))
             .children(self.download_panel.clone())
             .children(below_player)
             .children(comments);

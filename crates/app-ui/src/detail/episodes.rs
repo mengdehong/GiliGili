@@ -1,9 +1,21 @@
 use app_core::list::{ListAction, PlaylistStart};
 use media_core::playlist::{EndBehavior, Order, Playlist};
-use std::{collections::HashSet, num::{NonZeroU32, NonZeroU64}, time::Duration};
+use std::{
+    collections::HashSet,
+    num::{NonZeroU32, NonZeroU64},
+    time::Duration,
+};
 
 use gpui_kit::{
-    Context, Div, FontWeight, Task, Window, component::Disableable, div, prelude::*, px, rgb,
+    Anchor, Context, Div, FontWeight, Task, Window,
+    component::{
+        Disableable,
+        button::ButtonVariants,
+        menu::{DropdownMenu, PopupMenuItem},
+    },
+    div,
+    prelude::*,
+    px, rgb,
 };
 
 use app_core::{
@@ -13,7 +25,6 @@ use app_core::{
 
 use crate::{
     LocalHistory,
-    content::list_playback_buttons,
     preferences::media::MediaChange,
     ui::{self, Load},
 };
@@ -600,11 +611,23 @@ impl DetailView {
         let next = list.next_index();
         let reverse = list.order() == Order::Reverse;
         let expanded = self.expanded_list == Some(source);
+        let weak = cx.weak_entity();
+        let collection = self
+            .episode_queue
+            .collection
+            .as_ref()
+            .filter(|_| source == EpisodeList::Collection)
+            .and_then(|collection| {
+                Some((collection.id?, collection.owner, collection.title.clone()))
+            });
         div()
             .id(source.id())
             .flex()
             .flex_col()
             .gap_2()
+            .pb_3()
+            .border_b_1()
+            .border_color(rgb(self.palette.border))
             .child(
                 div()
                     .text_size(px(16.))
@@ -617,45 +640,67 @@ impl DetailView {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_2()
-                    .when_some(
-                        self.episode_queue
-                            .collection
-                            .as_ref()
-                            .filter(|_| source == EpisodeList::Collection)
-                            .and_then(|collection| {
-                                Some((collection.id?, collection.owner, collection.title.clone()))
-                            }),
-                        |row, (id, owner, title)| {
-                            row.child(ui::button("open-collection", "查看合集", false).on_click(
-                                cx.listener(move |_, _, _, cx| {
-                                    cx.emit(SeasonEvent::Collection {
-                                        id,
-                                        owner,
-                                        title: title.clone(),
-                                    });
-                                }),
-                            ))
-                        },
-                    )
+                    .gap_1()
                     .children(
-                        [("previous", "上一集", previous), ("next", "下一集", next)].map(
-                            |(id, label, target)| {
-                                let button = ui::button(id, label, false);
-                                match target {
-                                    Some(target) => {
-                                        button.on_click(cx.listener(move |view, _, window, cx| {
-                                            view.select_episode(source, target, window, cx);
-                                        }))
-                                    }
-                                    None => button.disabled(true),
+                        [
+                            ("previous", "skip-prev", "上一集", previous),
+                            ("next", "skip-next", "下一集", next),
+                        ]
+                        .map(|(id, icon, label, target)| {
+                            let button = self.tool_button(id, icon, label, false);
+                            match target {
+                                Some(target) => {
+                                    button.on_click(cx.listener(move |view, _, window, cx| {
+                                        view.select_episode(source, target, window, cx);
+                                    }))
                                 }
+                                None => button.disabled(true),
+                            }
+                        }),
+                    )
+                    .child(
+                        self.tool_button(
+                            "episode-order",
+                            if reverse { "sort-descending" } else { "repeat" },
+                            "播放顺序",
+                            reverse,
+                        )
+                        .dropdown_menu_with_anchor(
+                            Anchor::BottomRight,
+                            move |mut menu, _, _| {
+                                for (action, label) in [
+                                    (ListAction::All, "播放全部"),
+                                    (ListAction::Continue, "继续播放"),
+                                    (ListAction::Reverse, "倒序播放"),
+                                ] {
+                                    let weak = weak.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(label)
+                                            .checked(reverse && action == ListAction::Reverse)
+                                            .on_click(move |_, window, cx| {
+                                                let _ = weak.update(cx, |view, cx| {
+                                                    view.start_episode_list(
+                                                        source, action, window, cx,
+                                                    );
+                                                });
+                                            }),
+                                    );
+                                }
+                                menu
                             },
                         ),
                     )
                     .child(
-                        ui::button("choose", "选集", expanded)
+                        ui::button("choose", "选集", false)
+                            .ghost()
+                            .rounded(px(16.))
+                            .dropdown_caret(true)
                             .aria_expanded(expanded)
+                            .when(expanded, |button| {
+                                button
+                                    .bg(rgb(self.palette.selection))
+                                    .text_color(rgb(self.palette.accent))
+                            })
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.expanded_list =
                                     (view.expanded_list != Some(source)).then_some(source);
@@ -663,44 +708,43 @@ impl DetailView {
                             })),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(list_playback_buttons(
-                        reverse,
-                        move |view: &mut DetailView, action, window, cx| {
-                            view.start_episode_list(source, action, window, cx);
-                        },
-                        cx,
-                    )),
-            )
             .when(expanded, |panel| {
                 let entries = list.entries();
-                panel.child(
-                    div()
-                        .id("choices")
-                        .max_h(px(192.))
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .children((0..entries.len()).map(|position| {
-                            let index = if reverse {
-                                entries.len() - 1 - position
-                            } else {
-                                position
-                            };
-                            let selected = current && index == list.current_index();
-                            ui::button(("episode", index), &entries[index].title, selected)
-                                .justify_start()
-                                .overflow_hidden()
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    view.select_episode(source, index, window, cx);
-                                }))
-                        })),
-                )
+                panel
+                    .children(collection.map(|(id, owner, title)| {
+                        ui::button("open-collection", "查看合集", false)
+                            .ghost()
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(SeasonEvent::Collection {
+                                    id,
+                                    owner,
+                                    title: title.clone(),
+                                });
+                            }))
+                    }))
+                    .child(
+                        div()
+                            .id("choices")
+                            .max_h(px(192.))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .children((0..entries.len()).map(|position| {
+                                let index = if reverse {
+                                    entries.len() - 1 - position
+                                } else {
+                                    position
+                                };
+                                let selected = current && index == list.current_index();
+                                ui::button(("episode", index), &entries[index].title, selected)
+                                    .justify_start()
+                                    .overflow_hidden()
+                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                        view.select_episode(source, index, window, cx);
+                                    }))
+                            })),
+                    )
             })
     }
 }

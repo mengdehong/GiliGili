@@ -16,13 +16,16 @@ use app_core::{
 };
 use chrono::{DateTime, Local};
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle,
-    FontWeight, Task, Window, div, prelude::*, px, rgb,
+    Animation, AnimationExt, AnyElement, App, ClipboardItem, Context, Div, FocusHandle, FontWeight,
+    Task, Window,
+    component::{Disableable, Icon, Selectable, button::ButtonVariants},
+    div,
+    prelude::*,
+    px, rgb,
 };
 
 use crate::{
     OpenSpace,
-    comments::CommentsView,
     ui::{self, Load},
 };
 
@@ -165,65 +168,74 @@ impl DetailView {
         header.children(owner.map(|owner| self.video_caption(owner)))
     }
 
-    pub(super) fn video_actions(
-        &self,
-        comments: Option<&Entity<CommentsView>>,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
+    pub(super) fn video_actions(&self, cx: &Context<Self>) -> Option<Div> {
         let video = self.video()?;
         let site = ActionSite::Video;
         let buttons = self.action_buttons(site, cx);
         let tools = button_row()
             .children(self.reaction_buttons(site, cx))
-            .children(self.download_button(cx))
             .child(
-                self.video_button(
-                    "share-video",
-                    "分享",
-                    matches!(self.video_panel_at(site), Some(Panel::Share(_))),
-                )
-                .track_focus(&buttons.share)
-                .on_click(cx.listener(|view, _, window, cx| view.toggle_share(window, cx))),
-            )
-            .children(comments.cloned().map(|comments| {
-                let label =
-                    count_label("评论", video.stats.as_ref().and_then(|stats| stats.replies));
-                self.video_button("jump-to-comments", &label, false)
-                    .on_click(move |_, window, cx| {
-                        comments.update(cx, |comments, cx| comments.scroll_to_top(window, cx));
-                    })
-            }))
-            .child(
-                self.video_button(
-                    "video-more",
-                    "更多",
-                    matches!(self.video_panel_at(site), Some(Panel::More)),
-                )
-                .track_focus(&buttons.more)
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    if matches!(view.video_panel_at(site), Some(Panel::More)) {
-                        view.dismiss_video_panel(window, cx);
-                    } else {
-                        let origin = PanelOrigin::new(site, &view.action_buttons(site, cx).more);
-                        view.show_video_panel(Panel::More, Some(origin), window, cx);
-                    }
-                })),
+                button_row()
+                    .ml_auto()
+                    .gap_1()
+                    .children(self.dislike_button(cx))
+                    .children(self.download_button(cx))
+                    .child(
+                        self.tool_button(
+                            "share-video",
+                            "share-ios",
+                            "分享",
+                            matches!(self.video_panel_at(site), Some(Panel::Share(_))),
+                        )
+                        .track_focus(&buttons.share)
+                        .on_click(cx.listener(|view, _, window, cx| view.toggle_share(window, cx))),
+                    )
+                    .child(
+                        self.tool_button(
+                            "video-more",
+                            "ellipsis",
+                            "更多",
+                            matches!(self.video_panel_at(site), Some(Panel::More)),
+                        )
+                        .track_focus(&buttons.more)
+                        .on_click(cx.listener(
+                            move |view, _, window, cx| {
+                                if matches!(view.video_panel_at(site), Some(Panel::More)) {
+                                    view.dismiss_video_panel(window, cx);
+                                } else {
+                                    let origin =
+                                        PanelOrigin::new(site, &view.action_buttons(site, cx).more);
+                                    view.show_video_panel(Panel::More, Some(origin), window, cx);
+                                }
+                            },
+                        )),
+                    ),
             );
+        let warning = self.palette.warning;
         Some(
             div()
                 .flex()
                 .flex_col()
                 .gap_3()
-                .children(video.warning.as_ref().map(|warning| {
-                    self.video_caption(warning)
-                        .p_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(self.palette.accent))
+                .items_start()
+                .children(video.warning.as_ref().map(|message| {
+                    div()
+                        .text_sm()
+                        .text_color(rgb(warning.ink))
+                        .bg(rgb(warning.tint))
+                        .rounded(px(10.))
+                        .px_2p5()
+                        .py_1()
+                        .max_w_full()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(video_icon("info-circle", 14.).flex_none())
+                        .child(message.clone())
                 }))
-                .child(self.video_panel_region(tools, cx))
+                .child(self.video_panel_region(tools, cx).w_full())
                 .when(self.tools.expanded, |header| {
-                    header.child(self.expanded_video(video, cx))
+                    header.child(self.expanded_video(video, cx).w_full())
                 }),
         )
     }
@@ -257,15 +269,78 @@ impl DetailView {
                     .map(|part| format!("第 {part} P"))
             });
         let owner = (!video.owner.is_empty()).then(|| {
-            self.person(
-                "up-owner",
-                &format!("UP 主 · {}", video.owner),
-                video.owner_id,
-            )
+            let mut author = Button::new("up-owner")
+                .ghost()
+                .px_0()
+                .h(px(36.))
+                .rounded(px(18.))
+                .accessibility_label(video.owner.clone())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .size(px(32.))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .overflow_hidden()
+                                .bg(rgb(self.palette.hover))
+                                .child(if let Some(url) = &video.owner_avatar {
+                                    ui::avatar(Some(url)).into_any_element()
+                                } else {
+                                    video_icon("user", 18.).into_any_element()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(video.owner.clone()),
+                        )
+                        .child(
+                            div()
+                                .rounded_full()
+                                .bg(rgb(self.palette.hover))
+                                .px_1p5()
+                                .text_xs()
+                                .text_color(rgb(self.palette.muted))
+                                .child("UP 主"),
+                        ),
+                );
+            if let Some(mid) = video.owner_id {
+                author = author.on_click(move |_, window, cx| {
+                    window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(mid))), cx);
+                });
+            }
+            author
         });
         let stats = video.stats.as_ref();
         button_row()
+            .gap_3()
             .children(owner)
+            .children(
+                video
+                    .owner_id
+                    .filter(|&owner| self.can_follow_owner(owner))
+                    .map(|_| {
+                        let following = self.owner_following();
+                        self.video_button(
+                            "follow-owner",
+                            if following { "已关注" } else { "关注" },
+                            !following,
+                        )
+                        .when(following, |button| button.ghost().selected(true))
+                        .rounded(px(16.))
+                        .px_3()
+                        .toggled(following)
+                        .disabled(self.video_busy())
+                        .on_click(cx.listener(|view, _, _, cx| view.toggle_owner_follow(cx)))
+                    }),
+            )
             .children(published.map(|date| self.video_caption(&date)))
             .children(
                 stats
@@ -286,8 +361,11 @@ impl DetailView {
                     } else {
                         "展开详情"
                     },
-                    self.tools.expanded,
+                    false,
                 )
+                .ghost()
+                .rounded(px(16.))
+                .dropdown_caret(true)
                 .ml_auto()
                 .aria_expanded(self.tools.expanded)
                 .on_click(cx.listener(|view, _, _, cx| {
@@ -569,6 +647,28 @@ impl DetailView {
         ui::button(id, label, selected)
     }
 
+    pub(super) fn tool_button(
+        &self,
+        id: impl Into<gpui_kit::ElementId>,
+        icon: &'static str,
+        label: &str,
+        selected: bool,
+    ) -> Button {
+        Button::new(id)
+            .ghost()
+            .rounded(px(16.))
+            .h(px(32.))
+            .flex_none()
+            .icon(video_icon(icon, 18.))
+            .tooltip(label.to_owned())
+            .accessibility_label(label.to_owned())
+            .when(selected, |button| {
+                button
+                    .bg(rgb(self.palette.selection))
+                    .text_color(rgb(self.palette.accent))
+            })
+    }
+
     fn video_caption(&self, text: &str) -> Div {
         div()
             .text_sm()
@@ -610,6 +710,8 @@ fn button_row() -> Div {
     div().flex().flex_wrap().items_center().gap_2()
 }
 
-fn count_label(label: &str, count: Option<u64>) -> String {
-    count.map_or_else(|| label.to_owned(), |count| format!("{label} {count}"))
+fn video_icon(name: &str, size: f32) -> Icon {
+    Icon::empty()
+        .path(format!("iconoir/{name}.svg"))
+        .size(px(size))
 }

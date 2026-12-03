@@ -172,6 +172,7 @@ impl SeasonEpisode {
                 .and_then(|owner| owner.name.clone())
                 .unwrap_or_default(),
             owner_id: owner.and_then(|owner| owner.id),
+            owner_avatar: None,
             published_at: None,
             stats: None,
             staff: Vec::new(),

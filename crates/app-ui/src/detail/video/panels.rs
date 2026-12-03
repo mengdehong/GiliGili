@@ -270,6 +270,7 @@ impl DetailView {
 
     fn more_video_actions(&self, video: &VideoDetail, cx: &Context<Self>) -> Div {
         button_row()
+            .children(self.collection_subscription(cx))
             .children(video.target().map(|_| {
                 button_row()
                     .child(

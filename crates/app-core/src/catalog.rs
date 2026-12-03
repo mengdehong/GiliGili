@@ -24,6 +24,7 @@ pub struct VideoDetail {
     pub title: String,
     pub owner: String,
     pub owner_id: Option<NonZeroU64>,
+    pub owner_avatar: Option<String>,
     pub published_at: Option<u64>,
     pub stats: Option<VideoStats>,
     pub staff: Vec<Staff>,

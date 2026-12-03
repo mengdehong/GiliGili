@@ -416,6 +416,7 @@ impl<T: DeserializeOwned> Envelope<T> {
 struct Owner {
     name: String,
     mid: Option<NonZeroU64>,
+    face: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -483,6 +484,12 @@ impl Detail {
             title: self.title,
             owner: self.owner.name,
             owner_id: self.owner.mid,
+            owner_avatar: self
+                .owner
+                .face
+                .as_deref()
+                .and_then(image_url)
+                .map(Into::into),
             published_at: self.pubdate.filter(|value| *value != 0),
             stats: self.stat.map(Into::into),
             staff: self.staff.into_iter().flatten().map(Into::into).collect(),

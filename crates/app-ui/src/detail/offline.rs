@@ -22,7 +22,7 @@ use gpui_kit::{
 use crate::{
     download_panel::DownloadPanel,
     downloads::{self, Refreshed},
-    ui::{self, Load},
+    ui::Load,
 };
 
 use super::{DetailSource, DetailView, PlaybackStart, ReadyVideo, timestamp};
@@ -270,7 +270,13 @@ impl DetailView {
             "缓存视频"
         };
         Some(
-            ui::button("cache-video", label, false).on_click(cx.listener(move |view, _, _, cx| {
+            self.tool_button(
+                "cache-video",
+                "download",
+                label,
+                self.download_panel.is_some(),
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
                 if view.download_panel.take().is_none() {
                     view.download_panel = Some(cx.new(|cx| DownloadPanel::new(source.clone(), cx)));
                 }

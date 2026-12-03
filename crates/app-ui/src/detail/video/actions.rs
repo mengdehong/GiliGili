@@ -1,5 +1,9 @@
 use gpui_kit::component::Disableable;
-use std::{num::NonZeroU64, time::Duration};
+use std::{
+    num::NonZeroU64,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 use app_core::{
     Application, RequestError,
@@ -9,8 +13,8 @@ use app_core::{
     video::{CoinAmount, Relation, VideoAccount, VideoStats, VideoTarget, Vote, VoteAction},
 };
 use gpui_kit::{
-    AnyElement, Context, Stateful, Task, Window,
-    component::{ActiveTheme, Icon},
+    AnyElement, Context, FontFeatures, Stateful, Task, Window,
+    component::{ActiveTheme, Icon, button::Button},
     div,
     prelude::*,
     px, rgb,
@@ -19,7 +23,7 @@ use http::HeaderValue;
 
 use crate::{account_view::AccountChanges, ui::Load};
 
-use super::{ActionSite, DetailView, Panel, PanelOrigin, button_row, count_label, fade_in};
+use super::{ActionSite, DetailView, Panel, PanelOrigin, button_row, fade_in};
 
 pub(crate) struct VideoIdentity {
     session: Session,
@@ -72,6 +76,8 @@ enum Viewer {
 pub(super) struct ActionState {
     viewer: Viewer,
     account_revision: u64,
+    owner_following: Option<bool>,
+    owner_follow_request: Option<Task<()>>,
     relation_request: Option<Task<()>>,
     change_request: Option<Task<()>>,
     confirmation: Option<ReactionConfirmation>,
@@ -311,6 +317,8 @@ impl DetailView {
             self.tools.actions.account_revision = revision;
             self.tools.actions.relation_request = None;
             self.tools.actions.viewer = Viewer::Guest;
+            self.tools.actions.owner_following = None;
+            self.tools.actions.owner_follow_request = None;
             if matches!(self.tools.panel, Some(Panel::Folders(_) | Panel::Coins)) {
                 self.tools.close_panel();
             }
@@ -340,6 +348,7 @@ impl DetailView {
         let api = self.api.clone();
         let episode = self.bangumi_episode();
         let collection = self.collection_id();
+        self.load_owner_following(mid, cx);
         self.tools.actions.relation_request = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
@@ -493,8 +502,6 @@ impl DetailView {
         let relation = self.relation().unwrap_or_default();
         let buttons = self.action_buttons(site, cx);
         let stats = video.stats.as_ref();
-        let disabled =
-            |button: gpui_kit::component::button::Button| button.disabled(self.video_busy());
         let error = match &self.tools.actions.viewer {
             Viewer::Failed(error)
             | Viewer::Signed {
@@ -503,54 +510,36 @@ impl DetailView {
             } => Some(error),
             _ => None,
         };
-        let like = count_label(
-            if relation.vote == Vote::Like {
-                "已点赞"
-            } else {
-                "点赞"
-            },
-            stats.and_then(|s| s.likes),
-        );
-        let coin = count_label("投币", stats.and_then(|s| s.coins));
-        let favorite = count_label(
-            if relation.favorited {
-                "已收藏"
-            } else {
-                "收藏"
-            },
-            stats.and_then(|s| s.favorites),
-        );
+        let liked = relation.vote == Vote::Like;
+        let favorited = relation.favorited;
+        let folders_open = matches!(self.video_panel_at(site), Some(Panel::Folders(_)));
+        let tripled = liked && relation.coins > 0 && favorited;
+
         Some(
             button_row()
                 .id("video-reactions")
+                .gap_1()
                 .child(
-                    disabled(self.video_button("video-like", &like, relation.vote == Vote::Like))
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.run_video_change(Change::ToggleLike, window, cx)
-                        })),
-                )
-                .when(self.season.is_none(), |row| {
-                    row.child(
-                        disabled(self.video_button(
-                            "video-dislike",
-                            if relation.vote == Vote::Dislike {
-                                "已点踩"
-                            } else {
-                                "点踩"
-                            },
-                            relation.vote == Vote::Dislike,
-                        ))
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.run_video_change(Change::ToggleDislike, window, cx);
-                        })),
+                    self.reaction_button(
+                        "video-like",
+                        "thumbs-up",
+                        "点赞",
+                        stats.and_then(|s| s.likes),
+                        liked,
                     )
-                })
+                    .toggled(liked)
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.run_video_change(Change::ToggleLike, window, cx)
+                    })),
+                )
                 .child(
-                    disabled(self.video_button(
+                    self.reaction_button(
                         "video-coin",
-                        &coin,
-                        matches!(self.video_panel_at(site), Some(Panel::Coins)),
-                    ))
+                        "coins",
+                        "投币",
+                        stats.and_then(|s| s.coins),
+                        relation.coins > 0,
+                    )
                     .track_focus(&buttons.coin)
                     .on_click(cx.listener(move |view, _, window, cx| {
                         let origin = PanelOrigin::new(site, &view.action_buttons(site, cx).coin);
@@ -558,52 +547,68 @@ impl DetailView {
                     })),
                 )
                 .child(
-                    disabled(self.video_button("video-favorite", &favorite, relation.favorited))
-                        .track_focus(&buttons.favorite)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            let origin =
-                                PanelOrigin::new(site, &view.action_buttons(site, cx).favorite);
-                            view.favorite_video(origin, window, cx);
-                        })),
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .rounded_full()
+                        .when(favorited || folders_open, |button| {
+                            button.bg(rgb(self.palette.selection))
+                        })
+                        .child(
+                            self.reaction_button(
+                                "video-favorite",
+                                if favorited { "star-fill" } else { "star" },
+                                "收藏",
+                                stats.and_then(|s| s.favorites),
+                                favorited,
+                            )
+                            .toggled(favorited)
+                            .pr_1()
+                            .track_focus(&buttons.favorite)
+                            .on_click(cx.listener(
+                                move |view, _, window, cx| {
+                                    let origin = PanelOrigin::new(
+                                        site,
+                                        &view.action_buttons(site, cx).favorite,
+                                    );
+                                    view.favorite_video(origin, window, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            self.tool_button(
+                                "choose-folders",
+                                "chevron-down",
+                                "选择收藏夹",
+                                folders_open,
+                            )
+                            .w(px(26.))
+                            .aria_expanded(folders_open)
+                            .disabled(self.video_busy())
+                            .track_focus(&buttons.folders)
+                            .on_click(cx.listener(
+                                move |view, _, window, cx| {
+                                    if matches!(view.video_panel_at(site), Some(Panel::Folders(_)))
+                                    {
+                                        view.dismiss_video_panel(window, cx);
+                                    } else {
+                                        let origin = PanelOrigin::new(
+                                            site,
+                                            &view.action_buttons(site, cx).folders,
+                                        );
+                                        view.open_video_folders(origin, window, cx);
+                                    }
+                                },
+                            )),
+                        ),
                 )
                 .child(
-                    disabled(self.video_button("choose-folders", "选收藏夹", false))
-                        .track_focus(&buttons.folders)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            let origin =
-                                PanelOrigin::new(site, &view.action_buttons(site, cx).folders);
-                            view.open_video_folders(origin, window, cx);
-                        })),
-                )
-                .when_some(self.collection_id(), |row, season| {
-                    let label = match relation.season_favored {
-                        Some(true) => "取消合集订阅",
-                        Some(false) => "订阅合集",
-                        None => "合集订阅",
-                    };
-                    row.child(
-                        disabled(self.video_button(
-                            "subscribe-video-collection",
-                            label,
-                            relation.season_favored == Some(true),
-                        ))
-                        .on_click(cx.listener(
-                            move |view, _, window, cx| {
-                                view.run_video_change(
-                                    Change::SeasonSubscription(season),
-                                    window,
-                                    cx,
-                                );
-                            },
-                        )),
-                    )
-                })
-                .child(
-                    disabled(self.video_button("triple-video", "一键三连", false)).on_click(
-                        cx.listener(|view, _, window, cx| {
-                            view.triple_video(window, cx);
-                        }),
-                    ),
+                    self.reaction_button("triple-video", "flash", "一键三连", None, tripled)
+                        .when(!tripled, |button| {
+                            button.text_color(rgb(self.palette.accent))
+                        })
+                        .on_click(cx.listener(|view, _, window, cx| view.triple_video(window, cx))),
                 )
                 .children(error.map(|error| {
                     button_row()
@@ -615,6 +620,80 @@ impl DetailView {
                                 ),
                         )
                 })),
+        )
+    }
+
+    fn reaction_button(
+        &self,
+        id: &'static str,
+        icon: &'static str,
+        label: &'static str,
+        count: Option<u64>,
+        selected: bool,
+    ) -> Button {
+        static TABULAR_NUMBERS: LazyLock<FontFeatures> =
+            LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+
+        self.tool_button(id, icon, label, selected)
+            .px_2p5()
+            .text_sm()
+            .child(label)
+            .when_some(count, |button, count| {
+                let exact = grouped_count(count);
+                let accessible_label = format!("{label} {exact}");
+                button
+                    .tooltip(exact)
+                    .accessibility_label(accessible_label)
+                    .child(
+                        div()
+                            .font_features(TABULAR_NUMBERS.clone())
+                            .child(compact_count(count)),
+                    )
+            })
+            .disabled(self.video_busy())
+    }
+
+    pub(in crate::detail) fn dislike_button(&self, cx: &Context<Self>) -> Option<Button> {
+        self.video_target()?;
+        if self.season.is_some() {
+            return None;
+        }
+        let disliked = self
+            .relation()
+            .is_some_and(|relation| relation.vote == Vote::Dislike);
+        Some(
+            self.tool_button(
+                "video-dislike",
+                "thumbs-down",
+                if disliked { "取消点踩" } else { "点踩" },
+                disliked,
+            )
+            .disabled(self.video_busy())
+            .toggled(disliked)
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.run_video_change(Change::ToggleDislike, window, cx);
+            })),
+        )
+    }
+
+    pub(in crate::detail) fn collection_subscription(&self, cx: &Context<Self>) -> Option<Button> {
+        let season = self.collection_id()?;
+        let subscribed = self.relation().and_then(|relation| relation.season_favored);
+        let label = match subscribed {
+            Some(true) => "取消合集订阅",
+            Some(false) => "订阅合集",
+            None => "合集订阅",
+        };
+        Some(
+            self.video_button(
+                "subscribe-video-collection",
+                label,
+                subscribed == Some(true),
+            )
+            .disabled(self.video_busy())
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.run_video_change(Change::SeasonSubscription(season), window, cx);
+            })),
         )
     }
 
@@ -644,6 +723,48 @@ impl DetailView {
         self.run_video_change(Change::WatchLater, window, cx);
     }
 
+    fn load_owner_following(&mut self, mid: NonZeroU64, cx: &mut Context<Self>) {
+        let Some(owner) = self.video().and_then(|video| video.owner_id) else {
+            return;
+        };
+        let actions = &mut self.tools.actions;
+        if self.season.is_some() || owner == mid || actions.owner_follow_request.is_some() {
+            return;
+        }
+        let api = self.api.clone();
+        actions.owner_follow_request = Some(cx.spawn(async move |view, cx| {
+            let following = cx
+                .background_executor()
+                .spawn(async move {
+                    let client = api.space_client().ok()?;
+                    if client.uid() != Some(mid) {
+                        return None;
+                    }
+                    client
+                        .relationship(mid, owner)
+                        .ok()
+                        .map(|relation| relation.follows())
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.tools.actions.owner_follow_request = None;
+                if following.is_some() {
+                    view.tools.actions.owner_following = following;
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(super) fn can_follow_owner(&self, owner: NonZeroU64) -> bool {
+        self.season.is_none()
+            && !matches!(self.tools.actions.viewer, Viewer::Signed { mid, .. } if mid == owner)
+    }
+
+    pub(super) fn owner_following(&self) -> bool {
+        self.tools.actions.owner_following == Some(true)
+    }
+
     pub(in crate::detail) fn toggle_owner_follow(&mut self, cx: &mut Context<Self>) {
         let Some(owner) = self.video().and_then(|video| video.owner_id) else {
             return;
@@ -655,6 +776,7 @@ impl DetailView {
             Ok(identity) => identity.mid(),
             Err(error) => return self.show_video_error(error, cx),
         };
+        self.tools.actions.owner_follow_request = None;
         let api = self.api.clone();
         let account_revision = AccountChanges::revision(cx, Purpose::Main);
         self.tools.actions.change_request = Some(cx.spawn(async move |view, cx| {
@@ -678,14 +800,21 @@ impl DetailView {
                         (RelationshipChange::Follow, "已关注。")
                     };
                     client.edit_relations(uid, RelationEdit::Relationship(owner, change))?;
-                    Ok(notice.to_owned())
+                    Ok((!relationship.follows(), notice))
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.tools.actions.change_request = None;
                 if account_revision == AccountChanges::revision(cx, Purpose::Main) {
-                    view.tools.notice =
-                        Some(result.map_err(|error: RequestError| error.to_string()));
+                    view.tools.notice = Some(match result {
+                        Ok((following, notice)) => {
+                            view.tools.actions.owner_following = Some(following);
+                            Ok(notice.to_owned())
+                        }
+                        Err(error) => Err(error.to_string()),
+                    });
+                } else {
+                    view.refresh_video_relation(cx);
                 }
                 cx.notify();
             });
@@ -770,6 +899,36 @@ impl DetailView {
             duration,
         ))
     }
+}
+
+fn compact_count(count: u64) -> String {
+    const WAN: u64 = 10_000;
+    const YI: u64 = WAN * WAN;
+    const TENTHS: u64 = 10;
+
+    if count < WAN {
+        return count.to_string();
+    }
+
+    let wan_tenths = count.div_ceil(WAN / TENTHS);
+    let (tenths, unit) = if wan_tenths < YI / WAN * TENTHS {
+        (wan_tenths, "万")
+    } else {
+        (count.div_ceil(YI / TENTHS), "亿")
+    };
+    format!("{}.{}{unit}", tenths / TENTHS, tenths % TENTHS)
+}
+
+fn grouped_count(count: u64) -> String {
+    let digits = count.to_string();
+    let mut grouped = String::with_capacity(digits.len() + (digits.len() - 1) / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
 }
 
 fn apply_stats(stats: &mut VideoStats, from: Relation, to: Relation) {

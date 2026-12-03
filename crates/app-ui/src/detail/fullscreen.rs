@@ -375,6 +375,8 @@ impl DetailView {
             .flex_wrap()
             .gap_2()
             .children(self.reaction_buttons(ActionSite::Fullscreen, cx))
+            .children(self.dislike_button(cx))
+            .children(self.collection_subscription(cx))
             .child(
                 ui::button("fullscreen-comments", "查看评论", false).on_click(cx.listener(
                     |view, _, window, cx| {
