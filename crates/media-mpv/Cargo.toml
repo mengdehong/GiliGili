@@ -19,3 +19,7 @@ gbm = { version = "0.18", default-features = false }
 glow.workspace = true
 khronos-egl.workspace = true
 video-frame.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+video-frame.workspace = true
+windows = { version = "0.62", features = ["Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }

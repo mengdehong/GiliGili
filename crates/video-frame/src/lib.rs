@@ -1,8 +1,10 @@
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(target_os = "windows")]
+pub mod windows;
 
 use image::RgbaImage;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 use std::sync::Arc;
 use std::sync::OnceLock;
 
@@ -10,12 +12,16 @@ use std::sync::OnceLock;
 pub enum Target {
     #[cfg(target_os = "linux")]
     DmaBuf(linux::Target),
+    #[cfg(target_os = "windows")]
+    D3d11(windows::Target),
 }
 
 #[derive(Clone)]
 pub enum SharedFrame {
     #[cfg(target_os = "linux")]
     DmaBuf(Arc<linux::Frame>),
+    #[cfg(target_os = "windows")]
+    D3d11(Arc<windows::Frame>),
 }
 
 impl SharedFrame {
@@ -23,6 +29,8 @@ impl SharedFrame {
         match *self {
             #[cfg(target_os = "linux")]
             Self::DmaBuf(ref frame) => frame.reject_import(_reason),
+            #[cfg(target_os = "windows")]
+            Self::D3d11(ref frame) => frame.reject_import(_reason),
         }
     }
 
@@ -30,6 +38,8 @@ impl SharedFrame {
         match *self {
             #[cfg(target_os = "linux")]
             Self::DmaBuf(ref frame) => [frame.buffer.width, frame.buffer.height],
+            #[cfg(target_os = "windows")]
+            Self::D3d11(ref frame) => frame.size(),
         }
     }
 }

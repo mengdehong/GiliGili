@@ -1,5 +1,7 @@
 #[cfg(target_os = "linux")]
 mod gpu;
+#[cfg(target_os = "windows")]
+mod windows;
 
 use std::{
     ffi::{CStr, c_void},
@@ -20,6 +22,8 @@ const DEFAULT_SIZE: [u32; 2] = [640, 360];
 enum Output<'mpv> {
     #[cfg(target_os = "linux")]
     Gpu(Box<gpu::GpuRenderer<'mpv>>),
+    #[cfg(target_os = "windows")]
+    D3d11(Box<windows::D3d11Renderer<'mpv>>),
     Software(SoftwareRenderer<'mpv>),
 }
 
@@ -59,7 +63,16 @@ impl<'mpv> Renderer<'mpv> {
             Some(renderer) => Output::Gpu(renderer),
             None => Output::Software(SoftwareRenderer::new(mpv)?),
         };
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "windows")]
+        let output =
+            match windows::D3d11Renderer::new(mpv, _target.map(|Target::D3d11(target)| target)) {
+                Ok(renderer) => Output::D3d11(Box::new(renderer)),
+                Err(error) => {
+                    eprintln!("D3D11 视频渲染初始化失败（{error}），已切换到软件输出");
+                    Output::Software(SoftwareRenderer::new(mpv)?)
+                }
+            };
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let output = Output::Software(SoftwareRenderer::new(mpv)?);
         let mut renderer = Self { mpv, output };
         renderer.set_hardware_decode(hardware_decode)?;
@@ -70,7 +83,7 @@ impl<'mpv> Renderer<'mpv> {
     pub fn set_hardware_decode(&mut self, mode: HardwareDecode) -> Result<(), String> {
         let value = match mode {
             HardwareDecode::Off => "no",
-            HardwareDecode::Auto if self.supports_super_resolution() => "auto",
+            HardwareDecode::Auto if self.supports_direct_hardware_decode() => "auto",
             HardwareDecode::Auto | HardwareDecode::AutoCopy => "auto-copy",
         };
         self.mpv
@@ -82,7 +95,19 @@ impl<'mpv> Renderer<'mpv> {
         match (&mut self.output, mode) {
             #[cfg(target_os = "linux")]
             (Output::Gpu(renderer), mode) => renderer.set_super_resolution(mode),
+            #[cfg(target_os = "windows")]
+            (Output::D3d11(_), _) => Ok(()),
             (Output::Software(_), _) => Ok(()),
+        }
+    }
+
+    fn supports_direct_hardware_decode(&self) -> bool {
+        match &self.output {
+            #[cfg(target_os = "linux")]
+            Output::Gpu(_) => true,
+            #[cfg(target_os = "windows")]
+            Output::D3d11(_) => true,
+            Output::Software(_) => false,
         }
     }
 
@@ -90,6 +115,8 @@ impl<'mpv> Renderer<'mpv> {
         match &self.output {
             #[cfg(target_os = "linux")]
             Output::Gpu(_) => true,
+            #[cfg(target_os = "windows")]
+            Output::D3d11(_) => false,
             Output::Software(_) => false,
         }
     }
@@ -98,6 +125,8 @@ impl<'mpv> Renderer<'mpv> {
         match &self.output {
             #[cfg(target_os = "linux")]
             Output::Gpu(renderer) => renderer.super_resolution(),
+            #[cfg(target_os = "windows")]
+            Output::D3d11(_) => SuperResolution::Off,
             Output::Software(_) => SuperResolution::Off,
         }
     }
@@ -113,6 +142,8 @@ impl<'mpv> Renderer<'mpv> {
         match &mut self.output {
             #[cfg(target_os = "linux")]
             Output::Gpu(renderer) => renderer.frame(orient(size, rotation), rotation),
+            #[cfg(target_os = "windows")]
+            Output::D3d11(renderer) => renderer.frame(orient(size, rotation), rotation),
             Output::Software(renderer) => renderer
                 .frame(size, rotation)
                 .map(|frame| frame.map(Frame::Pixels)),
@@ -124,6 +155,11 @@ impl<'mpv> Renderer<'mpv> {
             #[cfg(target_os = "linux")]
             Output::Gpu(renderer) => {
                 let SharedFrame::DmaBuf(frame) = _frame;
+                renderer.capture(frame)
+            }
+            #[cfg(target_os = "windows")]
+            Output::D3d11(renderer) => {
+                let SharedFrame::D3d11(frame) = _frame;
                 renderer.capture(frame)
             }
             Output::Software(_) => Err("视频画面不可用".into()),

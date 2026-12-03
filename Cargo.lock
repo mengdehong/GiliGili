@@ -3677,8 +3677,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-windows"
 version = "0.3.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0613af77cece0b3ed9086a77a4f799010ff9f0ce2be32766e5eea738a7c1858"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_windows 0.35.2",
@@ -3698,6 +3696,7 @@ dependencies = [
  "raw-window-handle",
  "smallvec",
  "uuid",
+ "video-frame",
  "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-numerics 0.3.1",
@@ -5017,6 +5016,7 @@ dependencies = [
  "tempfile",
  "url",
  "video-frame",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -8987,6 +8987,7 @@ version = "0.1.0"
 dependencies = [
  "drm-fourcc",
  "image",
+ "windows 0.62.2",
 ]
 
 [[package]]
