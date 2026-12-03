@@ -5,14 +5,14 @@ use app_core::{
     accounts::{Identity, Purpose},
 };
 use gpui_kit::{
-    Anchor, App, Context, Div, ElementId, Focusable, Stateful, Task, WeakEntity, Window,
+    Anchor, App, Context, Div, ElementId, Focusable, Stateful, Task, Window,
     WindowButton, WindowButtonLayout,
     assets::IconName,
     base::{LayoutDirection, LogicalStyledExt, motion::Transition},
     component::{
         ActiveTheme, Icon, Selectable, Sizable, Size, TITLE_BAR_HEIGHT, TitleBar,
         button::{Button, ButtonVariants},
-        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+        menu::{DropdownMenu, PopupMenuItem},
         tab::{Tab, TabBar},
     },
     div,
@@ -280,43 +280,22 @@ impl MainView {
                                 })),
                         ),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_none()
-                        .gap(px(TOOLBAR_GAP * scale))
-                        .border_t_1()
-                        .border_color(rgb(palette.border))
-                        .pt(px(TOOLBAR_INSET * scale))
-                        .child(
-                            nav_button(
-                                "window-actions",
-                                Icon::new(IconName::Ellipsis).size(px(16. * scale)),
-                                Some("窗口操作"),
-                                false,
-                                sidebar,
-                                scale,
-                                palette,
-                            )
-                            .dropdown_menu_with_anchor(
-                                Anchor::BottomLeft,
-                                {
-                                    let view = cx.weak_entity();
-                                    move |menu, _, _| Self::window_menu(menu, &view)
-                                },
-                            ),
-                        )
-                        .when(me_visible, |footer| {
-                            footer.child(self.navigation_item(
+                .when(me_visible, |bar| {
+                    bar.child(
+                        div()
+                            .flex_none()
+                            .border_t_1()
+                            .border_color(rgb(palette.border))
+                            .pt(px(TOOLBAR_INSET * scale))
+                            .child(self.navigation_item(
                                 Destination::Me,
                                 active,
                                 sidebar,
                                 palette,
                                 cx,
-                            ))
-                        }),
-                )
+                            )),
+                    )
+                })
                 .when(!pinned, |bar| {
                     bar.child(horizontal_split_handle(
                         "sidebar-divider",
@@ -343,7 +322,11 @@ impl MainView {
                 });
         }
 
-        let overflow = destinations.split_off(destinations.len().min(4));
+        let overflow = if destinations.len() > 5 {
+            destinations.split_off(4)
+        } else {
+            Vec::new()
+        };
         let overflow_selected = active.is_some_and(|active| overflow.contains(&active));
         let weak = cx.weak_entity();
         chrome
@@ -356,46 +339,45 @@ impl MainView {
                     self.navigation_item(destination, active, None, palette, cx)
                 }),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .relative()
-                    .child(
-                        nav_button(
-                            "navigation-more",
-                            Icon::new(IconName::Ellipsis).size(px(16. * scale)),
-                            Some("更多"),
-                            overflow_selected,
-                            None,
-                            scale,
-                            palette,
+            .when(!overflow.is_empty(), |bar| {
+                bar.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .relative()
+                        .child(
+                            nav_button(
+                                "navigation-more",
+                                Icon::new(IconName::Ellipsis).size(px(16. * scale)),
+                                Some("更多"),
+                                overflow_selected,
+                                None,
+                                scale,
+                                palette,
+                            )
+                            .dropdown_menu_with_anchor(
+                                Anchor::BottomRight,
+                                move |mut menu, _, _| {
+                                    for &destination in &overflow {
+                                        let weak = weak.clone();
+                                        menu = menu.item(
+                                            PopupMenuItem::new(destination.label())
+                                                .icon(destination.icon())
+                                                .on_click(move |_, window, cx| {
+                                                    let _ = weak.update(cx, |view, cx| {
+                                                        view.navigate(destination, window, cx)
+                                                    });
+                                                }),
+                                        );
+                                    }
+                                    menu
+                                },
+                            ),
                         )
-                        .dropdown_menu_with_anchor(
-                            Anchor::BottomRight,
-                            move |mut menu, _, _| {
-                                for &destination in &overflow {
-                                    let weak = weak.clone();
-                                    menu = menu.item(
-                                        PopupMenuItem::new(destination.label())
-                                            .icon(destination.icon())
-                                            .on_click(move |_, window, cx| {
-                                                let _ = weak.update(cx, |view, cx| {
-                                                    view.navigate(destination, window, cx)
-                                                });
-                                            }),
-                                    );
-                                }
-                                if !overflow.is_empty() {
-                                    menu = menu.separator();
-                                }
-                                Self::window_menu(menu, &weak)
-                            },
-                        ),
-                    )
-                    .children(overflow_selected.then(|| marker(true, scale, palette))),
-            )
+                        .children(overflow_selected.then(|| marker(true, scale, palette))),
+                )
+            })
     }
 
     fn navigation_item(
@@ -713,25 +695,6 @@ impl MainView {
                     )
                 }),
         ]
-    }
-
-    fn window_menu(menu: PopupMenu, view: &WeakEntity<Self>) -> PopupMenu {
-        let for_file = view.clone();
-        let for_window = view.clone();
-        menu.item(
-            PopupMenuItem::new("打开本地视频")
-                .icon(IconName::FolderOpen)
-                .on_click(move |_, window, cx| {
-                    let _ = for_file.update(cx, |view, cx| view.open_local_file(window, cx));
-                }),
-        )
-        .item(
-            PopupMenuItem::new("新窗口")
-                .icon(IconName::Plus)
-                .on_click(move |_, _, cx| {
-                    let _ = for_window.update(cx, |view, cx| view.open_window(cx));
-                }),
-        )
     }
 
     pub(crate) fn icon_button(

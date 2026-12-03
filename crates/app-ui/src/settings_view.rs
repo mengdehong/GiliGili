@@ -194,6 +194,13 @@ impl MainView {
             #[cfg(any(target_os = "linux", windows))]
             row(
                 Section::Desktop,
+                "添加到系统打开方式",
+                "在系统菜单中用 GiliGili 打开常用视频文件",
+                self.video_association_control(palette, cx).into_any_element(),
+            ),
+            #[cfg(any(target_os = "linux", windows))]
+            row(
+                Section::Desktop,
                 "B 站深度链接",
                 "允许系统用 GiliGili 打开 bilibili:// 链接",
                 Button::new("register-bilibili-links")
@@ -1140,6 +1147,37 @@ impl MainView {
                     cx.listener(move |view, _, window, cx| view.edit_settings(window, cx, update)),
                 ),
         )
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    fn video_association_control(&self, palette: Palette, cx: &Context<Self>) -> Div {
+        use crate::desktop::VideoAssociation;
+
+        let (label, enabled, busy, error) = match cx.global::<VideoAssociation>() {
+            VideoAssociation::Loading => ("正在读取…", false, true, None),
+            VideoAssociation::Ready(enabled, error) => (
+                if *enabled { "已开启" } else { "已关闭" },
+                *enabled,
+                false,
+                error.as_ref(),
+            ),
+            VideoAssociation::Changing(enabled) => ("正在更新…", *enabled, true, None),
+            VideoAssociation::Unavailable(error) => ("重试", false, false, Some(error)),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_1()
+            .child(
+                Button::new("video-open-with")
+                    .label(label)
+                    .accessibility_label("添加到系统打开方式")
+                    .toggled(enabled)
+                    .disabled(busy)
+                    .on_click(|_, _, cx| VideoAssociation::toggle(cx)),
+            )
+            .children(error.map(|error| div().text_color(rgb(palette.muted)).child(error.clone())))
     }
 
     fn order_editor<T: Copy + 'static>(

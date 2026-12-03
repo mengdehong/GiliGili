@@ -1,4 +1,4 @@
-use std::{env, io, time::Duration};
+use std::{env, io, path::PathBuf, time::Duration};
 
 use app_core::links::LinkTarget;
 use async_channel::{Receiver, Sender};
@@ -15,10 +15,12 @@ use tokio::{
 };
 
 const MAX_URI_BYTES: usize = 32 * 1024;
+const MAX_PATH_BYTES: usize = 128 * 1024;
 const MAX_TOKEN_BYTES: usize = 4096;
-const MAX_FRAME_BYTES: usize = 2 * (MAX_URI_BYTES + MAX_TOKEN_BYTES) + 64;
+const MAX_FRAME_BYTES: usize = 6 * (MAX_PATH_BYTES + MAX_TOKEN_BYTES) + 128;
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(2);
 const ACCEPTED: u8 = 1;
+pub(super) const OPEN_FILE: &str = "--open-file";
 
 pub enum Startup {
     Primary(Receiver<Activation>),
@@ -27,13 +29,25 @@ pub enum Startup {
 
 #[derive(Deserialize, Serialize)]
 struct Handoff {
-    uri: String,
+    target: HandoffTarget,
     #[cfg(target_os = "linux")]
     token: Option<String>,
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+enum HandoffTarget {
+    Raise,
+    Link(String),
+    LocalVideo(PathBuf),
+}
+
+pub enum Target {
+    Link(LinkTarget),
+    LocalVideo(PathBuf),
+}
+
 pub struct Activation {
-    pub(super) target: Option<LinkTarget>,
+    pub(super) target: Option<Target>,
     #[cfg(target_os = "linux")]
     token: Option<String>,
 }
@@ -42,24 +56,60 @@ impl TryFrom<Handoff> for Activation {
     type Error = io::Error;
 
     fn try_from(handoff: Handoff) -> io::Result<Self> {
-        let uri = &handoff.uri;
-        let target = if uri.is_empty() || uri.eq_ignore_ascii_case("bilibili://root") {
-            None
-        } else {
-            Some(
+        let target = match handoff.target {
+            HandoffTarget::Raise => None,
+            HandoffTarget::Link(uri) => Some(Target::Link(
                 (uri.len() <= MAX_URI_BYTES)
-                    .then(|| LinkTarget::parse_app_url(uri))
+                    .then(|| LinkTarget::parse_app_url(&uri))
                     .flatten()
-                    .ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::InvalidInput, "无法识别哔哩哔哩深度链接")
-                    })?,
-            )
+                    .ok_or_else(invalid_link)?,
+            )),
+            HandoffTarget::LocalVideo(path) => {
+                if !path.is_absolute()
+                    || !path
+                        .to_str()
+                        .is_some_and(|text| text.len() <= MAX_PATH_BYTES && !text.contains('\0'))
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "无法识别本地视频路径",
+                    ));
+                }
+                Some(Target::LocalVideo(path))
+            }
         };
         Ok(Self {
             target,
             #[cfg(target_os = "linux")]
             token: handoff.token.filter(valid_token),
         })
+    }
+}
+
+fn invalid_link() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "无法识别哔哩哔哩深度链接")
+}
+
+fn startup_target() -> io::Result<HandoffTarget> {
+    let mut args = env::args_os().skip(1);
+    let Some(first) = args.next() else {
+        return Ok(HandoffTarget::Raise);
+    };
+    if first == OPEN_FILE {
+        let path = args
+            .next()
+            .filter(|path| !path.is_empty() && args.next().is_none())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "请指定一个本地视频文件"))?;
+        return Ok(HandoffTarget::LocalVideo(std::path::absolute(path)?));
+    }
+    let uri = first.into_string().map_err(|_| invalid_link())?;
+    if args.next().is_some() {
+        return Err(invalid_link());
+    }
+    if uri.is_empty() || uri.eq_ignore_ascii_case("bilibili://root") {
+        Ok(HandoffTarget::Raise)
+    } else {
+        Ok(HandoffTarget::Link(uri))
     }
 }
 
@@ -83,16 +133,9 @@ fn valid_token(token: &String) -> bool {
 }
 
 pub fn start() -> io::Result<Startup> {
-    let mut args = env::args_os().skip(1);
-    let uri = args
-        .next()
-        .unwrap_or_default()
-        .into_string()
-        .ok()
-        .filter(|_| args.next().is_none())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "无法识别哔哩哔哩深度链接"))?;
+    let target = startup_target()?;
     let activation = Activation::try_from(Handoff {
-        uri: uri.clone(),
+        target: target.clone(),
         #[cfg(target_os = "linux")]
         token: None,
     })?;
@@ -104,7 +147,7 @@ pub fn start() -> io::Result<Startup> {
         Ok(listener) => listener,
         Err(error) if address_in_use(&error) => {
             let handoff = Handoff {
-                uri,
+                target,
                 #[cfg(target_os = "linux")]
                 token: env::var("XDG_ACTIVATION_TOKEN").ok().filter(valid_token),
             };
@@ -118,7 +161,7 @@ pub fn start() -> io::Result<Startup> {
     let (sender, receiver) = async_channel::bounded(32);
     sender.try_send(activation).expect("new activation channel");
     std::thread::Builder::new()
-        .name("giligili-links".into())
+        .name("giligili-activation".into())
         .spawn(move || {
             runtime.block_on(async move {
                 while let Ok(mut stream) = listener.accept().await {
@@ -144,7 +187,7 @@ async fn forward(name: interprocess::local_socket::Name<'_>, handoff: Handoff) -
         ACCEPTED => Ok(()),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "主窗口拒绝了深度链接",
+            "主窗口拒绝了打开请求",
         )),
     }
 }
@@ -158,7 +201,7 @@ async fn receive(stream: &mut Stream, sender: &Sender<Activation>) -> io::Result
         .await?;
     let frame = frame
         .strip_suffix(b"\n")
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "无效的深度链接"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "无效的打开请求"))?;
     let activation = Activation::try_from(serde_json::from_slice::<Handoff>(frame)?)?;
     sender
         .send(activation)
@@ -236,49 +279,13 @@ fn verify_peer(stream: &Stream) -> io::Result<()> {
 
 #[cfg(target_os = "linux")]
 pub fn register_protocol() -> io::Result<()> {
-    use std::{fs, io::Write};
-
     use gio_unix::{DesktopAppInfo, prelude::AppInfoExt};
 
-    const FILE_NAME: &str = "giligili.desktop";
     const HANDLER: &str = "x-scheme-handler/bilibili";
-
-    let executable = env::current_exe()?;
-    let executable = executable
-        .to_str()
-        .filter(|path| !path.contains(['=', '\n', '\r']))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "应用路径无法写入桌面入口"))?;
-    let mut command = String::new();
-    for ch in executable.chars() {
-        match ch {
-            '\\' => command.push_str(r"\\\\"),
-            '"' | '`' | '$' => {
-                command.push_str(r"\\");
-                command.push(ch);
-            }
-            '%' => command.push_str("%%"),
-            '\t' => command.push_str(r"\t"),
-            ch => command.push(ch),
-        }
-    }
-    if executable
-        .bytes()
-        .any(|byte| b" \t\"'\\><~|&;$*?#()`".contains(&byte))
-    {
-        command = format!("\"{command}\"");
-    }
-    let applications = dirs::data_dir()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "找不到应用数据目录"))?
-        .join("applications");
-    fs::create_dir_all(&applications)?;
-    let mut entry = tempfile::NamedTempFile::new_in(&applications)?;
-    write!(
-        entry,
-        "[Desktop Entry]\nType=Application\nName={}\nExec={command} %u\nMimeType={HANDLER};\nStartupWMClass=giligili\nStartupNotify=true\nNoDisplay=true\n",
-        crate::APP_NAME,
-    )?;
-    let path = applications.join(FILE_NAME);
-    entry.persist(&path)?;
+    let _write = super::MIME_ASSOCIATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let path = super::write_desktop_entry("giligili.desktop", "%u", &format!("{HANDLER};"))?;
     let app = DesktopAppInfo::from_filename(path)
         .ok_or_else(|| io::Error::other("系统无法读取 GiliGili 的桌面入口"))?;
     app.set_as_default_for_type(HANDLER)

@@ -38,20 +38,21 @@ use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
     num::NonZeroU64,
+    path::PathBuf,
     rc::Rc,
     sync::Arc,
     time::Duration,
 };
 
 use gpui_kit::{
-    AnyWindowHandle, Context, DispatchPhase, Entity, FocusHandle, Global, MouseButton,
-    MouseDownEvent, NavigationDirection, PathPromptOptions, QuitMode, ScrollHandle, Subscription,
-    Task, WeakEntity, Window, WindowVisibility, actions,
+    AnyWindowHandle, Context, DispatchPhase, Entity, ExternalPaths, FocusHandle, Global,
+    MouseButton, MouseDownEvent, NavigationDirection, QuitMode, ScrollHandle, Subscription, Task,
+    WeakEntity, Window, WindowVisibility, actions,
     base::{
         input::{InputEvent, InputState},
         motion::TransitionState,
     },
-    canvas, div,
+    canvas, component::WindowExt, div,
     prelude::*,
     px, rgb,
 };
@@ -256,7 +257,6 @@ struct MainView {
     live_input_invalid: bool,
     season_request: Option<Task<()>>,
     playback_link_status: Option<String>,
-    local_file_prompt: Option<Task<()>>,
     favorite_picker: settings_view::FavoritePicker,
     blacklist: settings_view::BlacklistSettings,
     comment_keywords: Entity<InputState>,
@@ -273,6 +273,8 @@ struct MainView {
     appearance_observer: (AnyWindowHandle, Subscription),
     window_events: Option<[Subscription; 3]>,
     _shared_settings: Subscription,
+    #[cfg(any(target_os = "linux", windows))]
+    _video_association: Subscription,
     _message_events: Subscription,
     _account_events: Subscription,
     _live_input_events: Subscription,
@@ -436,7 +438,6 @@ impl MainView {
             live_input_invalid: false,
             season_request: None,
             playback_link_status: None,
-            local_file_prompt: None,
             favorite_picker: settings_view::FavoritePicker::default(),
             blacklist,
             comment_keywords,
@@ -453,6 +454,8 @@ impl MainView {
             appearance_observer: Self::observe_appearance(window, cx),
             window_events: None,
             _shared_settings: shared_settings,
+            #[cfg(any(target_os = "linux", windows))]
+            _video_association: cx.observe_global::<desktop::VideoAssociation>(|_, cx| cx.notify()),
             _message_events: message_events,
             _account_events: account_events,
             _live_input_events: live_input_events,
@@ -1104,38 +1107,14 @@ impl MainView {
         self.show_current(window, cx);
     }
 
-    fn open_local_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.local_file_prompt.is_some() {
+    fn open_local_video(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = platform::desktop::video::validate_path(&path) {
+            window.push_notification(format!("无法打开本地视频：{error}"), cx);
             return;
         }
-        let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("打开本地视频".into()),
-        });
-        self.local_file_prompt = Some(cx.spawn_in(window, async move |view, cx| {
-            let result = match prompt.await {
-                Ok(Ok(paths)) => Ok(paths.and_then(|paths| paths.into_iter().next())),
-                Ok(Err(error)) => Err(format!("无法打开文件选择器。{error}")),
-                Err(_) => Err("文件选择器已关闭。".into()),
-            };
-            let _ = view.update_in(cx, |view, window, cx| {
-                view.local_file_prompt = None;
-                match result {
-                    Ok(Some(path)) => {
-                        view.leave_current(window, cx);
-                        let detail =
-                            cx.new(|cx| DetailView::local(path, view.timer.clone(), window, cx));
-                        view.push_detail(detail, window, cx);
-                    }
-                    Ok(None) => {}
-                    Err(error) => view.playback_link_status = Some(error),
-                }
-                cx.notify();
-            });
-        }));
-        cx.notify();
+        self.leave_current(window, cx);
+        let detail = cx.new(|cx| DetailView::local(path, self.timer.clone(), window, cx));
+        self.push_detail(detail, window, cx);
     }
 
     fn open_cached(
@@ -1725,6 +1704,13 @@ impl Render for MainView {
             .line_height(px(22. * self.settings.scale()))
             .key_context("GiliGili")
             .track_focus(&self.focus)
+            .on_drop(cx.listener(|view, paths: &ExternalPaths, window, cx| {
+                if let [path] = paths.paths() {
+                    view.open_local_video(path.clone(), window, cx);
+                } else {
+                    window.push_notification("请一次拖入一个本地视频文件", cx);
+                }
+            }))
             .capture_any_mouse_up(cx.listener(|view, event: &gpui_kit::MouseUpEvent, _, _| {
                 if event.button == gpui_kit::MouseButton::Left {
                     view.cover_press.take();
@@ -1905,6 +1891,8 @@ pub fn run(
     app.on_reopen(desktop::Desktop::show);
     app.run(move |cx| {
         gpui_kit::init(cx);
+        #[cfg(any(target_os = "linux", windows))]
+        desktop::VideoAssociation::load(cx);
         ui::icons::install(cx);
         let (settings, mut settings_error) = match local.load_settings() {
             Ok(mut settings) => {
