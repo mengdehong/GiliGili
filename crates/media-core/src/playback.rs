@@ -3,7 +3,7 @@ pub mod stream;
 use std::{
     io,
     path::{Path, PathBuf},
-    pin::pin,
+    pin::{Pin, pin},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -13,8 +13,9 @@ use std::{
 
 use async_io::Timer;
 use futures_util::future::{Either, select};
-use image::RgbaImage;
 use serde::{Deserialize, Serialize};
+
+pub use video_frame::{BgraImage, SharedFrame, Target};
 
 use crate::{playlist::EndBehavior, source::Source};
 
@@ -40,6 +41,14 @@ pub trait Player {
     fn audio_gate(&self) -> AudioGate;
     fn send(&self, command: Command);
     fn resize(&self, width: f32, height: f32, scale: f32);
+    fn capture(
+        &self,
+        frame: SharedFrame,
+    ) -> Pin<Box<dyn std::future::Future<Output = Result<BgraImage, String>> + Send>> {
+        let (reply, captured) = async_channel::bounded(1);
+        self.send(Command::CaptureFrame { frame, reply });
+        Box::pin(async move { captured.recv().await.map_err(|_| "播放器已关闭。")? })
+    }
 }
 
 #[derive(Clone, Default)]
@@ -56,9 +65,8 @@ impl AudioGate {
 }
 
 pub enum Frame {
-    Pixels(RgbaImage),
-    #[cfg(target_os = "linux")]
-    Shared(Arc<video_frame::Frame>),
+    Pixels(BgraImage),
+    Shared(SharedFrame),
 }
 
 #[derive(Default)]
@@ -221,10 +229,9 @@ pub enum Command {
     SetSegmentMute(bool),
     SetSuperResolution(SuperResolution),
     Resize([u32; 2]),
-    #[cfg(target_os = "linux")]
     CaptureFrame {
-        frame: Arc<video_frame::Frame>,
-        reply: async_channel::Sender<Result<RgbaImage, String>>,
+        frame: SharedFrame,
+        reply: async_channel::Sender<Result<BgraImage, String>>,
     },
     Rotate(u16),
     SetSubtitle {
@@ -273,8 +280,7 @@ pub struct Options {
     pub mode: Mode,
     pub video: VideoOptions,
     pub output: OutputOptions,
-    #[cfg(target_os = "linux")]
-    pub target: Option<video_frame::Target>,
+    pub target: Option<Target>,
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -296,6 +302,7 @@ pub struct Status {
     pub seekable: bool,
     pub seek_revision: u64,
     pub confirmed_position: Option<Duration>,
+    pub danmaku_clock: crate::danmaku::Clock,
     pub display_size: Option<[u32; 2]>,
     pub info: Option<Arc<PlaybackInfo>>,
     pub subtitle_revision: u64,

@@ -10,11 +10,14 @@ use std::{
 
 use gbm::{BufferObjectFlags, Device, Modifier};
 use glow::HasContext;
-use image::RgbaImage;
 use khronos_egl as egl;
-use video_frame::{Buffer, Frame};
+use media_core::playback::BgraImage;
+use video_frame::{
+    ImportFeedback,
+    linux::{Buffer, Frame},
+};
 
-use super::{Display, procedure, read_pixels, render_image};
+use super::{Display, Framebuffer, procedure, read_pixels, render_image};
 
 const POOL_SIZE: usize = 4;
 const LINUX_DMA_BUF_EXT: egl::Enum = 0x3270;
@@ -44,6 +47,7 @@ type DupFence = unsafe extern "system" fn(egl::EGLDisplay, *mut c_void) -> egl::
 struct Interop {
     display: egl::Display,
     gl: Rc<glow::Context>,
+    import_feedback: Arc<ImportFeedback>,
     create_image: CreateImage,
     destroy_image: DestroyImage,
     bind_image: BindImage,
@@ -75,6 +79,7 @@ impl Interop {
             Self {
                 display: display.handle,
                 gl,
+                import_feedback: Arc::default(),
                 create_image: std::mem::transmute(procedure(display.api, "eglCreateImageKHR")?),
                 destroy_image: std::mem::transmute(procedure(display.api, "eglDestroyImageKHR")?),
                 bind_image: std::mem::transmute(procedure(
@@ -111,7 +116,7 @@ impl Interop {
 }
 
 pub(super) struct SharedPool {
-    slots: Vec<Slot>,
+    pub(super) slots: Vec<Slot>,
     interop: Rc<Interop>,
     gbm: Device<File>,
 }
@@ -178,11 +183,11 @@ impl SharedPool {
         if let Some(index) = self
             .slots
             .iter()
-            .position(|slot| slot.available() && slot.size() == size)
+            .position(|slot| !slot.is_leased() && slot.size() == size)
         {
             return Ok(Some(&mut self.slots[index]));
         }
-        if let Some(index) = self.slots.iter().position(Slot::available) {
+        if let Some(index) = self.slots.iter().position(|slot| !slot.is_leased()) {
             self.slots[index] = self.allocate(size)?;
             return Ok(Some(&mut self.slots[index]));
         }
@@ -193,19 +198,14 @@ impl SharedPool {
         Ok(self.slots.last_mut())
     }
 
-    pub(super) fn capture(&self, frame: &Frame) -> Result<RgbaImage, String> {
-        let slot = self
-            .slots
-            .iter()
-            .find(|slot| ptr::eq(slot.lease.as_ptr(), frame))
-            .ok_or("视频画面已经失效")?;
-        let size = slot.size();
-        let pixels = frame
-            .readback(CAPTURE_TIMEOUT, || {
-                read_pixels(&self.interop.gl, slot.fbo, size)
-            })
-            .ok_or("等待共享视频帧超时")??;
-        render_image(size, pixels, 0)
+    pub(super) fn import_failure(&self) -> Option<&str> {
+        self.interop.import_feedback.failure()
+    }
+
+    pub(super) fn retire(&mut self) -> Result<(Framebuffer, Vec<Slot>), String> {
+        let framebuffer = Framebuffer::new(self.interop.gl.clone())?;
+        self.slots.retain(Slot::is_leased);
+        Ok((framebuffer, std::mem::take(&mut self.slots)))
     }
 }
 
@@ -218,6 +218,20 @@ pub(super) struct Slot {
 }
 
 impl Slot {
+    pub(super) fn capture(slots: &[Self], frame: &Frame) -> Result<BgraImage, String> {
+        let slot = slots
+            .iter()
+            .find(|slot| ptr::eq(slot.lease.as_ptr(), frame))
+            .ok_or("视频画面已经失效")?;
+        let size = slot.size();
+        let pixels = frame
+            .readback(CAPTURE_TIMEOUT, || {
+                read_pixels(&slot.interop.gl, slot.fbo, size)
+            })
+            .ok_or("等待共享视频帧超时")??;
+        render_image(size, pixels, 0)
+    }
+
     fn new(interop: Rc<Interop>, buffer: Buffer) -> Result<Self, String> {
         let modifier = Buffer::MODIFIER;
         let attributes = [
@@ -298,12 +312,16 @@ impl Slot {
         [self.buffer.width, self.buffer.height]
     }
 
-    fn available(&self) -> bool {
-        self.lease.strong_count() == 0
+    pub(super) fn is_leased(&self) -> bool {
+        self.lease.strong_count() != 0
     }
 
     pub(super) fn publish(&mut self) -> Result<Arc<Frame>, String> {
-        let frame = Arc::new(Frame::new(self.buffer.clone(), self.interop.fence()?));
+        let frame = Arc::new(Frame::new(
+            self.buffer.clone(),
+            self.interop.fence()?,
+            self.interop.import_feedback.clone(),
+        ));
         self.lease = Arc::downgrade(&frame);
         Ok(frame)
     }

@@ -86,6 +86,55 @@ impl PlatformAtlas for DirectXAtlas {
     fn remove(&self, key: &AtlasKey) {
         self.0.lock().remove(key);
     }
+
+    fn video_target(&self) -> Option<video_frame::Target> {
+        let lock = self.0.lock();
+        Some(video_frame::Target::D3d11(
+            video_frame::windows::Target::new(lock.backend.device.clone()),
+        ))
+    }
+
+    fn get_or_insert_video_frame(
+        &self,
+        key: AtlasKey,
+        frame: video_frame::SharedFrame,
+    ) -> anyhow::Result<Option<AtlasTile>> {
+        let video_frame::SharedFrame::D3d11(frame) = frame;
+        self.0
+            .lock()
+            .get_or_insert_with_backend(key, |backend, key| {
+                anyhow::ensure!(key.texture_kind() == AtlasTextureKind::Polychrome);
+                let [width, height] = frame.size();
+                let tile = backend
+                    .allocate(
+                        Size {
+                            width: DevicePixels(width.try_into()?),
+                            height: DevicePixels(height.try_into()?),
+                        },
+                        AtlasTextureKind::Polychrome,
+                    )
+                    .ok_or_else(|| anyhow::anyhow!("failed to allocate video atlas tile"))?;
+                let copied = backend
+                    .texture(tile.texture_id)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("allocated video tile refers to a missing texture")
+                    })
+                    .and_then(|texture| {
+                        frame.copy_into(
+                            &backend.device,
+                            &backend.device_context,
+                            &texture.texture,
+                            [tile.bounds.origin.x.0 as u32, tile.bounds.origin.y.0 as u32],
+                        )?;
+                        Ok(())
+                    });
+                if let Err(error) = copied {
+                    backend.remove(tile);
+                    return Err(error);
+                }
+                Ok(Some(tile))
+            })
+    }
 }
 
 impl AtlasBackend for DirectXAtlasTextures {

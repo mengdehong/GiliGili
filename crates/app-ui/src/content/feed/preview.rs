@@ -12,7 +12,7 @@ use media_core::{
     source::Source,
 };
 
-use crate::{MainView, application, detail::VideoFrame, playback, playback_backend};
+use crate::{MainView, application, playback::VideoFrame, playback_backend};
 
 pub(super) struct Preview {
     pub(super) id: VideoId,
@@ -82,7 +82,6 @@ impl MainView {
                         mode: Mode::Video,
                         video: VideoOptions::default(),
                         output,
-                        #[cfg(target_os = "linux")]
                         target: window.video_target(),
                     };
                     let Ok((player, mut updates)) = playback_backend(cx).start(
@@ -115,11 +114,7 @@ impl MainView {
                                         .update(cx, |frame, cx| frame.replace(None, window, cx));
                                 } else if let Some(frame) = update.frame {
                                     preview.frame.update(cx, |view, cx| {
-                                        view.replace(
-                                            Some(playback::render_frame(frame)),
-                                            window,
-                                            cx,
-                                        );
+                                        view.replace(Some(frame), window, cx);
                                     });
                                 }
                             });

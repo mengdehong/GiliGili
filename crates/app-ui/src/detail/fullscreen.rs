@@ -292,6 +292,7 @@ impl DetailView {
                 div()
                     .id("fullscreen-player-controls")
                     .opacity(presence.progress)
+                    .block_mouse_except_scroll()
                     .on_hover(cx.listener(|view, hovered, window, cx| {
                         view.fullscreen.hovered = *hovered;
                         view.show_controls(window, cx);

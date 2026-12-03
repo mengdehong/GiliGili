@@ -87,7 +87,7 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.cached.is_none() && self.danmaku.composer.is_none() && self.bind_danmaku().is_some()
+        if self.cached.is_none() && self.danmaku.composer.is_none() && self.bind_danmaku(cx).is_some()
         {
             self.danmaku.refresh_account(&self.api);
             self.danmaku.composer = Some(Composer::new(window, cx));

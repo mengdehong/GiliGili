@@ -50,8 +50,7 @@ pub struct RenderImage {
 
 enum ImageData {
     Pixels(SmallVec<[Frame; 1]>),
-    #[cfg(target_os = "linux")]
-    Shared(std::sync::Arc<video_frame::Frame>),
+    Shared(video_frame::SharedFrame),
 }
 
 impl PartialEq for RenderImage {
@@ -77,15 +76,13 @@ impl RenderImage {
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[allow(missing_docs)]
-    pub fn from_video_frame(frame: std::sync::Arc<video_frame::Frame>) -> Self {
+    pub fn from_video_frame(frame: video_frame::SharedFrame) -> Self {
         Self::with_data(ImageData::Shared(frame))
     }
 
-    #[cfg(target_os = "linux")]
     #[allow(missing_docs)]
-    pub fn video_frame(&self) -> Option<&std::sync::Arc<video_frame::Frame>> {
+    pub(crate) fn video_frame(&self) -> Option<&video_frame::SharedFrame> {
         match &self.data {
             ImageData::Shared(frame) => Some(frame),
             ImageData::Pixels(_) => None,
@@ -95,7 +92,6 @@ impl RenderImage {
     fn raster_frame(&self, frame_index: usize) -> Option<&Frame> {
         match &self.data {
             ImageData::Pixels(data) => data.get(frame_index),
-            #[cfg(target_os = "linux")]
             ImageData::Shared(_) => None,
         }
     }
@@ -108,9 +104,9 @@ impl RenderImage {
 
     /// Get the size of this image, in pixels.
     pub fn size(&self, frame_index: usize) -> Size<DevicePixels> {
-        #[cfg(target_os = "linux")]
         if let Some(frame) = self.video_frame().filter(|_| frame_index == 0) {
-            return size(frame.buffer.width.into(), frame.buffer.height.into());
+            let [width, height] = frame.size();
+            return size(width.into(), height.into());
         }
         self.raster_frame(frame_index)
             .map(|frame| {
@@ -137,7 +133,6 @@ impl RenderImage {
     pub fn frame_count(&self) -> usize {
         match &self.data {
             ImageData::Pixels(data) => data.len(),
-            #[cfg(target_os = "linux")]
             ImageData::Shared(_) => 1,
         }
     }

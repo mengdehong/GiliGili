@@ -219,7 +219,7 @@ impl LiveView {
         if self.screenshot.is_some() {
             return;
         }
-        let Some(frame) = self.frame.read(cx).image.clone() else {
+        let Some(frame) = self.frame.read(cx).current.clone() else {
             self.feedback = Some("截图失败，当前画面尚未就绪。".into());
             cx.notify();
             return;

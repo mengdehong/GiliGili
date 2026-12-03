@@ -230,3 +230,6 @@ priority = -1
 [lints.rust.unexpected_cfgs]
 level = "allow"
 priority = 0
+
+[target.'cfg(target_os = "windows")'.dependencies.video-frame]
+path = "../../crates/video-frame"

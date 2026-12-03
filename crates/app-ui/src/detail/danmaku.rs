@@ -16,7 +16,9 @@ use app_core::{
     danmaku::{Danmaku, Index, Mode, UserHash, segment_index},
     links::Bvid,
 };
-use gpui_kit::{Context, IntoElement, Pixels, Size, Task};
+use gpui_kit::{
+    App, AppContext, Context, Entity, IntoElement, Pixels, Size, Task, ViewElement, WeakEntity,
+};
 use http::HeaderValue;
 use regex::Regex;
 
@@ -28,7 +30,7 @@ use crate::{
 use super::{DetailView, Phase, Playback, Progress, Status};
 use compose::Composer;
 use mask::Mask;
-use overlay::{Cue, Overlay, Style, Timeline, VideoMask};
+use overlay::{Cue, Overlay, Style, Timeline, VideoMask, VideoOverlay};
 use panel::List;
 use settings::RuleEditor;
 
@@ -77,9 +79,20 @@ enum Fetch {
     Idle,
     Loading {
         _task: Task<()>,
+        demanded: bool,
     },
     Ready,
-    Failed(String),
+    Failed {
+        error: String,
+        prefetch: bool,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SegmentRequest {
+    Prefetch,
+    Load,
+    Refresh,
 }
 
 #[derive(Default)]
@@ -165,14 +178,14 @@ pub(super) struct DanmakuState {
     liked: HashSet<(Id, Id)>,
     timeline_page: Option<u64>,
     cues: Arc<Vec<Cue>>,
-    overlay: Overlay,
+    overlay: Entity<Overlay>,
     mask: Mask,
     write: Option<Task<()>>,
     notice: Option<String>,
 }
 
 impl DanmakuState {
-    pub(super) fn new(prefs: Prefs) -> Self {
+    pub(super) fn new(prefs: Prefs, cx: &mut Context<DetailView>) -> Self {
         Self {
             filter: Filter::new(&prefs.rules),
             prefs,
@@ -195,15 +208,15 @@ impl DanmakuState {
             liked: HashSet::new(),
             timeline_page: None,
             cues: Arc::default(),
-            overlay: Overlay::default(),
+            overlay: cx.new(|_| Overlay::default()),
             mask: Mask::default(),
             write: None,
             notice: None,
         }
     }
 
-    pub(super) fn reset(&mut self) {
-        *self = Self::new(std::mem::take(&mut self.prefs));
+    pub(super) fn reset(&mut self, cx: &mut Context<DetailView>) {
+        *self = Self::new(std::mem::take(&mut self.prefs), cx);
     }
 
     fn uid(&self) -> Option<Id> {
@@ -278,12 +291,13 @@ impl DanmakuState {
                 if let Some(&(start, index)) = latest.get(row.text.as_str())
                     && row.position - start <= MERGE_WINDOW
                 {
-                    cues[index].count += 1;
+                    cues[index].ids.push(row.id);
                     continue;
                 }
                 latest.insert(&row.text, (row.position, cues.len()));
             }
             cues.push(Cue {
+                ids: smallvec::smallvec![row.id],
                 position: row.position.as_secs_f64(),
                 mode: row.mode,
                 font_size: row.font_size,
@@ -291,7 +305,6 @@ impl DanmakuState {
                 colorful: row.colorful,
                 text: row.text.clone(),
                 advanced: row.advanced.clone(),
-                count: 1,
                 own,
             });
         }
@@ -348,7 +361,7 @@ impl DetailView {
         cx.emit(DanmakuPreferences(prefs));
     }
 
-    fn bind_danmaku(&mut self) -> Option<Video> {
+    fn bind_danmaku(&mut self, cx: &mut Context<Self>) -> Option<Video> {
         let Load::Ready(video) = &self.detail else {
             return None;
         };
@@ -359,7 +372,7 @@ impl DetailView {
             cid: self.interaction.active_cid().unwrap_or(start.cid),
         };
         if self.danmaku.video.as_ref() != Some(&video) {
-            self.danmaku.reset();
+            self.danmaku.reset(cx);
             self.danmaku.video = Some(video.clone());
             if self.cached.is_none() {
                 self.danmaku.refresh_account(&self.api);
@@ -368,8 +381,20 @@ impl DetailView {
         Some(video)
     }
 
+    pub(super) fn prefetch_danmaku_target(&mut self, position: Duration, cx: &mut Context<Self>) {
+        if self.cached.is_none()
+            && !self.media.audio_only
+            && self.danmaku.prefs.enabled
+            && matches!(&self.detail, Load::Ready(video) if !video.detail.interactive)
+            && self.bind_danmaku(cx).is_some()
+            && !self.danmaku.has_closed_danmaku()
+        {
+            self.fetch_danmaku_segment(segment_index(position), SegmentRequest::Prefetch, cx);
+        }
+    }
+
     pub(super) fn start_danmaku(&mut self, position: Duration, cx: &mut Context<Self>) {
-        if self.bind_danmaku().is_some() {
+        if self.bind_danmaku(cx).is_some() {
             if self.cached.is_some() {
                 self.load_cached_danmaku(cx);
             } else if self.sidebar_tab == Some(super::episodes::SidebarTab::Danmaku)
@@ -463,28 +488,39 @@ impl DetailView {
             return;
         }
         self.update_danmaku_mask(position, cx);
-        self.fetch_danmaku_segment(index, false, cx);
+        self.fetch_danmaku_segment(index, SegmentRequest::Load, cx);
         let offset = position.as_secs() % SEGMENT_SECONDS;
         if index > 1 && offset < 30 {
-            self.fetch_danmaku_segment(index - 1, false, cx);
+            self.fetch_danmaku_segment(index - 1, SegmentRequest::Load, cx);
         }
         if offset >= SEGMENT_SECONDS - 15
             && duration
                 .is_some_and(|duration| duration > Duration::from_secs(index * SEGMENT_SECONDS))
         {
-            self.fetch_danmaku_segment(index + 1, false, cx);
+            self.fetch_danmaku_segment(index + 1, SegmentRequest::Load, cx);
         }
     }
 
-    fn fetch_danmaku_segment(&mut self, index: u64, refresh: bool, cx: &mut Context<Self>) {
+    fn fetch_danmaku_segment(
+        &mut self,
+        index: u64,
+        request: SegmentRequest,
+        cx: &mut Context<Self>,
+    ) {
         let Some(video) = self.danmaku.video.clone() else {
             return;
         };
+        let prefetch = request == SegmentRequest::Prefetch;
         let page = self.danmaku.pages.entry(index).or_default();
-        if matches!(page.fetch, Fetch::Loading { .. })
-            || (!refresh && !matches!(page.fetch, Fetch::Idle))
-        {
-            return;
+        match &mut page.fetch {
+            Fetch::Loading { demanded, .. } => {
+                *demanded |= !prefetch;
+                return;
+            }
+            Fetch::Idle => {}
+            Fetch::Failed { prefetch: true, .. } if !prefetch => {}
+            _ if request == SegmentRequest::Refresh => {}
+            _ => return,
         }
         let cookie = self.danmaku.account.as_ref().ok().and_then(Account::cookie);
         let api = self.api.clone();
@@ -501,6 +537,9 @@ impl DetailView {
                 let Some(page) = state.pages.get_mut(&index) else {
                     return;
                 };
+                let retry = prefetch
+                    && result.is_err()
+                    && matches!(page.fetch, Fetch::Loading { demanded: true, .. });
                 page.fetch = match result {
                     Ok(Some(segment)) => {
                         let mut rows = segment.comments;
@@ -521,8 +560,15 @@ impl DetailView {
                         Fetch::Ready
                     }
                     Ok(None) => Fetch::Ready,
-                    Err(error) => Fetch::Failed(error.to_string()),
+                    Err(error) => Fetch::Failed {
+                        error: error.to_string(),
+                        prefetch,
+                    },
                 };
+                if retry {
+                    view.fetch_danmaku_segment(index, SegmentRequest::Load, cx);
+                    return;
+                }
                 if state
                     .timeline_page
                     .is_some_and(|page| page.abs_diff(index) <= 1)
@@ -532,7 +578,10 @@ impl DetailView {
                 cx.notify();
             });
         });
-        page.fetch = Fetch::Loading { _task: task };
+        page.fetch = Fetch::Loading {
+            _task: task,
+            demanded: !prefetch,
+        };
         cx.notify();
     }
 
@@ -569,29 +618,38 @@ impl DetailView {
         progress: &Progress,
         fullscreen: bool,
         picture: Size<Pixels>,
+        interaction: Option<WeakEntity<Self>>,
+        cx: &App,
     ) -> Option<impl IntoElement + use<>> {
         let state = &self.danmaku;
-        let position = status.confirmed_position?;
-        (state.prefs.enabled
+        let overlay = state.overlay.read(cx);
+        let visible = status.confirmed_position.is_some()
+            && state.prefs.enabled
             && !state.has_closed_danmaku()
             && !state.cues.is_empty()
             && !matches!(progress, Progress::Seeking { .. })
-            && status.phase != Phase::Ended)
-            .then(|| {
-                state.overlay.element(
-                    state.cues.clone(),
-                    state.style(fullscreen),
-                    Timeline::Video {
-                        position: position.as_secs_f64(),
-                        playing: status.phase == Phase::Playing,
-                        rate: status.speed,
-                        mask: state.prefs.avoid_subjects.then(|| VideoMask {
-                            segments: state.mask.segments(),
-                            picture,
-                            rotation: self.video_options().rotation,
-                        }),
-                    },
-                )
+            && status.phase != Phase::Ended;
+        let interaction = interaction.filter(|_| state.prefs.hover_actions);
+        if !visible || interaction.is_none() {
+            overlay.clear_hover();
+        }
+        visible.then(|| {
+            ViewElement::new(VideoOverlay {
+                overlay: state.overlay.clone(),
+                cues: state.cues.clone(),
+                style: state.style(fullscreen),
+                timeline: Timeline::Video {
+                    clock: status.danmaku_clock,
+                    seek_revision: status.seek_revision,
+                    stable_glyphs: state.prefs.stable_glyphs,
+                    interaction,
+                    mask: state.prefs.avoid_subjects.then(|| VideoMask {
+                        segments: state.mask.segments(),
+                        picture,
+                        rotation: self.video_options().rotation,
+                    }),
+                },
             })
+        })
     }
 }

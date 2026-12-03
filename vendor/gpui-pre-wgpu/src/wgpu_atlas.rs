@@ -157,15 +157,21 @@ impl PlatformAtlas for WgpuAtlas {
 
     #[cfg(target_os = "linux")]
     fn video_target(&self) -> Option<video_frame::Target> {
-        self.0.lock().backend.video.as_ref().map(VideoAtlas::target)
+        self.0
+            .lock()
+            .backend
+            .video
+            .as_ref()
+            .map(|video| video_frame::Target::DmaBuf(video.target()))
     }
 
     #[cfg(target_os = "linux")]
     fn get_or_insert_video_frame(
         &self,
         key: AtlasKey,
-        frame: Arc<video_frame::Frame>,
+        frame: video_frame::SharedFrame,
     ) -> Result<Option<AtlasTile>> {
+        let video_frame::SharedFrame::DmaBuf(frame) = frame;
         self.0.lock().get_or_insert_with_backend(key, |backend, _| {
             backend
                 .video

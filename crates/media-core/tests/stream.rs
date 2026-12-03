@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use media_core::playback::{
     Command, Phase, Status,
@@ -76,6 +76,7 @@ fn end_overrides_pause_and_uses_duration_as_final_position() {
                 position: Some(1.25),
                 duration: 2.5,
             },
+            Instant::now(),
         );
         assert!(status.phase == expected);
     }
@@ -88,39 +89,53 @@ fn acknowledges_seek_and_replay_only_after_position_is_confirmed() {
     stream.observe(StreamEvent::Loaded);
     stream.observe(StreamEvent::Restarted);
     assert_eq!(stream.prepare(Duration::ZERO, false, || true), Ok(true));
-    let mut status = Status::default();
+    let mut status = Status {
+        speed: 1.,
+        ..Status::default()
+    };
+    let now = Instant::now();
     let at = |position, seeking| PositionSample {
         position: Some(position),
         seeking,
         ..PositionSample::default()
     };
 
+    stream.update_status(&mut status, at(29.5, Some(false)), now);
+    assert_eq!(
+        status
+            .danmaku_clock
+            .position(now + Duration::from_millis(10)),
+        Some((29.51, true))
+    );
+
     stream.command(&Command::SeekTo {
         position: 30.,
         revision: 7,
     });
-    stream.update_status(&mut status, at(29.5, Some(false)));
+    stream.update_status(&mut status, at(29.5, Some(false)), now);
     assert_eq!(status.seek_revision, 0);
     assert_eq!(status.confirmed_position, None);
+    assert_eq!(status.danmaku_clock.position(now), None);
 
     stream.observe(StreamEvent::Seeking);
-    stream.update_status(&mut status, at(30., Some(false)));
+    stream.update_status(&mut status, at(30., Some(false)), now);
     assert_eq!(status.confirmed_position, None);
     stream.observe(StreamEvent::Restarted);
     assert!(stream.should_report(false));
-    stream.update_status(&mut status, at(30.25, Some(false)));
+    stream.update_status(&mut status, at(30.2505, Some(false)), now);
     assert_eq!(status.seek_revision, 7);
     assert_eq!(
         status.confirmed_position,
         Some(Duration::from_millis(30250))
     );
+    assert_eq!(status.danmaku_clock.position(now), Some((30.2505, true)));
 
     stream.begin_poll();
     stream.command(&Command::Replay { revision: 8 });
-    stream.update_status(&mut status, at(0., None));
+    stream.update_status(&mut status, at(0., None), now);
     assert_eq!(status.seek_revision, 7);
     assert_eq!(status.confirmed_position, None);
-    stream.update_status(&mut status, at(0., Some(false)));
+    stream.update_status(&mut status, at(0., Some(false)), now);
     assert_eq!(status.seek_revision, 8);
     assert_eq!(status.confirmed_position, Some(Duration::ZERO));
 }

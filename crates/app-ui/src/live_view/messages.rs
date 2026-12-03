@@ -399,6 +399,7 @@ fn blocked(message: &LiveDanmaku, shields: Option<&Shields>) -> bool {
 
 fn cue(text: String, position: f64) -> Cue {
     Cue {
+        ids: Default::default(),
         position,
         mode: Mode::Scroll,
         font_size: None,
@@ -406,7 +407,6 @@ fn cue(text: String, position: f64) -> Cue {
         colorful: false,
         text,
         advanced: None,
-        count: 1,
         own: false,
     }
 }

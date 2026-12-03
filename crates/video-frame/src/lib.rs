@@ -1,105 +1,87 @@
-#![cfg(target_os = "linux")]
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
+#[cfg(target_os = "windows")]
+pub mod windows;
 
-use std::{
-    os::fd::OwnedFd,
-    path::PathBuf,
-    sync::{Arc, Condvar, Mutex},
-    time::Duration,
-};
-
-use drm_fourcc::DrmFourcc;
+use image::RgbaImage;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+use std::sync::Arc;
+use std::sync::OnceLock;
 
 #[derive(Clone)]
-pub struct Target {
-    pub render_node: PathBuf,
+pub enum Target {
+    #[cfg(target_os = "linux")]
+    DmaBuf(linux::Target),
+    #[cfg(target_os = "macos")]
+    CoreVideo,
+    #[cfg(target_os = "windows")]
+    D3d11(windows::Target),
 }
 
-pub struct Buffer {
-    pub fd: OwnedFd,
-    pub width: u32,
-    pub height: u32,
-    pub stride: u32,
-    pub offset: u32,
+#[derive(Clone)]
+pub enum SharedFrame {
+    #[cfg(target_os = "linux")]
+    DmaBuf(Arc<linux::Frame>),
+    #[cfg(target_os = "macos")]
+    CoreVideo(Arc<macos::Frame>),
+    #[cfg(target_os = "windows")]
+    D3d11(Arc<windows::Frame>),
 }
 
-impl Buffer {
-    pub const FORMAT: DrmFourcc = DrmFourcc::Abgr8888;
-    pub const MODIFIER: u64 = 0;
-}
-
-pub struct Frame {
-    pub buffer: Arc<Buffer>,
-    pub ready: OwnedFd,
-    gpu_uses: Mutex<usize>,
-    idle: Condvar,
-}
-
-impl Frame {
-    pub fn new(buffer: Arc<Buffer>, ready: OwnedFd) -> Self {
-        Self {
-            buffer,
-            ready,
-            gpu_uses: Mutex::new(0),
-            idle: Condvar::new(),
+impl SharedFrame {
+    pub fn reject_import(&self, _reason: impl FnOnce() -> String) {
+        match *self {
+            #[cfg(target_os = "linux")]
+            Self::DmaBuf(ref frame) => frame.reject_import(_reason),
+            #[cfg(target_os = "macos")]
+            Self::CoreVideo(ref frame) => frame.reject_import(_reason),
+            #[cfg(target_os = "windows")]
+            Self::D3d11(ref frame) => frame.reject_import(_reason),
         }
     }
 
-    pub fn try_gpu_use(self: Arc<Self>) -> Option<GpuUse> {
-        *self.gpu_uses.try_lock().ok()? += 1;
-        Some(GpuUse(self))
-    }
-
-    pub fn readback<T>(&self, timeout: Duration, read: impl FnOnce() -> T) -> Option<T> {
-        let (uses, _) = self
-            .idle
-            .wait_timeout_while(self.gpu_uses.lock().unwrap(), timeout, |uses| *uses != 0)
-            .unwrap();
-        let result = (*uses == 0).then(read);
-        drop(uses);
-        result
-    }
-}
-
-pub struct GpuUse(Arc<Frame>);
-
-impl GpuUse {
-    pub fn frame(&self) -> &Frame {
-        &self.0
-    }
-}
-
-impl Drop for GpuUse {
-    fn drop(&mut self) {
-        let mut uses = self.0.gpu_uses.lock().unwrap();
-        *uses -= 1;
-        if *uses == 0 {
-            self.0.idle.notify_all();
+    pub fn size(&self) -> [u32; 2] {
+        match *self {
+            #[cfg(target_os = "linux")]
+            Self::DmaBuf(ref frame) => [frame.buffer.width, frame.buffer.height],
+            #[cfg(target_os = "macos")]
+            Self::CoreVideo(ref frame) => frame.size(),
+            #[cfg(target_os = "windows")]
+            Self::D3d11(ref frame) => frame.size(),
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[derive(Debug, Default)]
+pub struct ImportFeedback(OnceLock<String>);
 
-    #[test]
-    fn screenshot_excludes_gpu_copy_until_readback_finishes() {
-        let fd = || std::fs::File::open("/dev/null").unwrap().into();
-        let buffer = Arc::new(Buffer {
-            fd: fd(),
-            width: 1,
-            height: 1,
-            stride: 4,
-            offset: 0,
-        });
-        let frame = Arc::new(Frame::new(buffer, fd()));
-        let gpu_use = frame.clone().try_gpu_use().unwrap();
-        assert_eq!(frame.readback(Duration::ZERO, || ()), None);
-        drop(gpu_use);
-        assert_eq!(
-            frame.readback(Duration::ZERO, || frame.clone().try_gpu_use().is_none()),
-            Some(true),
-        );
-        assert!(frame.try_gpu_use().is_some());
+impl ImportFeedback {
+    pub fn failure(&self) -> Option<&str> {
+        self.0.get().map(String::as_str)
+    }
+
+    pub fn reject(&self, reason: impl FnOnce() -> String) {
+        self.0.get_or_init(reason);
+    }
+}
+
+pub struct BgraImage(RgbaImage);
+
+impl BgraImage {
+    pub fn from_bgra(image: RgbaImage) -> Self {
+        Self(image)
+    }
+
+    pub fn into_bgra(self) -> RgbaImage {
+        self.0
+    }
+
+    pub fn into_rgba(mut self) -> RgbaImage {
+        for pixel in self.0.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        self.0
     }
 }

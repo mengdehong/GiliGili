@@ -1,4 +1,9 @@
-use std::{fmt, time::Duration};
+use std::{
+    fmt,
+    time::{Duration, Instant},
+};
+
+use crate::danmaku::Clock;
 
 use super::{Command, Phase, Status};
 
@@ -68,6 +73,7 @@ pub struct StreamState {
     seek: Option<PendingSeek>,
     seek_restarted: bool,
     seek_revision: u64,
+    clock: Clock,
 }
 
 impl StreamState {
@@ -80,6 +86,7 @@ impl StreamState {
             seek: None,
             seek_restarted: false,
             seek_revision: 0,
+            clock: Clock::default(),
         }
     }
 
@@ -93,6 +100,16 @@ impl StreamState {
 
     pub fn ready(&self) -> bool {
         self.load == Load::Ready
+    }
+
+    pub fn reopen(&mut self) -> Option<Duration> {
+        self.load = Load::Opening;
+        self.playback_ready = false;
+        self.clock.reset();
+        self.seek_restarted = false;
+        let seek = self.seek.as_mut()?;
+        seek.started = true;
+        Duration::try_from_secs_f64(seek.position).ok()
     }
 
     pub fn retry(&self) -> Retry {
@@ -112,6 +129,7 @@ impl StreamState {
             StreamEvent::Loaded => self.load = Load::Loaded,
             StreamEvent::Seeking => {
                 self.playback_ready = false;
+                self.clock.reset();
                 if let Some(seek) = &mut self.seek {
                     seek.started = true;
                     self.seek_restarted = false;
@@ -162,6 +180,7 @@ impl StreamState {
             Command::Replay { revision } => (0., revision),
             _ => return,
         };
+        self.clock.reset();
         self.seek = Some(PendingSeek {
             position,
             revision,
@@ -173,7 +192,12 @@ impl StreamState {
         self.ready() && (self.seek_restarted || periodic)
     }
 
-    pub fn update_status(&mut self, status: &mut Status, sample: PositionSample) {
+    pub fn update_status(
+        &mut self,
+        status: &mut Status,
+        sample: PositionSample,
+        observed_at: Instant,
+    ) {
         status.phase = if sample.ended {
             Phase::Ended
         } else if sample.paused {
@@ -201,10 +225,19 @@ impl StreamState {
             self.seek = None;
         }
         status.seek_revision = self.seek_revision;
-        status.confirmed_position = if ready && self.seek.is_none() {
-            position.map(|position| Duration::from_millis((position * 1000.) as u64))
+        let confirmed = position.filter(|_| ready && self.seek.is_none());
+        status.confirmed_position =
+            confirmed.map(|position| Duration::from_millis((position * 1000.) as u64));
+        if let Some(position) = confirmed {
+            self.clock.observe(
+                position,
+                status.phase == Phase::Playing,
+                status.speed,
+                observed_at,
+            );
         } else {
-            None
-        };
+            self.clock.reset();
+        }
+        status.danmaku_clock = self.clock;
     }
 }

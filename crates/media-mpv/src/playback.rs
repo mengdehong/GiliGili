@@ -182,7 +182,6 @@ fn run(
         mode,
         video,
         output,
-        #[cfg(target_os = "linux")]
         target,
     } = options;
     let audio_only = matches!(mode, Mode::Audio | Mode::Live { audio_only: true });
@@ -262,7 +261,6 @@ fn run(
                 &mpv,
                 output.hardware,
                 output.super_resolution,
-                #[cfg(target_os = "linux")]
                 target.as_ref(),
             )
         })
@@ -278,42 +276,83 @@ fn run(
     };
     let mut viewport = [0, 0];
     let mut candidates = candidates.into_iter().peekable();
-    while let Some(candidate) = candidates.next() {
+    'candidates: while let Some(candidate) = candidates.next() {
         if reporter.is_closed() {
             return Ok(());
         }
         let video = renderer.is_some();
         let mut stream = StreamState::new(video, candidate.audio.is_some() || !video);
-        reporter.begin_attempt();
-        match play_url(
-            &mpv,
-            &mut renderer,
-            commands,
-            reporter,
-            &candidate,
-            &mut subtitle,
-            start.position,
-            &mut viewport,
-            &mut stream,
-            &mut mute,
-        ) {
-            Ok(()) => return Ok(()),
-            Err(error) => {
-                last_error = error;
-                match stream.retry() {
-                    Retry::Stop => break,
-                    Retry::NextUrl => {
-                        while candidates
-                            .next_if(|next| next.url == candidate.url)
-                            .is_some()
-                        {}
+        let mut position = start.position;
+        loop {
+            reporter.begin_attempt();
+            match play_url(
+                &mpv,
+                &mut renderer,
+                commands,
+                reporter,
+                &candidate,
+                &mut subtitle,
+                position,
+                &mut viewport,
+                &mut stream,
+                &mut mute,
+            ) {
+                Ok(()) => return Ok(()),
+                Err(PlayFailure::Render(error))
+                    if renderer.as_ref().is_some_and(Renderer::has_gpu_output) =>
+                {
+                    position = stream.reopen().or_else(|| playback_position(&mpv));
+                    mpv.command("stop", &[])
+                        .map_err(|error| error.to_string())?;
+                    drop(renderer.take());
+                    renderer = Some(Renderer::software(&mpv, output.hardware).map_err(
+                        |fallback| {
+                            format!(
+                                "无法显示视频画面（{error}），软件输出初始化失败（{fallback}）。"
+                            )
+                        },
+                    )?);
+                    eprintln!("GPU 视频输出失败（{error}），正在使用软件输出恢复播放");
+                }
+                Err(error) => {
+                    last_error = match error {
+                        PlayFailure::Stream(error) => error,
+                        PlayFailure::Render(error) => format!("无法显示视频画面（{error}）。"),
+                    };
+                    match stream.retry() {
+                        Retry::Stop => break 'candidates,
+                        Retry::NextUrl => {
+                            while candidates
+                                .next_if(|next| next.url == candidate.url)
+                                .is_some()
+                            {}
+                        }
+                        Retry::NextCandidate => {}
                     }
-                    Retry::NextCandidate => {}
+                    continue 'candidates;
                 }
             }
         }
     }
     Err(last_error)
+}
+
+fn playback_position(mpv: &Mpv) -> Option<Duration> {
+    if !mpv.get_property::<bool>("seekable").unwrap_or(false) {
+        return None;
+    }
+    Duration::try_from_secs_f64(mpv.get_property::<f64>("time-pos").ok()?).ok()
+}
+
+enum PlayFailure {
+    Stream(String),
+    Render(String),
+}
+
+impl From<String> for PlayFailure {
+    fn from(error: String) -> Self {
+        Self::Stream(error)
+    }
 }
 
 fn local_path(path: &Path) -> Result<&str, String> {
@@ -353,7 +392,7 @@ fn play_url(
     viewport: &mut [u32; 2],
     stream: &mut StreamState,
     mute: &mut PlayerMute,
-) -> Result<(), String> {
+) -> Result<(), PlayFailure> {
     let stream_error = |error| format!("无法播放媒体流（{error}）。");
     let mut file_options = Vec::new();
     if let Some(audio) = &candidate.audio {
@@ -385,7 +424,6 @@ fn play_url(
                         *viewport = size;
                         continue;
                     }
-                    #[cfg(target_os = "linux")]
                     Command::CaptureFrame { frame, reply } => {
                         let result = renderer
                             .as_ref()
@@ -412,6 +450,16 @@ fn play_url(
                     _ => {}
                 }
                 stream.command(&command);
+                if matches!(
+                    command,
+                    Command::TogglePause
+                        | Command::SetPaused(_)
+                        | Command::SetSpeed(_)
+                        | Command::Suspend
+                        | Command::Resume { .. }
+                ) {
+                    next_status = Instant::now();
+                }
                 control(mpv, command, mute, &mut poll_interval).map_err(stream_error)?;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -463,7 +511,7 @@ fn play_url(
         let mut frame = if let Some(renderer) = renderer {
             renderer
                 .frame(display_size, rotation, *viewport)
-                .map_err(|error| format!("无法显示视频画面（{error}）。"))?
+                .map_err(PlayFailure::Render)?
         } else {
             None
         };
@@ -479,12 +527,12 @@ fn play_url(
                 if error == StreamError::Timeout {
                     let _ = mpv.command("stop", &[]);
                 }
-                return Err(error.to_string());
+                return Err(error.to_string().into());
             }
         }
         let status_update = if stream.should_report(now >= next_status) {
             next_status = now + STATUS_INTERVAL;
-            let (mut current, mut sample) = read_status(mpv);
+            let (mut current, mut sample, observed_at) = read_status(mpv);
             current.display_size = display_size.map(|[width, height]| {
                 if matches!(rotation, 90 | 270) {
                     [height, width]
@@ -506,7 +554,7 @@ fn play_url(
                 current.supports_super_resolution = renderer.supports_super_resolution();
             }
             sample.seeking = mpv.get_property::<bool>("seeking").ok();
-            stream.update_status(&mut current, sample);
+            stream.update_status(&mut current, sample, observed_at);
             (status != current).then(|| {
                 status = current;
                 status.clone()
@@ -519,7 +567,7 @@ fn play_url(
     Ok(())
 }
 
-fn read_status(mpv: &Mpv) -> (Status, PositionSample) {
+fn read_status(mpv: &Mpv) -> (Status, PositionSample, Instant) {
     let flag = |name| mpv.get_property::<bool>(name).unwrap_or_default();
     let seconds = |name| {
         mpv.get_property::<f64>(name)
@@ -527,14 +575,16 @@ fn read_status(mpv: &Mpv) -> (Status, PositionSample) {
             .filter(|value| value.is_finite() && *value > 0.0)
             .unwrap_or_default()
     };
+    let position = mpv
+        .get_property::<f64>("time-pos")
+        .ok()
+        .filter(|value| value.is_finite() && *value >= 0.);
+    let observed_at = Instant::now();
     let sample = PositionSample {
         ended: flag("eof-reached"),
         paused: flag("pause"),
         buffering: flag("paused-for-cache"),
-        position: mpv
-            .get_property::<f64>("time-pos")
-            .ok()
-            .filter(|value| value.is_finite() && *value >= 0.),
+        position,
         duration: seconds("duration"),
         seeking: None,
     };
@@ -547,7 +597,7 @@ fn read_status(mpv: &Mpv) -> (Status, PositionSample) {
             .map(|volume| volume.round() as u16),
         ..Status::default()
     };
-    (status, sample)
+    (status, sample, observed_at)
 }
 
 fn dimensions(mpv: &Mpv, width: &str, height: &str) -> Option<[u32; 2]> {
@@ -659,7 +709,6 @@ fn control(
             Ok(())
         }
         Command::SetSuperResolution(_) | Command::Resize(_) | Command::SetSubtitle { .. } => Ok(()),
-        #[cfg(target_os = "linux")]
         Command::CaptureFrame { .. } => Ok(()),
         Command::Rotate(degrees) => mpv.set_property("video-rotate", i64::from(degrees)),
         Command::SeekTo { position, .. } => {

@@ -18,7 +18,7 @@ use std::{
     thread,
     time::Duration,
 };
-use video_frame::{Buffer, Frame, Target};
+use video_frame::linux::{Buffer, Frame, Target};
 pub(crate) use vulkan::open_device;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;

@@ -3292,8 +3292,6 @@ dependencies = [
 [[package]]
 name = "gpui-pre-apple"
 version = "0.3.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37ade52bf2059ba94ee7f28717c7ebf08a826aca63c9a0590bd40564ed9fce09"
 dependencies = [
  "anyhow",
  "async-task",
@@ -3326,6 +3324,7 @@ dependencies = [
  "pathfinder_geometry",
  "smallvec",
  "thiserror 2.0.21",
+ "video-frame",
  "zed-font-kit",
 ]
 
@@ -3694,6 +3693,7 @@ dependencies = [
  "raw-window-handle",
  "smallvec",
  "uuid",
+ "video-frame",
  "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-numerics 0.3.1",
@@ -4994,7 +4994,6 @@ dependencies = [
  "async-channel",
  "async-io",
  "futures-util",
- "image",
  "serde",
  "video-frame",
 ]
@@ -5007,13 +5006,18 @@ dependencies = [
  "glow",
  "image",
  "khronos-egl",
+ "libc",
  "libmpv2",
  "libmpv2-sys",
  "media-core",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "objc2-io-surface",
  "smallvec",
  "tempfile",
  "url",
  "video-frame",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -8983,6 +8987,10 @@ name = "video-frame"
 version = "0.1.0"
 dependencies = [
  "drm-fourcc",
+ "image",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "windows 0.62.2",
 ]
 
 [[package]]

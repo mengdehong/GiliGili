@@ -14,7 +14,9 @@ use crate::{
     ui::{self, Palette},
 };
 
-use super::{DetailView, Phase, Playback, VideoFrame, input::PressedKeys, video_layout};
+use crate::playback::VideoFrame;
+
+use super::{DetailView, Phase, Playback, input::PressedKeys, video_layout};
 
 const MIN_SIZE: Size<Pixels> = size(px(250.), px(140.));
 const HEADER: Pixels = px(38.);
@@ -325,12 +327,12 @@ impl PipSource for DetailView {
         };
         self.frame
             .read(cx)
-            .image
+            .current
             .is_some()
             .then(|| status.display_size.unwrap_or([16, 9]))
     }
 
-    fn pip_content(&self, available: [f32; 2], window: &mut Window, _: &App) -> PipContent {
+    fn pip_content(&self, available: [f32; 2], window: &mut Window, cx: &App) -> PipContent {
         let Playback::Active {
             player,
             status,
@@ -360,7 +362,7 @@ impl PipSource for DetailView {
                 .justify_center()
                 .child(frame)
                 .children(
-                    self.danmaku_overlay(status, progress, false, picture)
+                    self.danmaku_overlay(status, progress, false, picture, None, cx)
                         .map(|overlay| div().absolute().inset_0().child(overlay)),
                 ),
             controls: PipControls::Video {

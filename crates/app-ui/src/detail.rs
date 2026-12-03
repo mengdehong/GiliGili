@@ -23,20 +23,19 @@ mod video;
 use std::{
     num::{NonZeroU32, NonZeroU64},
     path::{Path, PathBuf},
-    sync::Arc,
     time::{Duration, Instant},
 };
 
 use gpui_kit::{
     ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, MouseButton,
-    ObjectFit, RenderImage, ScrollEvent, ScrollHandle, Stateful, Subscription, Task, Window,
+    ObjectFit, ScrollEvent, ScrollHandle, Stateful, Subscription, Task, Window,
     WindowVisibility,
     base::{SelectableText, TextSelection, input::InputState},
     component::{
         menu::{ContextMenuExt, PopupMenuItem},
         slider::{SliderEvent, SliderState, SliderValue},
     },
-    div, img,
+    div,
     prelude::*,
     px, rems, rgb,
 };
@@ -50,6 +49,8 @@ use app_core::{
     pgc::{Season, SeasonLink},
     streams::StreamOptions,
 };
+
+use crate::playback::VideoFrame;
 
 use crate::{
     Incognito, LocalHistory,
@@ -316,46 +317,6 @@ enum Playback {
 impl Playback {
     fn failed(error: RequestError) -> Self {
         Self::Failed { error, retry: None }
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct VideoFrame {
-    pub(crate) image: Option<Arc<RenderImage>>,
-    contained: bool,
-}
-
-impl VideoFrame {
-    pub(crate) fn contained() -> Self {
-        Self {
-            contained: true,
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn replace(
-        &mut self,
-        frame: Option<Arc<RenderImage>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(old) = std::mem::replace(&mut self.image, frame) {
-            cx.drop_image(old, Some(window));
-        }
-        cx.notify();
-    }
-}
-
-impl Render for VideoFrame {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().children(self.image.clone().map(|frame| {
-            let fit = if self.contained {
-                ObjectFit::Contain
-            } else {
-                ObjectFit::Fill
-            };
-            img(frame).size_full().object_fit(fit)
-        }))
     }
 }
 
@@ -634,7 +595,7 @@ impl DetailView {
             seek_input: SeekInput::new(window, cx),
             timeline: Timeline::default(),
             segments: Segments::default(),
-            danmaku: DanmakuState::new(Default::default()),
+            danmaku: DanmakuState::new(Default::default(), cx),
             subtitles: Subtitles::default(),
             interaction: InteractiveState::default(),
             seek_revision: 0,
@@ -849,6 +810,9 @@ impl DetailView {
             self.private_playback = cx.global::<Incognito>().is_enabled();
         }
         let translation = self.media.selected_translation();
+        if !resume_online {
+            self.prefetch_danmaku_target(start.position.unwrap_or_default(), cx);
+        }
         if !lookup_part && !self.cached_audio() {
             self.load_playback_context(&bvid, aid, cid, episode.is_some(), cx);
         }
@@ -989,7 +953,6 @@ impl DetailView {
             },
             video: self.video_options(),
             output,
-            #[cfg(target_os = "linux")]
             target: window.video_target(),
         };
         let mode = options.mode;
@@ -1241,7 +1204,7 @@ impl DetailView {
         self.interaction = InteractiveState::default();
         self.clear_timeline(cx);
         self.clear_segments();
-        self.danmaku.reset();
+        self.danmaku.reset(cx);
         self.subtitles = Subtitles::default();
         let position = match &self.playback {
             Playback::Active { checkpoint, .. } => checkpoint.position,
@@ -1339,8 +1302,8 @@ impl DetailView {
         else {
             return;
         };
-        if let Some(frame) = update.frame.map(crate::playback::render_frame) {
-            if self.frame.read(cx).image.is_none() {
+        if let Some(frame) = update.frame {
+            if self.frame.read(cx).current.is_none() {
                 cx.notify();
             }
             self.frame
@@ -1477,8 +1440,20 @@ impl DetailView {
                 self.moving_segment_position();
             }
             SliderEvent::Release(SliderValue::Single(value)) => {
-                let position = f64::from(*value) * status.duration;
+                let duration = status.duration;
+                let position = f64::from(*value) * duration;
+                let previous_revision = self.seek_revision;
                 self.seek_to(position);
+                if self.seek_revision != previous_revision
+                    && let Playback::Active {
+                        progress: Progress::Seeking { position, .. },
+                        ..
+                    } = self.playback
+                    && position < duration
+                    && let Ok(position) = Duration::try_from_secs_f64(position)
+                {
+                    self.prefetch_danmaku_target(position, cx);
+                }
             }
             _ => return,
         }
@@ -2182,6 +2157,8 @@ impl DetailView {
                         progress,
                         fullscreen,
                         gpui_kit::size(px(width), px(height)),
+                        Some(cx.weak_entity()),
+                        cx,
                     )
                     .map(|overlay| {
                         div()
@@ -2219,10 +2196,11 @@ impl DetailView {
                     )
                     .children(
                         cover
-                            .filter(|_| self.frame.read(cx).image.is_none())
+                            .filter(|_| self.frame.read(cx).current.is_none())
                             .map(|cover| self.player_poster(Some(cover))),
                     )
                     .child(video)
+                    .child(self.stage_clicks(cx))
                     .children(danmaku)
                     .children(overlay.map(ui::player::Waiting))
                     .children(self.speed_hold.applied().then(|| {
@@ -2243,7 +2221,6 @@ impl DetailView {
                                     .child(format!("长按 {}", rate_label(self.hold_rate()))),
                             )
                     }))
-                    .child(self.stage_clicks(cx))
                     .children(
                         (!fullscreen)
                             .then(|| self.subtitle_overlay(status, window, cx))

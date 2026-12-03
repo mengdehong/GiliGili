@@ -4,12 +4,12 @@ use gpui_kit::component::button::Button;
 use std::{fs, path::PathBuf, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    BackgroundExecutor, Context, Div, KeyDownEvent, ObjectFit, RenderImage, Task, Window, div, img,
-    prelude::*, px, rgb, rgba,
+    BackgroundExecutor, Context, Div, KeyDownEvent, ObjectFit, Task, Window, div, img, prelude::*,
+    px, rgb, rgba,
 };
-use media_core::playback::Player;
+use media_core::playback::{BgraImage, Player};
 
-use crate::ui;
+use crate::{playback::RenderedFrame, ui};
 
 use super::DetailView;
 
@@ -17,7 +17,7 @@ use super::DetailView;
 pub(super) enum Screenshot {
     #[default]
     Idle,
-    Preview(Arc<RenderImage>),
+    Preview(RenderedFrame),
     Saving {
         _task: Task<()>,
     },
@@ -44,7 +44,7 @@ impl DetailView {
         ) {
             return;
         }
-        if let Some(frame) = self.frame.read(cx).image.clone() {
+        if let Some(frame) = self.frame.read(cx).current.clone() {
             self.screenshot = Screenshot::Preview(frame);
             window.focus(&self.focus, cx);
             cx.notify();
@@ -97,11 +97,11 @@ impl DetailView {
             && !self
                 .frame
                 .read(cx)
-                .image
+                .current
                 .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, &frame))
+                .is_some_and(|current| Arc::ptr_eq(&current.image, &frame.image))
         {
-            cx.defer(move |cx| cx.drop_image(frame, None));
+            cx.defer(move |cx| cx.drop_image(frame.image, None));
         }
     }
 
@@ -150,7 +150,7 @@ impl DetailView {
                                 .bg(rgb(ui::theme::player::CANVAS))
                                 .cursor_pointer()
                                 .child(
-                                    img(frame.clone())
+                                    img(frame.image.clone())
                                         .absolute()
                                         .inset_0()
                                         .size_full()
@@ -199,47 +199,19 @@ fn screenshot_status(text: String) -> Div {
 }
 
 pub(crate) fn save_png(
-    frame: Arc<RenderImage>,
-    _player: Option<&dyn Player>,
+    frame: RenderedFrame,
+    player: Option<&dyn Player>,
     executor: &BackgroundExecutor,
 ) -> Task<Result<PathBuf, String>> {
-    #[cfg(target_os = "linux")]
-    let readback = frame.video_frame().map(|shared| {
-        let player = _player.ok_or("播放器已关闭。")?;
-        let (reply, captured) = async_channel::bounded(1);
-        player.send(media_core::playback::Command::CaptureFrame {
-            frame: shared.clone(),
-            reply,
-        });
-        Ok::<_, &str>(captured)
-    });
-    executor.spawn(async move {
-        #[cfg(target_os = "linux")]
-        let image = match readback {
-            Some(captured) => captured?.recv().await.map_err(|_| "播放器已关闭。")??,
-            None => image_pixels(&frame)?,
-        };
-        #[cfg(not(target_os = "linux"))]
-        let image = image_pixels(&frame)?;
-        write_png(image)
-    })
+    let image = frame.capture(player);
+    executor.spawn(async move { write_png(image.await?) })
 }
 
-fn image_pixels(frame: &RenderImage) -> Result<image::RgbaImage, String> {
-    let size = frame.size(0);
-    let pixels = frame.as_bytes(0).ok_or("截图中没有画面。")?.to_vec();
-    image::RgbaImage::from_raw(size.width.into(), size.height.into(), pixels)
-        .ok_or_else(|| "截图尺寸无效。".into())
-}
-
-fn write_png(mut image: image::RgbaImage) -> Result<PathBuf, String> {
+fn write_png(image: BgraImage) -> Result<PathBuf, String> {
     let directory = dirs::picture_dir()
         .or_else(|| dirs::home_dir().map(|home| home.join("Pictures")))
         .ok_or("找不到图片目录。")?
         .join("GiliGili");
-    for pixel in image.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
     fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     let path = directory.join(format!(
         "截图-{}.png",
@@ -247,6 +219,7 @@ fn write_png(mut image: image::RgbaImage) -> Result<PathBuf, String> {
     ));
     let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
     image
+        .into_rgba()
         .write_to(file.as_file_mut(), image::ImageFormat::Png)
         .map_err(|error| error.to_string())?;
     file.persist_noclobber(&path)

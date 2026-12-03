@@ -59,7 +59,7 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> Div {
         let prefs = &self.danmaku.prefs;
-        let toggles: [(&str, bool, fn(&mut Prefs) -> &mut bool); 4] = [
+        let toggles: [(&str, bool, fn(&mut Prefs) -> &mut bool); 6] = [
             ("合并重复弹幕", prefs.merge, |prefs| &mut prefs.merge),
             ("海量弹幕", prefs.massive, |prefs| &mut prefs.massive),
             ("固定改滚动", prefs.fixed_to_scroll, |prefs| {
@@ -67,6 +67,12 @@ impl DetailView {
             }),
             ("固定滚动速度", prefs.fixed_speed, |prefs| {
                 &mut prefs.fixed_speed
+            }),
+            ("稳定滚动弹幕字形", prefs.stable_glyphs, |prefs| {
+                &mut prefs.stable_glyphs
+            }),
+            ("弹幕悬停操作", prefs.hover_actions, |prefs| {
+                &mut prefs.hover_actions
             }),
         ];
         div()
