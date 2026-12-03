@@ -3,13 +3,16 @@ use std::{cell::RefCell, collections::HashSet, num::NonZeroU32, rc::Rc};
 use app_core::{
     Application, RequestError,
     accounts::Purpose,
+    links::LinkTarget,
     live_browse::{LiveArea, LiveRoomCard, LiveRoomPage},
 };
 use gpui_kit::{
     App, ClickEvent, Context, Div, FontWeight, ObjectFit, Window,
     assets::IconName,
     component::{
+        WindowExt,
         button::{Button, ButtonVariants},
+        input::Input,
         menu::{DropdownMenu, PopupMenuItem},
     },
     div,
@@ -22,7 +25,8 @@ use crate::{
     account_view::{self, AccountChanges},
     content::{BrowseCardLayout, CardGrid, PaginationTrigger},
     detail::VideoIdentity,
-    ui::{self, AppendPage, Palette, Read},
+    live_view::room_from_url,
+    ui::{self, AppendPage, DialogSize, Palette, Read},
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -263,6 +267,8 @@ impl MainView {
         let scope = page.live().borrow().scope;
         let tabs = div()
             .flex()
+            .flex_1()
+            .min_w_0()
             .flex_wrap()
             .gap_2()
             .children(
@@ -282,10 +288,70 @@ impl MainView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(tabs)
+            .child(
+                div().flex().items_start().gap_2().child(tabs).child(
+                    Self::icon_button(
+                        "live-room-entry-trigger",
+                        IconName::LogIn,
+                        "打开直播间",
+                        32.,
+                    )
+                    .flex_none()
+                    .accessibility_id("live-room-entry-trigger")
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.open_live_room_dialog(window, cx);
+                    })),
+                ),
+            )
             .children(Self::live_area_filters(page, cx))
-            .child(self.live_room_entry(palette, cx))
             .child(self.live_room_cards(page, width, palette, window, cx))
+    }
+
+    fn open_live_room_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.weak_entity();
+        let input = self.live_input.clone();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let invalid = view
+                .upgrade()
+                .is_some_and(|view| view.read(cx).live_input_invalid);
+            let palette = Palette::current(window, cx);
+            let view = view.clone();
+            ui::dialog(dialog, window, DialogSize::Small)
+                .title("打开直播间")
+                .close_button(false)
+                .on_ok(|_, _, _| false)
+                .child(Input::new(&input).accessibility_id("live-room-number"))
+                .children(invalid.then(|| {
+                    div()
+                        .text_sm()
+                        .text_color(rgb(palette.accent))
+                        .child("请输入有效的直播间号或直播链接")
+                }))
+                .footer(div().flex().justify_end().child(
+                    ui::button("open-live-room", "打开", true).on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |view, cx| view.submit_live_room(window, cx));
+                    }),
+                ))
+        });
+    }
+
+    pub(crate) fn submit_live_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.live_input.read(cx).value();
+        let text = text.trim();
+        let room = text
+            .parse()
+            .ok()
+            .or_else(|| match LinkTarget::parse(text)? {
+                LinkTarget::Page(url) => room_from_url(&url),
+                _ => None,
+            });
+        self.live_input_invalid = room.is_none();
+        if let Some(room) = room {
+            window.close_dialog(cx);
+            self.open_live(room, window, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn live_area_tabs(

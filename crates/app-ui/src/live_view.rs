@@ -11,17 +11,15 @@ use std::{num::NonZeroU64, time::Duration};
 use app_core::{
     RequestError,
     accounts::Purpose,
-    links::LinkTarget,
     streams::{LiveRoom, LiveRoomInfo},
 };
 use gpui_kit::{
     Context, Entity, EventEmitter, FocusHandle, ScrollHandle, Subscription, Task, Window,
-    component::input::Input, div, prelude::*, px, rgb,
+    prelude::*,
 };
 use media_core::playback::{PictureFit, VideoOptions};
 
 use crate::{
-    MainView,
     account_view::AccountChanges,
     detail::{
         VideoFrame,
@@ -31,7 +29,7 @@ use crate::{
     media_session::{self, Command as MediaCommand},
     preferences::media::{MediaChange, MediaPrefs},
     shutdown,
-    ui::{self, Palette},
+    ui::Palette,
     volume_control,
 };
 use media_core::playback::{Command, Phase, Player, Status, Update};
@@ -611,58 +609,5 @@ impl LiveView {
             self.state = State::Failed(error);
             cx.notify();
         }
-    }
-}
-
-impl MainView {
-    pub(crate) fn submit_live_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.live_input.read(cx).value();
-        let text = text.trim();
-        let room = text
-            .parse()
-            .ok()
-            .or_else(|| match LinkTarget::parse(text)? {
-                LinkTarget::Page(url) => room_from_url(&url),
-                _ => None,
-            });
-        self.live_input_invalid = room.is_none();
-        if let Some(room) = room {
-            self.open_live(room, window, cx);
-        } else {
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn live_room_entry(&self, palette: Palette, cx: &Context<Self>) -> gpui_kit::Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(palette.border))
-            .bg(rgb(palette.surface))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(
-                        div().w(px(320.)).child(
-                            Input::new(&self.live_input).accessibility_id("live-room-number"),
-                        ),
-                    )
-                    .child(ui::button("open-live-room", "打开直播间", true).on_click(
-                        cx.listener(|view, _, window, cx| view.submit_live_room(window, cx)),
-                    )),
-            )
-            .children(self.live_input_invalid.then(|| {
-                div()
-                    .text_sm()
-                    .text_color(rgb(palette.accent))
-                    .child("请输入有效的直播间号或直播链接")
-            }))
     }
 }
