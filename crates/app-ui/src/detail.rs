@@ -23,7 +23,6 @@ mod video;
 use std::{
     num::{NonZeroU32, NonZeroU64},
     path::{Path, PathBuf},
-    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -35,7 +34,7 @@ use gpui_kit::{
         menu::{ContextMenuExt, PopupMenuItem},
         slider::{SliderEvent, SliderState, SliderValue},
     },
-    div, img,
+    div,
     prelude::*,
     px, rems, rgb,
 };
