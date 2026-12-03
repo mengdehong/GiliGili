@@ -4,8 +4,8 @@ use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, O
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Back, CurrentSettings, Dismiss, FocusSettingsSearch, Forward, NewWindow, Quit, Search,
-    ToggleSidebar,
+    Back, CurrentSettings, Dismiss, FocusSettingsSearch, Forward, NavigateRoot, NewWindow, Quit,
+    Search, ToggleSidebar, navigation::Destination,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -39,6 +39,10 @@ pub(crate) enum Shortcut {
     Back,
     Forward,
     Search,
+    Home,
+    Dynamics,
+    Live,
+    Anime,
     NewWindow,
     ToggleSidebar,
     Quit,
@@ -81,16 +85,23 @@ pub(crate) const PLAYER: &[ShortcutSpec] = &[
     (Shortcut::TripleOrRefresh, "三连／刷新直播", &["q", "r"]),
 ];
 
+macro_rules! command_key {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $key)
+        } else {
+            concat!("ctrl-", $key)
+        }
+    };
+}
+
 const QUIT: &str = if cfg!(target_os = "macos") {
     "cmd-q"
 } else {
     "ctrl-q"
 };
-pub(crate) const SEARCH: &str = if cfg!(target_os = "macos") {
-    "cmd-f"
-} else {
-    "ctrl-f"
-};
+const SEARCH: &str = command_key!("f");
+pub(crate) const SETTINGS_SEARCH: &str = SEARCH;
 const NEW_WINDOW: &str = if cfg!(target_os = "macos") {
     "cmd-n"
 } else {
@@ -104,6 +115,7 @@ const TOGGLE_SIDEBAR: &str = if cfg!(target_os = "macos") {
 pub(crate) const DISMISS: &str = "escape";
 
 pub(crate) const RESERVED: &[(&str, &str)] = &[
+    ("搜索设置", SETTINGS_SEARCH),
     ("关闭当前面板／返回", DISMISS),
     ("下一个控件", "tab"),
     ("上一个控件", "shift-tab"),
@@ -137,6 +149,42 @@ const APPLICATION: &[ApplicationShortcut] = &[
     ApplicationShortcut {
         spec: (Shortcut::Search, "搜索", &[SEARCH]),
         action: || Box::new(Search),
+        global: false,
+    },
+    ApplicationShortcut {
+        spec: (
+            Shortcut::Home,
+            Destination::Home.label(),
+            &[command_key!("1")],
+        ),
+        action: || Box::new(NavigateRoot(Destination::Home)),
+        global: false,
+    },
+    ApplicationShortcut {
+        spec: (
+            Shortcut::Dynamics,
+            Destination::Dynamics.label(),
+            &[command_key!("2")],
+        ),
+        action: || Box::new(NavigateRoot(Destination::Dynamics)),
+        global: false,
+    },
+    ApplicationShortcut {
+        spec: (
+            Shortcut::Live,
+            Destination::Live.label(),
+            &[command_key!("3")],
+        ),
+        action: || Box::new(NavigateRoot(Destination::Live)),
+        global: false,
+    },
+    ApplicationShortcut {
+        spec: (
+            Shortcut::Anime,
+            Destination::Anime.label(),
+            &[command_key!("4")],
+        ),
+        action: || Box::new(NavigateRoot(Destination::Anime)),
         global: false,
     },
     ApplicationShortcut {
@@ -208,7 +256,7 @@ pub(crate) fn bind_application_keys(cx: &mut App) {
         .collect::<Vec<_>>();
     cx.clear_key_bindings();
     cx.bind_keys(retained.into_iter().chain(keys).chain([KeyBinding::new(
-        SEARCH,
+        SETTINGS_SEARCH,
         FocusSettingsSearch,
         Some("Settings"),
     )]));
@@ -248,7 +296,10 @@ impl ShortcutBindings {
     pub(crate) fn conflict(&self, action: Shortcut, key: &str) -> Option<&'static str> {
         RESERVED
             .iter()
-            .find_map(|&(label, reserved)| (reserved == key).then_some(label))
+            .find_map(|&(label, reserved)| {
+                (reserved == key && (action != Shortcut::Search || key != SETTINGS_SEARCH))
+                    .then_some(label)
+            })
             .or_else(|| {
                 PLAYER
                     .iter()

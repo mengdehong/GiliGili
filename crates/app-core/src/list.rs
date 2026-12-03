@@ -111,6 +111,7 @@ impl ListItem {
             return Some(Episode {
                 link,
                 title: self.title,
+                duration: self.duration,
             });
         }
         None

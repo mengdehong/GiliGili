@@ -228,34 +228,44 @@ struct MiniPlayer<T: PipSource> {
 }
 
 impl DetailView {
-    pub(super) fn player_window_buttons(&self, cx: &Context<Self>) -> Vec<Div> {
-        let mut buttons = vec![
-            div().child(
-                ui::button("enter-pip", "画中画", false)
-                    .on_click(cx.listener(|view, _, window, cx| view.enter_pip(window, cx))),
-            ),
-        ];
+    pub(super) fn player_window_buttons(
+        &self,
+        cx: &Context<Self>,
+    ) -> Vec<gpui_kit::component::button::Button> {
+        let pip = ui::button("enter-pip", "画中画", false).on_click(cx.listener(
+            |view, _, window, cx| {
+                view.close_control_panel();
+                view.enter_pip(window, cx);
+                cx.notify();
+            },
+        ));
+        let mut buttons = vec![self.menu_row(
+            pip,
+            "picture-in-picture",
+            Some(crate::shortcuts::Shortcut::Pip),
+            cx,
+        )];
         if !wayland(cx) {
             let label = if self.player_window.pinned {
                 "取消置顶"
             } else {
                 "窗口置顶"
             };
-            buttons.push(div().child(
-                ui::button("pin-player", label, self.player_window.pinned).on_click(cx.listener(
-                    |view, _, window, cx| {
-                        let pinned = !view.player_window.pinned;
-                        view.player_window.notice = match set_topmost(window, pinned, cx) {
-                            Ok(()) => {
-                                view.player_window.pinned = pinned;
-                                None
-                            }
-                            Err(error) => Some(error),
-                        };
-                        cx.notify();
-                    },
-                )),
+            let pin = ui::button("pin-player", label, false).on_click(cx.listener(
+                |view, _, window, cx| {
+                    view.close_control_panel();
+                    let pinned = !view.player_window.pinned;
+                    view.player_window.notice = match set_topmost(window, pinned, cx) {
+                        Ok(()) => {
+                            view.player_window.pinned = pinned;
+                            None
+                        }
+                        Err(error) => Some(error),
+                    };
+                    cx.notify();
+                },
             ));
+            buttons.push(self.menu_row(pin, "arrow-up", None, cx));
         }
         buttons
     }

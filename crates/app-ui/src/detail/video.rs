@@ -18,7 +18,7 @@ use chrono::{DateTime, Local};
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, ClipboardItem, Context, Div, FocusHandle, FontWeight,
     Task, Window,
-    component::{Disableable, Icon, Selectable, button::ButtonVariants},
+    component::{Disableable, Icon, button::ButtonVariants},
     div,
     prelude::*,
     px, rgb,
@@ -45,7 +45,6 @@ struct OnlineViewers {
 
 #[derive(Default)]
 pub(super) struct VideoTools {
-    expanded: bool,
     online_viewers: Option<OnlineViewers>,
     tags: Option<Load<Vec<Tag>>>,
     tags_request: Option<Task<()>>,
@@ -233,10 +232,7 @@ impl DetailView {
                         .child(video_icon("info-circle", 14.).flex_none())
                         .child(message.clone())
                 }))
-                .child(self.video_panel_region(tools, cx).w_full())
-                .when(self.tools.expanded, |header| {
-                    header.child(self.expanded_video(video, cx).w_full())
-                }),
+                .child(self.video_panel_region(tools, cx).w_full()),
         )
     }
 
@@ -328,24 +324,24 @@ impl DetailView {
                     .filter(|&owner| self.can_follow_owner(owner))
                     .map(|_| {
                         let following = self.owner_following();
-                        self.video_button(
-                            "follow-owner",
-                            if following { "已关注" } else { "关注" },
-                            !following,
-                        )
-                        .when(following, |button| button.ghost().selected(true))
-                        .rounded(px(16.))
-                        .px_3()
-                        .toggled(following)
-                        .disabled(self.video_busy())
-                        .on_click(cx.listener(|view, _, _, cx| view.toggle_owner_follow(cx)))
+                        let busy = self.video_busy();
+                        let button = if following {
+                            ui::chip("follow-owner", "已关注", true, self.palette).disabled(busy)
+                        } else {
+                            ui::submit_button("follow-owner", "关注", busy).h(px(32.))
+                        };
+                        button
+                            .rounded(px(16.))
+                            .px_3()
+                            .toggled(following)
+                            .on_click(cx.listener(|view, _, _, cx| view.toggle_owner_follow(cx)))
                     }),
             )
             .children(published.map(|date| self.video_caption(&date)))
             .children(
                 stats
                     .and_then(|stats| stats.views)
-                    .map(|n| self.video_caption(&format!("{n} 播放"))),
+                    .map(|n| self.video_caption(&format!("{} 播放", ui::abbreviated_count(n)))),
             )
             .children(
                 stats
@@ -353,32 +349,9 @@ impl DetailView {
                     .map(|n| self.video_caption(&format!("{n} 弹幕"))),
             )
             .children(part.map(|part| self.video_caption(&part)))
-            .child(
-                self.video_button(
-                    "expand-video",
-                    if self.tools.expanded {
-                        "收起详情"
-                    } else {
-                        "展开详情"
-                    },
-                    false,
-                )
-                .ghost()
-                .rounded(px(16.))
-                .dropdown_caret(true)
-                .ml_auto()
-                .aria_expanded(self.tools.expanded)
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.tools.expanded = !view.tools.expanded;
-                    if view.tools.expanded && view.tools.tags.is_none() {
-                        view.load_video_tags(cx);
-                    }
-                    cx.notify();
-                })),
-            )
     }
 
-    fn expanded_video(&self, video: &VideoDetail, cx: &Context<Self>) -> Div {
+    fn video_details(&self, video: &VideoDetail, cx: &Context<Self>) -> Div {
         let mut ids = button_row();
         if let Some(aid) = video.aid() {
             ids = ids.child(self.copy_video_button("copy-av", &format!("av{aid}"), cx));
@@ -392,7 +365,10 @@ impl DetailView {
             ("评论", stats.and_then(|s| s.replies)),
             ("分享", stats.and_then(|s| s.shares)),
         ];
-        self.panel_box()
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
             .child(ids)
             .child(
                 button_row()
@@ -449,11 +425,16 @@ impl DetailView {
 
     pub(super) fn sync_online_viewers(&mut self, visible: bool, cx: &mut Context<Self>) {
         let selection = match &self.detail {
-            Load::Ready(video) if visible && self.tools.expanded && self.cached.is_none() => self
-                .interaction
-                .active_cid()
-                .or_else(|| video.start.as_ref().ok().map(|start| start.cid))
-                .map(|cid| (&video.detail.bvid, cid)),
+            Load::Ready(video)
+                if visible
+                    && matches!(self.tools.panel, Some(Panel::More))
+                    && self.cached.is_none() =>
+            {
+                self.interaction
+                    .active_cid()
+                    .or_else(|| video.start.as_ref().ok().map(|start| start.cid))
+                    .map(|cid| (&video.detail.bvid, cid))
+            }
             _ => None,
         };
         let Some((bvid, cid)) = selection else {
@@ -479,11 +460,12 @@ impl DetailView {
                 loop {
                     let request_bvid = bvid.clone();
                     let api = api.clone();
-                    let result = executor
-                        .spawn(async move {
-                            api.video_actions().video_online_total(&request_bvid, cid)
-                        })
-                        .await;
+                    let result =
+                        executor
+                            .spawn(async move {
+                                api.video_actions().video_online_total(&request_bvid, cid)
+                            })
+                            .await;
                     match result {
                         Ok(total) => {
                             if view
@@ -672,7 +654,8 @@ impl DetailView {
     fn video_caption(&self, text: &str) -> Div {
         div()
             .text_sm()
-            .text_color(rgb(self.palette.muted))
+            .font_features(ui::tabular_numbers())
+            .text_color(rgb(self.palette.meta))
             .child(text.to_owned())
     }
 

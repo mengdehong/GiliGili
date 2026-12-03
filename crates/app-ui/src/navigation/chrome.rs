@@ -1,28 +1,32 @@
-use std::ops::{Range, RangeInclusive};
+use std::{
+    ops::RangeInclusive,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use app_core::{
-    RequestError,
     accounts::{Identity, Purpose},
+    space::account::ProfileSummary,
 };
 use gpui_kit::{
-    Anchor, App, BoxShadow, Context, Div, ElementId, Focusable, Stateful, Task, Window,
-    WindowButton, WindowButtonLayout,
+    Action, Anchor, AnyElement, App, BoxShadow, ClickEvent, Context, Div, ElementId, FontWeight,
+    PromptLevel, Stateful, Task, Window, WindowButton, WindowButtonLayout,
     assets::IconName,
-    base::{LayoutDirection, LogicalStyledExt, Tab, Tabs, spring},
+    base::{LayoutDirection, LogicalStyledExt, Tab, Tabs, animation::ease_out_cubic},
     component::{
-        ActiveTheme, Icon, Selectable, Sizable, Size, TITLE_BAR_HEIGHT, TitleBar,
+        ActiveTheme, Disableable, Icon, Selectable, Sizable, Size, TITLE_BAR_HEIGHT, TitleBar,
         button::{Button, ButtonVariants},
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     },
     div, point,
     prelude::*,
-    px, relative, rgb,
+    px, rgb,
 };
 
-use super::{Destination, HomeTab, Page};
+use super::{Destination, HomeTab, Page, Route};
 use crate::{
-    MainView,
-    account_view::AccountChanges,
+    Back, Forward, MainView, NavigateRoot, Search,
+    account_view::{self, AccountChanges, SavedAccounts},
     application,
     incognito::Incognito,
     messages_view,
@@ -36,38 +40,29 @@ use crate::{
 pub(crate) const INSET: f32 = 24.;
 pub(crate) const CARD_GAP: f32 = 16.;
 pub(crate) const TOP_HEIGHT: f32 = 48.;
-const HOME_TOP_HEIGHT: f32 = 52.;
 const TOOLBAR_INSET: f32 = 8.;
-const TOOLBAR_BUTTON: f32 = 32.;
+pub(crate) const TOOLBAR_BUTTON: f32 = 32.;
 const TOOLBAR_GAP: f32 = 4.;
 const TITLEBAR_START_INSET: f32 = if cfg!(target_os = "macos") { 80. } else { 12. };
-const HOME_TAB_GAP: f32 = 20.;
+const SEGMENT_INSET: f32 = 3.;
+const COLLAPSED_TABS: f32 = 96.;
+const SEARCH_MIN_WIDTH: f32 = 168.;
+const SEARCH_MAX_WIDTH: f32 = 560.;
 pub(crate) const BOTTOM_HEIGHT: f32 = 56.;
 const SIDEBAR: f32 = 144.;
 const MIN_SIDEBAR: f32 = 128.;
 const RAIL: f32 = 76.;
-const MAX_SIDEBAR_SHARE: f32 = 1. / 10.;
+const MIN_SIDEBAR_VIEWPORT: f32 = 10. * MIN_SIDEBAR;
+const MAX_SIDEBAR_SHARE: f32 = 1. / 15.;
 const SIDEBAR_ROW: f32 = 45.;
 const SIDEBAR_ICON: f32 = 20.;
+const SIDEBAR_INSET: f32 = 12.;
+const SIDEBAR_BUTTON_INSET: f32 = 10.;
+const SIDEBAR_SNAP_DURATION: Duration = Duration::from_millis(120);
 
-fn toolbar_height(page: Option<Page>) -> f32 {
-    if matches!(page, Some(Page::Home(_))) {
-        HOME_TOP_HEIGHT
-    } else {
-        TOP_HEIGHT
-    }
-}
-
-fn titlebar_insets(sidebar: f32, window: &Window, cx: &App) -> (f32, f32) {
+fn titlebar_insets(window: &Window, cx: &App) -> (f32, f32) {
     if cfg!(target_os = "macos") {
-        return (
-            if sidebar > 0. {
-                sidebar
-            } else {
-                TITLEBAR_START_INSET
-            },
-            0.,
-        );
+        return (TITLEBAR_START_INSET, 0.);
     }
     #[cfg(target_os = "linux")]
     let layout = cx
@@ -116,15 +111,23 @@ enum SidebarMode {
     Rail,
 }
 
-struct SidebarLayout {
-    mode: SidebarMode,
-    width: f32,
+pub(crate) struct SidebarLayout {
+    pub(crate) width: f32,
+    label_reveal: f32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum SidebarMotion {
+    Idle,
+    Dragging { width: f32 },
+    Snapping { from: f32, started_at: Instant },
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Sidebar {
     requested_mode: SidebarMode,
     expanded_width: f32,
+    motion: SidebarMotion,
 }
 
 impl Default for Sidebar {
@@ -132,12 +135,14 @@ impl Default for Sidebar {
         Self {
             requested_mode: SidebarMode::Rail,
             expanded_width: SIDEBAR,
+            motion: SidebarMotion::Idle,
         }
     }
 }
 
 impl Sidebar {
     fn toggle(&mut self) {
+        self.motion = SidebarMotion::Idle;
         self.requested_mode = match self.requested_mode {
             SidebarMode::Expanded => SidebarMode::Rail,
             SidebarMode::Rail => SidebarMode::Expanded,
@@ -152,142 +157,246 @@ impl Sidebar {
         }
     }
 
+    fn rail_width(scale: f32) -> f32 {
+        RAIL * Self::control_scale(scale)
+    }
+
     fn expanded_width_range(viewport: f32, scale: f32) -> Option<RangeInclusive<f32>> {
-        let minimum = MIN_SIDEBAR * Self::control_scale(scale);
-        let maximum = viewport * MAX_SIDEBAR_SHARE;
-        (minimum <= maximum).then_some(minimum..=maximum)
+        let scale = Self::control_scale(scale);
+        let minimum = MIN_SIDEBAR * scale;
+        let maximum = (viewport * MAX_SIDEBAR_SHARE).max(minimum);
+        (viewport >= MIN_SIDEBAR_VIEWPORT * scale).then_some(minimum..=maximum)
     }
 
-    fn layout(&self, viewport: f32, scale: f32) -> SidebarLayout {
-        if self.requested_mode == SidebarMode::Expanded
-            && let Some(widths) = Self::expanded_width_range(viewport, scale)
-        {
+    fn layout(&mut self, viewport: f32, scale: f32, window: &Window, cx: &App) -> SidebarLayout {
+        let rail = Self::rail_width(scale);
+        let Some(expanded) = Self::expanded_width_range(viewport, scale) else {
+            self.motion = SidebarMotion::Idle;
             return SidebarLayout {
-                mode: SidebarMode::Expanded,
-                width: (self.expanded_width * scale).clamp(*widths.start(), *widths.end()),
+                width: rail,
+                label_reveal: 0.,
             };
-        }
+        };
+        let (minimum, maximum) = expanded.into_inner();
+        let target = match self.requested_mode {
+            SidebarMode::Rail => rail,
+            SidebarMode::Expanded => (self.expanded_width * scale).clamp(minimum, maximum),
+        };
+        let width = match self.motion {
+            SidebarMotion::Dragging { width } if cx.has_active_drag() => width.clamp(rail, maximum),
+            SidebarMotion::Snapping { from, started_at }
+                if started_at.elapsed() < SIDEBAR_SNAP_DURATION && !cx.reduce_motion() =>
+            {
+                let from = from.clamp(rail, maximum);
+                let progress =
+                    started_at.elapsed().as_secs_f32() / SIDEBAR_SNAP_DURATION.as_secs_f32();
+                window.request_animation_frame();
+                from + (target - from) * ease_out_cubic(progress)
+            }
+            _ => {
+                self.motion = SidebarMotion::Idle;
+                target
+            }
+        };
         SidebarLayout {
-            mode: SidebarMode::Rail,
-            width: RAIL * Self::control_scale(scale),
+            width,
+            label_reveal: ((width - rail) / (minimum - rail)).clamp(0., 1.),
         }
     }
 
-    fn resized(self, width: Option<f32>, viewport: f32, scale: f32) -> Self {
-        let Some(width) = width else {
-            return Self::default();
+    fn finish_drag(&mut self, viewport: f32, scale: f32, animate: bool) -> bool {
+        let SidebarMotion::Dragging { width } = self.motion else {
+            return false;
         };
-        let snap_at = (RAIL + MIN_SIDEBAR) * Self::control_scale(scale) / 2.;
-        if width < snap_at {
-            return Self {
-                requested_mode: SidebarMode::Rail,
-                ..self
+        self.motion = SidebarMotion::Idle;
+        let Some(expanded) = Self::expanded_width_range(viewport, scale) else {
+            return true;
+        };
+        let rail = Self::rail_width(scale);
+        let (minimum, maximum) = expanded.into_inner();
+        let width = width.clamp(rail, maximum);
+        let target = if width < (rail + minimum) / 2. {
+            self.requested_mode = SidebarMode::Rail;
+            rail
+        } else {
+            self.requested_mode = SidebarMode::Expanded;
+            let expanded_width = width.max(minimum);
+            self.expanded_width = expanded_width / scale;
+            expanded_width
+        };
+        if animate && width != target {
+            self.motion = SidebarMotion::Snapping {
+                from: width,
+                started_at: Instant::now(),
             };
         }
-        let Some(widths) = Self::expanded_width_range(viewport, scale) else {
-            return self;
-        };
-        Self {
-            requested_mode: SidebarMode::Expanded,
-            expanded_width: width.clamp(*widths.start(), *widths.end()) / scale,
-        }
+        true
     }
 }
 
 pub(crate) struct NavigationAccount {
-    identity: Identity,
-    name: String,
+    saved: Result<SavedAccounts, String>,
     revision: u64,
-    avatar: Option<String>,
-    avatar_request: Option<Task<()>>,
+    summary: Option<ProfileSummary>,
+    summary_request: Option<Task<()>>,
 }
 
 impl NavigationAccount {
     pub(crate) fn new(cx: &Context<MainView>) -> Self {
-        let (identity, name) = Self::read(cx);
         let mut account = Self {
-            identity,
-            name,
+            saved: Self::read(cx),
             revision: AccountChanges::revision(cx, Purpose::Main),
-            avatar: None,
-            avatar_request: None,
+            summary: None,
+            summary_request: None,
         };
-        account.load_avatar(cx);
+        account.load_summary(cx);
         account
     }
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<MainView>) {
-        let previous = self.identity;
-        (self.identity, self.name) = Self::read(cx);
-        let account_changed = previous != self.identity;
+        let previous = self.identity();
+        self.saved = Self::read(cx);
+        let account_changed = previous != self.identity();
         let revision = AccountChanges::revision(cx, Purpose::Main);
         if account_changed {
-            self.avatar = None;
+            self.summary = None;
         }
         if account_changed || revision != self.revision {
             self.revision = revision;
-            self.load_avatar(cx);
+            self.load_summary(cx);
         }
         cx.notify();
     }
 
-    fn load_avatar(&mut self, cx: &Context<MainView>) {
-        let Identity::Saved(uid) = self.identity else {
-            self.avatar_request = None;
+    fn load_summary(&mut self, cx: &Context<MainView>) {
+        let Identity::Saved(uid) = self.identity() else {
+            self.summary_request = None;
             return;
         };
         let api = application(cx);
-        self.avatar_request = Some(cx.spawn(async move |view, cx| {
+        self.summary_request = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { api.own_space_client(uid)?.avatar() })
+                .spawn(async move { api.account_summary(uid) })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.navigation_account.avatar_request = None;
+                view.navigation_account.summary_request = None;
                 match result {
-                    Ok(avatar) => {
-                        view.navigation_account.avatar = avatar;
+                    Ok(summary) => {
+                        view.navigation_account.summary = Some(summary);
                         cx.notify();
                     }
-                    Err(error) => {
-                        let reason = match error {
-                            RequestError::Retryable(_) => "请求失败",
-                            RequestError::InvalidResponse(_) => "响应格式错误",
-                            RequestError::Unavailable(_) => "资料不可用",
-                            RequestError::SignIn(_) => "需要登录",
-                        };
-                        eprintln!("无法读取主账号头像（UID {uid}）：{reason}");
-                    }
+                    Err(error) => account_view::log_summary_error(uid, &error),
                 }
             });
         }));
     }
 
-    fn read(cx: &App) -> (Identity, String) {
-        let store = application(cx).accounts().ok();
-        let identity = store
+    fn read(cx: &App) -> Result<SavedAccounts, String> {
+        SavedAccounts::read(application(cx).accounts()?.as_ref())
+    }
+
+    fn identity(&self) -> Identity {
+        self.saved
             .as_ref()
-            .and_then(|store| store.selected(Purpose::Main).ok())
-            .unwrap_or_default();
-        let name = match identity {
-            Identity::Guest => "游客".to_owned(),
-            Identity::Saved(uid) => store
-                .and_then(|store| store.accounts().ok())
-                .and_then(|accounts| accounts.into_iter().find(|account| account.mid == uid))
-                .map_or_else(|| format!("UID {uid}"), |account| account.name),
-        };
-        (identity, name)
+            .map_or(Identity::Guest, |saved| saved.selected(Purpose::Main))
+    }
+
+    pub(crate) fn name(&self) -> String {
+        match &self.saved {
+            Ok(saved) => match self.identity() {
+                Identity::Guest => "游客".into(),
+                identity => saved.label(identity),
+            },
+            Err(_) => "账号不可用".into(),
+        }
+    }
+
+    pub(crate) fn avatar(&self) -> Option<&String> {
+        self.summary.as_ref()?.avatar.as_ref()
+    }
+
+    pub(crate) fn level(&self) -> Option<u8> {
+        self.summary.as_ref()?.level
+    }
+
+    pub(crate) fn purpose_status(&self) -> Option<(String, String)> {
+        let saved = self.saved.as_ref().ok()?;
+        let main = self.identity();
+        if saved
+            .assignments
+            .iter()
+            .all(|&(_, identity)| identity == main)
+        {
+            return None;
+        }
+        let summary = saved
+            .assignments
+            .iter()
+            .filter(|&&(purpose, identity)| purpose == Purpose::Main || identity != main)
+            .map(|&(purpose, identity)| {
+                let label = match purpose {
+                    Purpose::Main => "主",
+                    Purpose::History => "记",
+                    Purpose::Recommendations => "推",
+                    Purpose::Playback => "流",
+                };
+                let name = saved.label(identity).chars().take(4).collect::<String>();
+                format!("{label} {name}")
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let details = saved
+            .assignments
+            .iter()
+            .map(|&(purpose, identity)| format!("{} · {}", purpose.label(), saved.label(identity)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some((summary, details))
     }
 }
 
 impl MainView {
-    pub(crate) fn sidebar_width(&self, viewport: f32) -> Option<f32> {
-        (self.settings.navigation.layout == NavigationLayout::Sidebar)
-            .then(|| self.sidebar.layout(viewport, self.settings.scale()).width)
+    pub(crate) fn sidebar_layout(
+        &mut self,
+        visible: bool,
+        viewport: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<SidebarLayout> {
+        if visible && self.settings.navigation.layout == NavigationLayout::Sidebar {
+            Some(
+                self.sidebar
+                    .layout(viewport, self.settings.scale(), window, cx),
+            )
+        } else {
+            self.cancel_sidebar_drag(window, cx);
+            self.sidebar.motion = SidebarMotion::Idle;
+            None
+        }
     }
 
-    pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn finish_sidebar_drag(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.sidebar.finish_drag(
+            f32::from(window.viewport_size().width),
+            self.settings.scale(),
+            !cx.reduce_motion(),
+        ) {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn cancel_sidebar_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.sidebar.motion, SidebarMotion::Dragging { .. }) {
+            self.sidebar.motion = SidebarMotion::Idle;
+            cx.stop_active_drag(window);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.navigation.layout == NavigationLayout::Sidebar {
+            self.cancel_sidebar_drag(window, cx);
             self.sidebar.toggle();
             cx.notify();
         }
@@ -296,17 +405,16 @@ impl MainView {
     pub(crate) fn sidebar_bar(
         &self,
         active: Option<Destination>,
-        width: f32,
-        titlebar: bool,
+        layout: SidebarLayout,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let scale = self.settings.scale();
-        let mode = self
-            .sidebar
-            .layout(f32::from(window.viewport_size().width), scale)
-            .mode;
+        let SidebarLayout {
+            width,
+            label_reveal,
+        } = layout;
         let destinations = self
             .launch_navigation
             .destinations
@@ -333,24 +441,13 @@ impl MainView {
             .w(px(width))
             .relative()
             .bg(rgb(palette.chrome))
-            .when(titlebar, |bar| {
-                bar.child(
-                    div().id("sidebar-titlebar").child(
-                        TitleBar::new()
-                            .pl_0()
-                            .bg(rgb(palette.chrome))
-                            .border_b_0()
-                            .rounded_none(),
-                    ),
-                )
-            })
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .p(px(12. * scale))
+                    .p(px(SIDEBAR_INSET * scale))
                     .child(
                         div()
                             .id("sidebar-scroll")
@@ -362,7 +459,7 @@ impl MainView {
                                     self.navigation_item(
                                         destination,
                                         active,
-                                        Some(mode),
+                                        Some(label_reveal),
                                         palette,
                                         cx,
                                     )
@@ -380,7 +477,13 @@ impl MainView {
                             .border_t_1()
                             .border_color(rgb(palette.border))
                             .children(tools.map(|destination| {
-                                self.navigation_item(destination, active, Some(mode), palette, cx)
+                                self.navigation_item(
+                                    destination,
+                                    active,
+                                    Some(label_reveal),
+                                    palette,
+                                    cx,
+                                )
                             })),
                     ),
             )
@@ -390,14 +493,16 @@ impl MainView {
                 HandleEdge::Trailing,
                 window,
                 cx,
-                |view, width, window, cx| {
-                    let sidebar = view.sidebar.resized(
-                        width.map(f32::from),
-                        f32::from(window.viewport_size().width),
-                        view.settings.scale(),
-                    );
-                    if view.sidebar != sidebar {
-                        view.sidebar = sidebar;
+                |view, width, _, cx| {
+                    let previous = view.sidebar;
+                    if let Some(width) = width {
+                        view.sidebar.motion = SidebarMotion::Dragging {
+                            width: f32::from(*width),
+                        };
+                    } else {
+                        view.sidebar = Sidebar::default();
+                    }
+                    if view.sidebar != previous {
                         cx.notify();
                     }
                 },
@@ -484,14 +589,14 @@ impl MainView {
         &self,
         destination: Destination,
         active: Option<Destination>,
-        sidebar: Option<SidebarMode>,
+        sidebar_label_reveal: Option<f32>,
         palette: Palette,
         cx: &Context<Self>,
     ) -> Div {
         let scale = self.settings.scale();
         let selected = active == Some(destination);
-        let bottom = sidebar.is_none();
-        let compact_badge = sidebar == Some(SidebarMode::Rail);
+        let bottom = sidebar_label_reveal.is_none();
+        let compact_badge = sidebar_label_reveal.is_some_and(|reveal| reveal < 1.);
         let unread = if destination == Destination::Messages {
             self.messages.read(cx).badge(self.settings.messages)
         } else {
@@ -499,7 +604,7 @@ impl MainView {
         };
         let me = destination == Destination::Me;
         let icon_size = px(if bottom { 16. } else { SIDEBAR_ICON } * scale);
-        let icon = match self.navigation_account.avatar.as_ref().filter(|_| me) {
+        let icon = match self.navigation_account.avatar().filter(|_| me) {
             Some(url) => ui::avatar(Some(url))
                 .size(icon_size)
                 .flex_none()
@@ -515,51 +620,131 @@ impl MainView {
             }
         };
         let label = if me {
-            format!("{} · {}", destination.label(), self.navigation_account.name)
+            format!(
+                "{} · {}",
+                destination.label(),
+                self.navigation_account.name()
+            )
         } else {
             messages_view::count_label(destination.label(), unread)
+        };
+        let button = nav_button(
+            ("navigate", destination as usize),
+            icon,
+            destination.label(),
+            selected,
+            sidebar_label_reveal,
+            scale,
+            palette,
+        )
+        .when(
+            matches!(
+                destination,
+                Destination::Home | Destination::Dynamics | Destination::Live | Destination::Anime
+            ),
+            |button| {
+                button.tooltip_with_action(
+                    destination.label(),
+                    &NavigateRoot(destination),
+                    Some("GiliGili"),
+                )
+            },
+        )
+        .when(me, |button| button.tooltip(label.clone()))
+        .accessibility_label(label)
+        .on_click(cx.listener(move |view, _, window, cx| view.navigate(destination, window, cx)));
+        let button = if me {
+            div()
+                .id("mine-avatar")
+                .child(button)
+                .context_menu(self.account_menu(cx))
+                .into_any_element()
+        } else {
+            button.into_any_element()
         };
         div()
             .relative()
             .when(bottom, |item| item.flex_1().min_w_0().h_full())
             .when(!bottom, |item| item.w_full().flex_none())
-            .child(
-                nav_button(
-                    ("navigate", destination as usize),
-                    icon,
-                    destination.label(),
-                    selected,
-                    sidebar,
-                    scale,
-                    palette,
-                )
-                .when(me, |button| button.tooltip(label.clone()))
-                .accessibility_label(label)
-                .on_click(
-                    cx.listener(move |view, _, window, cx| view.navigate(destination, window, cx)),
-                ),
-            )
+            .child(button)
             .children((selected && bottom).then(|| bottom_marker(scale, palette)))
             .children((unread > 0).then(|| {
                 Self::message_badge(unread, compact_badge, if bottom { 1. } else { scale })
             }))
     }
 
+    fn account_menu(
+        &self,
+        cx: &Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
+        let manage = cx.weak_entity();
+        let options = self
+            .navigation_account
+            .saved
+            .as_ref()
+            .ok()
+            .filter(|saved| !saved.accounts.is_empty())
+            .map(|saved| {
+                account_view::identity_options(&saved.accounts)
+                    .map(|(identity, name)| {
+                        let selected = saved
+                            .assignments
+                            .iter()
+                            .all(|&(_, current)| current == identity);
+                        (identity, name, selected)
+                    })
+                    .collect::<Vec<_>>()
+            });
+        move |menu, _, _| {
+            let view = manage.clone();
+            let menu = menu.item(
+                PopupMenuItem::new("账号与登录")
+                    .icon(IconName::CircleUser)
+                    .on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |view, cx| {
+                            account_view::open_or_focus(&mut view.account_window, cx);
+                        });
+                    }),
+            );
+            let Some(options) = &options else {
+                return menu;
+            };
+            options.iter().fold(
+                menu.separator().label("切换全部用途"),
+                |menu, (identity, name, selected)| {
+                    let identity = *identity;
+                    menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(*selected)
+                            .on_click(move |_, window, cx| {
+                                let result = application(cx).accounts().and_then(|store| {
+                                    AccountChanges::switch(store.as_ref(), None, identity, cx)
+                                });
+                                if let Err(error) = result {
+                                    let _ = window.prompt(
+                                        PromptLevel::Warning,
+                                        "无法切换账号",
+                                        Some(&error),
+                                        &["关闭"],
+                                        cx,
+                                    );
+                                }
+                            }),
+                    )
+                },
+            )
+        }
+    }
+
     pub(crate) fn style_toolbar_titlebar(
         &self,
         titlebar: TitleBar,
-        page: Option<Page>,
-        beside_sidebar: bool,
         palette: Palette,
         cx: &App,
     ) -> TitleBar {
-        let inset = px(if beside_sidebar {
-            0.
-        } else {
-            TITLEBAR_START_INSET
-        });
+        let inset = px(TITLEBAR_START_INSET);
         let titlebar = titlebar
-            .h(px(toolbar_height(page) * self.settings.scale()))
+            .h(px(TOP_HEIGHT * self.settings.scale()))
             .bg(rgb(palette.chrome))
             .border_b_1()
             .border_color(rgb(palette.border));
@@ -572,284 +757,236 @@ impl MainView {
 
     pub(crate) fn toolbar(
         &self,
-        page: Option<Page>,
         sidebar: Option<f32>,
-        fused: bool,
+        titlebar: bool,
         palette: Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        window: &Window,
+        cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let scale = self.settings.scale();
-        let inset = TOOLBAR_INSET * scale;
+        let route = self.history.current();
+        let search = self.current_search();
+        let mut actions = Vec::new();
+        if search.is_none() {
+            actions.push(ToolbarButton::icon(
+                Self::icon_button("global-search", IconName::Search, "搜索", TOOLBAR_BUTTON)
+                    .tooltip_with_action("搜索", &Search, Some("GiliGili"))
+                    .on_click(cx.listener(|view, _, window, cx| view.open_search(window, cx))),
+            ));
+        }
+        let tabs = match route {
+            Route::List(Page::Home(tab), state) => {
+                let tab = *tab;
+                if tab == HomeTab::Film {
+                    actions.push(self.film_mode_menu(cx));
+                }
+                if self.settings.home_refresh
+                    && (!self.settings.hide_top_on_scroll || !state.chrome_hidden.get())
+                {
+                    actions.push(ToolbarButton::icon(
+                        Self::icon_button(
+                            "home-refresh",
+                            IconName::RefreshCw,
+                            "刷新首页",
+                            TOOLBAR_BUTTON,
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if tab == HomeTab::Film {
+                                view.refresh_pgc(crate::pgc_browse::BrowseKind::Film, cx);
+                            } else {
+                                view.refresh_home_tab(tab, cx);
+                            }
+                        })),
+                    ));
+                }
+                actions.extend(self.home_feed_actions(tab, cx));
+                self.launch_navigation
+                    .home_views
+                    .iter()
+                    .filter(|entry| entry.visible)
+                    .map(|entry| {
+                        let item = entry.item;
+                        ToolbarTab::new(
+                            item.label(),
+                            item == tab,
+                            cx.listener(move |view, _, window, cx| {
+                                view.open_page(Page::Home(item), window, cx);
+                            }),
+                        )
+                    })
+                    .collect()
+            }
+            Route::List(Page::Section(Destination::Live), _) => {
+                actions.extend(self.live_toolbar_actions(cx));
+                self.live_toolbar_tabs(cx)
+            }
+            Route::List(Page::Section(Destination::Anime), _) => {
+                actions.push(self.pgc_refresh_action(cx));
+                self.anime_toolbar_tabs(cx)
+            }
+            Route::Dynamics { view, .. } => {
+                if let Some(page_actions) = view.read(cx).toolbar_actions(view) {
+                    actions.extend(page_actions);
+                }
+                view.read(cx).toolbar_tabs(view)
+            }
+            _ => Vec::new(),
+        };
+        if cx.global::<Incognito>().is_enabled()
+            || route.mine_tab().is_some()
+        {
+            actions.push(ToolbarButton::icon(self.incognito_button(0., cx)));
+        }
+        if let Some(search) = search {
+            actions.push(search.read(cx).toolbar_action(search, window));
+        }
+
         let viewport = f32::from(window.viewport_size().width);
-        let sidebar = sidebar.unwrap_or_default();
-        let row = div()
+        let (start, end) = if titlebar {
+            titlebar_insets(window, cx)
+        } else {
+            (0., 0.)
+        };
+        let width = viewport - start - end;
+        let content_center = (viewport + sidebar.unwrap_or_default()) / 2. - start;
+        let left = 2. * TOOLBAR_BUTTON + TOOLBAR_GAP;
+        let right = actions.iter().map(|action| action.width).sum::<f32>()
+            + actions.len().saturating_sub(1) as f32 * TOOLBAR_GAP;
+        let center_inset = TOOLBAR_INSET + TOOLBAR_GAP;
+        let window_center = viewport / 2. - start;
+        let scale_limit = if search.is_some() {
+            let reserve = center_inset + SEARCH_MIN_WIDTH / 2.;
+            (window_center / (left + reserve))
+                .min((width - window_center) / (right + reserve))
+                .max(0.)
+        } else {
+            let minimum = 2. * center_inset
+                + left
+                + right
+                + if tabs.is_empty() { 0. } else { COLLAPSED_TABS };
+            width / minimum
+        };
+        let scale = self.settings.scale().min(scale_limit);
+        let inset = TOOLBAR_INSET * scale;
+        let gap = TOOLBAR_GAP * scale;
+        let center_left = inset + left * scale + gap;
+        let center_right = width - inset - right * scale - gap;
+        let tabs_width = (tabs.iter().map(ToolbarTab::width).sum::<f32>()
+            + SEGMENT_INSET * (tabs.len() + 1) as f32)
+            * scale;
+        let search_input = search.map(|search| {
+            let available = 2. * (window_center - center_left).min(center_right - window_center);
+            let input_width = available.clamp(0., SEARCH_MAX_WIDTH * scale);
+            div()
+                .absolute()
+                .top_0()
+                .left(px(window_center - input_width / 2.))
+                .w(px(input_width))
+                .h_full()
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .w_full()
+                        .when(titlebar, |input| input.occlude())
+                        .child(search.read(cx).toolbar_input(search, scale, window, cx)),
+                )
+        });
+        let tab_switcher = (!tabs.is_empty()).then(|| {
+            let available = 2. * (content_center - center_left).min(center_right - content_center);
+            let collapsed = tabs_width > available;
+            let center_width = if collapsed {
+                COLLAPSED_TABS * scale
+            } else {
+                tabs_width
+            };
+            let half = center_width / 2.;
+            let start = (content_center - half)
+                .clamp(center_left, (center_right - center_width).max(center_left));
+            div()
+                .absolute()
+                .top_0()
+                .left(px(start))
+                .w(px(center_width))
+                .h_full()
+                .flex()
+                .items_center()
+                .child(if collapsed {
+                    toolbar_tabs_menu("toolbar-tabs-menu", tabs, "切换视图").render(scale)
+                } else {
+                    Tabs::new("toolbar-tabs")
+                        .flex()
+                        .flex_row_dir(cx)
+                        .items_center()
+                        .p(px(SEGMENT_INSET * scale))
+                        .gap(px(SEGMENT_INSET * scale))
+                        .rounded(px(8. * scale))
+                        .bg(rgb(palette.hover))
+                        .children(tabs.into_iter().map(|tab| tab.segment(scale, palette, cx)))
+                        .into_any_element()
+                })
+        });
+        let can_back = self.history.route_at_offset(-1).is_some()
+            || matches!(self.history.current(), Route::Dynamics { view, .. } if view.read(cx).has_overlay());
+        let history_button = |id, icon, label, direction, action: &dyn Action| {
+            ToolbarButton::icon(
+                Self::icon_button(id, icon, label, TOOLBAR_BUTTON)
+                    .tooltip_with_action(label, action, Some("GiliGili"))
+                    .disabled(if direction < 0 {
+                        !can_back
+                    } else {
+                        self.history.route_at_offset(direction).is_none()
+                    })
+                    .on_click(
+                        cx.listener(move |view, _, window, cx| view.travel(direction, window, cx)),
+                    ),
+            )
+            .render(scale)
+        };
+        div()
             .id("page-toolbar")
-            .w_full()
-            .h(px(toolbar_height(page) * scale))
-            .flex_none()
+            .relative()
             .flex()
+            .flex_none()
             .items_center()
-            .when(!fused, |row| {
+            .justify_between()
+            .w_full()
+            .h(px(TOP_HEIGHT * self.settings.scale()))
+            .px(px(inset))
+            .when(!titlebar, |row| {
                 row.bg(rgb(palette.chrome))
                     .border_b_1()
                     .border_color(rgb(palette.border))
-            });
-        let (start, end) = if fused {
-            titlebar_insets(sidebar, window, cx)
-        } else {
-            (sidebar, 0.)
-        };
-        if let Some(Page::Home(tab)) = page {
-            return row.children(self.home_toolbar(
-                tab,
-                start..(viewport - end),
-                sidebar..viewport,
-                palette,
-                window,
-                cx,
-            ));
-        }
-
-        let width = viewport - start - end;
-        let search_width = (width >= 760. * scale
-            && page != Some(Page::Section(Destination::Search)))
-        .then_some((width * 0.34).min(360. * scale));
-        row.px(px(inset))
-            .gap(px(inset))
-            .child(self.toolbar_search(search_width, palette))
-            .child(div().flex_1().min_w_0())
-            .when(
-                cx.global::<Incognito>().is_enabled()
-                    || page == Some(Page::Section(Destination::Me)),
-                |row| row.child(self.incognito_button(width, cx)),
-            )
-    }
-
-    fn toolbar_search(&self, width: Option<f32>, palette: Palette) -> gpui_kit::AnyElement {
-        let scale = self.settings.scale();
-        match width {
-            Some(width) => div()
-                .w(px(width))
-                .flex_none()
-                .child(
-                    ui::input(&self.toolbar_search, palette)
-                        .prefix(Icon::new(IconName::Search).size(px(16. * scale)))
-                        .h(px(TOOLBAR_BUTTON * scale))
-                        .accessibility_id("global-search"),
-                )
-                .into_any_element(),
-            None => Self::icon_button(
-                "global-search",
-                IconName::Search,
-                "搜索",
-                TOOLBAR_BUTTON * scale,
-            )
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::Search), cx))
-            .into_any_element(),
-        }
-    }
-
-    fn home_toolbar(
-        &self,
-        tab: HomeTab,
-        span: Range<f32>,
-        content: Range<f32>,
-        palette: Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> [Div; 3] {
-        let items: Vec<_> = self
-            .launch_navigation
-            .home_tabs
-            .iter()
-            .filter(|entry| entry.visible)
-            .map(|entry| entry.item)
-            .collect();
-        let selected = items
-            .iter()
-            .position(|item| *item == tab)
-            .unwrap_or_default();
-        let scale = self.settings.scale();
-        let inset = TOOLBAR_INSET * scale;
-        let button = TOOLBAR_BUTTON * scale;
-        let gap = TOOLBAR_GAP * scale;
-        let actions_width = 3. * button + 2. * gap;
-        let row_left = span.start + inset;
-        let tabs_left = row_left + button + gap;
-        let tabs_right = span.end - actions_width - inset - gap;
-        let content_center = (content.start + content.end) / 2.;
-        let tab_gaps = items.len().saturating_sub(1) as f32 * HOME_TAB_GAP;
-        let preferred_tab_width = 44. * scale;
-        let minimum_tab_width = 2. * f32::from(window.rem_size()) + 2. * scale;
-        let all_tabs = items.len() as f32;
-        let minimum = all_tabs * minimum_tab_width + tab_gaps;
-        let preferred = all_tabs * preferred_tab_width + tab_gaps;
-        let centered_width = 2. * (content_center - tabs_left).min(tabs_right - content_center);
-        let tabs_width = centered_width
-            .clamp(minimum, preferred)
-            .min((tabs_right - tabs_left).max(0.));
-        let half = tabs_width / 2.;
-        let center =
-            content_center.clamp(tabs_left + half, (tabs_right - half).max(tabs_left + half));
-        let search_end = center - half - gap;
-        let search_start = row_left.max(content.start + inset).min(search_end - button);
-        let search_width = (search_end - search_start).min(240. * scale);
-
-        let tab_height = px(44. * scale);
-        let tabs = if tabs_width < minimum {
-            let view = cx.weak_entity();
-            Button::new("home-tabs-menu")
-                .ghost()
-                .label(tab.label())
-                .dropdown_caret(true)
-                .accessibility_label(format!("切换首页页签，当前{}", tab.label()))
-                .h(tab_height)
-                .dropdown_menu(move |mut menu, _, _| {
-                    for &item in &items {
-                        let view = view.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(item.label())
-                                .checked(item == tab)
-                                .on_click(move |_, window, cx| {
-                                    let _ = view.update(cx, |view, cx| {
-                                        view.open_page(Page::Home(item), window, cx);
-                                    });
-                                }),
-                        );
-                    }
-                    menu
-                })
-                .into_any_element()
-        } else {
-            let item_width = px(((tabs_width - tab_gaps) / all_tabs.max(1.))
-                .clamp(minimum_tab_width, preferred_tab_width));
-            let tab_gap = px(HOME_TAB_GAP);
-            let motion = cx.theme().motion_tokens().spring_move;
-            let indicator_start = spring(
-                ("home-tab-indicator", "start"),
-                (item_width + tab_gap) * selected as f32,
-                motion,
-                window,
-                cx,
-            );
-            let indicator_width = spring(
-                ("home-tab-indicator", "width"),
-                item_width,
-                motion,
-                window,
-                cx,
-            );
-            let theme = cx.theme();
-            let ring = theme.ring;
-            let active = theme.tab_active_foreground;
-            Tabs::new("home-tabs")
-                .relative()
-                .flex_row_dir(cx)
-                .w_full()
-                .h(tab_height)
-                .gap(tab_gap)
-                .text_base()
-                .text_color(theme.tab_foreground)
-                .children((!items.is_empty()).then(|| {
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .inset_s(indicator_start, cx)
-                        .w(indicator_width)
-                        .h(px(2.))
-                        .bg(theme.tokens.primary)
-                }))
-                .children(items.into_iter().enumerate().map(|(index, item)| {
-                    Tab::new(("home-tab", item as usize))
-                        .accessibility_label(item.label())
-                        .selected(index == selected)
-                        .w(item_width)
-                        .h_full()
-                        .flex_shrink_0()
-                        .pb(px(3.))
-                        .line_height(relative(1.25))
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .styles(|styles| styles.selected(|style| style.text_color(active)))
-                        .hover(move |style| style.text_color(active))
-                        .focus_visible(move |style| {
-                            style.shadow(vec![BoxShadow {
-                                color: ring,
-                                offset: point(px(0.), px(0.)),
-                                blur_radius: px(0.),
-                                spread_radius: px(2.),
-                                inset: true,
-                            }])
-                        })
-                        .child(item.label())
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.open_page(Page::Home(item), window, cx);
-                        }))
-                }))
-                .into_any_element()
-        };
-
-        let hide_controls = self.settings.hide_top_on_scroll
-            && self
-                .current_page()
-                .is_some_and(|state| state.chrome_hidden.get())
-            && !self
-                .toolbar_search
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window);
-        [
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .w(px(center - half - span.start))
-                .pl(px(search_start - span.start))
-                .when(!hide_controls, |left| {
-                    left.child(self.toolbar_search(
-                        (search_width >= 160. * scale).then_some(search_width),
-                        palette,
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(gap))
+                    .child(history_button(
+                        "history-back",
+                        IconName::ChevronLeft,
+                        "后退",
+                        -1,
+                        &Back,
                     ))
-                }),
-            div()
-                .flex()
-                .flex_none()
-                .w(px(tabs_width))
-                .justify_center()
-                .child(tabs),
-            div()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .justify_end()
-                .pr(px(inset))
-                .gap(px(gap))
-                .when(
-                    !hide_controls && tab.has_feed() && self.settings.home_refresh,
-                    |right| {
-                        right.child(
-                            Self::icon_button(
-                                "home-refresh",
-                                IconName::RefreshCw,
-                                "刷新首页",
-                                button,
-                            )
-                            .on_click(
-                                cx.listener(move |view, _, _, cx| view.refresh_home_tab(tab, cx)),
-                            ),
-                        )
-                    },
-                )
-                .child(self.home_feed_actions(tab, cx))
-                .when(cx.global::<Incognito>().is_enabled(), |right| {
-                    right.child(
-                        self.incognito_button(0., cx)
-                            .with_size(Size::Size(px(button))),
-                    )
-                }),
-        ]
+                    .child(history_button(
+                        "history-forward",
+                        IconName::ChevronRight,
+                        "前进",
+                        1,
+                        &Forward,
+                    )),
+            )
+            .children(search_input)
+            .children(tab_switcher)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(gap))
+                    .when(titlebar && search.is_some(), |actions| actions.occlude())
+                    .children(actions.into_iter().map(|action| action.render(scale))),
+            )
     }
 
     pub(crate) fn icon_button(
@@ -889,16 +1026,180 @@ impl MainView {
     }
 }
 
+type BuildMenu = Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu>;
+
+pub(crate) struct ToolbarButton {
+    button: Button,
+    width: f32,
+    label: Option<&'static str>,
+    menu: Option<BuildMenu>,
+}
+
+impl ToolbarButton {
+    pub(crate) fn labeled(button: Button, label: &'static str, width: f32) -> Self {
+        Self {
+            button,
+            width,
+            label: Some(label),
+            menu: None,
+        }
+    }
+
+    pub(crate) fn menu(
+        mut self,
+        build: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) -> Self {
+        self.menu = Some(Box::new(build));
+        self
+    }
+
+    pub(crate) fn icon(button: Button) -> Self {
+        Self {
+            button,
+            width: TOOLBAR_BUTTON,
+            label: None,
+            menu: None,
+        }
+    }
+
+    fn render(self, scale: f32) -> AnyElement {
+        let button = self
+            .button
+            .with_size(Size::Size(px(TOOLBAR_BUTTON * 2. / 3. * scale)))
+            .w(px(self.width * scale))
+            .h(px(TOOLBAR_BUTTON * scale))
+            .px(px(8. * scale))
+            .flex_none()
+            .when_some(self.label, |button, label| {
+                button.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6. * scale))
+                        .text_size(px(13. * scale))
+                        .whitespace_nowrap()
+                        .child(label)
+                        .children(
+                            self.menu
+                                .is_some()
+                                .then(|| Icon::new(IconName::ChevronDown).size(px(12. * scale))),
+                        ),
+                )
+            });
+        match self.menu {
+            Some(build) => button
+                .dropdown_menu_with_anchor(Anchor::TopRight, build)
+                .into_any_element(),
+            None => button.into_any_element(),
+        }
+    }
+}
+
+type SelectTab = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+pub(crate) struct ToolbarTab {
+    label: &'static str,
+    selected: bool,
+    select: SelectTab,
+}
+
+impl ToolbarTab {
+    pub(crate) fn new(
+        label: &'static str,
+        selected: bool,
+        select: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            label,
+            selected,
+            select: Rc::new(select),
+        }
+    }
+
+    fn width(&self) -> f32 {
+        14. * self.label.chars().count() as f32 + 18.
+    }
+
+    fn segment(self, scale: f32, palette: Palette, cx: &App) -> Tab {
+        let width = self.width();
+        let Self {
+            label,
+            selected,
+            select,
+        } = self;
+        let ring = cx.theme().ring;
+        Tab::new(label)
+            .selected(selected)
+            .accessibility_label(label)
+            .rounded(px(6. * scale))
+            .w(px(width * scale))
+            .h(px(28. * scale))
+            .text_size(px(13. * scale))
+            .text_color(rgb(palette.muted))
+            .styles(|styles| {
+                styles.selected(|tab| {
+                    tab.bg(rgb(palette.pressed))
+                        .text_color(rgb(palette.ink))
+                        .font_weight(FontWeight::MEDIUM)
+                })
+            })
+            .hover(move |tab| tab.text_color(rgb(palette.ink)))
+            .focus_visible(move |tab| {
+                tab.shadow(vec![BoxShadow {
+                    color: ring,
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(2.),
+                    inset: true,
+                }])
+            })
+            .whitespace_nowrap()
+            .child(label)
+            .on_click(move |event, window, cx| select(event, window, cx))
+    }
+}
+
+pub(crate) fn toolbar_tabs_menu(
+    id: &'static str,
+    tabs: Vec<ToolbarTab>,
+    tooltip: &'static str,
+) -> ToolbarButton {
+    let label = tabs
+        .iter()
+        .find(|tab| tab.selected)
+        .unwrap_or(&tabs[0])
+        .label;
+    ToolbarButton::labeled(
+        Button::new(id)
+            .ghost()
+            .tooltip(tooltip)
+            .accessibility_label(format!("{tooltip}，当前{label}")),
+        label,
+        COLLAPSED_TABS,
+    )
+    .menu(move |mut menu, _, _| {
+        for tab in &tabs {
+            let select = tab.select.clone();
+            menu = menu.item(
+                PopupMenuItem::new(tab.label)
+                    .checked(tab.selected)
+                    .on_click(move |event, window, cx| select(event, window, cx)),
+            );
+        }
+        menu
+    })
+}
+
 fn nav_button(
     id: impl Into<ElementId>,
     icon: impl IntoElement,
     label: &'static str,
     selected: bool,
-    sidebar: Option<SidebarMode>,
+    sidebar_label_reveal: Option<f32>,
     scale: f32,
     palette: Palette,
 ) -> Button {
-    let bottom = sidebar.is_none();
+    let bottom = sidebar_label_reveal.is_none();
     let content = div()
         .flex()
         .w_full()
@@ -906,17 +1207,20 @@ fn nav_button(
         .items_center()
         .gap(px(if bottom { 2. } else { 8. } * scale))
         .when(bottom, |content| content.flex_col())
-        .when(sidebar == Some(SidebarMode::Rail), |content| {
-            content.justify_center()
+        .when(!bottom, |content| {
+            let inset = SIDEBAR_INSET + SIDEBAR_BUTTON_INSET + SIDEBAR_ICON / 2.;
+            content.pl(px(Sidebar::rail_width(scale) / 2. - inset * scale))
         })
         .child(icon)
-        .when(sidebar != Some(SidebarMode::Rail), |content| {
+        .when(sidebar_label_reveal != Some(0.), |content| {
             content.child(
                 div()
                     .text_size(px(13. * scale))
                     .line_height(px(18. * scale))
                     .whitespace_nowrap()
-                    .when(!bottom, |label| label.min_w_0().truncate())
+                    .when_some(sidebar_label_reveal, |label, reveal| {
+                        label.min_w_0().overflow_hidden().opacity(reveal)
+                    })
                     .child(label),
             )
         });
@@ -925,7 +1229,7 @@ fn nav_button(
         .selected(selected)
         .w_full()
         .h(px(if bottom { BOTTOM_HEIGHT } else { SIDEBAR_ROW } * scale))
-        .px(px(if bottom { 0. } else { 10. } * scale))
+        .px(px(if bottom { 0. } else { SIDEBAR_BUTTON_INSET } * scale))
         .rounded(px(if bottom { 0. } else { 4. }))
         .when(selected, |button| {
             button

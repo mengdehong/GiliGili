@@ -132,7 +132,7 @@ impl Save {
     }
 }
 
-fn temporary_file(path: &Path) -> Result<NamedTempFile, String> {
+pub(super) fn temporary_file(path: &Path) -> Result<NamedTempFile, String> {
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
     NamedTempFile::new_in(directory).map_err(|error| error.to_string())
 }
@@ -169,7 +169,7 @@ fn numbered_name(directory: &Path, name: &str, suffix: usize) -> PathBuf {
     directory.join(format!("{stem}-{suffix}.{extension}"))
 }
 
-fn filename(address: &str, default: &str) -> String {
+pub(super) fn filename(address: &str, default: &str) -> String {
     image_url(address)
         .and_then(|url| {
             let name = url.path_segments()?.next_back()?.split('@').next()?;

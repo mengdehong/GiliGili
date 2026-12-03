@@ -295,9 +295,10 @@ impl DetailView {
         self.segments.request = Some(cx.spawn(async move |view, cx| {
             let response = cx
                 .background_executor()
-                .spawn(
-                    async move { api.segments().community_segments(&server, &video.bvid, video.cid, refresh) },
-                )
+                .spawn(async move {
+                    api.segments()
+                        .community_segments(&server, &video.bvid, video.cid, refresh)
+                })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.segments.request = None;
@@ -330,7 +331,7 @@ impl DetailView {
             }
             return;
         }
-        if self.segments.panel.editing() || self.interaction_waiting() {
+        if self.editing_segments() || self.interaction_waiting() {
             self.set_segment_mute(false);
             return;
         }
@@ -400,7 +401,8 @@ impl DetailView {
     }
 
     pub(super) fn skip_manual_segment(&mut self) -> bool {
-        let Some(Behavior::Skip(interval)) = self.manual_segments()
+        let Some(Behavior::Skip(interval)) = self
+            .manual_segments()
             .find(|behavior| matches!(behavior, Behavior::Skip(_)))
         else {
             return false;
@@ -415,11 +417,17 @@ impl DetailView {
 
     fn manual_segments(&self) -> impl Iterator<Item = Behavior> {
         let status = match &self.playback {
-            Playback::Active { status, progress: Progress::Following, .. }
-                if status.confirmed_position.is_some()
-                    && !self.segments.panel.editing()
-                    && !self.interaction_waiting()
-                    && !self.previewing_segment() => Some(status),
+            Playback::Active {
+                status,
+                progress: Progress::Following,
+                ..
+            } if status.confirmed_position.is_some()
+                && !self.editing_segments()
+                && !self.interaction_waiting()
+                && !self.previewing_segment() =>
+            {
+                Some(status)
+            }
             _ => None,
         };
         status.into_iter().flat_map(|status| {
@@ -438,7 +446,9 @@ impl DetailView {
 
     fn use_manual_segment(&mut self) {
         match self.manual_segment() {
-            Some(Behavior::Skip(interval)) => self.seek_to(interval.end()),
+            Some(Behavior::Skip(interval)) => {
+                self.seek_to(interval.end());
+            }
             Some(Behavior::Mute(interval)) => {
                 self.segments.run.manual_mute = Some(interval);
                 self.set_segment_mute(true);

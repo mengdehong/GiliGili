@@ -18,9 +18,13 @@ use gpui_kit::{
 };
 
 use crate::{
+    CurrentSettings,
     account_view::AccountChanges,
+    content::CardGrid,
     favorites_view::{DetailOrigin, Location},
-    relations_view::{RelationsEvent, RelationsView},
+    navigation::chrome::INSET,
+    preferences::Settings,
+    relations_view::{OwnRelationsTab, RelationsEvent, RelationsView},
     space_account_view::{SpaceAccountEvent, SpaceAccountView},
     ui::{Load, Palette, Read},
 };
@@ -30,6 +34,7 @@ pub enum SpaceEvent {
     Profile(NonZeroU64),
     Content(LinkTarget),
     Favorites(Location),
+    Relations(OwnRelationsTab),
 }
 
 struct Content {
@@ -61,8 +66,51 @@ enum Panel {
     Account,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    User,
+    Mine,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Copied {
+    Uid,
+    HomeLink,
+}
+
+#[derive(PartialEq)]
+struct Layout {
+    inset: f32,
+    width: f32,
+    scale: f32,
+    grid: CardGrid,
+}
+
+impl Layout {
+    fn new(width: f32, mode: Mode, settings: &Settings) -> Self {
+        let scale = settings.scale();
+        let inset = if width / scale < 560. {
+            INSET / 2.
+        } else {
+            INSET
+        } * scale;
+        let width = (width - 2. * inset).max(1.);
+        let width = match mode {
+            Mode::User => width.min(1120. * scale),
+            Mode::Mine => width,
+        };
+        Self {
+            inset,
+            width,
+            scale,
+            grid: CardGrid::browse(width, settings),
+        }
+    }
+}
+
 pub struct SpaceView {
     link: SpaceLink,
+    mode: Mode,
     viewer: Option<NonZeroU64>,
     profile: Load<Profile>,
     panel: Panel,
@@ -70,14 +118,14 @@ pub struct SpaceView {
     account: Option<(Entity<SpaceAccountView>, Subscription)>,
     input: Entity<InputState>,
     scroll: ScrollHandle,
-    copied: Option<&'static str>,
+    copied: Option<Copied>,
     profile_notice: Option<RequestError>,
     later_notice: Option<String>,
     later_request: Option<Task<()>>,
     unavailable_tab: bool,
     profile_request: Option<Task<()>>,
     palette: Palette,
-    width: f32,
+    layout: Layout,
     _input_events: Subscription,
 }
 
@@ -85,6 +133,14 @@ impl EventEmitter<SpaceEvent> for SpaceView {}
 
 impl SpaceView {
     pub fn new(link: SpaceLink, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_mode(link, Mode::User, window, cx)
+    }
+
+    pub fn for_mine(link: SpaceLink, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_mode(link, Mode::Mine, window, cx)
+    }
+
+    fn with_mode(link: SpaceLink, mode: Mode, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx));
         let input_events = cx.subscribe_in(&input, window, |view, _, event, _, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -93,6 +149,7 @@ impl SpaceView {
         });
         Self {
             link,
+            mode,
             viewer: None,
             profile: Load::Loading,
             panel: Panel::Home,
@@ -107,7 +164,7 @@ impl SpaceView {
             unavailable_tab: false,
             profile_request: None,
             palette: Palette::LIGHT,
-            width: 0.,
+            layout: Layout::new(0., mode, &cx.global::<CurrentSettings>().0),
             _input_events: input_events,
         }
     }
@@ -126,6 +183,7 @@ impl SpaceView {
             self.account = None;
             self.profile_request = None;
             self.profile = Load::Loading;
+            self.copied = None;
             self.profile_notice = None;
             self.later_notice = None;
             self.later_request = None;
@@ -176,9 +234,16 @@ impl SpaceView {
         cx.notify();
     }
 
-    pub fn set_layout(&mut self, width: f32, palette: Palette, cx: &mut Context<Self>) {
-        let changed = self.width != width || self.palette != palette;
-        self.width = width;
+    pub fn set_layout(
+        &mut self,
+        width: f32,
+        palette: Palette,
+        settings: &Settings,
+        cx: &mut Context<Self>,
+    ) {
+        let layout = Layout::new(width, self.mode, settings);
+        let changed = self.layout != layout || self.palette != palette;
+        self.layout = layout;
         if self.palette != palette {
             self.palette = palette;
             if let Some((view, _)) = &self.relations {
@@ -225,23 +290,25 @@ impl SpaceView {
 
     fn install_profile(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
         let initial = !matches!(self.profile, Load::Ready(_));
-        let (relations, _) = self.relations.get_or_insert_with(|| {
-            let view = cx.new(|cx| {
-                let mut view = RelationsView::new(self.link.uid, self.viewer, window, cx);
-                view.set_palette(self.palette, cx);
-                view.activate(cx);
-                view
+        if self.mode == Mode::User {
+            let (relations, _) = self.relations.get_or_insert_with(|| {
+                let view = cx.new(|cx| {
+                    let mut view = RelationsView::new(self.link.uid, self.viewer, window, cx);
+                    view.set_palette(self.palette, cx);
+                    view.activate(cx);
+                    view
+                });
+                let events = cx.subscribe(&view, |_, _, event: &RelationsEvent, cx| {
+                    let RelationsEvent::OpenSpace(uid) = *event;
+                    cx.emit(SpaceEvent::Profile(uid));
+                });
+                (view, events)
             });
-            let events = cx.subscribe(&view, |_, _, event: &RelationsEvent, cx| {
-                let RelationsEvent::OpenSpace(uid) = *event;
-                cx.emit(SpaceEvent::Profile(uid));
+            relations.update(cx, |view, cx| {
+                view.set_counts(profile.following, profile.followers, cx);
+                view.set_name(&profile.name, cx);
             });
-            (view, events)
-        });
-        relations.update(cx, |view, cx| {
-            view.set_counts(profile.following, profile.followers, cx);
-            view.set_name(&profile.name, cx);
-        });
+        }
         self.profile = Load::Ready(profile);
         if initial {
             self.apply_link(window, cx);
@@ -330,12 +397,21 @@ impl SpaceView {
     ) {
         let location = match collection {
             CollectionId::Favorite(id) => Some((SubscriptionId::Folder(id), DetailOrigin::Folder)),
-            CollectionId::Season(id) => Some((SubscriptionId::Season(id), DetailOrigin::Member(self.link.uid))),
-            CollectionId::SubscribedSeason(id) => Some((SubscriptionId::Season(id), DetailOrigin::Subscription)),
+            CollectionId::Season(id) => Some((
+                SubscriptionId::Season(id),
+                DetailOrigin::Member(self.link.uid),
+            )),
+            CollectionId::SubscribedSeason(id) => {
+                Some((SubscriptionId::Season(id), DetailOrigin::Subscription))
+            }
             _ => None,
         };
         if let Some((id, origin)) = location {
-            cx.emit(SpaceEvent::Favorites(Location::Detail { id, title: title.to_owned(), origin }));
+            cx.emit(SpaceEvent::Favorites(Location::Detail {
+                id,
+                title: title.to_owned(),
+                origin,
+            }));
             return;
         }
         let mut content = Content::new(tab, kind);
@@ -459,7 +535,10 @@ impl SpaceView {
     }
 }
 
-fn current_client(api: Application, viewer: Option<NonZeroU64>) -> Result<SpaceClient, RequestError> {
+fn current_client(
+    api: Application,
+    viewer: Option<NonZeroU64>,
+) -> Result<SpaceClient, RequestError> {
     let client = api.space_client()?;
     if client.uid() != viewer {
         return Err(RequestError::Unavailable(

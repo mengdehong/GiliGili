@@ -7,10 +7,9 @@ use std::{
 };
 
 use gpui_kit::{
-    Anchor, Context, Div, FontWeight, Task, Window,
+    Anchor, Context, Div, Task, Window,
     component::{
         Disableable,
-        button::ButtonVariants,
         menu::{DropdownMenu, PopupMenuItem},
     },
     div,
@@ -37,6 +36,13 @@ pub(super) enum EpisodeList {
     Parts,
     Collection,
     Playlist,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SidebarTab {
+    Episodes(EpisodeList),
+    Season,
+    Danmaku,
 }
 
 impl EpisodeList {
@@ -98,7 +104,10 @@ impl EpisodeQueue {
     fn list_mut(&mut self, source: EpisodeList) -> Option<&mut Playlist<Episode>> {
         match source {
             EpisodeList::Parts => self.parts.as_mut(),
-            EpisodeList::Collection => self.collection.as_mut().map(|collection| &mut collection.list),
+            EpisodeList::Collection => self
+                .collection
+                .as_mut()
+                .map(|collection| &mut collection.list),
             EpisodeList::Playlist => self.playlist.as_mut(),
         }
     }
@@ -140,10 +149,11 @@ impl DetailView {
                         start: None,
                     },
                     title: if part.title.is_empty() {
-                        format!("P{}", part.number)
+                        format!("第 {} 部分", part.number)
                     } else {
-                        format!("P{} · {}", part.number, part.title)
+                        part.title.clone()
                     },
+                    duration: part.duration,
                 })
                 .collect();
             queue.parts = Playlist::new(entries, index, Order::Forward);
@@ -158,8 +168,12 @@ impl DetailView {
         }
         queue.collection = detail.collection.take().and_then(|collection| {
             let index = episode_index(&collection.episodes, detail, number)?;
-            Playlist::new(collection.episodes, index, Order::Forward)
-                .map(|list| CollectionQueue { title: collection.title, list, id: collection.id, owner: collection.owner.or(detail.owner_id) })
+            Playlist::new(collection.episodes, index, Order::Forward).map(|list| CollectionQueue {
+                title: collection.title,
+                list,
+                id: collection.id,
+                owner: collection.owner.or(detail.owner_id),
+            })
         });
     }
 
@@ -168,7 +182,9 @@ impl DetailView {
     }
 
     fn same_video(&self, link: &VideoLink) -> bool {
-        self.source.video_link().is_some_and(|current| current.id == link.id)
+        self.source
+            .video_link()
+            .is_some_and(|current| current.id == link.id)
             || matches!(&self.detail, Load::Ready(video) if video.detail.matches_id(&link.id))
     }
 
@@ -230,7 +246,6 @@ impl DetailView {
         queue.source = Some(source);
         queue.related_seen.clear();
         queue.cancel_related();
-        self.expanded_list = None;
         if !self.is_current_episode(&link) {
             self.open_episode(link, window, cx);
         }
@@ -250,12 +265,20 @@ impl DetailView {
         let selected = self
             .is_current_episode(&list.current().link)
             .then_some(list.current_index());
-        let Some(PlaylistStart { index, order, from_beginning }) = action.start(
+        let Some(PlaylistStart {
+            index,
+            order,
+            from_beginning,
+        }) = action.start(
             list.entries(),
             selected,
             self.options.reverse_from_first,
-            cx.global::<LocalHistory>().store().ok().filter(|_| !cx.global::<crate::Incognito>().is_enabled()),
-        ) else {
+            cx.global::<LocalHistory>()
+                .store()
+                .ok()
+                .filter(|_| !cx.global::<crate::Incognito>().is_enabled()),
+        )
+        else {
             return;
         };
         let queue = &mut self.episode_queue;
@@ -271,7 +294,6 @@ impl DetailView {
         queue.autoplay = true;
         queue.related_seen.clear();
         queue.cancel_related();
-        self.expanded_list = None;
         if !from_beginning && self.is_current_episode(&link) {
             match &self.playback {
                 Playback::Resolving => {}
@@ -400,7 +422,12 @@ impl DetailView {
         let client = api.clone();
         self.episode_queue.related_request = Some(cx.spawn_in(window, async move |view, cx| {
             let executor = cx.background_executor();
-            let entries = executor.spawn(async move { crate::content::related_videos(&client, &bvid, &filters, &local?) }).await;
+            let entries =
+                executor
+                    .spawn(async move {
+                        crate::content::related_videos(&client, &bvid, &filters, &local?)
+                    })
+                    .await;
             let result = match entries {
                 Ok(entries) => {
                     let mut found = None;
@@ -452,27 +479,84 @@ impl DetailView {
         true
     }
 
-    pub(super) fn episode_lists(&self, cx: &Context<Self>) -> Div {
-        let mut lists = div().flex().flex_col().gap_2();
-        if let Some(list) = &self.episode_queue.parts
-            && list.entries().len() > 1
+    pub(super) fn episode_lists(&self, sidebar: bool, cx: &Context<Self>) -> Div {
+        let mut tabs = Vec::new();
+        let parts = self.episode_queue.parts.as_ref();
+        if let Some(parts) = parts.filter(|list| list.entries().len() > 1) {
+            tabs.push((
+                SidebarTab::Episodes(EpisodeList::Parts),
+                format!("分 P ({})", parts.entries().len()),
+            ));
+        }
+        if self.season.is_some() {
+            tabs.push((SidebarTab::Season, "分集".into()));
+        }
+        if self.episode_queue.collection.is_some() {
+            tabs.push((SidebarTab::Episodes(EpisodeList::Collection), "合集".into()));
+        }
+        if self
+            .episode_queue
+            .playlist
+            .as_ref()
+            .is_some_and(|list| list.entries().len() > 1)
         {
-            lists = lists.child(self.episode_list(EpisodeList::Parts, "分 P", list, cx));
+            tabs.push((
+                SidebarTab::Episodes(EpisodeList::Playlist),
+                "播放列表".into(),
+            ));
         }
-        if let Some(collection) = &self.episode_queue.collection {
-            let title = &collection.title;
-            let heading = if title.is_empty() {
-                "合集".into()
-            } else {
-                format!("合集 · {title}")
-            };
-            lists = lists.child(self.episode_list(EpisodeList::Collection, &heading, &collection.list, cx));
+        let first = tabs.first().map(|(tab, _)| *tab);
+        if self.source.video_link().is_some() && !self.media.audio_only {
+            tabs.push((SidebarTab::Danmaku, "弹幕列表".into()));
         }
-        if let Some(list) = &self.episode_queue.playlist
-            && list.entries().len() > 1
-        {
-            lists = lists.child(self.episode_list(EpisodeList::Playlist, "播放列表", list, cx));
-        }
+        let selected = self
+            .sidebar_tab
+            .filter(|selected| tabs.iter().any(|(tab, _)| *tab == *selected))
+            .or(first);
+        let lists = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(!tabs.is_empty(), |panel| {
+                panel.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(1.))
+                        .pb_2()
+                        .border_b_1()
+                        .border_color(rgb(self.palette.border))
+                        .children(tabs.into_iter().enumerate().map(|(index, (tab, title))| {
+                            ui::chip(
+                                ("player-sidebar-tab", index),
+                                title,
+                                Some(tab) == selected,
+                                self.palette,
+                            )
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    if tab == SidebarTab::Danmaku {
+                                        view.show_danmaku_list(false, cx);
+                                    } else {
+                                        view.sidebar_tab = Some(tab);
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                        })),
+                )
+            })
+            .children(match selected {
+                Some(SidebarTab::Episodes(source)) => self
+                    .episode_queue
+                    .list(source)
+                    .map(|list| self.episode_list(source, list, cx).into_any_element()),
+                Some(SidebarTab::Season) => self.season_episodes(sidebar, cx),
+                Some(SidebarTab::Danmaku) => {
+                    self.danmaku_list(cx).map(IntoElement::into_any_element)
+                }
+                None => None,
+            });
         let related_status = if self.episode_queue.related_request.is_some() {
             Some("正在查找相关推荐…")
         } else {
@@ -506,15 +590,26 @@ impl DetailView {
         if let Some(cached) = &self.cached {
             let entity = crate::downloads::global(cx);
             let queue = entity.read(cx);
-            return panel.child(self.audio_queue(None, &cached.playlist, |key| {
-                let entry = queue.get(key)?;
-                (entry.state == app_core::offline::State::Complete).then(|| entry.episode.title.clone())
-            }, cx));
+            return panel.child(self.audio_queue(
+                None,
+                &cached.playlist,
+                |key| {
+                    let entry = queue.get(key)?;
+                    (entry.state == app_core::offline::State::Complete)
+                        .then(|| entry.episode.title.clone())
+                },
+                cx,
+            ));
         }
         if let Some(source) = self.current_episode_list()
             && let Some(list) = self.episode_queue.list(source)
         {
-            return panel.child(self.audio_queue(Some(source), list, |entry| Some(entry.title.clone()), cx));
+            return panel.child(self.audio_queue(
+                Some(source),
+                list,
+                |entry| Some(entry.title.clone()),
+                cx,
+            ));
         }
         panel
     }
@@ -528,16 +623,20 @@ impl DetailView {
     ) -> Div {
         let order = list.order();
         let current = list.current_index();
-        let choose = move |view: &mut DetailView, index, window: &mut Window, cx: &mut Context<Self>| {
-            if let Some(source) = source {
-                view.select_episode(source, index, window, cx);
-            } else {
-                view.select_cached(index, window, cx);
-            }
-        };
-        let mut entries = list.entries().iter().enumerate().filter_map(|(index, entry)| {
-            Some((index, title(entry)?))
-        }).collect::<Vec<_>>();
+        let choose =
+            move |view: &mut DetailView, index, window: &mut Window, cx: &mut Context<Self>| {
+                if let Some(source) = source {
+                    view.select_episode(source, index, window, cx);
+                } else {
+                    view.select_cached(index, window, cx);
+                }
+            };
+        let mut entries = list
+            .entries()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| Some((index, title(entry)?)))
+            .collect::<Vec<_>>();
         if order == Order::Reverse {
             entries.reverse();
         }
@@ -582,10 +681,8 @@ impl DetailView {
                     ),
             )
             .child(
-                div()
-                    .id("audio-playlist-tracks")
+                ui::nested_vertical_scroll(div().id("audio-playlist-tracks"))
                     .max_h(px(152.))
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -602,7 +699,6 @@ impl DetailView {
     fn episode_list(
         &self,
         source: EpisodeList,
-        title: &str,
         list: &Playlist<Episode>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -610,7 +706,6 @@ impl DetailView {
         let previous = list.previous_index();
         let next = list.next_index();
         let reverse = list.order() == Order::Reverse;
-        let expanded = self.expanded_list == Some(source);
         let weak = cx.weak_entity();
         let collection = self
             .episode_queue
@@ -624,22 +719,16 @@ impl DetailView {
             .id(source.id())
             .flex()
             .flex_col()
-            .gap_2()
-            .pb_3()
+            .gap_1()
+            .pb_2()
             .border_b_1()
             .border_color(rgb(self.palette.border))
-            .child(
-                div()
-                    .text_size(px(16.))
-                    .line_height(px(24.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(title.to_owned()),
-            )
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
+                    .justify_end()
                     .gap_1()
                     .children(
                         [
@@ -647,7 +736,16 @@ impl DetailView {
                             ("next", "skip-next", "下一集", next),
                         ]
                         .map(|(id, icon, label, target)| {
-                            let button = self.tool_button(id, icon, label, false);
+                            let shortcut = if id == "previous" {
+                                crate::shortcuts::Shortcut::PreviousEpisode
+                            } else {
+                                crate::shortcuts::Shortcut::NextEpisode
+                            };
+                            let button = self
+                                .tool_button(id, icon, label, false)
+                                .when_some(self.shortcut_label(shortcut, cx), |button, key| {
+                                    button.tooltip(format!("{label}  [{key}]"))
+                                });
                             match target {
                                 Some(target) => {
                                     button.on_click(cx.listener(move |view, _, window, cx| {
@@ -690,30 +788,8 @@ impl DetailView {
                             },
                         ),
                     )
-                    .child(
-                        ui::button("choose", "选集", false)
-                            .ghost()
-                            .rounded(px(16.))
-                            .dropdown_caret(true)
-                            .aria_expanded(expanded)
-                            .when(expanded, |button| {
-                                button
-                                    .bg(rgb(self.palette.selection))
-                                    .text_color(rgb(self.palette.accent))
-                            })
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.expanded_list =
-                                    (view.expanded_list != Some(source)).then_some(source);
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .when(expanded, |panel| {
-                let entries = list.entries();
-                panel
                     .children(collection.map(|(id, owner, title)| {
-                        ui::button("open-collection", "查看合集", false)
-                            .ghost()
+                        self.tool_button("open-collection", "external-link", "查看合集", false)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(SeasonEvent::Collection {
                                     id,
@@ -721,31 +797,74 @@ impl DetailView {
                                     title: title.clone(),
                                 });
                             }))
-                    }))
-                    .child(
-                        div()
-                            .id("choices")
-                            .max_h(px(192.))
-                            .overflow_y_scroll()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .children((0..entries.len()).map(|position| {
-                                let index = if reverse {
-                                    entries.len() - 1 - position
-                                } else {
-                                    position
-                                };
-                                let selected = current && index == list.current_index();
-                                ui::button(("episode", index), &entries[index].title, selected)
-                                    .justify_start()
-                                    .overflow_hidden()
-                                    .on_click(cx.listener(move |view, _, window, cx| {
-                                        view.select_episode(source, index, window, cx);
-                                    }))
-                            })),
-                    )
-            })
+                    })),
+            )
+            .child(
+                ui::nested_vertical_scroll(div().id("choices"))
+                    .max_h(px(146.))
+                    .pb_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .children((0..list.entries().len()).map(|position| {
+                        let entries = list.entries();
+                        let index = if reverse {
+                            entries.len() - 1 - position
+                        } else {
+                            position
+                        };
+                        let episode = &entries[index];
+                        let selected = current && index == list.current_index();
+                        let number = if source == EpisodeList::Parts {
+                            format!(
+                                "P{}",
+                                episode
+                                    .link
+                                    .part
+                                    .map_or(index + 1, |part| part.get() as usize)
+                            )
+                        } else {
+                            format!("{:02}", position + 1)
+                        };
+                        ui::chip(("episode", index), "", selected, self.palette)
+                            .h(px(34.))
+                            .flex_none()
+                            .w_full()
+                            .justify_start()
+                            .px_2()
+                            .accessibility_label(episode.title.clone())
+                            .tooltip(episode.title.clone())
+                            .child(
+                                div()
+                                    .w(px(26.))
+                                    .flex_none()
+                                    .text_xs()
+                                    .font_features(ui::tabular_numbers())
+                                    .when(!selected, |number| {
+                                        number.text_color(rgb(self.palette.muted))
+                                    })
+                                    .child(number),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(episode.title.clone()),
+                            )
+                            .children(episode.duration.map(|duration| {
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .font_features(ui::tabular_numbers())
+                                    .text_color(rgb(self.palette.meta))
+                                    .child(super::timestamp(duration.as_secs_f64()))
+                            }))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.select_episode(source, index, window, cx);
+                            }))
+                    })),
+            )
     }
 }
 

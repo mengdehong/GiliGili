@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 use gpui_kit::{
     Context, Div, Entity, Window,
     base::input::InputState,
-    component::{Disableable, Selectable, input::Input},
+    component::{Disableable, input::Input},
     div,
     prelude::*,
     px, rgb,
@@ -15,7 +15,7 @@ use crate::{
     preferences::danmaku::{BlockType, Prefs, Rule, RuleKind},
 };
 
-use super::panel::{Panel, panel_button};
+use super::panel::panel_button;
 
 const BLOCK_TYPES: [(BlockType, &str); 5] = [
     (BlockType::Scroll, "滚动"),
@@ -49,6 +49,10 @@ struct NumericSetting {
 }
 
 impl DetailView {
+    pub(in crate::detail) fn clear_danmaku_rule_editor(&mut self) {
+        self.danmaku.rule_editor = None;
+    }
+
     pub(super) fn render_danmaku_settings(
         &self,
         editor: Option<&RuleEditor>,
@@ -71,11 +75,11 @@ impl DetailView {
             .gap_3()
             .child(div().flex().flex_wrap().gap_2().children(toggles.map(
                 |(label, enabled, field)| {
-                    panel_button(label, label)
-                        .selected(enabled)
-                        .on_click(cx.listener(move |view, _, _, cx| {
+                    crate::ui::chip(label, label, enabled, self.palette).on_click(cx.listener(
+                        move |view, _, _, cx| {
                             view.edit_danmaku_preferences(cx, |prefs| *field(prefs) = !enabled);
-                        }))
+                        },
+                    ))
                 },
             )))
             .child(
@@ -85,13 +89,17 @@ impl DetailView {
                     .items_center()
                     .gap_2()
                     .child(
-                        panel_button("danmaku-avoid-subjects", "弹幕避开人物")
-                            .selected(prefs.avoid_subjects)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.edit_danmaku_preferences(cx, |prefs| {
-                                    prefs.avoid_subjects = !prefs.avoid_subjects;
-                                });
-                            })),
+                        crate::ui::chip(
+                            "danmaku-avoid-subjects",
+                            "弹幕避开人物",
+                            prefs.avoid_subjects,
+                            self.palette,
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.edit_danmaku_preferences(cx, |prefs| {
+                                prefs.avoid_subjects = !prefs.avoid_subjects;
+                            });
+                        })),
                     )
                     .children(prefs.avoid_subjects.then(|| {
                         let status = if self.cached.is_some() {
@@ -121,18 +129,22 @@ impl DetailView {
                     .child(div().text_sm().child("按类型屏蔽"))
                     .children(BLOCK_TYPES.map(|(kind, label)| {
                         let blocked = prefs.blocked.contains(&kind);
-                        panel_button(("block-danmaku", kind as usize), label)
-                            .selected(blocked)
-                            .accessibility_label(format!("屏蔽{label}弹幕"))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.edit_danmaku_preferences(cx, |prefs| {
-                                    if blocked {
-                                        prefs.blocked.remove(&kind);
-                                    } else {
-                                        prefs.blocked.insert(kind);
-                                    }
-                                });
-                            }))
+                        crate::ui::chip(
+                            ("block-danmaku", kind as usize),
+                            label,
+                            blocked,
+                            self.palette,
+                        )
+                        .accessibility_label(format!("屏蔽{label}弹幕"))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.edit_danmaku_preferences(cx, |prefs| {
+                                if blocked {
+                                    prefs.blocked.remove(&kind);
+                                } else {
+                                    prefs.blocked.insert(kind);
+                                }
+                            });
+                        }))
                     })),
             )
             .child(
@@ -188,9 +200,14 @@ impl DetailView {
             .px_2()
             .py_1()
             .rounded_md()
-            .border_1()
-            .border_color(rgb(self.palette.border))
-            .child(div().flex_1().text_sm().child(label))
+            .bg(rgb(self.palette.surface))
+            .child(
+                div()
+                    .flex_1()
+                    .text_sm()
+                    .text_color(rgb(self.palette.muted))
+                    .child(label),
+            )
             .child(
                 div()
                     .flex()
@@ -207,6 +224,7 @@ impl DetailView {
                             .min_w(px(45.))
                             .text_center()
                             .text_sm()
+                            .font_features(crate::ui::tabular_numbers())
                             .child(format(value)),
                     )
                     .child(adjust(
@@ -246,7 +264,7 @@ impl DetailView {
             .child(
                 panel_button(("remove-danmaku-rule", index), "删除").on_click(cx.listener(
                     move |view, _, _, cx| {
-                        view.danmaku.panel = Panel::Settings(None);
+                        view.danmaku.rule_editor = None;
                         view.edit_danmaku_preferences(cx, |prefs| {
                             if index < prefs.rules.len() {
                                 prefs.rules.remove(index);
@@ -270,15 +288,19 @@ impl DetailView {
                     .items_center()
                     .gap_2()
                     .children(RULE_KINDS.map(|(kind, label)| {
-                        panel_button(("danmaku-rule-kind", kind as usize), label)
-                            .selected(editor.kind == kind)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Panel::Settings(Some(editor)) = &mut view.danmaku.panel {
-                                    editor.kind = kind;
-                                    editor.error = None;
-                                }
-                                cx.notify();
-                            }))
+                        crate::ui::chip(
+                            ("danmaku-rule-kind", kind as usize),
+                            label,
+                            editor.kind == kind,
+                            self.palette,
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Some(editor) = &mut view.danmaku.rule_editor {
+                                editor.kind = kind;
+                                editor.error = None;
+                            }
+                            cx.notify();
+                        }))
                     })),
             )
             .child(
@@ -299,7 +321,7 @@ impl DetailView {
                     .child(
                         panel_button("cancel-danmaku-rule", "取消").on_click(cx.listener(
                             |view, _, _, cx| {
-                                view.danmaku.panel = Panel::Settings(None);
+                                view.danmaku.rule_editor = None;
                                 cx.notify();
                             },
                         )),
@@ -327,17 +349,17 @@ impl DetailView {
             input.set_value(text, window, cx);
             input
         });
-        self.danmaku.panel = Panel::Settings(Some(RuleEditor {
+        self.danmaku.rule_editor = Some(RuleEditor {
             index,
             kind,
             input,
             error: None,
-        }));
+        });
         cx.notify();
     }
 
     fn save_danmaku_rule(&mut self, cx: &mut Context<Self>) {
-        let Panel::Settings(Some(editor)) = &mut self.danmaku.panel else {
+        let Some(editor) = &mut self.danmaku.rule_editor else {
             return;
         };
         let value = editor.input.read(cx).value();
@@ -362,7 +384,7 @@ impl DetailView {
             cx.notify();
             return;
         }
-        self.danmaku.panel = Panel::Settings(None);
+        self.danmaku.rule_editor = None;
         self.edit_danmaku_preferences(cx, |prefs| {
             match index.and_then(|index| prefs.rules.get_mut(index)) {
                 Some(existing) => *existing = rule,

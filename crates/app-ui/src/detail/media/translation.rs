@@ -24,13 +24,10 @@ impl DetailView {
         if !self.has_translation() {
             return None;
         }
-        let open = self.settings_open && self.options_page == OptionsPage::Translation;
         Some(
-            ui::button("audio-translation", "原声翻译", open)
-                .aria_expanded(open)
-                .on_click(cx.listener(|view, _, window, cx| {
-                    view.open_media_page(OptionsPage::Translation, window, cx)
-                })),
+            ui::button("audio-translation", "原声翻译", false).on_click(cx.listener(
+                |view, _, window, cx| view.open_media_page(OptionsPage::Translation, window, cx),
+            )),
         )
     }
 
@@ -112,7 +109,10 @@ impl DetailView {
             return;
         };
         let bvid = video.detail.bvid.clone();
-        let episode = self.season.as_ref().and_then(|season| season.playback_episode());
+        let episode = self
+            .season
+            .as_ref()
+            .and_then(|season| season.playback_episode());
         let guest_1080 = self.media_prefs.guest_1080;
         let api = self.api.clone();
         self.media.translation.request = Some(cx.spawn_in(window, async move |view, cx| {

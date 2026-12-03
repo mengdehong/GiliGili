@@ -29,8 +29,12 @@ pub(super) enum Screenshot {
 
 impl DetailView {
     pub(super) fn screenshot_button(&self, cx: &Context<Self>) -> Button {
-        ui::button("screenshot", "截图", false)
-            .on_click(cx.listener(|view, _, window, cx| view.take_screenshot(window, cx)))
+        ui::button("screenshot", "截图", false).on_click(cx.listener(|view, _, window, cx| {
+            view.close_control_panel();
+            view.take_screenshot(window, cx);
+            view.show_controls(window, cx);
+            cx.notify();
+        }))
     }
 
     pub(super) fn take_screenshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {

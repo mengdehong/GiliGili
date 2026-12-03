@@ -295,7 +295,9 @@ impl DetailView {
             }),
             Some(work.areas.join(" / ")).filter(|text| !text.is_empty()),
             Some(work.styles.join(" / ")).filter(|text| !text.is_empty()),
-            work.stats.views.map(|count| format!("{count} 播放")),
+            work.stats
+                .views
+                .map(|count| format!("{} 播放", ui::abbreviated_count(count))),
             work.stats.danmakus.map(|count| format!("{count} 弹幕")),
             work.stats
                 .follow_text
@@ -578,8 +580,8 @@ impl DetailView {
                         .flex_col()
                         .gap_1()
                         .when(sidebar, |list| {
-                            list.max_h(px(420.))
-                                .overflow_y_scroll()
+                            ui::nested_vertical_scroll(list)
+                                .max_h(px(420.))
                                 .track_scroll(&season.scroll)
                         })
                         .children(rows),

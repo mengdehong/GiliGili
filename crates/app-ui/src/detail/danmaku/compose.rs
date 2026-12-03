@@ -7,8 +7,8 @@ use gpui_kit::{
     Context, Div, Entity, IntoElement, Subscription, Window,
     base::input::{InputEvent, InputState},
     component::{
-        Disableable, Selectable, Sizable,
-        button::{Button, ButtonVariants},
+        Sizable,
+        button::Button,
         color_picker::{ColorPickerState, ColorSelect},
         input::Input,
     },
@@ -19,13 +19,11 @@ use gpui_kit::{
 
 use crate::{
     detail::DetailView,
-    ui::{Load, player, theme::player as color},
+    detail::chrome::ControlPanel,
+    ui::{Load, theme::player as color},
 };
 
-use super::{
-    Account, Id,
-    panel::{Panel, panel_button},
-};
+use super::{Account, Id};
 
 const COLORS: [u32; 8] = [
     0xffffff, 0xfe5a61, 0xffa136, 0xffda56, 0x6add83, 0x63dddb, 0x5bb5ff, 0xcc93ff,
@@ -96,20 +94,29 @@ impl DetailView {
         }
     }
 
-    pub(super) fn inline_danmaku(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn inline_danmaku(
+        &self,
+        width: f32,
+        stacked: bool,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         let composer = self.danmaku.composer.as_ref()?;
-        let open = matches!(self.danmaku.panel, Panel::Compose);
-        let row = div().flex_1().min_w_0().flex().items_center().child(
-            player::icon_button("danmaku-compose", "a-large-small", "弹幕样式", cx)
-                .selected(open)
-                .aria_expanded(open)
-                .on_click(cx.listener(|view, _, window, cx| {
-                    view.open_danmaku_composer(window, cx);
-                })),
-        );
-        if open {
-            return Some(row);
-        }
+        let styles = (self.control_panel == Some(ControlPanel::DanmakuStyle))
+            .then(|| self.render_danmaku_styles(composer, cx));
+        let row = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .child(self.control_popover(
+                "danmaku-style-popover",
+                ControlPanel::DanmakuStyle,
+                stacked,
+                self.control_icon("danmaku-compose", "a-large-small", "弹幕样式", None, cx),
+                width.min(280.),
+                styles,
+                cx,
+            ));
         let unavailable = self.danmaku_unavailable();
         let input = if let Some(message) = unavailable {
             div()
@@ -149,30 +156,23 @@ impl DetailView {
         }
     }
 
-    pub(in crate::detail) fn open_danmaku_composer(
+    pub(in crate::detail) fn focus_danmaku_input(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(self.danmaku.panel, Panel::Compose) {
-            self.danmaku.panel = Panel::Hidden;
-        } else if self.bind_danmaku().is_some() {
-            self.danmaku.panel = Panel::Compose;
-            self.danmaku.notice = None;
-            self.danmaku.refresh_account(&self.api);
-            let composer = self
-                .danmaku
-                .composer
-                .get_or_insert_with(|| Composer::new(window, cx));
+        self.close_control_panel();
+        self.prepare_inline_danmaku(window, cx);
+        if let Some(composer) = &self.danmaku.composer {
             composer
                 .input
                 .update(cx, |input, cx| input.focus(window, cx));
-            self.load_danmaku_membership(cx);
         }
         cx.notify();
     }
 
-    fn load_danmaku_membership(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::detail) fn load_danmaku_membership(&mut self, cx: &mut Context<Self>) {
+        self.danmaku.refresh_account(&self.api);
         let state = &mut self.danmaku;
         if state.membership_request.is_some() || matches!(state.membership, Some(Load::Ready(_))) {
             return;
@@ -215,29 +215,33 @@ impl DetailView {
 
     fn danmaku_send_button(&self, unavailable: bool, cx: &Context<Self>) -> Button {
         let busy = self.danmaku.write.is_some();
-        Button::new("send-danmaku")
-            .label(if busy { "发送中…" } else { "发送" })
-            .small()
-            .primary()
-            .flex_none()
-            .disabled(unavailable || busy)
-            .on_click(cx.listener(|view, _, window, cx| view.send_danmaku(window, cx)))
+        crate::ui::submit_button(
+            "send-danmaku",
+            if busy { "发送中…" } else { "发送" },
+            unavailable || busy,
+        )
+        .small()
+        .flex_none()
+        .on_click(cx.listener(|view, _, window, cx| view.send_danmaku(window, cx)))
     }
 
-    pub(super) fn render_danmaku_composer(&self, composer: &Composer, cx: &Context<Self>) -> Div {
+    pub(super) fn render_danmaku_styles(&self, composer: &Composer, cx: &Context<Self>) -> Div {
         let state = &self.danmaku;
-        let unavailable = self.danmaku_unavailable();
         let membership = match &state.membership {
             Some(Load::Ready(true)) => Some(
-                panel_button("danmaku-vip-color", "会员彩色")
-                    .selected(composer.vip_color)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        if let Some(composer) = &mut view.danmaku.composer {
-                            composer.vip_color = !composer.vip_color;
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element(),
+                crate::ui::chip(
+                    "danmaku-vip-color",
+                    "会员彩色",
+                    composer.vip_color,
+                    self.palette,
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if let Some(composer) = &mut view.danmaku.composer {
+                        composer.vip_color = !composer.vip_color;
+                    }
+                    cx.notify();
+                }))
+                .into_any_element(),
             ),
             Some(Load::Failed(error)) => Some(
                 div()
@@ -248,78 +252,51 @@ impl DetailView {
             ),
             _ => None,
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .children(
-                        [
-                            (SendMode::Scroll, "滚动"),
-                            (SendMode::Top, "顶部"),
-                            (SendMode::Bottom, "底部"),
-                        ]
-                        .map(|(mode, label)| {
-                            panel_button(label, label)
-                                .selected(composer.mode == mode)
+        div().flex().flex_col().gap_2().child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .children(
+                    [
+                        (SendMode::Scroll, "滚动"),
+                        (SendMode::Top, "顶部"),
+                        (SendMode::Bottom, "底部"),
+                    ]
+                    .map(|(mode, label)| {
+                        crate::ui::chip(label, label, composer.mode == mode, self.palette).on_click(
+                            cx.listener(move |view, _, _, cx| {
+                                if let Some(composer) = &mut view.danmaku.composer {
+                                    composer.mode = mode;
+                                }
+                                cx.notify();
+                            }),
+                        )
+                    }),
+                )
+                .children(
+                    [(SendSize::Small, "小号"), (SendSize::Standard, "标准")].map(
+                        |(size, label)| {
+                            crate::ui::chip(label, label, composer.size == size, self.palette)
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     if let Some(composer) = &mut view.danmaku.composer {
-                                        composer.mode = mode;
+                                        composer.size = size;
                                     }
                                     cx.notify();
                                 }))
-                        }),
-                    )
-                    .children(
-                        [(SendSize::Small, "小号"), (SendSize::Standard, "标准")].map(
-                            |(size, label)| {
-                                panel_button(label, label)
-                                    .selected(composer.size == size)
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        if let Some(composer) = &mut view.danmaku.composer {
-                                            composer.size = size;
-                                        }
-                                        cx.notify();
-                                    }))
-                            },
-                        ),
-                    )
-                    .child(
-                        ColorSelect::new(&composer.color)
-                            .accessibility_label("弹幕颜色")
-                            .small()
-                            .w(px(125.))
-                            .featured_colors(
-                                COLORS.iter().map(|&color| rgb(color).into()).collect(),
-                            ),
-                    )
-                    .children(membership),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Input::new(&composer.input)
-                            .accessibility_id("danmaku-input")
-                            .flex_1()
-                            .min_w_0()
-                            .disabled(state.write.is_some()),
-                    )
-                    .child(self.danmaku_send_button(unavailable.is_some(), cx)),
-            )
-            .children(unavailable.map(|message| {
-                div()
-                    .text_sm()
-                    .text_color(rgb(self.palette.muted))
-                    .child(message.to_owned())
-            }))
+                        },
+                    ),
+                )
+                .child(
+                    ColorSelect::new(&composer.color)
+                        .accessibility_label("弹幕颜色")
+                        .small()
+                        .w(px(125.))
+                        .featured_colors(COLORS.iter().map(|&color| rgb(color).into()).collect()),
+                )
+                .children(membership),
+        )
     }
 
     pub(super) fn danmaku_writer(&mut self, cx: &mut Context<Self>) -> Option<Account> {
@@ -328,7 +305,7 @@ impl DetailView {
         }
         if self.danmaku.refresh_account(&self.api) {
             self.danmaku.notice = Some("主账号已切换，请确认后再操作。".into());
-            if matches!(self.danmaku.panel, Panel::Compose) {
+            if self.control_panel == Some(ControlPanel::DanmakuStyle) {
                 self.load_danmaku_membership(cx);
             }
         } else {
@@ -384,6 +361,9 @@ impl DetailView {
             size: composer.size,
             color: composer.color(cx),
         };
+        if self.control_panel == Some(ControlPanel::DanmakuStyle) {
+            self.close_control_panel();
+        }
         let uid = session.account().mid;
         let api = self.api.clone();
         self.danmaku.notice = None;

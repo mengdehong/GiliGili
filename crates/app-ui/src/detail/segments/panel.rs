@@ -17,12 +17,14 @@ use gpui_kit::{
 };
 
 use super::{Clip, DetailView, Playback};
+use crate::{
+    detail::{chrome::ControlPanel, seek::format_time},
+    ui,
+};
 use editor::Draft;
-use crate::detail::seek::format_time;
 
 #[derive(Default)]
 pub(super) struct Panel {
-    shown: bool,
     editor: bool,
     drafts: Vec<Draft>,
     next_draft: usize,
@@ -31,11 +33,7 @@ pub(super) struct Panel {
     feedback: Option<Result<&'static str, RequestError>>,
 }
 
-impl Panel {
-    pub(super) fn editing(&self) -> bool {
-        self.shown && self.editor
-    }
-}
+impl Panel {}
 
 enum Write {
     Vote {
@@ -61,11 +59,14 @@ impl Write {
 
 impl DetailView {
     pub(in crate::detail) fn segment_panel_open(&self) -> bool {
-        self.segments.panel.shown
+        self.control_panel == Some(ControlPanel::Segments)
+    }
+
+    pub(super) fn editing_segments(&self) -> bool {
+        self.segment_panel_open() && self.segments.panel.editor
     }
 
     pub(in crate::detail) fn close_segment_panel(&mut self) {
-        self.segments.panel.shown = false;
         self.segments.panel.confirmation = None;
         self.cancel_segment_preview();
     }
@@ -90,10 +91,10 @@ impl DetailView {
                 .accessibility_label("空降片段")
                 .on_click(cx.listener(|view, _, window, cx| {
                     if view.segment_panel_open() {
-                        view.close_segment_panel();
+                        view.close_control_panel();
                     } else {
-                        view.segments.panel.shown = true;
-                        if view.segments.panel.editing() {
+                        view.control_panel = Some(ControlPanel::Segments);
+                        if view.editing_segments() {
                             view.release_segment_effects();
                         }
                     }
@@ -115,6 +116,7 @@ impl DetailView {
                 .primary()
                 .label(label)
                 .on_click(cx.listener(|view, _, window, cx| {
+                    view.close_control_panel();
                     view.use_manual_segment();
                     window.focus(&view.focus, cx);
                     cx.notify();
@@ -158,7 +160,7 @@ impl DetailView {
                             .label("关闭")
                             .accessibility_label("关闭空降片段")
                             .on_click(cx.listener(|view, _, window, cx| {
-                                view.close_segment_panel();
+                                view.close_control_panel();
                                 view.show_controls(window, cx);
                                 window.focus(&view.focus, cx);
                                 cx.notify();
@@ -255,10 +257,8 @@ impl DetailView {
                 },
             )
             .child(
-                div()
-                    .id("segment-list")
+                ui::nested_vertical_scroll(div().id("segment-list"))
                     .max_h(rems(16.))
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -426,10 +426,8 @@ impl DetailView {
             .flex_col()
             .gap_2()
             .child(
-                div()
-                    .id("segment-review-items")
+                ui::nested_vertical_scroll(div().id("segment-review-items"))
                     .max_h(rems(12.))
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap_1()

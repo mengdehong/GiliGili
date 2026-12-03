@@ -33,7 +33,7 @@ enum PlatformList {
     Users(Entity<RelationsView>, Subscription),
 }
 
-pub(crate) struct BlacklistSettings {
+pub(crate) struct Blacklist {
     tab: Tab,
     input: Entity<InputState>,
     notice: Option<String>,
@@ -41,7 +41,7 @@ pub(crate) struct BlacklistSettings {
     _input_events: Subscription,
 }
 
-impl BlacklistSettings {
+impl Blacklist {
     pub fn new(window: &mut Window, cx: &mut Context<MainView>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("UID，多个用逗号分隔"));
         let input_events = cx.subscribe_in(&input, window, |view, _, event, window, cx| {
@@ -99,9 +99,9 @@ impl MainView {
         cx.notify();
     }
 
-    pub(super) fn blacklist_controls(&self, palette: Palette, cx: &Context<Self>) -> Div {
+    pub(super) fn blacklist_controls(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
         let local = matches!(self.blacklist.tab, Tab::Local);
-        let tabs = super::segmented(
+        let tabs = crate::settings_view::segmented(
             "blacklist-tabs",
             [(true, "本地黑名单"), (false, "平台黑名单")],
             local,
@@ -127,8 +127,17 @@ impl MainView {
                             account_view::open_or_focus(&mut view.account_window, cx);
                         })),
                 ),
-                PlatformList::Failed(error) => div().text_sm().child(error.clone()),
-                PlatformList::Users(view, _events) => div().child(view.clone()),
+                PlatformList::Failed(error) => row().child(error.clone()).child(
+                    Button::new("retry-platform-blacklist")
+                        .label("重试")
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.show_platform_blacklist(window, cx);
+                        })),
+                ),
+                PlatformList::Users(view, _events) => {
+                    view.update(cx, |view, cx| view.set_palette(palette, cx));
+                    div().child(view.clone())
+                }
             },
         };
         div().flex().flex_col().gap_3().child(tabs).child(body)

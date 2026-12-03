@@ -11,7 +11,7 @@ use gpui_kit::{Window, component::ThemeMode};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    navigation::{Destination, HomeTab, Library},
+    navigation::{Destination, HomeTab, Library, MineTab},
     shortcuts::ShortcutBindings,
     webview::BrowserMode,
 };
@@ -67,8 +67,9 @@ impl<T: Copy + PartialEq> Placement<T> {
 pub struct NavigationPrefs {
     pub layout: NavigationLayout,
     pub destinations: Vec<Placement<Destination>>,
-    pub home_tabs: Vec<Placement<HomeTab>>,
+    pub home_views: Vec<Placement<HomeTab>>,
     pub startup: Destination,
+    pub(crate) mine_start: MineTab,
 }
 
 impl Default for NavigationPrefs {
@@ -76,8 +77,9 @@ impl Default for NavigationPrefs {
         Self {
             layout: NavigationLayout::Sidebar,
             destinations: Placement::defaults(&Destination::ALL),
-            home_tabs: Placement::defaults(&HomeTab::ALL),
+            home_views: Placement::defaults(&HomeTab::ALL),
             startup: Destination::Home,
+            mine_start: MineTab::Library(Library::History),
         }
     }
 }
@@ -85,26 +87,26 @@ impl Default for NavigationPrefs {
 impl NavigationPrefs {
     pub fn normalize(&mut self) {
         Placement::normalize(&mut self.destinations, &Destination::ALL);
-        Placement::normalize(&mut self.home_tabs, &HomeTab::ALL);
+        Placement::normalize(&mut self.home_views, &HomeTab::ALL);
         for entry in &mut self.destinations {
             if entry.item == Destination::Settings {
                 entry.visible = true;
             }
         }
-        if !self.home_tabs.iter().any(|entry| entry.visible) {
-            self.home_tabs[0].visible = true;
+        if !self.home_views.iter().any(|entry| entry.visible) {
+            self.home_views[0].visible = true;
         }
     }
 
     pub fn first_home_tab(&self) -> HomeTab {
         if self
-            .home_tabs
+            .home_views
             .iter()
             .any(|entry| entry.visible && entry.item == HomeTab::Recommend)
         {
             return HomeTab::Recommend;
         }
-        self.home_tabs
+        self.home_views
             .iter()
             .find(|entry| entry.visible)
             .map(|entry| entry.item)
@@ -260,6 +262,29 @@ impl LivePhotoPreview {
     pub const ALL: [(Self, &'static str); 2] = [(Self::Video, "视频"), (Self::Still, "静态图片")];
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct BrowseWidth(u16);
+
+impl BrowseWidth {
+    const FULL: u16 = 10_000;
+
+    pub(crate) const FILL: Self = Self(Self::FULL);
+
+    pub(crate) fn from_fraction(fraction: f32) -> Self {
+        Self(((fraction * f32::from(Self::FULL)).round() as u16).clamp(1, Self::FULL - 1))
+    }
+
+    pub(crate) fn fraction(self) -> f32 {
+        f32::from(self.0) / f32::from(Self::FULL)
+    }
+}
+
+impl Default for BrowseWidth {
+    fn default() -> Self {
+        Self(7000)
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Settings {
@@ -271,6 +296,7 @@ pub struct Settings {
     pub(crate) reduce_motion: bool,
     pub(crate) scale: u16,
     pub(crate) wide_layout: bool,
+    pub(crate) browse_width: BrowseWidth,
     pub(crate) home_card_width: u16,
     pub(crate) list_card_width: u16,
     pub(crate) home_refresh: bool,
@@ -304,6 +330,7 @@ impl Default for Settings {
             reduce_motion: false,
             scale: 100,
             wide_layout: true,
+            browse_width: BrowseWidth::default(),
             home_card_width: 232,
             list_card_width: 260,
             home_refresh: true,
@@ -334,6 +361,7 @@ impl Settings {
         self.shortcuts.normalize();
         Placement::normalize(&mut self.library, &Library::ALL);
         self.scale = self.scale.clamp(50, 200);
+        self.browse_width.0 = self.browse_width.0.clamp(1, BrowseWidth::FULL);
         self.home_card_width = self.home_card_width.clamp(160, 520);
         self.list_card_width = self.list_card_width.clamp(160, 520);
         self.comments.fold_lines = self.comments.fold_lines.min(30);

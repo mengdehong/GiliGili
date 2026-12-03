@@ -26,7 +26,7 @@ use http::HeaderValue;
 use reorder::OrderList;
 
 use crate::{
-    MainView,
+    MainView, PageContent,
     account_view::{self, AccountChanges},
     detail::VideoIdentity,
     navigation::Route,
@@ -995,43 +995,80 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         self.leave_current(window, cx);
-        let favorites = cx.new(|cx| FavoritesView::new(location, window, cx));
-        let events = cx.subscribe_in(&favorites, window, |view, entity, event: &Event, window, cx| {
-            if matches!(event, Event::FollowChanged) {
-                view.refresh_pgc_account(cx);
-            }
-            if !matches!(view.history.current(), Route::Favorites { view: active, .. } if active == entity) {
-                return;
-            }
-            match event {
-                Event::Open(target) => {
-                    view.open_link_target(target, view.settings.browser, window, cx)
-                }
-                Event::Video { link, card, play_now } => {
-                    view.open_detail(
-                        link.clone(),
-                        Some(card.clone()),
-                        None,
-                        None,
-                        *play_now,
-                        window,
-                        cx,
-                    );
-                }
-                Event::Show(location) => view.open_favorites(location.clone(), window, cx),
-                Event::Playlist(playlist) => {
-                    let link = playlist.current().playback_link(true);
-                    view.open_detail(link, None, Some(playlist.clone()), None, true, window, cx);
-                }
-                Event::CloseFolder => view.travel(-1, window, cx),
-                Event::FollowChanged => {}
-                Event::SignIn => account_view::open_or_focus(&mut view.account_window, cx),
-            }
-        });
+        let (view, events) = Self::favorites_view(location, window, cx);
         self.history.push(Route::Favorites {
-            view: favorites,
+            view,
             _events: Rc::new(events),
+            mine: self.history.current().mine_tab(),
         });
         self.show_current(window, cx);
+    }
+
+    pub(crate) fn current_favorites(&self) -> Option<&Entity<FavoritesView>> {
+        match self.history.current() {
+            Route::Favorites { view, .. } => Some(view),
+            Route::List(_, page) => match &page.content {
+                PageContent::Favorites { view, .. } => Some(view),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub(crate) fn favorites_view(
+        location: Location,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<FavoritesView>, Subscription) {
+        let favorites = cx.new(|cx| FavoritesView::new(location, window, cx));
+        let events = cx.subscribe_in(
+            &favorites,
+            window,
+            |view, entity, event: &Event, window, cx| {
+                if matches!(event, Event::FollowChanged) {
+                    view.refresh_pgc_account(cx);
+                }
+                if view.current_favorites() != Some(&entity) {
+                    return;
+                }
+                match event {
+                    Event::Open(target) => {
+                        view.open_link_target(target, view.settings.browser, window, cx)
+                    }
+                    Event::Video {
+                        link,
+                        card,
+                        play_now,
+                    } => {
+                        view.open_detail(
+                            link.clone(),
+                            Some(card.clone()),
+                            None,
+                            None,
+                            *play_now,
+                            window,
+                            cx,
+                        );
+                    }
+                    Event::Show(location) => view.open_favorites(location.clone(), window, cx),
+                    Event::Playlist(playlist) => {
+                        let link = playlist.current().playback_link(true);
+                        view.open_detail(
+                            link,
+                            None,
+                            Some(playlist.clone()),
+                            None,
+                            true,
+                            window,
+                            cx,
+                        );
+                    }
+                    Event::CloseFolder => view.travel(-1, window, cx),
+                    Event::FollowChanged => {}
+                    Event::SignIn => account_view::open_or_focus(&mut view.account_window, cx),
+                }
+            },
+        );
+        (favorites, events)
     }
 }

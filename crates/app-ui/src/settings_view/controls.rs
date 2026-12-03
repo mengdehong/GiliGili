@@ -32,7 +32,7 @@ pub(super) fn inset_input(state: &Entity<InputState>, cx: &App) -> Input {
         .rounded(rems(0.45))
 }
 
-pub(super) fn segmented<T: Copy + Eq + 'static, const N: usize>(
+pub(crate) fn segmented<T: Copy + Eq + 'static, const N: usize>(
     id: &'static str,
     options: [(T, &'static str); N],
     current: T,

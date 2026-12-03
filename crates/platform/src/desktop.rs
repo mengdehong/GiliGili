@@ -28,6 +28,21 @@ pub use geometry::place_x11;
 use geometry::{Placement, Screen};
 pub use topmost::set_topmost;
 
+pub fn trackpad_alignment_feedback() {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{
+            NSHapticFeedbackManager, NSHapticFeedbackPattern, NSHapticFeedbackPerformanceTime,
+            NSHapticFeedbackPerformer as _,
+        };
+
+        NSHapticFeedbackManager::defaultPerformer().performFeedbackPattern_performanceTime(
+            NSHapticFeedbackPattern::Alignment,
+            NSHapticFeedbackPerformanceTime::Now,
+        );
+    }
+}
+
 const GEOMETRY_SETTLE: Duration = Duration::from_millis(120);
 #[cfg(target_os = "linux")]
 static MIME_ASSOCIATIONS: std::sync::Mutex<()> = std::sync::Mutex::new(());

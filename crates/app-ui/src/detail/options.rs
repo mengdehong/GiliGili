@@ -1,11 +1,12 @@
-use media_core::playlist::EndBehavior;
 use gpui_kit::{
-    AnyElement, Context, Div,
-    component::{checkbox::Checkbox, input::Input},
+    AnyElement, App, Context, Div, Window,
+    base::{Checkbox, CheckboxState},
+    component::{Icon, input::Input},
     div,
     prelude::*,
     px, rgb,
 };
+use media_core::playlist::EndBehavior;
 
 use media_core::playback::{
     DEFAULT_RATES, HoldRate, PictureFit, PlayerOptions, ProgressStyle, VideoOptions,
@@ -69,7 +70,11 @@ impl DetailView {
         }
     }
 
-    pub(super) fn edit_options(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut PlayerOptions)) {
+    pub(super) fn edit_options(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut PlayerOptions),
+    ) {
         if crate::settings_view::DataSettings::busy(cx) {
             self.settings_error = Some("应用数据操作正在进行，请稍候。".into());
             cx.notify();
@@ -86,7 +91,8 @@ impl DetailView {
             Ok(options)
         }) {
             Ok(options) => {
-                let subtitle_policy_changed = self.options.subtitles.policy != options.subtitles.policy;
+                let subtitle_policy_changed =
+                    self.options.subtitles.policy != options.subtitles.policy;
                 self.options = options;
                 if let Some(video) = &mut self.video_override
                     && !self.options.rates.contains(&video.rate)
@@ -120,7 +126,12 @@ impl DetailView {
 
         let current = self.video_options().rate;
         let next = match direction {
-            Direction::Backward => self.options.rates.iter().rev().find(|&&rate| rate < current),
+            Direction::Backward => self
+                .options
+                .rates
+                .iter()
+                .rev()
+                .find(|&&rate| rate < current),
             Direction::Forward => self.options.rates.iter().find(|&&rate| rate > current),
         };
         if let Some(&rate) = next {
@@ -155,23 +166,35 @@ impl DetailView {
     }
 
     pub(super) fn option_tabs(&self, cx: &Context<Self>) -> Div {
-        div().flex().flex_wrap().gap_2().children(
-            PAGES
-                .into_iter()
-                .chain(self.has_translation().then_some((OptionsPage::Translation, "原声翻译")))
-                .filter(|(page, _)| *page != OptionsPage::Audio || self.media.audio_only)
-                .map(|(page, label)| {
-                    ui::button(label, label, self.options_page == page).on_click(cx.listener(
-                        move |view, _, _, cx| {
-                            if page == OptionsPage::Timer {
-                                view.timer.update(cx, |timer, cx| timer.set_layout(view.palette, false, cx));
-                            }
-                            view.options_page = page;
-                            cx.notify();
-                        },
-                    ))
-                }),
-        )
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(2.))
+            .pb_2()
+            .border_b_1()
+            .border_color(rgb(self.palette.border))
+            .children(
+                PAGES
+                    .into_iter()
+                    .chain(
+                        self.has_translation()
+                            .then_some((OptionsPage::Translation, "原声翻译")),
+                    )
+                    .filter(|(page, _)| *page != OptionsPage::Audio || self.media.audio_only)
+                    .map(|(page, label)| {
+                        ui::chip(label, label, self.options_page == page, self.palette).on_click(
+                            cx.listener(move |view, _, _, cx| {
+                                if page == OptionsPage::Timer {
+                                    view.timer.update(cx, |timer, cx| {
+                                        timer.set_layout(view.palette, false, cx)
+                                    });
+                                }
+                                view.options_page = page;
+                                cx.notify();
+                            }),
+                        )
+                    }),
+            )
     }
 
     pub(super) fn option_content(&self, cx: &Context<Self>) -> AnyElement {
@@ -203,11 +226,15 @@ impl DetailView {
             .gap_2()
             .child(
                 row("播完后").children(policy.into_iter().map(|(behavior, label)| {
-                    ui::button(label, label, self.options.end_behavior == behavior).on_click(
-                        cx.listener(move |view, _, _, cx| {
-                            view.edit_options(cx, |options| options.end_behavior = behavior);
-                        }),
+                    ui::chip(
+                        label,
+                        label,
+                        self.options.end_behavior == behavior,
+                        self.palette,
                     )
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.edit_options(cx, |options| options.end_behavior = behavior);
+                    }))
                 })),
             )
             .child(self.option_toggle(
@@ -248,10 +275,11 @@ impl DetailView {
                     "默认倍速"
                 })
                 .children(self.options.rates.iter().copied().map(|rate| {
-                    ui::button(
+                    ui::chip(
                         ("speed", usize::from(rate)),
-                        &rate_label(rate),
+                        rate_label(rate),
                         video.rate == rate,
+                        self.palette,
                     )
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.edit_video(cx, |video| video.rate = rate);
@@ -261,20 +289,22 @@ impl DetailView {
             .child(
                 row("长按画面")
                     .child(
-                        ui::button(
+                        ui::chip(
                             "hold-double",
                             "当前倍速翻倍",
                             self.options.hold_rate == HoldRate::Double,
+                            self.palette,
                         )
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.edit_options(cx, |options| options.hold_rate = HoldRate::Double);
                         })),
                     )
                     .children(self.options.rates.iter().copied().map(|rate| {
-                        ui::button(
+                        ui::chip(
                             ("hold-rate", usize::from(rate)),
-                            &rate_label(rate),
+                            rate_label(rate),
                             self.options.hold_rate == HoldRate::Fixed(rate),
+                            self.palette,
                         )
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.edit_options(cx, |options| {
@@ -286,8 +316,8 @@ impl DetailView {
             .child(
                 row("自定义倍速")
                     .child(Input::new(&self.rate_input).w(px(95.)))
-                    .child(ui::button("add-speed", "添加", false).on_click(cx.listener(
-                        |view, _, window, cx| {
+                    .child(ui::chip("add-speed", "添加", false, self.palette).on_click(
+                        cx.listener(|view, _, window, cx| {
                             let input = view.rate_input.read(cx).value();
                             let rate = input.trim().parse::<f64>().ok();
                             if let Some(rate) = rate.filter(|rate| (0.25..=4.).contains(rate)) {
@@ -299,16 +329,16 @@ impl DetailView {
                                 view.settings_error = Some("请输入 0.25 至 4 之间的倍速。".into());
                                 cx.notify();
                             }
-                        },
-                    )))
+                        }),
+                    ))
                     .child(
-                        ui::button("reset-speeds", "恢复默认列表", false).on_click(cx.listener(
-                            |view, _, _, cx| {
+                        ui::chip("reset-speeds", "恢复默认列表", false, self.palette).on_click(
+                            cx.listener(|view, _, _, cx| {
                                 view.edit_options(cx, |options| {
                                     options.rates = DEFAULT_RATES.to_vec()
                                 });
-                            },
-                        )),
+                            }),
+                        ),
                     )
                     .children(
                         self.options
@@ -317,10 +347,11 @@ impl DetailView {
                             .copied()
                             .filter(|rate| !DEFAULT_RATES.contains(rate))
                             .map(|rate| {
-                                ui::button(
+                                ui::chip(
                                     ("remove-speed", usize::from(rate)),
-                                    &format!("删除 {}", rate_label(rate)),
+                                    format!("删除 {}", rate_label(rate)),
                                     false,
+                                    self.palette,
                                 )
                                 .on_click(cx.listener(
                                     move |view, _, _, cx| {
@@ -343,16 +374,17 @@ impl DetailView {
             .child(self.video_scope(cx))
             .child(
                 row("画面适配").children(FITS.into_iter().map(|(fit, label)| {
-                    ui::button(label, label, video.fit == fit).on_click(cx.listener(
+                    ui::chip(label, label, video.fit == fit, self.palette).on_click(cx.listener(
                         move |view, _, _, cx| view.edit_video(cx, |options| options.fit = fit),
                     ))
                 })),
             )
             .child(row("旋转画面").children([0, 90, 180, 270].map(|rotation| {
-                ui::button(
+                ui::chip(
                     ("rotate", usize::from(rotation)),
-                    &format!("{rotation}°"),
+                    format!("{rotation}°"),
                     video.rotation == rotation,
+                    self.palette,
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.edit_video(cx, |options| options.rotation = rotation);
@@ -408,26 +440,32 @@ impl DetailView {
                         (ProgressStyle::Hidden, "隐藏"),
                     ]
                     .map(|(style, label)| {
-                        ui::button(label, label, self.options.progress_style == style).on_click(
-                            cx.listener(move |view, _, _, cx| {
-                                view.edit_options(cx, |options| options.progress_style = style);
-                            }),
+                        ui::chip(
+                            label,
+                            label,
+                            self.options.progress_style == style,
+                            self.palette,
                         )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.edit_options(cx, |options| options.progress_style = style);
+                        }))
                     }),
                 ),
             )
     }
 
     fn video_scope(&self, cx: &Context<Self>) -> Checkbox {
-        Checkbox::new("current-video-settings")
-            .label("仅对当前视频调整倍速和画面")
-            .checked(self.video_override.is_some())
-            .on_change(cx.listener(|view, checked: &bool, _, cx| {
+        self.playback_checkbox(
+            "current-video-settings",
+            "仅对当前视频调整倍速和画面",
+            self.video_override.is_some(),
+            cx.listener(|view, checked: &bool, _, cx| {
                 let before = view.video_options();
                 view.video_override = checked.then_some(before);
                 view.apply_video_options(before);
                 cx.notify();
-            }))
+            }),
+        )
     }
 
     fn option_toggle(
@@ -438,12 +476,55 @@ impl DetailView {
         update: fn(&mut PlayerOptions, bool),
         cx: &Context<Self>,
     ) -> Checkbox {
-        Checkbox::new(id)
-            .label(label)
-            .checked(value)
-            .on_change(cx.listener(move |view, checked: &bool, _, cx| {
+        self.playback_checkbox(
+            id,
+            label,
+            value,
+            cx.listener(move |view, checked: &bool, _, cx| {
                 view.edit_options(cx, |options| update(options, *checked));
-            }))
+            }),
+        )
+    }
+
+    pub(in crate::detail) fn playback_checkbox(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        checked: bool,
+        change: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> Checkbox {
+        let palette = self.palette;
+        Checkbox::new(id)
+            .checked(checked)
+            .accessibility_label(label)
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_sm()
+            .cursor_pointer()
+            .rounded_sm()
+            .focus_visible(move |style| style.bg(rgb(palette.hover)))
+            .child(
+                div()
+                    .size(px(15.))
+                    .flex_none()
+                    .rounded_sm()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(checked, |mark| {
+                        mark.bg(rgb(palette.accent).opacity(0.15))
+                            .text_color(rgb(palette.accent))
+                            .child(Icon::empty().path("iconoir/check.svg").size(px(12.)))
+                    })
+                    .when(!checked, |mark| {
+                        mark.border_1().border_color(rgb(palette.input))
+                    }),
+            )
+            .child(label)
+            .on_change(move |state, _, window, cx| {
+                change(&(state == CheckboxState::Checked), window, cx);
+            })
     }
 }
 

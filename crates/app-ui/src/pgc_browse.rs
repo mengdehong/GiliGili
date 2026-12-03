@@ -20,7 +20,10 @@ use crate::{
     MainView, PageContent, PageState, PlaybackLink, account_view,
     content::{BrowseCardLayout, CardGrid, PaginationTrigger},
     detail::VideoIdentity,
-    navigation::{Destination, HomeTab, Page, Route},
+    navigation::{
+        Destination, HomeTab, Page, Route,
+        chrome::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab, toolbar_tabs_menu},
+    },
     ui::{self, AppendPage, Palette, Read},
 };
 
@@ -47,7 +50,7 @@ impl Mode {
                 BrowseKind::Film => "最近追剧",
             },
             Self::Cards(CardList::Index) => "索引",
-            Self::Schedule => "追番时间表",
+            Self::Schedule => "时间表",
         }
     }
 }
@@ -215,9 +218,7 @@ impl MainView {
             }
         }
         let kind = match self.history.current() {
-            Route::List(Page::Home(HomeTab::Anime) | Page::Section(Destination::Anime), _) => {
-                BrowseKind::Anime
-            }
+            Route::List(Page::Section(Destination::Anime), _) => BrowseKind::Anime,
             Route::List(Page::Home(HomeTab::Film), _) => BrowseKind::Film,
             _ => return,
         };
@@ -330,53 +331,97 @@ impl MainView {
         cx.notify();
     }
 
-    pub(crate) fn pgc_contents(
-        &self,
-        kind: BrowseKind,
-        width: f32,
-        palette: Palette,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let mode = self.pgc_page().pgc().borrow().mode;
-        let grid = CardGrid::posters(width, &self.settings);
-        let modes = [
+    pub(crate) fn anime_toolbar_tabs(&self, cx: &Context<Self>) -> Vec<ToolbarTab> {
+        self.pgc_toolbar_tabs(BrowseKind::Anime, cx)
+    }
+
+    pub(crate) fn film_mode_menu(&self, cx: &Context<Self>) -> ToolbarButton {
+        toolbar_tabs_menu(
+            "film-modes",
+            self.pgc_toolbar_tabs(BrowseKind::Film, cx),
+            "影视浏览方式",
+        )
+    }
+
+    fn pgc_toolbar_tabs(&self, kind: BrowseKind, cx: &Context<Self>) -> Vec<ToolbarTab> {
+        let page = self.pgc_page();
+        let active = page.pgc().borrow().mode;
+        [
             Some(Mode::Cards(CardList::Recommendations)),
             Some(Mode::Cards(CardList::Follows)),
             (kind == BrowseKind::Anime).then_some(Mode::Schedule),
             Some(Mode::Cards(CardList::Index)),
-        ];
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div().flex().flex_wrap().gap_2().children(
-                    modes
-                        .into_iter()
-                        .flatten()
-                        .enumerate()
-                        .map(|(index, item)| {
-                            ui::button(("pgc-mode", index), item.label(kind), item == mode)
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.pgc_page().pgc().borrow_mut().mode = item;
-                                    view.enter_pgc(kind, cx);
-                                    cx.notify();
-                                }))
-                        }),
-                ),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|mode| {
+            let visit = Rc::downgrade(page);
+            ToolbarTab::new(
+                mode.label(kind),
+                mode == active,
+                cx.listener(move |view, _, _, cx| {
+                    let Some(page) = view.active_page(&visit) else {
+                        return;
+                    };
+                    if page.pgc().borrow().mode == mode {
+                        return;
+                    }
+                    page.pgc().borrow_mut().mode = mode;
+                    page.reset_scroll();
+                    view.enter_pgc(kind, cx);
+                    cx.notify();
+                }),
             )
-            .child(match mode {
-                Mode::Cards(CardList::Index) => self
-                    .pgc_index(kind, grid, palette, window, cx)
-                    .into_any_element(),
-                Mode::Cards(list) => self
-                    .pgc_card_list(kind, list, grid, palette, window, cx)
-                    .into_any_element(),
-                Mode::Schedule => self
-                    .pgc_schedule(grid, palette, window, cx)
-                    .into_any_element(),
-            })
+        })
+        .collect()
+    }
+
+    pub(crate) fn pgc_refresh_action(&self, cx: &Context<Self>) -> ToolbarButton {
+        ToolbarButton::icon(
+            Self::icon_button(
+                "pgc-refresh",
+                IconName::RefreshCw,
+                "刷新番剧",
+                TOOLBAR_BUTTON,
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.refresh_pgc(BrowseKind::Anime, cx))),
+        )
+    }
+
+    pub(crate) fn refresh_pgc(&mut self, kind: BrowseKind, cx: &mut Context<Self>) {
+        let page = self.pgc_page();
+        let mode = page.pgc().borrow().mode;
+        page.reset_scroll();
+        match mode {
+            Mode::Cards(list) => {
+                let mut state = page.pgc().borrow_mut();
+                *state.cards_mut(list) = PagedCards::default();
+                let needs_filters =
+                    list == CardList::Index && !matches!(state.index.filters, Read::Ready(_));
+                drop(state);
+                if needs_filters {
+                    Self::load_pgc_filters(page, kind, cx);
+                } else {
+                    Self::load_pgc_cards(page, kind, list, cx);
+                }
+            }
+            Mode::Schedule => Self::load_pgc_schedule(page, cx),
+        }
+    }
+
+    pub(crate) fn pgc_contents(
+        &self,
+        kind: BrowseKind,
+        grid: CardGrid,
+        palette: Palette,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        match self.pgc_page().pgc().borrow().mode {
+            Mode::Cards(CardList::Index) => self.pgc_index(kind, grid, palette, window, cx),
+            Mode::Cards(list) => self.pgc_card_list(kind, list, grid, palette, window, cx),
+            Mode::Schedule => self.pgc_schedule(grid, palette, window, cx),
+        }
     }
 
     fn pgc_card_list(
@@ -513,10 +558,11 @@ impl MainView {
             .when(kind == BrowseKind::Film, |section| {
                 section.child(div().flex().flex_wrap().gap_2().children(
                     FilmCategory::ALL.into_iter().map(|item| {
-                        ui::button(
+                        ui::chip(
                             ("pgc-film-category", item as usize),
                             item.label(),
                             category == IndexCategory::Film(item),
+                            palette,
                         )
                         .on_click(cx.listener(move |view, _, _, cx| {
                             let Some(page) = view
@@ -606,23 +652,18 @@ impl MainView {
                     _ => "",
                 };
                 let label = format!("{} {}", day.date, if day.today { "今天" } else { weekday });
-                ui::button(
+                ui::chip(
                     ("pgc-schedule-date", index),
-                    &label,
+                    label,
                     Some(timestamp) == state.selected,
+                    palette,
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.pgc_page().pgc().borrow_mut().schedule.selected = Some(timestamp);
                     cx.notify();
                 }))
             }));
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(div().flex().justify_end().child(refresh()))
-            .child(dates)
-            .child(contents)
+        div().flex().flex_col().gap_3().child(dates).child(contents)
     }
 
     fn pgc_grid(
@@ -640,8 +681,6 @@ impl MainView {
         let view = cx.weak_entity();
         div()
             .w_full()
-            .max_w(px(grid.total_width()))
-            .mx_auto()
             .child(
                 grid.visible_rows(count, layout.height(), scale, window, move |rows, _, cx| {
                     if rows.is_empty() {

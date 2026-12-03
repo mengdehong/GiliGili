@@ -28,6 +28,27 @@ pub enum RelationsEvent {
     OpenSpace(NonZeroU64),
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum OwnRelationsTab {
+    Following,
+    Fans,
+}
+
+impl From<OwnRelationsTab> for Panel {
+    fn from(tab: OwnRelationsTab) -> Self {
+        match tab {
+            OwnRelationsTab::Following => Self::Following,
+            OwnRelationsTab::Fans => Self::Fans,
+        }
+    }
+}
+
+enum Presentation {
+    Profile,
+    Connections,
+    Blacklist,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Panel {
     Following,
@@ -79,7 +100,7 @@ pub struct RelationsView {
     counts: (Option<u64>, Option<u64>),
     palette: Palette,
     panel: Option<Panel>,
-    show_profile: bool,
+    presentation: Presentation,
     following: Following,
     order: FollowOrder,
     listing: Option<Listing>,
@@ -124,7 +145,7 @@ impl RelationsView {
             counts: (None, None),
             palette: Palette::LIGHT,
             panel: None,
-            show_profile: true,
+            presentation: Presentation::Profile,
             following: Following::All,
             order: FollowOrder::Recent,
             listing: None,
@@ -144,10 +165,29 @@ impl RelationsView {
 
     pub fn for_blacklist(uid: NonZeroU64, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut view = Self::new(uid, Some(uid), window, cx);
-        view.show_profile = false;
+        view.presentation = Presentation::Blacklist;
         view.panel = Some(Panel::Blacklist);
         view.load_page(NonZeroU64::MIN, cx);
         view
+    }
+
+    pub(crate) fn for_connections(
+        uid: NonZeroU64,
+        tab: OwnRelationsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::new(uid, Some(uid), window, cx);
+        view.presentation = Presentation::Connections;
+        view.panel = Some(tab.into());
+        view
+    }
+
+    pub(crate) fn select_own_tab(&mut self, tab: OwnRelationsTab, cx: &mut Context<Self>) {
+        let panel = tab.into();
+        if self.panel != Some(panel) {
+            self.select_panel(panel, cx);
+        }
     }
 
     pub fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
@@ -207,11 +247,9 @@ impl RelationsView {
     }
 
     fn read_hidden(cx: &Context<Self>) -> Result<Vec<BlockedAuthor>, String> {
-        cx.global::<LocalHistory>().store().and_then(|store| {
-            store
-                .blocked_authors()
-                .map_err(|error| error.to_string())
-        })
+        cx.global::<LocalHistory>()
+            .store()
+            .and_then(|store| store.blocked_authors().map_err(|error| error.to_string()))
     }
 
     fn has_hidden(&self, uid: NonZeroU64) -> bool {
@@ -497,7 +535,7 @@ impl RelationsView {
                             }
                             .into(),
                         );
-                        if !report && view.show_profile {
+                        if !report && matches!(view.presentation, Presentation::Profile) {
                             if deleted_current_group {
                                 view.following = Following::All;
                             }

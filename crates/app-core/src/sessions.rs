@@ -5,7 +5,10 @@ use crate::{
     accounts::{AccountScope, Buvid, Identity, Purpose, Session},
     live_interaction::LiveClient,
     messages::MessagesClient,
-    space::{SpaceClient, account::OwnSpace},
+    space::{
+        SpaceClient,
+        account::{OwnSpace, ProfileSummary},
+    },
 };
 
 pub trait Sessions: Send + Sync {
@@ -43,6 +46,19 @@ impl Application {
             .filter(|session| session.account().mid == owner)
             .ok_or_else(|| RequestError::Unavailable("请使用当前主账号打开自己的空间。".into()))?;
         Ok(self.remote.own_space(session, buvid))
+    }
+
+    pub fn account_summary(&self, uid: NonZeroU64) -> Result<ProfileSummary, RequestError> {
+        let account_error = |error| RequestError::Retryable(format!("无法读取已保存账号。{error}"));
+        let accounts = self.accounts().map_err(account_error)?;
+        let session = accounts
+            .session(uid)
+            .map_err(account_error)?
+            .ok_or_else(|| RequestError::SignIn("请重新登录此账号。".into()))?;
+        let buvid = accounts
+            .buvid(Identity::Saved(uid))
+            .map_err(account_error)?;
+        self.remote.own_space(session, buvid).summary()
     }
 
     pub fn live_client(&self, purpose: Purpose) -> Result<LiveClient, RequestError> {

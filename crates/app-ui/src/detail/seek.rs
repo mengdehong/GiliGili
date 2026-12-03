@@ -14,7 +14,6 @@ use super::{DetailView, Playback, Status, timestamp};
 
 pub(super) struct SeekInput {
     input: Entity<InputState>,
-    pub(super) open: bool,
     error: Option<&'static str>,
     _events: Subscription,
 }
@@ -23,13 +22,14 @@ impl SeekInput {
     pub(super) fn new(window: &mut Window, cx: &mut Context<DetailView>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("如 01:23.5"));
         let events = cx.subscribe_in(&input, window, |view, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) && view.seek_input.open {
+            if matches!(event, InputEvent::PressEnter { .. })
+                && view.control_panel == Some(super::chrome::ControlPanel::Seek)
+            {
                 view.submit_seek(window, cx);
             }
         });
         Self {
             input,
-            open: false,
             error: None,
             _events: events,
         }
@@ -38,14 +38,13 @@ impl SeekInput {
 
 impl DetailView {
     pub(super) fn seek_button(&self, cx: &Context<Self>) -> Button {
-        ui::button("timestamp-jump", "跳转到时间", self.seek_input.open).on_click(cx.listener(
+        ui::button("timestamp-jump", "跳转到时间", false).on_click(cx.listener(
             |view, _, window, cx| {
-                view.seek_input.open = !view.seek_input.open;
+                view.control_panel = Some(super::chrome::ControlPanel::Seek);
                 view.seek_input.error = None;
-                if view.seek_input.open
-                    && let Playback::Active {
-                        status, progress, ..
-                    } = &view.playback
+                if let Playback::Active {
+                    status, progress, ..
+                } = &view.playback
                 {
                     let current = format_time(progress.position(status.position));
                     view.seek_input.input.update(cx, |input, cx| {
@@ -93,7 +92,7 @@ impl DetailView {
         match parse_time(&value) {
             Some(position) if position <= status.duration => {
                 self.seek_to(position);
-                self.seek_input.open = false;
+                self.close_control_panel();
                 self.seek_input.error = None;
                 window.focus(&self.focus, cx);
                 if window.is_fullscreen() {

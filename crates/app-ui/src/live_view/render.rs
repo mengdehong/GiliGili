@@ -1,7 +1,7 @@
 use app_core::messages::{ShareCard, ShareSource};
 use gpui_kit::component::button::Button;
 use gpui_kit::{
-    Anchor, App, ClipboardItem, Context, Div, FontWeight, MouseButton, Render, Window,
+    Anchor, App, ClipboardItem, Context, Div, FontWeight, MouseButton, Render, ScrollEvent, Window,
     component::{Disableable, popover::Popover},
     div,
     prelude::*,
@@ -270,7 +270,10 @@ impl LiveView {
                     }
                 }),
             )
-            .on_scroll(cx.listener(move |view, event, window, cx| {
+            .on_scroll(cx.listener(move |view, event: &ScrollEvent, window, cx| {
+                if event.source.is_trackpad() {
+                    window.prevent_default();
+                }
                 if view.player_scroll(event, available, window, cx) {
                     cx.stop_propagation();
                 }

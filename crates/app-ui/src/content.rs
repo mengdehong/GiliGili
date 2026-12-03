@@ -3,32 +3,32 @@ use std::rc::{Rc, Weak};
 use app_core::list::ListAction;
 mod feed;
 mod grid;
+mod resize;
 
 pub(crate) use feed::{HomeFeed, HomeFeeds, local_blocks, related_videos};
 pub(crate) use grid::{BrowseCardLayout, CardGrid};
+pub(crate) use resize::BrowseResize;
+
+use resize::BrowsePane;
 
 
 use gpui_kit::{
     Context, Div, ScrollEvent, Window,
-    assets::IconName,
-    component::button::{Button, ButtonVariants},
+    component::button::Button,
     div,
     prelude::*,
-    px, rgb,
+    px,
 };
 
 use crate::{
-    MainView, PageContent, PageState, account_view,
-    library_view::LibraryList,
+    MainView, PageContent, PageState,
     navigation::{
-        Destination, HomeTab, Library, Page,
+        Destination, HomeTab, Page,
         chrome::INSET,
     },
     pgc_browse::BrowseKind,
     ui::{self, Palette},
 };
-
-const MAX_BROWSE_WIDTH: f32 = 1280.;
 
 pub(crate) enum PaginationTrigger {
     AtBottom,
@@ -101,7 +101,7 @@ impl MainView {
     }
 
     pub fn page_view(
-        &self,
+        &mut self,
         page: Page,
         state: &PageState,
         width: f32,
@@ -109,6 +109,9 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        if let Page::Mine(tab) = page {
+            return self.mine_page(tab, state, width, palette, cx);
+        }
         let scale = self.settings.scale();
         let inset = INSET * scale;
         let inner = (width - 2. * inset).max(1.);
@@ -120,113 +123,88 @@ impl MainView {
                 .settings_page(input, sections, state, width, palette, window, cx)
                 .into_any_element();
         }
-        let body_width = match page {
-            Page::Home(_) | Page::Section(Destination::Anime | Destination::Live) => {
-                inner.min(MAX_BROWSE_WIDTH * scale)
+        let browse = matches!(
+            page,
+            Page::Home(_) | Page::Section(Destination::Anime | Destination::Live)
+        );
+        let pane = browse.then(|| BrowsePane::new(width, &self.settings));
+        let can_resize = pane.is_some_and(BrowsePane::can_resize)
+            && self.browse_resize_available(window, cx);
+        if !can_resize {
+            self.cancel_browse_resize();
+        }
+        let inner = pane.map_or(inner, |pane| {
+            self.browse_resize.width(pane, self.settings.browse_width)
+        });
+        let grid = browse.then(|| CardGrid::browse(inner, &self.settings));
+        let body = match (page, grid) {
+            (Page::Home(tab), Some(grid)) => {
+                self.home(tab, grid, palette, window, cx).into_any_element()
             }
-            _ => inner,
+            (Page::Section(Destination::Anime), Some(grid)) => self
+                .pgc_contents(BrowseKind::Anime, grid, palette, window, cx)
+                .into_any_element(),
+            (Page::Section(Destination::Live), Some(grid)) => self
+                .live_browse_contents(grid, palette, window, cx)
+                .into_any_element(),
+            _ => div().into_any_element(),
         };
-        let body = match page {
-            Page::Home(tab) => self
-                .home(tab, body_width, palette, window, cx)
-                .into_any_element(),
-            Page::Section(Destination::Me) => self.me(inner, palette, cx).into_any_element(),
-            Page::Section(Destination::Anime) => self
-                .pgc_contents(BrowseKind::Anime, body_width, palette, window, cx)
-                .into_any_element(),
-            Page::Section(Destination::Live) => self
-                .live_browse_contents(body_width, palette, window, cx)
-                .into_any_element(),
-            Page::Section(_) => div().into_any_element(),
-            Page::Offline => self.offline_page(palette, cx),
+        let overlay = match (pane, grid) {
+            (Some(pane), Some(grid)) if can_resize => {
+                Some(self.browse_resize_overlay(pane, inner, grid, palette, window, cx))
+            }
+            _ => None,
         };
+        let scroll = div()
+            .id(format!("{page:?}"))
+            .px(px(inset))
+            .py(px(inset))
+            .when(matches!(page, Page::Home(_)), |scroll| {
+                scroll.on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
+                    let delta = event.delta.pixel_delta(px(24.)).y;
+                    let Some(state) = view.current_page() else { return };
+                    let hide = state.scroll.max_offset().y > px(16.) && delta <= px(-2.);
+                    if (hide || delta >= px(2.)) && state.chrome_hidden.get() != hide {
+                        state.chrome_hidden.set(hide);
+                        cx.notify();
+                    }
+                }))
+            })
+            .child(div().w_full().max_w(px(inner)).mx_auto().child(body));
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .children(match page {
-                Page::Home(tab) => self.feed_status_bar(tab, palette, cx),
+                Page::Home(tab) => self
+                    .feed_status_bar(tab, palette, cx)
+                    .map(|bar| bar.w_full().max_w(px(inner)).mx_auto()),
                 _ => None,
             })
-            .child(ui::scroll_area(
-                &state.scroll,
-                div()
-                    .id(format!("{page:?}"))
-                    .px(px(inset))
-                    .py(px(inset))
-                    .when(matches!(page, Page::Home(_)), |scroll| {
-                        scroll.on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
-                            let delta = event.delta.pixel_delta(px(24.)).y;
-                            let Some(state) = view.current_page() else { return };
-                            let hide = state.scroll.max_offset().y > px(16.) && delta <= px(-2.);
-                            if (hide || delta >= px(2.)) && state.chrome_hidden.get() != hide {
-                                state.chrome_hidden.set(hide);
-                                cx.notify();
-                            }
-                        }))
-                    })
-                    .child(div().w_full().max_w(px(body_width)).mx_auto().child(body)),
-            ))
+            .child(
+                ui::scroll_area(&state.scroll, scroll)
+                    .children(overlay),
+            )
             .into_any_element()
     }
 
     fn home(
         &self,
         tab: HomeTab,
-        width: f32,
+        grid: CardGrid,
         palette: Palette,
         window: &Window,
         cx: &Context<Self>,
     ) -> gpui_kit::AnyElement {
         match tab {
             HomeTab::Recommend | HomeTab::Popular | HomeTab::Ranking => self
-                .feed_contents(tab, width, palette, window, cx)
-                .into_any_element(),
-            HomeTab::Live => self
-                .live_browse_contents(width, palette, window, cx)
-                .into_any_element(),
-            HomeTab::Anime => self
-                .pgc_contents(BrowseKind::Anime, width, palette, window, cx)
+                .feed_contents(tab, grid, palette, window, cx)
                 .into_any_element(),
             HomeTab::Film => self
-                .pgc_contents(BrowseKind::Film, width, palette, window, cx)
+                .pgc_contents(BrowseKind::Film, grid, palette, window, cx)
                 .into_any_element(),
         }
     }
 
-    fn account_button(&self, cx: &Context<Self>) -> Button {
-        Button::new("accounts")
-            .label("账号与登录")
-            .icon(IconName::CircleUser)
-            .on_click(cx.listener(|view, _, _, cx| {
-                account_view::open_or_focus(&mut view.account_window, cx)
-            }))
-    }
-
-    fn me(&self, width: f32, palette: Palette, cx: &Context<Self>) -> impl IntoElement {
-        let grid = CardGrid::list(width, &self.settings);
-        div().flex().flex_col().gap_3()
-            .child(div().flex().flex_wrap().gap_2()
-                .child(Button::new("my-space").icon(IconName::CircleUser).label("我的主页")
-                    .on_click(cx.listener(|view, _, window, cx| view.open_own_space(window, cx))))
-                .child(self.account_button(cx))
-                .child(Button::new("me-settings").icon(IconName::Settings).label("设置")
-                    .on_click(cx.listener(|view, _, window, cx| view.navigate(Destination::Settings, window, cx)))))
-            .child(grid.container().gap_y(px(grid.gap)).children(self.settings.library.iter().filter(|entry| entry.visible).map(|entry| {
-                let item = entry.item;
-                div().w_full().min_w_0().p_2().rounded_lg().border_1().border_color(rgb(palette.border)).bg(rgb(palette.surface))
-                    .child(Button::new(("library", item as usize)).ghost().icon(item.icon()).label(item.label())
-                        .w_full().justify_start()
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            match item {
-                                Library::Offline => view.open_page(Page::Offline, window, cx),
-                                Library::History => view.open_library(LibraryList::History, window, cx),
-                                Library::WatchLater => view.open_library(LibraryList::WatchLater, window, cx),
-                                Library::Favorites => view.open_favorites(crate::favorites_view::Location::Favorites, window, cx),
-                                Library::Subscriptions => view.open_favorites(crate::favorites_view::Location::Subscriptions, window, cx),
-                            }
-                        })))
-            })))
-    }
 }

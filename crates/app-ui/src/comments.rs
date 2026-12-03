@@ -1,5 +1,7 @@
 mod compose;
 mod format;
+mod inline;
+mod pictures;
 mod render;
 mod thread;
 
@@ -102,6 +104,8 @@ struct ThreadButtons {
     back: FocusHandle,
 }
 
+pub(crate) const SECTION_WIDTH: f32 = 800.;
+
 pub struct CommentsView {
     api: Application,
     source: Option<Source>,
@@ -161,7 +165,12 @@ impl CommentsView {
         )
     }
 
-    pub fn page_with_content(content: Content, url: Url, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn page_with_content(
+        content: Content,
+        url: Url,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let anchor = CommentAnchor::parse(&url);
         Self::new(
             Source::from_url(&url),
@@ -370,8 +379,11 @@ impl CommentsView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let located = locate.map(|id| api.comments().comment_at(subject, id, cookie.as_ref()));
-                    let page = api.comments().comments(subject, sort, offset.as_deref(), cookie.as_ref());
+                    let located =
+                        locate.map(|id| api.comments().comment_at(subject, id, cookie.as_ref()));
+                    let page =
+                        api.comments()
+                            .comments(subject, sort, offset.as_deref(), cookie.as_ref());
                     (page, located)
                 })
                 .await;
@@ -512,11 +524,11 @@ impl CommentsView {
     }
 
     fn load_blocked(&mut self, cx: &Context<Self>) {
-        match cx.global::<LocalHistory>().store().and_then(|store| {
-            store
-                .blocked_authors()
-                .map_err(|error| error.to_string())
-        }) {
+        match cx
+            .global::<LocalHistory>()
+            .store()
+            .and_then(|store| store.blocked_authors().map_err(|error| error.to_string()))
+        {
             Ok(blocked) => self.blocked = blocked,
             Err(error) => self.notice = Some(format!("无法读取已屏蔽作者。{error}")),
         }
@@ -670,7 +682,9 @@ impl CommentsView {
             let (action, result) = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = api.comments().comment_action(subject, id, action.clone(), &account);
+                    let result =
+                        api.comments()
+                            .comment_action(subject, id, action.clone(), &account);
                     (action, result)
                 })
                 .await;
@@ -824,9 +838,16 @@ fn scroll_to(anchor: &ScrollAnchor, window: &mut Window, cx: &mut App) {
     window.on_next_frame(|window, _| window.refresh());
 }
 
-fn guest_visible(api: &Application, subject: Subject, anchor: CommentAnchor) -> Result<bool, RequestError> {
+fn guest_visible(
+    api: &Application,
+    subject: Subject,
+    anchor: CommentAnchor,
+) -> Result<bool, RequestError> {
     let Some(root) = anchor.root.filter(|root| *root != anchor.id) else {
-        return api.comments().comment_at(subject, anchor.id, None).map(|_| true);
+        return api
+            .comments()
+            .comment_at(subject, anchor.id, None)
+            .map(|_| true);
     };
     let mut page = NonZeroU32::MIN;
     loop {

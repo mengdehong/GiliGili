@@ -1,7 +1,7 @@
 mod actions;
 mod render;
 
-use std::{collections::BTreeSet, num::NonZeroU64, rc::Rc, time::Duration};
+use std::{collections::BTreeSet, num::NonZeroU64, time::Duration};
 
 use app_core::{
     Application, Episode, RequestError,
@@ -21,9 +21,9 @@ use http::HeaderValue;
 use media_core::playlist::Playlist;
 
 use crate::{
-    MainView, PlaybackLink,
+    MainView, PageContent, PlaybackLink,
     account_view::{self, AccountChanges},
-    navigation::{Library, Route},
+    navigation::Library,
     ui::{Palette, Read},
 };
 
@@ -329,17 +329,15 @@ fn account(api: &Application, purpose: Purpose) -> Result<Option<LibraryAccount>
 }
 
 impl MainView {
-    pub(crate) fn open_library(
-        &mut self,
+    pub(crate) fn library_content(
         list: LibraryList,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        self.leave_current(window, cx);
+    ) -> PageContent {
         let history = matches!(list, LibraryList::History);
         let library = cx.new(|cx| LibraryView::new(list, window, cx));
         let events = cx.subscribe_in(&library, window, move |view, library, event, window, cx| {
-            if !matches!(view.history.current(), Route::Library { view: current, .. } if current == library) {
+            if !matches!(view.current_page().map(|page| &page.content), Some(PageContent::Library { view: current, .. }) if current == library) {
                 return;
             }
             match event {
@@ -368,10 +366,9 @@ impl MainView {
                 },
             }
         });
-        self.history.push(Route::Library {
+        PageContent::Library {
             view: library,
-            _events: Rc::new(events),
-        });
-        self.show_current(window, cx);
+            _events: events,
+        }
     }
 }

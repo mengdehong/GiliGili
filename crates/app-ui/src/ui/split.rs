@@ -59,7 +59,10 @@ pub(crate) fn horizontal_split_handle<V: 'static>(
         .on_drag(SplitDrag(press.clone()), {
             let update = update.clone();
             move |drag, _, window, cx| {
-                if let Some(press) = drag.0.read(cx).get() {
+                let state = drag.0.read(cx);
+                if let Some(press) = state.get() {
+                    let press = SplitPress { width, ..press };
+                    state.set(Some(press));
                     update(
                         &Some(press.width_at(window.mouse_position().x, edge)),
                         window,

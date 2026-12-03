@@ -88,6 +88,15 @@ pub(crate) fn icon_button(
     cx: &App,
 ) -> Button {
     let label = label.into();
+    icon_control(id, icon, label.clone(), cx).tooltip(label)
+}
+
+pub(crate) fn icon_control(
+    id: impl Into<ElementId>,
+    icon: &'static str,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Button {
     control(id, cx)
         .w(px(CONTROL_SIZE))
         .px_0()
@@ -96,7 +105,6 @@ pub(crate) fn icon_button(
                 .path(format!("iconoir/{icon}.svg"))
                 .size(px(16.)),
         )
-        .tooltip(label.clone())
         .accessibility_label(label)
 }
 

@@ -6,7 +6,7 @@ use url::Url;
 
 use crate::{
     RequestError, VideoCard,
-    accounts::Buvid,
+    accounts::{Buvid, LoginMethod},
     links::{Bvid, VideoId},
     video::AiSummary,
 };
@@ -21,9 +21,14 @@ pub enum Source {
 }
 
 impl Source {
-    pub const ALL: [Self; 3] = [Self::App, Self::Web, Self::Desktop];
+    pub fn for_account(method: Option<LoginMethod>) -> Self {
+        match method {
+            Some(LoginMethod::App) => Self::Desktop,
+            Some(LoginMethod::Cookie) | None => Self::Web,
+        }
+    }
 
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::App => "App 端",
             Self::Web => "Web 端",

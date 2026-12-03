@@ -1,9 +1,5 @@
 use gpui_kit::component::Disableable;
-use std::{
-    num::NonZeroU64,
-    sync::{Arc, LazyLock},
-    time::Duration,
-};
+use std::{num::NonZeroU64, time::Duration};
 
 use app_core::{
     Application, RequestError,
@@ -13,7 +9,7 @@ use app_core::{
     video::{CoinAmount, Relation, VideoAccount, VideoStats, VideoTarget, Vote, VoteAction},
 };
 use gpui_kit::{
-    AnyElement, Context, FontFeatures, Stateful, Task, Window,
+    AnyElement, Context, Stateful, Task, Window,
     component::{ActiveTheme, Icon, button::Button},
     div,
     prelude::*,
@@ -631,9 +627,6 @@ impl DetailView {
         count: Option<u64>,
         selected: bool,
     ) -> Button {
-        static TABULAR_NUMBERS: LazyLock<FontFeatures> =
-            LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
-
         self.tool_button(id, icon, label, selected)
             .px_2p5()
             .text_sm()
@@ -646,7 +639,7 @@ impl DetailView {
                     .accessibility_label(accessible_label)
                     .child(
                         div()
-                            .font_features(TABULAR_NUMBERS.clone())
+                            .font_features(crate::ui::tabular_numbers())
                             .child(compact_count(count)),
                     )
             })

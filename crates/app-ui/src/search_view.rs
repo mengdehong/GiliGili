@@ -29,7 +29,7 @@ use crate::{
 use filters::SearchFilters;
 pub(crate) use hints::BrowseHints;
 
-const PLACEHOLDER: &str = "搜索关键词、AV/BV/CV 号或 B 站链接";
+const PLACEHOLDER: &str = "搜索视频、番剧、UP主...";
 const HISTORY_LIMIT: u32 = 30;
 const SEARCH_WAIT_DELAY: Duration = Duration::from_millis(150);
 
@@ -136,6 +136,7 @@ impl ReadyResults {
                 Episode {
                     link: link.clone(),
                     title: item.title.clone(),
+                    duration: None,
                 },
             ))
         })
@@ -271,7 +272,9 @@ impl SearchView {
             .global::<LocalHistory>()
             .store()
             .and_then(|store| History::read(store).map_err(|error| error.to_string()));
-        BrowseHints::entity(cx).clone().update(cx, BrowseHints::open);
+        BrowseHints::entity(cx)
+            .clone()
+            .update(cx, BrowseHints::open);
         self.refresh_account(cx);
         self.input.update(cx, |input, cx| input.focus(window, cx));
     }
@@ -323,17 +326,6 @@ impl SearchView {
         self.search_keyword(term, cx);
     }
 
-    pub(crate) fn submit_text(
-        &mut self,
-        term: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.input
-            .update(cx, |input, cx| input.set_value(term, window, cx));
-        self.submit(window, cx);
-    }
-
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.input.read(cx).value();
         let term = input.trim();
@@ -351,7 +343,9 @@ impl SearchView {
         {
             match action {
                 SearchDefaultAction::Search(term) => self.search_term(term, window, cx),
-                SearchDefaultAction::Open(target) => self.open_target(target, None, None, false, cx),
+                SearchDefaultAction::Open(target) => {
+                    self.open_target(target, None, None, false, cx)
+                }
             }
         }
         cx.notify();
@@ -664,7 +658,9 @@ impl SearchView {
                 self.load_suggestions(input.trim(), cx);
             }
         } else {
-            BrowseHints::entity(cx).clone().update(cx, BrowseHints::refresh);
+            BrowseHints::entity(cx)
+                .clone()
+                .update(cx, BrowseHints::refresh);
         }
     }
 

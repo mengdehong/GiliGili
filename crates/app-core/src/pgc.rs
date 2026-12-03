@@ -189,6 +189,8 @@ impl SeasonEpisode {
                     number: NonZeroU32::MIN,
                     cid,
                     title: self.title.clone(),
+                    duration: (self.duration_ms > 0)
+                        .then(|| std::time::Duration::from_millis(self.duration_ms)),
                 })
                 .collect(),
             playback: self

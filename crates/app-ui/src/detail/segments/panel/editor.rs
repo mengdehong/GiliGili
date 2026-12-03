@@ -16,7 +16,13 @@ use gpui_kit::{
     px, rems, rgb,
 };
 
-use crate::detail::{Progress, seek::{format_time, parse_time}};
+use crate::{
+    detail::{
+        Progress,
+        seek::{format_time, parse_time},
+    },
+    ui,
+};
 
 use super::{DetailView, Playback, Write, buttons, describe_time};
 
@@ -48,10 +54,8 @@ impl DetailView {
             .flex_col()
             .gap_2()
             .child(
-                div()
-                    .id("segment-drafts")
+                ui::nested_vertical_scroll(div().id("segment-drafts"))
                     .max_h(rems(19.))
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap_2()

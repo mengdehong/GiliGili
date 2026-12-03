@@ -4,16 +4,23 @@ use app_core::danmaku::{Action, ActionResult, Danmaku, Mode, UserHash, segment_i
 use gpui_kit::{
     ClipboardItem, Context, Div, Entity,
     base::input::InputState,
-    component::{Disableable, Selectable, Sizable, button::Button, input::Input},
+    component::{
+        Disableable, Selectable, Sizable,
+        button::{Button, ButtonVariants},
+        input::Input,
+    },
     div,
     prelude::*,
     px, rgb, uniform_list,
 };
 
-use super::{Fetch, Id, SEGMENT_SECONDS, settings::RuleEditor};
+use super::{Fetch, Id, SEGMENT_SECONDS};
 use crate::{
-    detail::{DetailView, Playback, Progress, timestamp},
-    ui::{Load, player},
+    detail::{
+        DetailView, Playback, Progress, chrome::ControlPanel, episodes::SidebarTab, timestamp,
+    },
+    shortcuts::Shortcut,
+    ui::Load,
 };
 
 const REPORT_REASONS: [(i32, &str); 13] = [
@@ -31,13 +38,6 @@ const REPORT_REASONS: [(i32, &str); 13] = [
     (13, "违法信息外链"),
     (11, "其他"),
 ];
-
-pub(super) enum Panel {
-    Hidden,
-    List(List),
-    Compose,
-    Settings(Option<RuleEditor>),
-}
 
 pub(super) struct List {
     page: u64,
@@ -57,21 +57,19 @@ pub(super) fn panel_button(
     id: impl Into<gpui_kit::ElementId>,
     label: impl Into<gpui_kit::SharedString>,
 ) -> Button {
-    Button::new(id).label(label).small().outline()
+    Button::new(id).label(label).small().ghost()
 }
 
 impl DetailView {
-    pub(in crate::detail) fn danmaku_panel_open(&self) -> bool {
-        !matches!(self.danmaku.panel, Panel::Hidden)
-    }
-
-    pub(in crate::detail) fn close_danmaku_panel(&mut self) {
-        self.danmaku.panel = Panel::Hidden;
-    }
-
-    pub(in crate::detail) fn danmaku_toolbar(&self, cx: &Context<Self>) -> Div {
+    pub(in crate::detail) fn danmaku_toolbar(
+        &self,
+        width: f32,
+        stacked: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let state = &self.danmaku;
-        let settings_open = matches!(state.panel, Panel::Settings(_));
+        let settings = (self.control_panel == Some(ControlPanel::DanmakuSettings))
+            .then(|| self.render_danmaku_settings(state.rule_editor.as_ref(), cx));
         div()
             .flex()
             .items_center()
@@ -80,88 +78,100 @@ impl DetailView {
             .min_w_0()
             .max_w(px(440.))
             .child(
-                player::icon_button(
+                self.control_icon(
                     "danmaku-toggle",
                     "chat-lines",
                     self.danmaku_toggle_label(),
+                    Some(Shortcut::Danmaku),
                     cx,
                 )
                 .selected(state.prefs.enabled)
                 .toggled(state.prefs.enabled)
                 .on_click(cx.listener(|view, _, _, cx| view.toggle_danmaku(cx))),
             )
-            .child(
-                player::icon_button("danmaku-settings", "sliders-horizontal", "弹幕设置", cx)
-                    .selected(settings_open)
-                    .aria_expanded(settings_open)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        if view.bind_danmaku().is_some() {
-                            view.danmaku.panel = match view.danmaku.panel {
-                                Panel::Settings(_) => Panel::Hidden,
-                                _ => Panel::Settings(None),
-                            };
-                        }
-                        cx.notify();
-                    })),
-            )
-            .children(self.inline_danmaku(cx))
+            .child(self.control_popover(
+                "danmaku-settings-popover",
+                ControlPanel::DanmakuSettings,
+                stacked,
+                self.control_icon(
+                    "danmaku-settings",
+                    "sliders-horizontal",
+                    "弹幕设置",
+                    None,
+                    cx,
+                ),
+                width.min(540.),
+                settings,
+                cx,
+            ))
+            .children(self.inline_danmaku(width, stacked, cx))
     }
 
-    pub(in crate::detail) fn danmaku_list_button(&self, cx: &Context<Self>) -> Button {
-        crate::ui::button(
-            "danmaku-list",
-            "弹幕列表",
-            matches!(self.danmaku.panel, Panel::List(_)),
-        )
-        .on_click(cx.listener(|view, _, _, cx| {
-            if matches!(view.danmaku.panel, Panel::List(_)) {
-                view.danmaku.panel = Panel::Hidden;
-            } else if view.bind_danmaku().is_some() {
-                view.danmaku.refresh_account(&view.api);
-                let page = view.danmaku_position().map_or(1, segment_index);
-                view.open_danmaku_list(page, cx);
-            }
-            cx.notify();
-        }))
+    pub(in crate::detail) fn danmaku_list_button(
+        &self,
+        fullscreen: bool,
+        cx: &Context<Self>,
+    ) -> Button {
+        crate::ui::button("danmaku-list", "弹幕列表", false).on_click(cx.listener(
+            move |view, _, window, cx| {
+                view.close_control_panel();
+                view.show_danmaku_list(fullscreen || view.theater, cx);
+                view.show_controls(window, cx);
+                cx.notify();
+            },
+        ))
     }
 
-    pub(in crate::detail) fn danmaku_panel(&self, cx: &Context<Self>) -> Option<Div> {
-        let state = &self.danmaku;
-        let panel = match &state.panel {
-            Panel::Hidden => None,
-            Panel::List(list) => Some(self.render_danmaku_list(list, cx)),
-            Panel::Compose => state
-                .composer
-                .as_ref()
-                .map(|composer| self.render_danmaku_composer(composer, cx)),
-            Panel::Settings(editor) => Some(self.render_danmaku_settings(editor.as_ref(), cx)),
-        };
-        if panel.is_none() && state.notice.is_none() && state.prefs_error.is_none() {
-            return None;
+    pub(in crate::detail) fn show_danmaku_list(&mut self, popover: bool, cx: &mut Context<Self>) {
+        if self.bind_danmaku().is_none() {
+            return;
         }
+        if popover {
+            self.control_panel = Some(ControlPanel::DanmakuList);
+        } else {
+            self.sidebar_tab = Some(SidebarTab::Danmaku);
+        }
+        self.danmaku.refresh_account(&self.api);
+        let page = self.danmaku_position().map_or(1, segment_index);
+        self.open_danmaku_list(page, cx);
+    }
+
+    pub(in crate::detail) fn danmaku_list(&self, cx: &Context<Self>) -> Option<Div> {
+        self.danmaku
+            .list
+            .as_ref()
+            .map(|list| self.render_danmaku_list(list, cx))
+    }
+
+    pub(in crate::detail) fn danmaku_feedback(&self, cx: &Context<Self>) -> Option<Div> {
+        let notice = self
+            .danmaku
+            .notice
+            .as_ref()
+            .or(self.danmaku.prefs_error.as_ref())?;
         Some(
             div()
+                .absolute()
+                .top_2()
+                .right_2()
+                .max_w_full()
                 .flex()
-                .flex_col()
-                .gap_2()
-                .px_4()
-                .py_3()
-                .border_t_1()
-                .border_color(rgb(self.palette.border))
-                .bg(rgb(self.palette.surface))
-                .children(panel)
-                .children(
-                    state
-                        .notice
-                        .as_ref()
-                        .into_iter()
-                        .chain(state.prefs_error.as_ref())
-                        .map(|notice| {
-                            div()
-                                .text_sm()
-                                .text_color(rgb(self.palette.muted))
-                                .child(notice.clone())
-                        }),
+                .items_center()
+                .gap_1()
+                .pl_2()
+                .rounded_md()
+                .bg(rgb(self.palette.popover))
+                .text_sm()
+                .text_color(rgb(self.palette.ink))
+                .child(notice.clone())
+                .child(
+                    panel_button("dismiss-danmaku-feedback", "×")
+                        .accessibility_label("关闭弹幕提示")
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.danmaku.notice = None;
+                            view.danmaku.prefs_error = None;
+                            cx.notify();
+                        })),
                 ),
         )
     }
@@ -193,11 +203,11 @@ impl DetailView {
         None
     }
 
-    fn open_danmaku_list(&mut self, page: u64, cx: &mut Context<Self>) {
+    pub(super) fn open_danmaku_list(&mut self, page: u64, cx: &mut Context<Self>) {
         let page = self
             .danmaku_page_count()
             .map_or(page, |last| page.min(last));
-        self.danmaku.panel = Panel::List(List {
+        self.danmaku.list = Some(List {
             page,
             selected: None,
             intent: None,
@@ -262,6 +272,7 @@ impl DetailView {
                                     .w(px(70.))
                                     .flex_none()
                                     .text_color(rgb(palette.muted))
+                                    .font_features(crate::ui::tabular_numbers())
                                     .child(timestamp(row.position.as_secs_f64())),
                             )
                             .child(
@@ -281,7 +292,7 @@ impl DetailView {
                             .tab_stop(true)
                             .on_click(move |_, _, cx| {
                                 let _ = weak.update(cx, |view, cx| {
-                                    if let Panel::List(list) = &mut view.danmaku.panel {
+                                    if let Some(list) = &mut view.danmaku.list {
                                         list.selected = Some(id);
                                         list.intent = None;
                                     }
@@ -404,7 +415,7 @@ impl DetailView {
                     .disabled(busy)
                     .on_click(cx.listener(|view, _, window, cx| {
                         if view.danmaku_writer(cx).is_some()
-                            && let Panel::List(list) = &mut view.danmaku.panel
+                            && let Some(list) = &mut view.danmaku.list
                         {
                             list.intent = Some(Intent::Report {
                                 reason: None,
@@ -421,7 +432,7 @@ impl DetailView {
                     panel_button("danmaku-recall", "撤回")
                         .disabled(busy)
                         .on_click(cx.listener(|view, _, _, cx| {
-                            if let Panel::List(list) = &mut view.danmaku.panel {
+                            if let Some(list) = &mut view.danmaku.list {
                                 list.intent = Some(Intent::Recall);
                             }
                             cx.notify();
@@ -479,10 +490,10 @@ impl DetailView {
                         panel_button(("danmaku-reason", code as usize), label)
                             .selected(reason == Some(code))
                             .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Panel::List(List {
+                                if let Some(List {
                                     intent: Some(Intent::Report { reason, .. }),
                                     ..
-                                }) = &mut view.danmaku.panel
+                                }) = &mut view.danmaku.list
                                 {
                                     *reason = Some(code);
                                 }
@@ -522,7 +533,7 @@ impl DetailView {
 
     fn cancel_row_intent(cx: &Context<Self>) -> Button {
         panel_button("danmaku-action-cancel", "取消").on_click(cx.listener(|view, _, _, cx| {
-            if let Panel::List(list) = &mut view.danmaku.panel {
+            if let Some(list) = &mut view.danmaku.list {
                 list.intent = None;
             }
             cx.notify();
@@ -606,7 +617,7 @@ impl DetailView {
                     Ok(_) => "举报已提交。".into(),
                     Err(error) => format!("操作失败。{error}"),
                 });
-                if success && let Panel::List(list) = &mut state.panel {
+                if success && let Some(list) = &mut state.list {
                     list.intent = None;
                 }
                 cx.notify();

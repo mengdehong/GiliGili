@@ -3,7 +3,8 @@ mod panel;
 
 use app_core::dynamics::{FeedItem, Person, Source, Topic, TopicAction, topic_report_url};
 use gpui_kit::{
-    Context, Div, FontWeight, Window,
+    Context, Div, Entity, FontWeight, Window,
+    assets::IconName,
     component::{
         Disableable, Selectable,
         button::{Button, ButtonVariants},
@@ -14,7 +15,11 @@ use gpui_kit::{
     px, rgb,
 };
 
-use crate::ui::{self, Load};
+use crate::{
+    MainView,
+    navigation::chrome::{INSET, TOOLBAR_BUTTON, ToolbarButton, ToolbarTab},
+    ui::{self, Load},
+};
 
 use super::{Body, DynamicsEvent, DynamicsView, Listing, Screen, compose::ComposeMode};
 
@@ -33,22 +38,24 @@ impl Render for DynamicsView {
         let header = panel.map_or_else(
             || self.header(cx),
             |panel| {
-                flow()
-                    .justify_between()
-                    .child(heading(panel.title()))
-                    .child(
-                        Button::new("dynamic-panel-close")
-                            .label("返回动态")
-                            .disabled(self.work.is_some())
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.close_panel();
-                                cx.notify();
-                            })),
-                    )
+                Some(
+                    flow()
+                        .justify_between()
+                        .child(heading(panel.title()))
+                        .child(
+                            Button::new("dynamic-panel-close")
+                                .label("返回动态")
+                                .disabled(self.work.is_some())
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.close_panel();
+                                    cx.notify();
+                                })),
+                        ),
+                )
             },
         );
         let content = panel.map_or_else(|| self.content(cx), |panel| self.panel(panel, cx));
-        let inset = crate::navigation::chrome::INSET;
+        let inset = INSET;
         let max_width = px(720.);
         let scroll = if panel.is_some() {
             &self.panel_scroll
@@ -61,7 +68,7 @@ impl Render for DynamicsView {
             .flex_1()
             .min_h_0()
             .size_full()
-            .child(
+            .children((header.is_some() || self.notice.is_some()).then(|| {
                 div()
                     .w_full()
                     .flex_none()
@@ -78,7 +85,7 @@ impl Render for DynamicsView {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .child(header)
+                            .children(header)
                             .children(self.notice.as_ref().map(|notice| {
                                 self.muted(notice.clone())
                                     .px_2()
@@ -86,8 +93,8 @@ impl Render for DynamicsView {
                                     .rounded_md()
                                     .bg(rgb(palette.hover))
                             })),
-                    ),
-            )
+                    )
+            }))
             .child(ui::scroll_area(
                 scroll,
                 div()
@@ -106,65 +113,98 @@ impl Render for DynamicsView {
 }
 
 impl DynamicsView {
-    fn header(&self, cx: &Context<Self>) -> Div {
+    pub(crate) fn toolbar_tabs(&self, entity: &Entity<Self>) -> Vec<ToolbarTab> {
+        let Body::Feed {
+            listing, picker, ..
+        } = &self.body
+        else {
+            return Vec::new();
+        };
+        if self.composer.is_some() || self.panel.is_some() {
+            return Vec::new();
+        }
+        let followed = *picker || matches!(listing.source, Source::Followed(_));
+        let mut tabs = [
+            (Source::All, "全部"),
+            (Source::Video, "投稿"),
+            (Source::Pgc, "番剧"),
+        ]
+        .into_iter()
+        .map(|(source, label)| {
+            let entity = entity.downgrade();
+            ToolbarTab::new(
+                label,
+                !followed && source == listing.source,
+                move |_, _, cx| {
+                    let _ = entity.update(cx, |view, cx| view.choose_feed(source, None, cx));
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+        let entity = entity.downgrade();
+        tabs.push(ToolbarTab::new("关注UP", followed, move |_, _, cx| {
+            let _ = entity.update(cx, |view, cx| view.toggle_followed(cx));
+        }));
+        tabs
+    }
+
+    pub(crate) fn toolbar_actions(&self, entity: &Entity<Self>) -> Option<[ToolbarButton; 3]> {
+        if !matches!(self.body, Body::Feed { .. })
+            || self.composer.is_some()
+            || self.panel.is_some()
+        {
+            return None;
+        }
+        let topics = entity.downgrade();
+        let refresh = entity.downgrade();
+        let compose = entity.downgrade();
+        let busy = self.work.is_some();
+        Some([
+            ToolbarButton::labeled(
+                Button::new("dynamic-topics")
+                    .ghost()
+                    .accessibility_label("话题")
+                    .on_click(move |_, _, cx| {
+                        let _ =
+                            topics.update(cx, |_, cx| cx.emit(DynamicsEvent::Open(Screen::Topics)));
+                    }),
+                "话题",
+                46.,
+            ),
+            ToolbarButton::icon(
+                MainView::icon_button(
+                    "dynamic-refresh",
+                    IconName::RefreshCw,
+                    "刷新动态",
+                    TOOLBAR_BUTTON,
+                )
+                .disabled(busy)
+                .on_click(move |_, _, cx| {
+                    let _ = refresh.update(cx, |view, cx| view.refresh(cx));
+                }),
+            ),
+            ToolbarButton::labeled(
+                Button::new("dynamic-compose")
+                    .primary()
+                    .icon(IconName::Plus)
+                    .accessibility_label("发布动态")
+                    .disabled(busy)
+                    .on_click(move |_, window, cx| {
+                        let _ = compose.update(cx, |view, cx| {
+                            view.open_editor(ComposeMode::New(None), window, cx)
+                        });
+                    }),
+                "发布动态",
+                108.,
+            ),
+        ])
+    }
+
+    fn header(&self, cx: &Context<Self>) -> Option<Div> {
         let busy = self.work.is_some();
         let row = flow().justify_between();
-        match &self.body {
-            Body::Feed {
-                listing,
-                person,
-                picker,
-                ..
-            } => {
-                let tabs = [
-                    (Source::All, "全部"),
-                    (Source::Video, "投稿"),
-                    (Source::Pgc, "番剧"),
-                ]
-                .into_iter()
-                .map(|(source, label)| {
-                    Button::new(format!("dynamic-filter-{label}"))
-                        .ghost()
-                        .label(label)
-                        .selected(listing.source == source)
-                        .on_click(
-                            cx.listener(move |view, _, _, cx| view.choose_feed(source, None, cx)),
-                        )
-                });
-                row.child(
-                    flow().children(tabs).child(
-                        Button::new("dynamic-followed")
-                            .ghost()
-                            .selected(*picker || person.is_some())
-                            .label(
-                                person
-                                    .as_ref()
-                                    .map_or("关注的 UP 主", |person| person.name.as_str())
-                                    .to_owned(),
-                            )
-                            .on_click(cx.listener(|view, _, _, cx| view.toggle_followed(cx))),
-                    ),
-                )
-                .child(
-                    flow()
-                        .child(self.refresh_button(cx))
-                        .child(
-                            Button::new("dynamic-topics")
-                                .ghost()
-                                .label("话题")
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(DynamicsEvent::Open(Screen::Topics))
-                                })),
-                        )
-                        .child(
-                            Button::new("dynamic-mine")
-                                .ghost()
-                                .label("我的动态")
-                                .on_click(cx.listener(|view, _, _, cx| view.own_posts(cx))),
-                        )
-                        .child(self.compose_button(None, busy, cx)),
-                )
-            }
+        Some(match &self.body {
+            Body::Feed { .. } => return None,
             Body::User(person, _) => {
                 let own = self
                     .signed_in()
@@ -204,7 +244,7 @@ impl DynamicsView {
                             .on_click(cx.listener(|view, _, _, cx| view.search_topics(cx))),
                     ),
             ),
-        }
+        })
     }
 
     fn content(&self, cx: &Context<Self>) -> Div {
@@ -213,7 +253,7 @@ impl DynamicsView {
                 listing,
                 picker,
                 followed,
-                ..
+                person,
             } => {
                 if self.signed_in().is_none() {
                     let message = self.reader.as_ref().err().map_or_else(
@@ -228,7 +268,7 @@ impl DynamicsView {
                         .child(
                             flow().justify_center().child(
                                 Button::new("dynamic-sign-in")
-                                    .primary()
+                                    .ghost()
                                     .label("账号与登录")
                                     .on_click(
                                         cx.listener(|_, _, _, cx| cx.emit(DynamicsEvent::SignIn)),
@@ -240,10 +280,29 @@ impl DynamicsView {
                     .flex()
                     .flex_col()
                     .gap_3()
+                    .children(
+                        person
+                            .as_ref()
+                            .map(|person| self.muted(person.name.clone())),
+                    )
                     .when(*picker, |body| {
                         body.child(
                             self.section()
-                                .child(heading("关注的 UP 主"))
+                                .child(
+                                    flow()
+                                        .justify_between()
+                                        .child(heading("关注的 UP 主"))
+                                        .child(
+                                            Button::new("dynamic-mine")
+                                                .ghost()
+                                                .label("我的动态")
+                                                .on_click(
+                                                    cx.listener(|view, _, _, cx| {
+                                                        view.own_posts(cx)
+                                                    }),
+                                                ),
+                                        ),
+                                )
                                 .child(flow().children(followed.rows.iter().map(|person| {
                                     let author = person.clone();
                                     Button::new(format!("dynamic-up-{}", person.id))
@@ -268,6 +327,7 @@ impl DynamicsView {
                                                 view.load_followed(append, cx);
                                             },
                                         )
+                                        .secondary()
                                     } else {
                                         Button::new("dynamic-up-retry").label("重试").on_click(
                                             cx.listener(move |view, _, _, cx| {
@@ -503,6 +563,7 @@ impl DynamicsView {
                             view.load_feed(append, cx);
                         },
                     )
+                    .secondary()
                 } else {
                     Button::new("dynamic-feed-retry")
                         .label("重试")

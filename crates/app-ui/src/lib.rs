@@ -17,6 +17,7 @@ mod live_browse;
 mod live_view;
 mod media_session;
 mod messages_view;
+mod mine;
 mod navigation;
 mod offline_view;
 mod pgc_browse;
@@ -46,10 +47,12 @@ use std::{
 
 use gpui_kit::{
     AnyWindowHandle, Context, DispatchPhase, Entity, ExternalPaths, FocusHandle, Global,
-    MouseButton, MouseDownEvent, NavigationDirection, QuitMode, ScrollHandle, Subscription, Task,
-    WeakEntity, Window, WindowVisibility, actions,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, NavigationDirection, PinchEvent, QuitMode,
+    ScrollEvent, ScrollHandle, Subscription, Task, WeakEntity, Window, WindowVisibility, actions,
     base::input::{InputEvent, InputState},
-    canvas, component::WindowExt, div,
+    canvas,
+    component::WindowExt,
+    div,
     prelude::*,
     px, rgb,
 };
@@ -71,11 +74,17 @@ use comments::CommentsView;
 use content::HomeFeeds;
 use detail::{DanmakuPreferences, DetailView, OpenRelated, SearchText, SeasonEvent};
 use dynamics_view::{DynamicsEvent, DynamicsView, Screen as DynamicsScreen};
-use gallery::{CloseGallery, CoverActivation, CoverPress, Gallery, OpenGallery};
+use favorites_view::FavoritesView;
+use gallery::{CloseGallery, CoverActivation, CoverPress, Gallery, Lightbox, OpenGallery, OpenLightbox};
 use incognito::{Incognito, IncognitoHint};
+use library_view::LibraryView;
 use live_view::LiveView;
 use messages_view::{MessageEvent, MessagesView};
-use navigation::{Destination, History, HomeTab, Page, Route, chrome::Sidebar};
+use navigation::{
+    Destination, History, HomeTab, Library, MineTab, Page, Route,
+    chrome::Sidebar,
+    swipe::{HistorySwipe, SwipeCue},
+};
 use offline_view::CachePage;
 use pgc_browse::{BrowseKind, PgcBrowse};
 use pgc_reviews::PgcReviews;
@@ -145,6 +154,10 @@ actions!(
         ToggleSidebar
     ]
 );
+
+#[derive(gpui_kit::Action, Clone, PartialEq)]
+#[action(no_json)]
+struct NavigateRoot(Destination);
 
 #[derive(gpui_kit::Action, Clone, PartialEq)]
 #[action(no_json)]
@@ -219,6 +232,16 @@ enum PageContent {
         _events: Subscription,
     },
     Offline(Rc<RefCell<CachePage>>),
+    Library {
+        view: Entity<LibraryView>,
+        _events: Subscription,
+    },
+    Favorites {
+        view: Entity<FavoritesView>,
+        _events: Subscription,
+    },
+    MineAccount(RefCell<Option<mine::AccountPage>>),
+    MineBlacklist,
     Settings {
         input: Entity<InputState>,
         sections: settings_view::Sections,
@@ -237,27 +260,28 @@ impl PageState {
 struct MainView {
     focus: FocusHandle,
     gallery: Option<Entity<Gallery>>,
+    lightbox: Option<Entity<Lightbox>>,
     cover_press: Option<CoverPress>,
     account_window: Option<AnyWindowHandle>,
     navigation_account: navigation::chrome::NavigationAccount,
     bottom_navigation_focus: FocusHandle,
     history: History,
+    history_swipe: HistorySwipe,
+    swipe_cue: Entity<SwipeCue>,
     buffered_detail: Option<WeakEntity<DetailView>>,
     last_home_tab: HomeTab,
     home_feeds: HomeFeeds,
+    browse_resize: content::BrowseResize,
     messages: Entity<MessagesView>,
     shortcut_editor: settings_view::ShortcutEditor,
     data_settings: settings_view::DataSettings,
     maintenance: settings_view::MaintenanceSettings,
     live_input: Entity<InputState>,
-    toolbar_search: Entity<InputState>,
-    _toolbar_search_events: Subscription,
-    _toolbar_browse_hints: Subscription,
     live_input_invalid: bool,
     season_request: Option<Task<()>>,
     playback_link_status: Option<String>,
     favorite_picker: settings_view::FavoritePicker,
-    blacklist: settings_view::BlacklistSettings,
+    blacklist: mine::Blacklist,
     comment_keywords: Entity<InputState>,
     dynamic_keywords: Entity<InputState>,
     feed_settings: settings_view::FeedSettings,
@@ -269,7 +293,7 @@ struct MainView {
     sidebar: Sidebar,
     settings_error: Option<String>,
     appearance_observer: (AnyWindowHandle, Subscription),
-    window_events: Option<[Subscription; 3]>,
+    window_events: Option<[Subscription; 5]>,
     _shared_settings: Subscription,
     #[cfg(any(target_os = "linux", windows))]
     _video_association: Subscription,
@@ -290,7 +314,7 @@ impl MainView {
         let settings = cx.global::<CurrentSettings>().0.clone();
         let shared_settings = cx.observe_global::<CurrentSettings>(|view, cx| {
             view.settings = cx.global::<CurrentSettings>().0.clone();
-            view.sync_recommendation_source(cx);
+            view.sync_recommendations(false, cx);
             view.messages.update(cx, |messages, cx| {
                 messages.set_preferences(view.settings.messages, cx)
             });
@@ -308,20 +332,6 @@ impl MainView {
         let shutdown_events = cx.subscribe(&timer, |view, timer, event: &shutdown::Expired, cx| {
             view.on_shutdown(timer, event, cx);
         });
-        let (toolbar_search, toolbar_browse_hints) =
-            BrowseHints::input("搜索视频、UP 主或 BV 号", window, cx);
-        let toolbar_search_events =
-            cx.subscribe_in(&toolbar_search, window, |view, input, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    let term = input.read(cx).value().trim().to_owned();
-                    view.navigate(Destination::Search, window, cx);
-                    if let Some(search) = view.current_search()
-                        && !term.is_empty()
-                    {
-                        search.update(cx, |search, cx| search.submit_text(term, window, cx));
-                    }
-                }
-            });
         let mut keyword_input = |words: &[String]| {
             cx.new(|cx| {
                 let mut input = InputState::new(window, cx).placeholder("关键词，用逗号分隔");
@@ -335,7 +345,7 @@ impl MainView {
         let maintenance = settings_view::MaintenanceSettings::new(&settings, window, cx);
         let segment_settings = settings_view::SegmentSettings::new(&settings.segments, window, cx);
         let feed_settings = settings_view::FeedSettings::new(&settings.feed.filters, window, cx);
-        let blacklist = settings_view::BlacklistSettings::new(window, cx);
+        let blacklist = mine::Blacklist::new(window, cx);
         let messages = cx.new(|cx| MessagesView::new(settings.messages, primary, cx));
         let message_events = cx.subscribe(&messages, |_, _, event: &MessageEvent, cx| {
             if matches!(event, MessageEvent::UnreadChanged) {
@@ -366,13 +376,16 @@ impl MainView {
                 if let Some(search) = view.current_search() {
                     search.update(cx, SearchView::refresh_account);
                 }
+                view.refresh_mine_account(false, window, cx);
+                if let Some(PageContent::Library { view: list, .. }) =
+                    view.current_page().map(|page| &page.content)
+                {
+                    list.update(cx, |list, cx| list.refresh_account(cx));
+                }
+                if let Some(favorites) = view.current_favorites() {
+                    favorites.update(cx, |favorites, cx| favorites.refresh_account(cx));
+                }
                 match view.history.current() {
-                    Route::Library { view, .. } => {
-                        view.update(cx, |list, cx| list.refresh_account(cx))
-                    }
-                    Route::Favorites { view, .. } => view.update(cx, |favorites, cx| {
-                        favorites.refresh_account(cx);
-                    }),
                     Route::Comments(view) => view.update(cx, |comments, cx| comments.activate(cx)),
                     Route::Detail { view, .. } => {
                         view.update(cx, |detail, cx| detail.video_account_changed(cx))
@@ -404,11 +417,7 @@ impl MainView {
             })
         });
         let last_home_tab = settings.navigation.first_home_tab();
-        let initial_page = if settings.navigation.startup == Destination::Home {
-            Page::Home(last_home_tab)
-        } else {
-            Page::Section(settings.navigation.startup)
-        };
+        let initial_page = Self::root_page(settings.navigation.startup, last_home_tab, &settings);
         let initial_route = if initial_page == Page::Section(Destination::Dynamics) {
             Self::dynamics_route(DynamicsScreen::Feed, window, cx)
         } else {
@@ -417,22 +426,23 @@ impl MainView {
         let mut view = Self {
             focus,
             gallery: None,
+            lightbox: None,
             cover_press: None,
             account_window: None,
             navigation_account: navigation::chrome::NavigationAccount::new(cx),
             bottom_navigation_focus: cx.focus_handle(),
             history: History::new(initial_route),
+            history_swipe: HistorySwipe::default(),
+            swipe_cue: cx.new(|_| SwipeCue::default()),
             buffered_detail: None,
             last_home_tab,
             home_feeds: HomeFeeds::new(cx),
+            browse_resize: content::BrowseResize::default(),
             messages,
             shortcut_editor: Default::default(),
             data_settings,
             maintenance,
             live_input,
-            toolbar_search,
-            _toolbar_search_events: toolbar_search_events,
-            _toolbar_browse_hints: toolbar_browse_hints,
             live_input_invalid: false,
             season_request: None,
             playback_link_status: None,
@@ -482,6 +492,16 @@ impl MainView {
     fn apply_theme(&self, window: &Window, cx: &mut Context<Self>) {
         let family = cx.global::<LocalFont>().0.clone();
         ui::theme::apply(self.settings.appearance, window, &family, cx);
+        #[cfg(target_os = "macos")]
+        {
+            use gpui_kit::component::{TITLE_BAR_HEIGHT, TitleBar};
+
+            if let Some(mut position) = TitleBar::title_bar_options().traffic_light_position {
+                let height = px(navigation::chrome::TOP_HEIGHT * self.settings.scale());
+                position.y += (height - TITLE_BAR_HEIGHT) / 2.;
+                window.set_traffic_light_position(position);
+            }
+        }
     }
 
     fn palette(&self, window: &Window) -> Palette {
@@ -504,11 +524,12 @@ impl MainView {
         next.normalize();
         match local_data(cx).save_settings(&next) {
             Ok(()) => {
-                let appearance_changed = self.settings.appearance != next.appearance;
+                let window_style_changed = self.settings.appearance != next.appearance
+                    || self.settings.scale != next.scale;
                 Self::publish_settings(next.clone(), cx);
                 self.settings = next;
                 self.settings_error = None;
-                if appearance_changed {
+                if window_style_changed {
                     self.apply_theme(window, cx);
                 }
             }
@@ -585,12 +606,28 @@ impl MainView {
     }
 
     fn navigate(&mut self, destination: Destination, window: &mut Window, cx: &mut Context<Self>) {
-        let page = if destination == Destination::Home {
-            Page::Home(self.last_home_tab)
-        } else {
-            Page::Section(destination)
-        };
-        self.open_page(page, window, cx);
+        if destination != Destination::Me || self.history.current().mine_tab().is_none() {
+            self.open_page(
+                Self::root_page(destination, self.last_home_tab, &self.settings),
+                window,
+                cx,
+            );
+        }
+    }
+
+    fn root_page(destination: Destination, home_tab: HomeTab, settings: &Settings) -> Page {
+        match destination {
+            Destination::Home => Page::Home(home_tab),
+            Destination::Me => Page::Mine(settings.mine_start()),
+            _ => Page::Section(destination),
+        }
+    }
+
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(Destination::Search, window, cx);
+        if let Some(search) = self.current_search() {
+            search.update(cx, |search, cx| search.focus(window, cx));
+        }
     }
 
     fn open_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
@@ -623,12 +660,14 @@ impl MainView {
         let scroll = ScrollHandle::new();
         let content = match page {
             Page::Home(tab) if tab.has_feed() => {
-                PageContent::HomeFeed(RefCell::new(content::HomeFeed::new(settings.feed.source)))
+                PageContent::HomeFeed(RefCell::new(content::HomeFeed::new(
+                    settings.feed.source.unwrap_or_default(),
+                )))
             }
-            Page::Home(HomeTab::Anime | HomeTab::Film) | Page::Section(Destination::Anime) => {
+            Page::Home(HomeTab::Film) | Page::Section(Destination::Anime) => {
                 PageContent::Pgc(RefCell::default())
             }
-            Page::Home(HomeTab::Live) | Page::Section(Destination::Live) => {
+            Page::Section(Destination::Live) => {
                 PageContent::Live(RefCell::new(live_browse::LiveBrowse::new(cx)))
             }
             Page::Section(Destination::Search) => {
@@ -727,7 +766,7 @@ impl MainView {
                     _events: events,
                 }
             }
-            Page::Offline => PageContent::Offline(CachePage::new(window, cx)),
+            Page::Mine(tab) => Self::mine_content(tab, window, cx),
             _ => PageContent::Plain,
         };
         Route::List(
@@ -860,9 +899,14 @@ impl MainView {
                 }
             }
         });
+        let toolbar = cx.observe_in(&dynamics, window, |view, dynamics, _, cx| {
+            if matches!(view.history.current(), Route::Dynamics { view: current, .. } if *current == dynamics) {
+                cx.notify();
+            }
+        });
         Route::Dynamics {
             view: dynamics,
-            _events: Rc::new(events),
+            _subscriptions: Rc::new([events, toolbar]),
         }
     }
 
@@ -870,18 +914,6 @@ impl MainView {
         self.navigate(Destination::Messages, window, cx);
         if let Some(messages) = self.current_messages() {
             messages.update(cx, |messages, cx| messages.share(card, window, cx));
-        }
-    }
-
-    fn open_own_space(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(uid) = crate::application(cx)
-            .space_client()
-            .ok()
-            .and_then(|client| client.uid())
-        {
-            self.open_space(SpaceLink::home(uid), window, cx);
-        } else {
-            account_view::open_or_focus(&mut self.account_window, cx);
         }
     }
 
@@ -959,25 +991,52 @@ impl MainView {
             return;
         }
         self.leave_current(window, cx);
-        let space = cx.new(|cx| SpaceView::new(link, window, cx));
-        let events = cx.subscribe_in(&space, window, |view, space, event: &SpaceEvent, window, cx| {
-            if !matches!(view.history.current(), Route::Space { view: active, .. } if active == space) {
-                return;
-            }
-            match event {
-                SpaceEvent::SignIn => account_view::open_or_focus(&mut view.account_window, cx),
-                SpaceEvent::Profile(uid) => view.open_space(SpaceLink::home(*uid), window, cx),
-                SpaceEvent::Content(target) => {
-                    view.open_link_target(target, view.settings.browser, window, cx)
-                }
-                SpaceEvent::Favorites(location) => view.open_favorites(location.clone(), window, cx),
-            }
-        });
+        let (view, events) = Self::space_view(link, false, window, cx);
         self.history.push(Route::Space {
-            view: space,
+            view,
             _events: Rc::new(events),
         });
         self.show_current(window, cx);
+    }
+
+    fn space_view(
+        link: SpaceLink,
+        mine: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<SpaceView>, Subscription) {
+        let space = cx.new(|cx| {
+            if mine {
+                SpaceView::for_mine(link, window, cx)
+            } else {
+                SpaceView::new(link, window, cx)
+            }
+        });
+        let events = cx.subscribe_in(
+            &space,
+            window,
+            |view, space, event: &SpaceEvent, window, cx| {
+                let active = match view.history.current() {
+                    Route::Space { view, .. } => view == space,
+                    _ => view.mine_profile().as_ref() == Some(space),
+                };
+                if !active {
+                    return;
+                }
+                match event {
+                    SpaceEvent::SignIn => account_view::open_or_focus(&mut view.account_window, cx),
+                    SpaceEvent::Profile(uid) => view.open_space(SpaceLink::home(*uid), window, cx),
+                    SpaceEvent::Content(target) => {
+                        view.open_link_target(target, view.settings.browser, window, cx)
+                    }
+                    SpaceEvent::Favorites(location) => {
+                        view.open_favorites(location.clone(), window, cx)
+                    }
+                    SpaceEvent::Relations(tab) => view.open_mine_connections(*tab, window, cx),
+                }
+            },
+        );
+        (space, events)
     }
 
     fn open_detail(
@@ -1242,6 +1301,8 @@ impl MainView {
     }
 
     fn leave_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_browse_resize();
+        self.clear_history_swipe_for_page_change(cx);
         self.cover_press.take();
         self.stop_feed_preview(window, cx);
         self.close_gallery(Some(window), cx);
@@ -1282,6 +1343,11 @@ impl MainView {
     }
 
     fn close_gallery(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) -> bool {
+        if let Some(lightbox) = self.lightbox.take() {
+            lightbox.update(cx, |lightbox, cx| lightbox.close(window, cx));
+            cx.notify();
+            return true;
+        }
         let Some(gallery) = self.gallery.take() else {
             return false;
         };
@@ -1322,6 +1388,15 @@ impl MainView {
     pub(crate) fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         self.window_events = Some([
+            cx.on_focus_lost(window, |view, window, cx| {
+                let focus = window
+                    .focus_lost_restore_target(cx)
+                    .unwrap_or_else(|| view.focus.clone());
+                window.focus(&focus, cx);
+            }),
+            cx.on_focus_out(&self.focus, window, |view, _, _, cx| {
+                view.cancel_history_swipe(cx);
+            }),
             cx.observe_global_in::<settings_view::DataRestored>(window, |view, window, cx| {
                 let restored = *cx.global::<settings_view::DataRestored>();
                 if restored.settings {
@@ -1338,12 +1413,20 @@ impl MainView {
             }),
             cx.observe_window_visibility(window, |view, visibility, window, cx| {
                 if !visibility.is_visible() {
+                    view.cancel_history_swipe(cx);
+                    if view.cancel_browse_resize() {
+                        cx.notify();
+                    }
                     view.stop_feed_preview(window, cx);
                 }
                 view.visibility_changed(visibility, cx);
             }),
             cx.observe_window_activation(window, |view, window, cx| {
+                cx.notify();
                 if !window.is_window_active() {
+                    view.cancel_sidebar_drag(window, cx);
+                    view.cancel_history_swipe(cx);
+                    view.cancel_browse_resize();
                     view.stop_feed_preview(window, cx);
                     return;
                 }
@@ -1373,6 +1456,7 @@ impl MainView {
     }
 
     fn travel(&mut self, direction: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_history_swipe(cx);
         if self.close_gallery(Some(window), cx) {
             return;
         }
@@ -1406,6 +1490,11 @@ impl MainView {
 
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cover_press.take();
+        if self.browse_resize.pressed() {
+            self.cancel_browse_resize();
+            cx.notify();
+            return;
+        }
         if self.close_gallery(Some(window), cx) {
             return;
         }
@@ -1415,10 +1504,9 @@ impl MainView {
             }
             Route::Live { view, .. } => view.update(cx, |view, cx| view.dismiss_player(window, cx)),
             Route::Comments(view) => view.update(cx, |view, cx| view.dismiss_panel(window, cx)),
-            Route::Favorites { view, .. } => {
-                view.update(cx, favorites_view::FavoritesView::dismiss_panel)
-            }
-            _ => false,
+            _ => self.current_favorites().is_some_and(|view| {
+                view.update(cx, FavoritesView::dismiss_panel)
+            }),
         };
         if !dismissed {
             self.travel(-1, window, cx);
@@ -1434,15 +1522,24 @@ impl MainView {
                     self.enter_home_tab(tab, cx);
                 }
                 match page {
-                    Page::Home(HomeTab::Anime) | Page::Section(Destination::Anime) => {
-                        self.enter_pgc(BrowseKind::Anime, cx)
-                    }
+                    Page::Section(Destination::Anime) => self.enter_pgc(BrowseKind::Anime, cx),
                     Page::Home(HomeTab::Film) => self.enter_pgc(BrowseKind::Film, cx),
-                    Page::Home(HomeTab::Live) | Page::Section(Destination::Live) => {
-                        self.enter_live_browse(cx)
-                    }
-                    Page::Offline => {
+                    Page::Section(Destination::Live) => self.enter_live_browse(cx),
+                    Page::Mine(MineTab::Library(Library::Offline)) => {
                         downloads::global(cx).update(cx, |queue, cx| queue.check_media(cx));
+                    }
+                    Page::Mine(MineTab::Blacklist) => self.refresh_local_blocks(cx),
+                    Page::Mine(MineTab::Profile | MineTab::Connections) => {
+                        self.refresh_mine_account(true, window, cx);
+                    }
+                    _ => {}
+                }
+                match self.current_page().map(|page| &page.content) {
+                    Some(PageContent::Library { view, .. }) => {
+                        view.update(cx, |list, cx| list.refresh_account(cx));
+                    }
+                    Some(PageContent::Favorites { view, .. }) => {
+                        view.update(cx, |favorites, cx| favorites.activate(cx));
                     }
                     _ => {}
                 }
@@ -1493,10 +1590,6 @@ impl MainView {
                 window.focus(&self.focus, cx);
                 view.update(cx, |space, cx| space.activate(window, cx));
             }
-            Route::Library { view, .. } => {
-                window.focus(&self.focus, cx);
-                view.update(cx, |list, cx| list.refresh_account(cx));
-            }
             Route::Favorites { view, .. } => {
                 window.focus(&self.focus, cx);
                 view.update(cx, |favorites, cx| favorites.activate(cx));
@@ -1520,12 +1613,10 @@ impl Render for MainView {
             Route::Live { view, .. } => (view.read(cx).is_player_fullscreen(window), false),
             _ => (false, false),
         };
-        let sidebar = if player_fullscreen || theater {
-            None
-        } else {
-            self.sidebar_width(viewport)
-        };
-        let width = viewport - sidebar.unwrap_or(0.);
+        self.cancel_unavailable_history_swipe(window, cx);
+        let sidebar = self.sidebar_layout(!player_fullscreen && !theater, viewport, window, cx);
+        let sidebar_width = sidebar.as_ref().map(|layout| layout.width);
+        let width = viewport - sidebar_width.unwrap_or(0.);
         let scale = self.settings.scale();
         let chrome = if player_fullscreen {
             0.
@@ -1554,6 +1645,14 @@ impl Render for MainView {
             cx.defer_in(window, |view, window, cx| view.apply_theme(window, cx));
         }
 
+        let mine = self
+            .history
+            .current()
+            .mine_tab()
+            .map(|tab| mine::Layout::new(tab, width, scale));
+        let width = mine
+            .as_ref()
+            .map_or(width, |layout| layout.detail_width(width));
         let (page, content) = match self.history.current().clone() {
             Route::List(Page::Section(Destination::Search), state) => {
                 let PageContent::Search { view: search, .. } = &state.content else {
@@ -1633,17 +1732,17 @@ impl Render for MainView {
                 (None, view.into_any_element())
             }
             Route::Space { view, .. } => {
-                view.update(cx, |space, cx| space.set_layout(width, palette, cx));
-                (None, view.into_any_element())
-            }
-            Route::Library { view, .. } => {
-                view.update(cx, |list, cx| list.set_layout(width, palette, cx));
+                view.update(cx, |space, cx| space.set_layout(width, palette, &self.settings, cx));
                 (None, view.into_any_element())
             }
             Route::Favorites { view, .. } => {
                 view.update(cx, |favorites, cx| favorites.set_layout(width, palette, cx));
                 (None, view.into_any_element())
             }
+        };
+        let content = match mine {
+            Some(layout) => self.mine_workspace(layout, content, palette, cx).into_any_element(),
+            None => content,
         };
         let active = self.history.destination();
         let hide_chrome = self
@@ -1659,33 +1758,43 @@ impl Render for MainView {
         let titlebar = (!player_fullscreen)
             .then(|| desktop::titlebar(window, cx))
             .flatten();
-        let sidebar_titlebar = cfg!(target_os = "macos") && sidebar.is_some() && titlebar.is_some();
-        let sidebar_bar = sidebar
-            .map(|width| self.sidebar_bar(active, width, sidebar_titlebar, palette, window, cx));
+        let sidebar_bar = sidebar.map(|layout| self.sidebar_bar(active, layout, palette, window, cx));
         let toolbar = (!player_fullscreen)
-            .then(|| self.toolbar(page, sidebar, titlebar.is_some(), palette, window, cx));
+            .then(|| self.toolbar(sidebar_width, titlebar.is_some(), palette, window, cx));
         let (titlebar, toolbar) = if let Some(titlebar) = titlebar {
             let titlebar = self
-                .style_toolbar_titlebar(titlebar, page, sidebar_titlebar, palette, cx)
+                .style_toolbar_titlebar(titlebar, palette, cx)
                 .children(toolbar);
             (Some(titlebar), None)
         } else {
             (None, toolbar)
         };
-        let (titlebar, column_titlebar) = if sidebar_titlebar {
-            (None, titlebar)
-        } else {
-            (titlebar, None)
-        };
         let view = cx.weak_entity();
-        let mouse_navigation = canvas(
+        let pointer_navigation = canvas(
             |_, _, _| {},
             move |_, (), window, _| {
+                let scroll_view = view.clone();
+                window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture
+                        && scroll_view
+                            .update(cx, |view, cx| view.capture_history_swipe(event, cx))
+                            .unwrap_or(false)
+                    {
+                        cx.stop_propagation();
+                    }
+                });
+                let pinch_view = view.clone();
+                window.on_mouse_event(move |_: &PinchEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = pinch_view.update(cx, |view, cx| view.cancel_history_swipe(cx));
+                    }
+                });
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture {
                         return;
                     }
                     let MouseButton::Navigate(direction) = event.button else {
+                        let _ = view.update(cx, |view, cx| view.cancel_history_swipe(cx));
                         return;
                     };
                     let direction = match direction {
@@ -1699,6 +1808,15 @@ impl Render for MainView {
         )
         .absolute()
         .inset_0();
+        let content = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .relative()
+            .on_scroll(cx.listener(Self::swipe_history))
+            .child(content)
+            .child(self.swipe_cue.clone());
         div()
             .size_full()
             .relative()
@@ -1723,21 +1841,31 @@ impl Render for MainView {
                     window.push_notification("请一次拖入一个本地视频文件", cx);
                 }
             }))
-            .capture_any_mouse_up(cx.listener(|view, event: &gpui_kit::MouseUpEvent, _, _| {
-                if event.button == gpui_kit::MouseButton::Left {
-                    view.cover_press.take();
-                }
-            }))
+            .capture_any_mouse_up(cx.listener(
+                |view, event: &gpui_kit::MouseUpEvent, window, cx| {
+                    if event.button == gpui_kit::MouseButton::Left {
+                        view.finish_sidebar_drag(window, cx);
+                        view.cover_press.take();
+                    }
+                },
+            ))
             .on_mouse_up_out(
                 gpui_kit::MouseButton::Left,
-                cx.listener(|view, _, _, _| {
+                cx.listener(|view, _, window, cx| {
+                    view.finish_sidebar_drag(window, cx);
                     view.cover_press.take();
                 }),
             )
             .on_mouse_move(cx.listener(|view, event, _, _| view.move_cover_press(event)))
             .on_mouse_exit(cx.listener(|view, _, window, cx| {
+                view.cancel_history_swipe(cx);
                 view.cover_press.take();
                 view.stop_feed_preview(window, cx);
+            }))
+            .on_modifiers_changed(cx.listener(|view, event: &ModifiersChangedEvent, _, cx| {
+                if event.modifiers.modified() {
+                    view.cancel_history_swipe(cx);
+                }
             }))
             .on_scroll(cx.listener(|view, _, window, cx| {
                 view.cover_press.take();
@@ -1745,8 +1873,13 @@ impl Render for MainView {
             }))
             .on_action(cx.listener(|view, _: &Back, window, cx| view.travel(-1, window, cx)))
             .on_action(cx.listener(|view, _: &Forward, window, cx| view.travel(1, window, cx)))
+            .on_action(cx.listener(|view, action: &NavigateRoot, window, cx| {
+                view.navigate(action.0, window, cx);
+            }))
             .on_action(cx.listener(|view, _: &NewWindow, _, cx| view.open_window(cx)))
-            .on_action(cx.listener(|view, _: &ToggleSidebar, _, cx| view.toggle_sidebar(cx)))
+            .on_action(
+                cx.listener(|view, _: &ToggleSidebar, window, cx| view.toggle_sidebar(window, cx)),
+            )
             .on_action(cx.listener(|view, _: &RefreshRecommendations, _, cx| {
                 if matches!(
                     view.history.current(),
@@ -1775,6 +1908,14 @@ impl Render for MainView {
                     Some(cx.new(|cx| {
                         Gallery::new(action.clone(), view.settings.live_photo, window, cx)
                     }));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|view, action: &OpenLightbox, window, cx| {
+                if action.pictures.get(action.index).is_none() {
+                    return;
+                }
+                view.close_gallery(Some(window), cx);
+                view.lightbox = Some(cx.new(|cx| Lightbox::new(action.clone(), window, cx)));
                 cx.notify();
             }))
             .on_action(cx.listener(|view, _: &CloseGallery, window, cx| {
@@ -1810,18 +1951,16 @@ impl Render for MainView {
                 }
             }))
             .on_action(cx.listener(|view, _: &Search, window, cx| {
-                view.navigate(Destination::Search, window, cx);
-                if let Some(search) = view.current_search() {
-                    search.update(cx, |search, cx| search.focus(window, cx));
-                }
+                view.open_search(window, cx);
             }))
             .on_action(cx.listener(|view, _: &ShowOffline, window, cx| {
-                view.open_page(Page::Offline, window, cx);
+                view.open_page(Page::Mine(MineTab::Library(Library::Offline)), window, cx);
                 view.offline().borrow_mut().show_queue();
                 cx.notify();
             }))
-            .child(mouse_navigation)
+            .child(pointer_navigation)
             .children(titlebar)
+            .children(toolbar)
             .child(
                 div()
                     .flex()
@@ -1835,8 +1974,6 @@ impl Render for MainView {
                             .min_h_0()
                             .flex()
                             .flex_col()
-                            .children(column_titlebar)
-                            .children(toolbar)
                             .when(!player_fullscreen, |column| {
                                 column.children(self.render_incognito_hint(palette, cx))
                             })
@@ -1853,6 +1990,7 @@ impl Render for MainView {
             )
             .children(bar)
             .children(self.gallery.clone())
+            .children(self.lightbox.clone())
     }
 }
 
@@ -1982,6 +2120,7 @@ pub fn run(
 
         desktop::Desktop::listen(activations, cx);
         shortcuts::init(cx);
+        gallery::bind_lightbox_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.activate(true);
     });

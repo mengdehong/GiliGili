@@ -29,7 +29,8 @@ use super::{DetailView, Phase, Playback, Progress, Status};
 use compose::Composer;
 use mask::Mask;
 use overlay::{Cue, Overlay, Style, Timeline, VideoMask};
-use panel::Panel;
+use panel::List;
+use settings::RuleEditor;
 
 type Id = NonZeroU64;
 const MERGE_WINDOW: Duration = Duration::from_secs(5);
@@ -53,7 +54,10 @@ struct Account {
 impl Account {
     fn selected(api: &app_core::Application) -> Result<Self, String> {
         let (session, buvid) = api
-            .read_account(Purpose::Main, app_core::accounts::AccountScope::IncludeGuest)?
+            .read_account(
+                Purpose::Main,
+                app_core::accounts::AccountScope::IncludeGuest,
+            )?
             .require_saved("主账号已退出，请重新登录。")?;
         Ok(Self { session, buvid })
     }
@@ -150,7 +154,8 @@ pub(super) struct DanmakuState {
     account: Result<Account, String>,
     membership: Option<Load<bool>>,
     membership_request: Option<Task<()>>,
-    panel: Panel,
+    list: Option<List>,
+    rule_editor: Option<RuleEditor>,
     composer: Option<Composer>,
     pages: BTreeMap<u64, PageData>,
     index: Option<Load<Index>>,
@@ -179,7 +184,8 @@ impl DanmakuState {
             }),
             membership: None,
             membership_request: None,
-            panel: Panel::Hidden,
+            list: None,
+            rule_editor: None,
             composer: None,
             pages: BTreeMap::new(),
             index: None,
@@ -366,6 +372,10 @@ impl DetailView {
         if self.bind_danmaku().is_some() {
             if self.cached.is_some() {
                 self.load_cached_danmaku(cx);
+            } else if self.sidebar_tab == Some(super::episodes::SidebarTab::Danmaku)
+                && self.danmaku.list.is_none()
+            {
+                self.open_danmaku_list(segment_index(position), cx);
             }
             if self.danmaku.prefs.enabled {
                 self.danmaku_at(position, None, cx);
@@ -482,7 +492,8 @@ impl DetailView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    api.danmaku().danmaku_segment(&video.bvid, video.cid, index, cookie.as_ref())
+                    api.danmaku()
+                        .danmaku_segment(&video.bvid, video.cid, index, cookie.as_ref())
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -538,9 +549,10 @@ impl DetailView {
         self.danmaku.index_request = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(
-                    async move { api.danmaku().danmaku_index(&video.bvid, aid, video.cid, cookie.as_ref()) },
-                )
+                .spawn(async move {
+                    api.danmaku()
+                        .danmaku_index(&video.bvid, aid, video.cid, cookie.as_ref())
+                })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.danmaku.index_request.take();

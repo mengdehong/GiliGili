@@ -90,6 +90,13 @@ pub struct Emote {
     pub token: String,
     pub url: String,
     pub label: String,
+    pub size: EmoteSize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EmoteSize {
+    Small,
+    Large,
 }
 
 #[derive(Clone, Debug)]

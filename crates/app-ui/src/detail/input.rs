@@ -4,15 +4,21 @@ use std::{
 };
 
 use gpui_kit::{
-    App, Context, KeyDownEvent, KeyUpEvent, ScrollDelta, ScrollEvent, ScrollSource,
-    Task, Window,
+    Along, App, Axis, Context, KeyDownEvent, KeyUpEvent, Pixels, Point, ScrollDelta, ScrollEvent,
+    ScrollSource, Task, TouchPhase, Window, px,
 };
 
-use crate::{shortcuts::{Shortcut, ShortcutBindings, release_key}, volume_control};
+use crate::{
+    shortcuts::{Shortcut, ShortcutBindings, release_key},
+    volume_control,
+};
 
-use super::{DetailView, Playback, Screenshot, fullscreen::HoldTrigger};
+use super::{DetailView, Playback, Screenshot, fullscreen::HoldTrigger, timestamp};
 
 const X11_RELEASE_DELAY: Duration = Duration::from_millis(20);
+const POINTER_SCROLL_IDLE: Duration = Duration::from_millis(250);
+const SCROLL_AXIS_THRESHOLD: Pixels = px(8.);
+const SCROLL_AXIS_DOMINANCE: f32 = 1.5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FullscreenMode {
@@ -40,7 +46,7 @@ impl FullscreenMode {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Direction {
     Backward,
     Forward,
@@ -57,15 +63,13 @@ enum KeyPress {
 }
 
 impl PressedKeys {
-    pub(crate) fn accept(
-        &mut self,
-        event: &KeyDownEvent,
-        shortcut: Shortcut,
-        cx: &App,
-    ) -> bool {
+    pub(crate) fn accept(&mut self, event: &KeyDownEvent, shortcut: Shortcut, cx: &App) -> bool {
         if matches!(
             shortcut,
-            Shortcut::VolumeUp | Shortcut::VolumeDown | Shortcut::SeekBackward | Shortcut::SeekForward
+            Shortcut::VolumeUp
+                | Shortcut::VolumeDown
+                | Shortcut::SeekBackward
+                | Shortcut::SeekForward
         ) {
             return true;
         }
@@ -106,12 +110,12 @@ impl ScrollAction {
         wheel_volume: bool,
         size: [f32; 2],
     ) -> Option<Self> {
-        if event.source != ScrollSource::Pointer || event.modifiers.modified() {
+        if event.source == ScrollSource::Touch || event.modifiers.modified() {
             return None;
         }
         match event.delta {
             ScrollDelta::Lines(delta) if delta.x.abs() > delta.y.abs() => {
-                Some(Self::Seek(f64::from(-delta.x) * 0.75))
+                Some(Self::Seek(f64::from(delta.x) * 0.75))
             }
             ScrollDelta::Lines(delta) if wheel_volume && delta.y != 0. => {
                 Some(Self::Volume(delta.y.signum() * volume_control::STEP))
@@ -119,7 +123,7 @@ impl ScrollAction {
             ScrollDelta::Pixels(delta) => {
                 let [x, y] = [f32::from(delta.x), f32::from(delta.y)];
                 if x.abs() > y.abs() && size[0] > 0. {
-                    Some(Self::Seek(f64::from(-x / size[0]) * 90.))
+                    Some(Self::Seek(f64::from(x / size[0]) * 90.))
                 } else if y != 0. && size[1] > 0. {
                     Some(Self::Volume(y / size[1] * 200.))
                 } else {
@@ -127,6 +131,150 @@ impl ScrollAction {
                 }
             }
             _ => None,
+        }
+    }
+}
+
+pub(super) struct SeekJump {
+    pub(super) from: f64,
+    pub(super) to: f64,
+}
+
+#[derive(Clone, Copy)]
+enum ScrollInput {
+    Wheel(ScrollSource, Instant),
+    PrecisePointer(Instant),
+    Trackpad,
+    Momentum,
+}
+
+impl ScrollInput {
+    fn continues(self, next: Self, phase: TouchPhase) -> bool {
+        match (self, next) {
+            (Self::Trackpad | Self::Momentum, Self::Momentum) => true,
+            (Self::Trackpad, Self::Trackpad) => phase != TouchPhase::Started,
+            (Self::PrecisePointer(last), Self::PrecisePointer(now)) => {
+                now.duration_since(last) < POINTER_SCROLL_IDLE
+            }
+            (Self::Wheel(source, last), Self::Wheel(next, now)) => {
+                source == next
+                    && phase != TouchPhase::Started
+                    && now.duration_since(last) < POINTER_SCROLL_IDLE
+            }
+            _ => false,
+        }
+    }
+}
+
+enum ScrollMotion {
+    Undecided(Point<Pixels>),
+    Locked(Axis),
+}
+
+impl Default for ScrollMotion {
+    fn default() -> Self {
+        Self::Undecided(Point::default())
+    }
+}
+
+impl ScrollMotion {
+    fn project(&mut self, delta: Point<Pixels>, momentum: bool) -> Option<Point<Pixels>> {
+        let (axis, movement) = match self {
+            Self::Locked(axis) => (*axis, delta),
+            Self::Undecided(_) if momentum => return None,
+            Self::Undecided(accumulated) => {
+                *accumulated += delta;
+                let x = accumulated.x.abs();
+                let y = accumulated.y.abs();
+                let axis = if x >= SCROLL_AXIS_THRESHOLD && x >= y * SCROLL_AXIS_DOMINANCE {
+                    Axis::Horizontal
+                } else if y >= SCROLL_AXIS_THRESHOLD && y >= x * SCROLL_AXIS_DOMINANCE {
+                    Axis::Vertical
+                } else {
+                    return None;
+                };
+                let movement = *accumulated;
+                *self = Self::Locked(axis);
+                (axis, movement)
+            }
+        };
+        Some(movement.apply_along(axis.invert(), |_| Pixels::ZERO))
+    }
+}
+
+enum ScrollDispatch {
+    Pass,
+    Consume,
+    Action(ScrollAction),
+}
+
+#[derive(Default)]
+pub(super) struct PlaybackScroll {
+    input: Option<ScrollInput>,
+    motion: ScrollMotion,
+    pub(super) seek_origin: Option<f64>,
+}
+
+impl PlaybackScroll {
+    fn update(
+        &mut self,
+        event: &ScrollEvent,
+        now: Instant,
+        wheel_volume: bool,
+        size: [f32; 2],
+    ) -> ScrollDispatch {
+        let input = match (event.source, event.touch_phase, event.delta) {
+            (ScrollSource::Touch, _, _) | (_, TouchPhase::Cancelled, _) => {
+                *self = Self::default();
+                return ScrollDispatch::Pass;
+            }
+            (source, _, ScrollDelta::Lines(_)) => ScrollInput::Wheel(source, now),
+            (ScrollSource::Pointer, _, _) => ScrollInput::PrecisePointer(now),
+            (ScrollSource::Trackpad, _, _) => ScrollInput::Trackpad,
+            (ScrollSource::TrackpadMomentum, _, _) => ScrollInput::Momentum,
+        };
+        if !self
+            .input
+            .is_some_and(|previous| previous.continues(input, event.touch_phase))
+        {
+            self.motion = ScrollMotion::default();
+            self.seek_origin = None;
+        }
+        self.input = Some(input);
+        if event.modifiers.modified() {
+            return ScrollDispatch::Pass;
+        }
+        let ScrollDelta::Pixels(delta) = event.delta else {
+            return ScrollAction::from_event(event, wheel_volume, size)
+                .map_or(ScrollDispatch::Pass, ScrollDispatch::Action);
+        };
+        let Some(delta) = self
+            .motion
+            .project(delta, matches!(input, ScrollInput::Momentum))
+        else {
+            return ScrollDispatch::Consume;
+        };
+        let projected = ScrollEvent {
+            delta: ScrollDelta::Pixels(delta),
+            ..event.clone()
+        };
+        ScrollAction::from_event(&projected, wheel_volume, size)
+            .map_or(ScrollDispatch::Consume, ScrollDispatch::Action)
+    }
+
+    fn seek_hint(&mut self, origin: f64, position: f64) -> String {
+        self.seek_origin = Some(origin);
+        let target = timestamp(position);
+        let delta = position - origin;
+        if delta == 0. {
+            return format!("定位至 {target}");
+        }
+        let direction = if delta > 0. { "快进" } else { "快退" };
+        let magnitude = delta.abs();
+        if magnitude < 1. {
+            format!("{direction} <1 秒至 {target}")
+        } else {
+            format!("{direction} {} 秒至 {target}", magnitude.round() as u64)
         }
     }
 }
@@ -190,7 +338,10 @@ impl DetailView {
         if self.controls_locked(window)
             && !matches!(
                 shortcut,
-                Shortcut::Lock | Shortcut::Fullscreen | Shortcut::InAppFullscreen | Shortcut::Screenshot
+                Shortcut::Lock
+                    | Shortcut::Fullscreen
+                    | Shortcut::InAppFullscreen
+                    | Shortcut::Screenshot
             )
         {
             return true;
@@ -210,9 +361,7 @@ impl DetailView {
             Shortcut::VolumeUp => self.step_player_volume(volume_control::STEP, window, cx),
             Shortcut::VolumeDown => self.step_player_volume(-volume_control::STEP, window, cx),
             Shortcut::SeekBackward => self.seek(-self.settings.seek_seconds, cx),
-            Shortcut::SeekForward
-                if matches!(self.playback, Playback::Active { .. }) =>
-            {
+            Shortcut::SeekForward if matches!(self.playback, Playback::Active { .. }) => {
                 match &mut self.held_key {
                     HeldKey::Released => {
                         self.held_key = HeldKey::Forward {
@@ -237,7 +386,7 @@ impl DetailView {
             Shortcut::Lock if fullscreen => self.toggle_control_lock(window, cx),
             Shortcut::SkipOrCompose if !self.media.audio_only => {
                 if !self.skip_manual_segment() && self.cached.is_none() {
-                    self.open_danmaku_composer(window, cx);
+                    self.focus_danmaku_input(window, cx);
                     self.show_controls(window, cx);
                 }
                 cx.notify();
@@ -336,6 +485,8 @@ impl DetailView {
 
     pub(super) fn cancel_player_input(&mut self, cx: &mut Context<Self>) {
         self.held_key = HeldKey::Released;
+        self.pending_stage_click.take();
+        self.playback_scroll = PlaybackScroll::default();
         self.release_speed_hold(cx);
     }
 
@@ -349,13 +500,31 @@ impl DetailView {
         if self.controls_locked(window) || !matches!(self.playback, Playback::Active { .. }) {
             return false;
         }
-        match ScrollAction::from_event(event, self.media_prefs.wheel_volume, size) {
-            Some(ScrollAction::Volume(delta)) if !self.is_theater(window) => {
+        match self.playback_scroll.update(
+            event,
+            Instant::now(),
+            self.media_prefs.wheel_volume,
+            size,
+        ) {
+            ScrollDispatch::Action(ScrollAction::Volume(delta)) if !self.is_theater(window) => {
+                self.playback_scroll.seek_origin = None;
                 self.step_player_volume(delta, window, cx);
+                if !self.player_window.in_pip() {
+                    self.player_hint(format!("音量 {}%", self.player_volume().level), window, cx);
+                }
             }
-            Some(ScrollAction::Seek(seconds)) if !self.interaction_waiting() => {
-                self.seek_relative(seconds, cx);
+            ScrollDispatch::Action(ScrollAction::Seek(seconds)) if !self.interaction_waiting() => {
+                let previous = self.playback_scroll.seek_origin.take();
+                if let Some(jump) = self.seek_relative(seconds, cx)
+                    && !self.player_window.in_pip()
+                {
+                    let hint = self
+                        .playback_scroll
+                        .seek_hint(previous.unwrap_or(jump.from), jump.to);
+                    self.player_hint(hint, window, cx);
+                }
             }
+            ScrollDispatch::Consume => return true,
             _ => return false,
         }
         true
@@ -364,22 +533,14 @@ impl DetailView {
     pub(crate) fn dismiss_player(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if matches!(self.screenshot, Screenshot::Preview(_)) {
             self.clear_screenshot(cx);
-        } else if self.danmaku_panel_open() {
-            self.close_danmaku_panel();
-        } else if self.segment_panel_open() {
-            self.close_segment_panel();
+        } else if self.control_panel.is_some() {
+            self.close_control_panel();
         } else if self.tools.panel_open() {
             self.dismiss_video_panel(window, cx);
             self.show_controls(window, cx);
             return true;
         } else if self.download_panel.is_some() {
             self.download_panel.take();
-        } else if self.settings_open {
-            self.settings_open = false;
-        } else if self.info_open {
-            self.info_open = false;
-        } else if self.seek_input.open {
-            self.seek_input.open = false;
         } else if !self.close_cast_panel() {
             if !self.is_player_fullscreen(window) {
                 return self.comments.as_ref().is_some_and(|comments| {
@@ -393,5 +554,172 @@ impl DetailView {
         self.show_controls(window, cx);
         cx.notify();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::point;
+
+    use super::*;
+
+    fn precise_scroll(
+        source: ScrollSource,
+        touch_phase: TouchPhase,
+        x: f32,
+        y: f32,
+    ) -> ScrollEvent {
+        ScrollEvent {
+            delta: ScrollDelta::Pixels(point(px(x), px(y))),
+            source,
+            touch_phase,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn trackpad_swipe_keeps_seeking_when_vertical_noise_overtakes_horizontal_motion() {
+        let mut scroll = PlaybackScroll::default();
+        let now = Instant::now();
+        let actions: Vec<_> = [(1., 2.), (12., 1.), (3., 14.), (0., -15.)]
+            .into_iter()
+            .filter_map(|(x, y)| {
+                let event = precise_scroll(ScrollSource::Trackpad, TouchPhase::Moved, x, y);
+                match scroll.update(&event, now, true, [400., 200.]) {
+                    ScrollDispatch::Action(ScrollAction::Seek(seconds)) => Some(seconds),
+                    ScrollDispatch::Action(ScrollAction::Volume(_)) => panic!("volume changed"),
+                    ScrollDispatch::Consume => None,
+                    ScrollDispatch::Pass => panic!("the player passed the scroll to the page"),
+                }
+            })
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                f64::from(13_f32 / 400.) * 90.,
+                f64::from(3_f32 / 400.) * 90.
+            ]
+        );
+    }
+
+    #[test]
+    fn vertical_trackpad_swipe_ignores_initial_horizontal_noise_and_allows_reversal() {
+        let now = Instant::now();
+        let mut scroll = PlaybackScroll::default();
+        let mut dispatch = |x, y| {
+            let event = precise_scroll(ScrollSource::Trackpad, TouchPhase::Moved, x, y);
+            scroll.update(&event, now, false, [400., 200.])
+        };
+        assert!(matches!(dispatch(7., 0.), ScrollDispatch::Consume));
+        assert!(matches!(dispatch(3., -9.), ScrollDispatch::Consume));
+        assert!(matches!(
+            dispatch(-4., -1.),
+            ScrollDispatch::Action(ScrollAction::Volume(-10.))
+        ));
+        assert!(matches!(
+            dispatch(20., 5.),
+            ScrollDispatch::Action(ScrollAction::Volume(5.))
+        ));
+    }
+
+    #[test]
+    fn horizontal_trackpad_scroll_seeks_in_the_direction_of_the_delta() {
+        for x in [-40., 40.] {
+            let event = ScrollEvent {
+                delta: ScrollDelta::Pixels(point(px(x), px(5.))),
+                source: ScrollSource::Trackpad,
+                ..Default::default()
+            };
+            assert!(matches!(
+                ScrollAction::from_event(&event, true, [400., 200.]),
+                Some(ScrollAction::Seek(seconds)) if seconds.signum() == f64::from(x).signum()
+            ));
+        }
+    }
+
+    #[test]
+    fn vertical_trackpad_scroll_changes_volume_even_when_wheel_volume_is_disabled() {
+        let event = ScrollEvent {
+            delta: ScrollDelta::Pixels(point(px(3.), px(-10.))),
+            source: ScrollSource::Trackpad,
+            ..Default::default()
+        };
+        assert!(matches!(
+            ScrollAction::from_event(&event, false, [400., 200.]),
+            Some(ScrollAction::Volume(-10.))
+        ));
+    }
+
+    #[test]
+    fn trackpad_seek_hint_measures_the_whole_gesture_including_momentum() {
+        let now = Instant::now();
+        let mut scroll = PlaybackScroll::default();
+        let started = precise_scroll(ScrollSource::Trackpad, TouchPhase::Started, 20., 0.);
+        let ended = precise_scroll(ScrollSource::Trackpad, TouchPhase::Ended, 0., 0.);
+        let momentum = precise_scroll(
+            ScrollSource::TrackpadMomentum,
+            TouchPhase::Started,
+            -5.,
+            40.,
+        );
+        assert!(matches!(
+            scroll.update(&momentum, now, true, [400., 200.]),
+            ScrollDispatch::Consume
+        ));
+        assert!(matches!(
+            scroll.update(&started, now, true, [400., 200.]),
+            ScrollDispatch::Action(ScrollAction::Seek(_))
+        ));
+        scroll.seek_origin = Some(80.);
+        scroll.update(&ended, now, true, [400., 200.]);
+        assert!(matches!(
+            scroll.update(&momentum, now, true, [400., 200.]),
+            ScrollDispatch::Action(ScrollAction::Seek(seconds)) if seconds < 0.
+        ));
+        let origin = scroll.seek_origin.take().unwrap();
+        assert_eq!(scroll.seek_hint(origin, 90.), "快进 10 秒至 01:30");
+        assert_eq!(scroll.seek_hint(origin, 75.), "快退 5 秒至 01:15");
+    }
+
+    #[test]
+    fn new_trackpad_gesture_and_pointer_idle_start_with_a_fresh_origin() {
+        let now = Instant::now();
+        for (source, phase, next) in [
+            (ScrollSource::Trackpad, TouchPhase::Started, now),
+            (
+                ScrollSource::Pointer,
+                TouchPhase::Started,
+                now + POINTER_SCROLL_IDLE,
+            ),
+        ] {
+            let mut scroll = PlaybackScroll::default();
+            let horizontal = precise_scroll(source, phase, 20., 0.);
+            let vertical = precise_scroll(source, phase, 0., 20.);
+            assert!(matches!(
+                scroll.update(&horizontal, now, true, [400., 200.]),
+                ScrollDispatch::Action(ScrollAction::Seek(_))
+            ));
+            scroll.seek_origin = Some(80.);
+            if source == ScrollSource::Pointer {
+                assert!(matches!(
+                    scroll.update(&vertical, now, true, [400., 200.]),
+                    ScrollDispatch::Consume
+                ));
+                assert_eq!(scroll.seek_origin, Some(80.));
+            }
+            assert!(matches!(
+                scroll.update(&vertical, next, true, [400., 200.]),
+                ScrollDispatch::Action(ScrollAction::Volume(_))
+            ));
+            assert_eq!(scroll.seek_origin, None);
+        }
+    }
+
+    #[test]
+    fn scroll_seek_hint_uses_actual_movement_at_the_playback_boundaries() {
+        let mut scroll = PlaybackScroll::default();
+        assert_eq!(scroll.seek_hint(0.25, 0.), "快退 <1 秒至 00:00");
+        assert_eq!(scroll.seek_hint(118., 120.), "快进 2 秒至 02:00");
+        assert_eq!(scroll.seek_hint(120., 120.), "定位至 02:00");
     }
 }

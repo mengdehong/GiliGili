@@ -1,31 +1,24 @@
 use std::cell::Cell;
 
 use gpui_kit::{
-    Context, Div, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Subscription, Window,
+    Context, Div, Entity, FocusHandle, Focusable, IntoElement, Subscription, Window,
     assets::IconName,
     component::{
-        ActiveTheme, IndexPath, Selectable,
-        button::{Button, ButtonVariants},
+        ActiveTheme, IndexPath,
         searchable_list::SearchableListItem,
         select::{Select, SelectEvent, SelectState},
     },
     div,
     prelude::*,
-    px, rems, rgb,
+    rems,
 };
 
 use crate::{
     MainView, PageContent,
-    ui::{Palette, icons::sidebar_icon},
+    ui::{Palette, secondary_sidebar},
 };
 
-use super::{SCROLL_INSET, SIDEBAR_GAP, controls::control_border};
-
-const SIDEBAR_LAYOUT_MIN: f32 = 720.;
-const SIDEBAR_DEFAULT: f32 = 196.;
-const SIDEBAR_MIN: f32 = 164.;
-const SIDEBAR_MAX: f32 = 280.;
-const SETTINGS_CONTENT_MIN: f32 = 440.;
+use super::controls::control_border;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Section {
@@ -124,27 +117,12 @@ impl Sections {
     }
 
     pub(super) fn sidebar_width(&self, available: f32) -> Option<f32> {
-        (available >= SIDEBAR_LAYOUT_MIN).then(|| {
-            Self::clamp_sidebar_width(
-                available,
-                self.requested_sidebar_width
-                    .get()
-                    .unwrap_or(SIDEBAR_DEFAULT),
-            )
-        })
+        secondary_sidebar::width(available, self.requested_sidebar_width.get())
     }
 
     pub(super) fn resize_sidebar(&self, width: Option<f32>, available: f32) -> bool {
-        let width = width.map(|width| Self::clamp_sidebar_width(available, width));
+        let width = width.map(|width| secondary_sidebar::clamp_width(available, width));
         self.requested_sidebar_width.replace(width) != width
-    }
-
-    fn clamp_sidebar_width(available: f32, width: f32) -> f32 {
-        width.clamp(
-            SIDEBAR_MIN,
-            (available - SIDEBAR_GAP - SCROLL_INSET - SETTINGS_CONTENT_MIN)
-                .clamp(SIDEBAR_MIN, SIDEBAR_MAX),
-        )
     }
 
     pub(super) fn sidebar(
@@ -155,16 +133,7 @@ impl Sections {
         scale: f32,
         cx: &Context<MainView>,
     ) -> Div {
-        div()
-            .relative()
-            .w(px(width * scale))
-            .pr(px(12. * scale))
-            .border_r_1()
-            .border_color(control_border(cx))
-            .flex()
-            .flex_col()
-            .flex_none()
-            .gap(px(14. * scale))
+        secondary_sidebar::panel(width, scale, cx)
             .child(div().flex_none().child(search))
             .child(
                 div()
@@ -182,44 +151,22 @@ impl Sections {
                             .map(|(section, focus)| {
                                 let selected = self.selected.get() == section;
                                 let focus = focus.clone();
-                                Button::new(("settings-section", section as usize))
-                                    .ghost()
-                                    .accessibility_label(section.label())
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .w_full()
-                                            .items_center()
-                                            .gap(px(10. * scale))
-                                            .child(
-                                                sidebar_icon(section.icon())
-                                                    .size(px(16. * scale))
-                                                    .text_color(rgb(if selected {
-                                                        palette.ink
-                                                    } else {
-                                                        palette.muted
-                                                    })),
-                                            )
-                                            .child(div().text_left().child(section.label())),
-                                    )
-                                    .track_focus(&focus)
-                                    .flex_none()
-                                    .w_full()
-                                    .h(px(34. * scale))
-                                    .px(px(9. * scale))
-                                    .rounded(px(6. * scale))
-                                    .justify_start()
-                                    .selected(selected)
-                                    .when(selected, |button| {
-                                        button
-                                            .bg(control_border(cx))
-                                            .text_color(rgb(palette.ink))
-                                            .font_weight(FontWeight::MEDIUM)
-                                    })
-                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                secondary_sidebar::item(
+                                    ("settings-section", section as usize),
+                                    section.icon(),
+                                    section.label(),
+                                    selected,
+                                    palette,
+                                    scale,
+                                    cx,
+                                )
+                                .track_focus(&focus)
+                                .on_click(cx.listener(
+                                    move |view, _, window, cx| {
                                         window.focus(&focus, cx);
                                         view.select_settings_section(section, window, cx)
-                                    }))
+                                    },
+                                ))
                             }),
                     ),
             )

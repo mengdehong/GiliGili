@@ -1,17 +1,19 @@
-use gpui_kit::component::button::Button;
-use gpui_kit::{
-    ClickEvent, Context, Div,
-    component::{Selectable, checkbox::Checkbox},
-    div,
-    prelude::*,
-    rgb,
-};
+use std::time::Duration;
+
+use gpui_kit::{ClickEvent, Context, Div, Task, Window, div, prelude::*, rgb};
 
 use app_core::history::PlaybackSettings;
 
 use crate::{LocalHistory, ui};
 
-use super::{DetailView, Playback, options::OptionsPage};
+use super::{DetailView, Playback, input::Direction, options::OptionsPage};
+
+const DOUBLE_CLICK_SEEK_DELAY: Duration = Duration::from_millis(500);
+
+pub(super) struct PendingStageClick {
+    direction: Direction,
+    _task: Task<()>,
+}
 
 impl DetailView {
     pub(super) fn refresh_settings(&mut self, cx: &Context<Self>) {
@@ -28,14 +30,20 @@ impl DetailView {
         }
     }
 
-    fn change_settings(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut PlaybackSettings)) {
+    fn change_settings(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut PlaybackSettings),
+    ) {
         if crate::settings_view::DataSettings::busy(cx) {
             self.settings_error = Some("应用数据操作正在进行，请稍候。".into());
             cx.notify();
             return;
         }
         match cx.global::<LocalHistory>().store().and_then(|store| {
-            let mut settings = store.playback_settings().map_err(|error| error.to_string())?;
+            let mut settings = store
+                .playback_settings()
+                .map_err(|error| error.to_string())?;
             edit(&mut settings);
             store
                 .set_playback_settings(settings)
@@ -51,39 +59,24 @@ impl DetailView {
         cx.notify();
     }
 
-    pub(super) fn settings_button(&self, cx: &Context<Self>) -> Button {
-        ui::player::icon_button("playback-settings", "settings", "播放设置", cx)
-            .selected(self.settings_open)
-            .aria_expanded(self.settings_open)
-            .on_click(cx.listener(|view, _, window, cx| {
-                view.settings_open = !view.settings_open;
-                if view.is_player_fullscreen(window) {
-                    view.show_controls(window, cx);
-                }
-                cx.notify();
-            }))
-    }
-
     pub(super) fn settings_panel(&self, cx: &Context<Self>) -> Div {
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .px_4()
-            .py_3()
-            .border_t_1()
-            .border_color(rgb(self.palette.border))
             .child(self.option_tabs(cx))
             .when(self.options_page == OptionsPage::Playback, |panel| {
                 panel
-                    .child(
-                        Checkbox::new("double-click-seek")
-                            .label("左侧双击快退，右侧双击快进")
-                            .checked(self.settings.double_click_seek)
-                            .on_change(cx.listener(|view, checked: &bool, _, cx| {
-                                view.change_settings(cx, |settings| settings.double_click_seek = *checked);
-                            })),
-                    )
+                    .child(self.playback_checkbox(
+                        "double-click-seek",
+                        "左侧双击快退，右侧双击快进",
+                        self.settings.double_click_seek,
+                        cx.listener(|view, checked: &bool, _, cx| {
+                            view.change_settings(cx, |settings| {
+                                settings.double_click_seek = *checked
+                            });
+                        }),
+                    ))
                     .child(
                         div()
                             .flex()
@@ -97,14 +90,17 @@ impl DetailView {
                                     .child("双击跳转时长"),
                             )
                             .children([5, 10, 15].map(|seconds| {
-                                ui::button(
+                                ui::chip(
                                     ("double-click-seconds", seconds as usize),
-                                    &format!("{seconds} 秒"),
+                                    format!("{seconds} 秒"),
                                     self.settings.seek_seconds == seconds,
+                                    self.palette,
                                 )
                                 .on_click(cx.listener(
                                     move |view, _, _, cx| {
-                                        view.change_settings(cx, |settings| settings.seek_seconds = seconds);
+                                        view.change_settings(cx, |settings| {
+                                            settings.seek_seconds = seconds
+                                        });
                                     },
                                 ))
                             })),
@@ -120,35 +116,65 @@ impl DetailView {
     }
 
     pub(super) fn stage_clicks(&self, cx: &Context<Self>) -> Div {
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .children(
-                [-1, 0, 1]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, direction)| {
-                        div()
-                    .id(("video-stage", index))
-                    .h_full()
-                    .flex_1()
-                    .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
-                        if matches!(event, ClickEvent::Mouse(mouse) if mouse.up.click_count == 2)
-                            && !view.controls_locked(window)
-                            && !view.speed_hold.applied()
-                        {
-                            if direction != 0
-                                && view.settings.double_click_seek
-                                && matches!(view.playback, Playback::Active { .. })
-                            {
-                                view.seek(direction * view.settings.seek_seconds, cx);
-                            } else {
-                                view.toggle(window, cx);
-                            }
-                        }
-                    }))
-                    }),
-            )
+        div().absolute().inset_0().flex().children(
+            [Some(Direction::Backward), None, Some(Direction::Forward)]
+                .into_iter()
+                .enumerate()
+                .map(|(index, direction)| {
+                    div()
+                        .id(("video-stage", index))
+                        .h_full()
+                        .flex_1()
+                        .on_click(cx.listener(move |view, event, window, cx| {
+                            view.click_stage(direction, event, window, cx);
+                        }))
+                }),
+        )
+    }
+
+    fn click_stage(
+        &mut self,
+        direction: Option<Direction>,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.controls_locked(window) || self.speed_hold.applied() {
+            return;
+        }
+        let seek_direction = direction.filter(|_| {
+            self.settings.double_click_seek
+                && matches!(self.playback, Playback::Active { .. })
+                && matches!(event, ClickEvent::Mouse(_))
+        });
+        if let Some(pending) = self.pending_stage_click.take() {
+            if seek_direction == Some(pending.direction)
+                && matches!(event, ClickEvent::Mouse(mouse) if mouse.up.click_count == 2)
+            {
+                let seconds = match pending.direction {
+                    Direction::Backward => -self.settings.seek_seconds,
+                    Direction::Forward => self.settings.seek_seconds,
+                };
+                self.seek(seconds, cx);
+                return;
+            }
+            self.toggle(window, cx);
+        }
+        if let Some(direction) = seek_direction {
+            self.pending_stage_click = Some(PendingStageClick {
+                direction,
+                _task: cx.spawn_in(window, async move |view, cx| {
+                    cx.background_executor()
+                        .timer(DOUBLE_CLICK_SEEK_DELAY)
+                        .await;
+                    let _ = view.update_in(cx, |view, window, cx| {
+                        view.pending_stage_click.take();
+                        view.toggle(window, cx);
+                    });
+                }),
+            });
+        } else {
+            self.toggle(window, cx);
+        }
     }
 }

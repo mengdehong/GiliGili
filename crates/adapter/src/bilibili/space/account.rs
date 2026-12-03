@@ -146,26 +146,32 @@ fn privacy_spec(value: PrivacyKey) -> (&'static str, bool) {
 }
 
 impl OwnSpaceSession for OwnSpace {
-    fn avatar(&self) -> Result<Option<String>, RequestError> {
+    fn summary(&self) -> Result<ProfileSummary, RequestError> {
         #[derive(Deserialize)]
-        struct Avatar {
+        struct Summary {
             #[serde(rename = "isLogin")]
             is_login: bool,
             mid: Option<u64>,
             face: Option<String>,
+            level_info: Option<Level>,
+        }
+
+        #[derive(Deserialize)]
+        struct Level {
+            current_level: Option<u8>,
         }
 
         let owner = self.0.auth()?.account().mid;
-        let avatar: Avatar = self.0.get_for("/x/web-interface/nav", SITE, &[])?;
-        if !avatar.is_login {
-            return Err(RequestError::SignIn("请重新登录主账号。".into()));
+        let summary: Summary = self.0.get_for("/x/web-interface/nav", SITE, &[])?;
+        if !summary.is_login {
+            return Err(RequestError::SignIn("请重新登录此账号。".into()));
         }
-        if avatar.mid != Some(owner.get()) {
+        if summary.mid != Some(owner.get()) {
             return Err(RequestError::InvalidResponse(
-                "头像资料的账号不匹配。".into(),
+                "返回的资料与账号不匹配。".into(),
             ));
         }
-        avatar
+        let avatar = summary
             .face
             .filter(|face| !face.trim().is_empty())
             .map(|face| {
@@ -173,7 +179,11 @@ impl OwnSpaceSession for OwnSpace {
                     .map(|url| url.to_string())
                     .ok_or_else(|| RequestError::InvalidResponse("头像地址无效。".into()))
             })
-            .transpose()
+            .transpose()?;
+        Ok(ProfileSummary {
+            avatar,
+            level: summary.level_info.and_then(|level| level.current_level),
+        })
     }
 
     fn profile(&self) -> Result<Profile, RequestError> {

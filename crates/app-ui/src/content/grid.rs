@@ -8,10 +8,6 @@ use gpui_kit::{
 
 use crate::{navigation::chrome::CARD_GAP, preferences::Settings};
 
-const MAX_BROWSE_COLUMNS: u16 = 5;
-const MIN_POSTER_WIDTH: u16 = 144;
-const MAX_POSTER_WIDTH: f32 = 192.;
-
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct CardGrid {
     pub(crate) columns: u16,
@@ -20,32 +16,21 @@ pub(crate) struct CardGrid {
 }
 
 impl CardGrid {
-    pub(crate) fn videos(width: f32, settings: &Settings) -> Self {
-        Self::fit(
-            width,
-            settings.home_card_width,
-            settings,
-            MAX_BROWSE_COLUMNS,
-        )
-    }
-
-    pub(crate) fn posters(width: f32, settings: &Settings) -> Self {
-        let mut grid = Self::fit(width, MIN_POSTER_WIDTH, settings, MAX_BROWSE_COLUMNS);
-        grid.width = grid.width.min(MAX_POSTER_WIDTH * settings.scale());
-        grid
+    pub(crate) fn browse(width: f32, settings: &Settings) -> Self {
+        Self::fit(width, settings.home_card_width, settings)
     }
 
     pub(crate) fn list(width: f32, settings: &Settings) -> Self {
-        Self::fit(width, settings.list_card_width, settings, u16::MAX)
+        Self::fit(width, settings.list_card_width, settings)
     }
 
-    fn fit(width: f32, minimum: u16, settings: &Settings, max_columns: u16) -> Self {
+    fn fit(width: f32, minimum: u16, settings: &Settings) -> Self {
         let scale = settings.scale();
         let gap = CARD_GAP * scale;
         let columns = if settings.wide_layout {
             ((width + gap) / (f32::from(minimum) * scale + gap))
                 .floor()
-                .clamp(1., f32::from(max_columns)) as u16
+                .clamp(1., f32::from(u16::MAX)) as u16
         } else {
             1
         };
@@ -54,10 +39,6 @@ impl CardGrid {
             gap,
             width: ((width - gap * f32::from(columns - 1)) / f32::from(columns)).max(1.),
         }
-    }
-
-    pub(crate) fn total_width(self) -> f32 {
-        self.width * f32::from(self.columns) + self.gap * f32::from(self.columns - 1)
     }
 
     pub(crate) fn container(self) -> Div {

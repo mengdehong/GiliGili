@@ -1,4 +1,3 @@
-mod blacklist;
 mod controls;
 mod data;
 mod feed;
@@ -8,7 +7,6 @@ mod sections;
 mod segments;
 mod shortcuts;
 
-pub(crate) use blacklist::BlacklistSettings;
 pub(crate) use data::{DataRestored, DataSettings};
 pub(crate) use feed::FeedSettings;
 pub(crate) use maintenance::MaintenanceSettings;
@@ -34,13 +32,14 @@ use gpui_kit::{
     px, rems, rgb, white,
 };
 
-use controls::{control_border, dropdown, inset_input, segmented};
+pub(crate) use controls::segmented;
+use controls::{control_border, dropdown, inset_input};
 
 use crate::{
     LocalFont, MainView, PageContent, PageState, account_view,
     detail::VideoIdentity,
     navigation::{
-        Destination, HomeTab,
+        Destination, HomeTab, MineTab, Page,
         chrome::{INSET, content_width},
     },
     preferences::{
@@ -48,15 +47,14 @@ use crate::{
     },
     ui::{
         self, Palette, Read,
+        secondary_sidebar::{DETAIL_GAP as SIDEBAR_GAP, SCROLL_INSET},
         split::{HandleEdge, horizontal_split_handle},
     },
 };
 
 const RESTART: &str = "下次启动生效";
 const READING_WIDTH: f32 = 800.;
-const SIDEBAR_GAP: f32 = 44.;
 const CARD_PADDING: f32 = 16.;
-const SCROLL_INSET: f32 = 16.;
 
 pub(super) type FavoritePicker = Read<(NonZeroU64, Vec<Folder>)>;
 
@@ -122,7 +120,7 @@ impl Card {
             Self::Display => "布局与预览",
             Self::Navigation => "全局导航",
             Self::Home => "首页",
-            Self::Library => "我的页面功能卡片",
+            Self::Library => "我的",
             Self::PlaybackQuality => "画质与音质",
             Self::PlaybackOutput => "播放与解码",
             Self::PlaybackNetwork => "网络与缓冲",
@@ -189,6 +187,7 @@ impl MainView {
         let query = input.read(cx).value().trim().to_lowercase();
         let filtering = !query.is_empty();
         let selected = sections.selected();
+        let mine_start = settings.mine_start();
         let muted = cx.theme().foreground.alpha(0.55);
         let matches = |card: Card, title: &str| {
             if filtering {
@@ -319,11 +318,11 @@ impl MainView {
             ),
             row(
                 Card::Display,
-                "首页卡片宽度",
+                "浏览卡片最小宽度",
                 "",
                 Self::stepper(
                     "home-width",
-                    "首页卡片宽度",
+                    "浏览卡片最小宽度",
                     |settings| &mut settings.home_card_width,
                     settings.home_card_width,
                     (160, 520, 20),
@@ -403,6 +402,22 @@ impl MainView {
                 )
                 .into_any_element(),
             ),
+            row(
+                Card::Library,
+                "「我的」默认页",
+                "",
+                dropdown(
+                    "mine-start-page",
+                    "「我的」默认页",
+                    settings.mine_tabs().map(|tab| (tab, tab.label())),
+                    (mine_start, mine_start.label()),
+                    |view, tab, window, cx| {
+                        view.edit_settings(window, cx, |settings| settings.navigation.mine_start = tab)
+                    },
+                    cx,
+                )
+                .into_any_element(),
+            ),
             group(
                 Card::Navigation,
                 "全局导航入口显隐与排序",
@@ -446,11 +461,11 @@ impl MainView {
             ),
             row(
                 Card::Home,
-                "首页滚动时隐藏搜索与刷新",
+                "首页滚动时隐藏刷新",
                 "",
                 self.settings_toggle(
                     "hide-top",
-                    "首页滚动时隐藏搜索与刷新",
+                    "首页滚动时隐藏刷新",
                     settings.hide_top_on_scroll,
                     |settings| &mut settings.hide_top_on_scroll,
                     cx,
@@ -475,14 +490,14 @@ impl MainView {
                 "首页标签页显隐与排序",
                 RESTART,
                 self.order_editor(
-                    &settings.navigation.home_tabs,
-                    |settings| &mut settings.navigation.home_tabs,
+                    &settings.navigation.home_views,
+                    |settings| &mut settings.navigation.home_views,
                     HomeTab::label,
                     |entry| {
                         entry.visible
                             && settings
                                 .navigation
-                                .home_tabs
+                                .home_views
                                 .iter()
                                 .filter(|entry| entry.visible)
                                 .count()
@@ -497,7 +512,7 @@ impl MainView {
                     .label("恢复默认标签")
                     .on_click(cx.listener(|view, _, window, cx| {
                         view.edit_settings(window, cx, |settings| {
-                            settings.navigation.home_tabs = NavigationPrefs::default().home_tabs
+                            settings.navigation.home_views = NavigationPrefs::default().home_views
                         })
                     }))]))
                 .into_any_element(),
@@ -505,10 +520,10 @@ impl MainView {
             row(
                 Card::Recommendations,
                 "首页推荐来源",
-                "",
+                "扫码登录的推荐账号默认使用桌面端 / PC",
                 segmented(
                     "settings-recommendation-source",
-                    app_core::feed::Source::ALL.map(|value| (value, value.label())),
+                    crate::preferences::feed::FeedPrefs::SOURCES,
                     settings.feed.source,
                     |view, source, window, cx| {
                         view.choose_recommendation_source(source, window, cx)
@@ -577,11 +592,18 @@ impl MainView {
                 self.feed_filter_controls(row_width, palette, cx)
                     .into_any_element(),
             ),
-            group(
+            row(
                 Card::Blacklist,
-                "黑名单管理",
-                "查看本地和主账号的平台黑名单",
-                self.blacklist_controls(palette, cx).into_any_element(),
+                MineTab::Blacklist.label(),
+                "",
+                Button::new("open-mine-blacklist")
+                    .label("打开名单")
+                    .secondary()
+                    .outline()
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.open_page(Page::Mine(MineTab::Blacklist), window, cx);
+                    }))
+                    .into_any_element(),
             ),
             row(
                 Card::Account,
@@ -1116,7 +1138,7 @@ impl MainView {
                         .line_height(px(16. * scale))
                         .text_color(rgb(palette.muted))
                         .child(crate::shortcuts::display_key(
-                            crate::shortcuts::SEARCH,
+                            crate::shortcuts::SETTINGS_SEARCH,
                             cx.platform_info().os,
                         )),
                 )

@@ -383,7 +383,12 @@ impl DetailView {
                 },
             )
             .child(slider)
-            .children(self.timeline_preview(duration))
+            .children(
+                self.control_panel
+                    .is_none()
+                    .then(|| self.timeline_preview(duration))
+                    .flatten(),
+            )
     }
 
     pub(super) fn chapter_button(
@@ -399,29 +404,33 @@ impl DetailView {
         let view = cx.weak_entity();
         let video = self.timeline.video.clone();
         Some(
-            Button::new("video-chapters")
-                .outline()
-                .label("视频分段")
-                .dropdown_menu(move |mut menu, _, _| {
-                    for chapter in chapters.iter().filter(|chapter| chapter.start < duration) {
-                        let start = chapter.start;
-                        let view = view.clone();
-                        let video = video.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(format!("{} · {}", timestamp(start), chapter.title))
-                                .on_click(move |_, window, cx| {
-                                    let _ = view.update(cx, |view, cx| {
-                                        if view.timeline.video == video {
-                                            view.seek_to(start);
-                                            window.focus(&view.focus, cx);
-                                            cx.notify();
-                                        }
-                                    });
-                                }),
-                        );
-                    }
-                    menu.max_h(px(300.)).scrollable(true)
-                }),
+            self.menu_row(
+                Button::new("video-chapters").label("视频分段"),
+                "list-video",
+                None,
+                cx,
+            )
+            .dropdown_menu(move |mut menu, _, _| {
+                for chapter in chapters.iter().filter(|chapter| chapter.start < duration) {
+                    let start = chapter.start;
+                    let view = view.clone();
+                    let video = video.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(format!("{} · {}", timestamp(start), chapter.title))
+                            .on_click(move |_, window, cx| {
+                                let _ = view.update(cx, |view, cx| {
+                                    if view.timeline.video == video {
+                                        view.close_control_panel();
+                                        view.seek_to(start);
+                                        window.focus(&view.focus, cx);
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    );
+                }
+                menu.max_h(px(300.)).scrollable(true)
+            }),
         )
     }
 

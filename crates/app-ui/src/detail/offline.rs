@@ -22,7 +22,7 @@ use gpui_kit::{
 use crate::{
     download_panel::DownloadPanel,
     downloads::{self, Refreshed},
-    ui::Load,
+    ui::{self, Load},
 };
 
 use super::{DetailSource, DetailView, PlaybackStart, ReadyVideo, timestamp};
@@ -368,10 +368,8 @@ impl DetailView {
             }))
             .when(cached.playlist.entries().len() > 1, |body| {
                 body.child(
-                    div()
-                        .id("offline-episode-list")
+                    ui::nested_vertical_scroll(div().id("offline-episode-list"))
                         .max_h(rems(12.))
-                        .overflow_y_scroll()
                         .child(flow().children(
                             cached.playlist.entries().iter().enumerate().filter_map(
                                 |(index, key)| {

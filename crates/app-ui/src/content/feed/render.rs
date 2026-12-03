@@ -11,7 +11,7 @@ use gpui_kit::{
     TextOverflow, Window,
     assets::IconName,
     component::{
-        Disableable, Icon, Selectable, Sizable, Size,
+        Disableable, Icon, Sizable, Size,
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
         skeleton::Skeleton,
@@ -25,24 +25,27 @@ use crate::{
     Incognito, MainView,
     content::{CardGrid, PaginationTrigger},
     gallery::{VideoCardMenu, VideoCreator},
-    navigation::{HomeTab, Page},
+    navigation::{
+        HomeTab, Page,
+        chrome::{TOOLBAR_BUTTON, ToolbarButton},
+    },
+    preferences::feed::FeedPrefs,
     ui::{self, Palette, Read},
 };
 
-use super::{CardFocus, Feed, Popular, Start, Status, actions::Feedback};
+use super::{AppendTrigger, CardFocus, Feed, Popular, Start, Status, actions::Feedback};
 
 impl MainView {
     pub(crate) fn feed_contents(
         &self,
         tab: HomeTab,
-        width: f32,
+        grid: CardGrid,
         palette: Palette,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let grid = CardGrid::videos(width, &self.settings);
         let controls = match tab {
-            HomeTab::Ranking => Some(self.ranking_categories(cx)),
+            HomeTab::Ranking => Some(self.ranking_categories(palette, cx)),
             HomeTab::Popular => Some(self.popular_entries(palette, cx)),
             _ => None,
         };
@@ -59,117 +62,111 @@ impl MainView {
             )
     }
 
-    pub(crate) fn home_feed_actions(&self, tab: HomeTab, cx: &Context<Self>) -> Div {
-        let size = 28. * self.settings.scale();
+    pub(crate) fn home_feed_actions(
+        &self,
+        tab: HomeTab,
+        cx: &Context<Self>,
+    ) -> Option<ToolbarButton> {
         if !tab.has_feed() {
-            return div();
+            return None;
         }
         let home = self.home_feed().borrow();
-        let feed = home.current(tab);
-        let selected = home.source;
-        let has_videos = feed
-            .and_then(|feed| home.lists.get(&feed))
-            .is_some_and(|state| {
-                state
-                    .cards
-                    .iter()
-                    .any(|card| matches!(card.target, CardTarget::Video(_)))
-            });
+        let feed = home.current(tab)?;
+        let selected = self.settings.feed.source;
+        let active_source = home.source;
+        let has_videos = home.lists.get(&feed).is_some_and(|state| {
+            state
+                .cards
+                .iter()
+                .any(|card| matches!(card.target, CardTarget::Video(_)))
+        });
+        if !has_videos && tab != HomeTab::Recommend {
+            return None;
+        }
         let weak = cx.weak_entity();
-        div().flex().items_center().gap_1().when_some(
-            feed.filter(|_| has_videos || tab == HomeTab::Recommend),
-            |row, feed| {
-                row.child(
-                    Self::icon_button("home-feed-actions", IconName::Ellipsis, "浏览选项", size)
-                        .dropdown_menu_with_anchor(
-                            Anchor::TopRight,
-                            move |mut menu, window, cx| {
-                                if tab == HomeTab::Recommend {
-                                    let weak = weak.clone();
-                                    menu = menu.submenu(
-                                        "推荐来源",
-                                        window,
-                                        cx,
-                                        move |mut menu: PopupMenu, _, _| {
-                                            for source in Source::ALL {
-                                                let weak = weak.clone();
-                                                menu = menu.item(
-                                                    PopupMenuItem::new(source.label())
-                                                        .checked(source == selected)
-                                                        .on_click(move |_, window, cx| {
-                                                            let _ = weak.update(cx, |view, cx| {
-                                                                view.choose_recommendation_source(
-                                                                    source, window, cx,
-                                                                );
-                                                            });
-                                                        }),
+        Some(
+            ToolbarButton::icon(Self::icon_button(
+                "home-feed-actions",
+                IconName::Ellipsis,
+                "浏览选项",
+                TOOLBAR_BUTTON,
+            ))
+            .menu(move |mut menu, window, cx| {
+                if tab == HomeTab::Recommend {
+                    let weak = weak.clone();
+                    menu = menu.submenu(
+                        "推荐来源",
+                        window,
+                        cx,
+                        move |mut menu: PopupMenu, _, _| {
+                            for (source, label) in FeedPrefs::SOURCES {
+                                let weak = weak.clone();
+                                let title = if source.is_none() && selected.is_none() {
+                                    format!("{label}（{}）", active_source.label())
+                                } else {
+                                    label.to_owned()
+                                };
+                                menu = menu.item(
+                                    PopupMenuItem::new(title)
+                                        .checked(source == selected)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = weak.update(cx, |view, cx| {
+                                                view.choose_recommendation_source(
+                                                    source, window, cx,
                                                 );
-                                            }
-                                            menu
-                                        },
-                                    );
-                                    if has_videos {
-                                        menu = menu.separator();
-                                    }
-                                }
-                                if has_videos {
-                                    for (action, label) in [
-                                        (ListAction::All, "播放全部"),
-                                        (ListAction::Continue, "继续播放"),
-                                        (ListAction::Reverse, "倒序播放"),
-                                    ] {
-                                        let weak = weak.clone();
-                                        menu = menu.item(PopupMenuItem::new(label).on_click(
-                                            move |_, window, cx| {
-                                                let _ = weak.update(cx, |view, cx| {
-                                                    view.open_feed_video(
-                                                        feed,
-                                                        Start::List(action),
-                                                        window,
-                                                        cx,
-                                                    )
-                                                });
-                                            },
-                                        ));
-                                    }
-                                }
-                                menu
-                            },
-                        ),
-                )
-            },
+                                            });
+                                        }),
+                                );
+                            }
+                            menu
+                        },
+                    );
+                    if has_videos {
+                        menu = menu.separator();
+                    }
+                }
+                if has_videos {
+                    for (action, label) in [
+                        (ListAction::All, "播放全部"),
+                        (ListAction::Continue, "继续播放"),
+                        (ListAction::Reverse, "倒序播放"),
+                    ] {
+                        let weak = weak.clone();
+                        menu =
+                            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                                let _ = weak.update(cx, |view, cx| {
+                                    view.open_feed_video(feed, Start::List(action), window, cx);
+                                });
+                            }));
+                    }
+                }
+                menu
+            }),
         )
     }
 
-    fn ranking_categories(&self, cx: &Context<Self>) -> Div {
+    fn ranking_categories(&self, palette: Palette, cx: &Context<Self>) -> Div {
+        let region = self.home_feed().borrow().region;
         div()
             .flex()
             .flex_wrap()
             .gap_2()
             .children(RankCategory::ALL.map(|category| {
-                Button::new(("ranking-category", category as usize))
-                    .small()
-                    .label(category.label())
-                    .selected(self.home_feed().borrow().region == category)
-                    .on_click(cx.listener(move |view, _, _, cx| view.select_ranking(category, cx)))
+                ui::chip(
+                    ("ranking-category", category as usize),
+                    category.label(),
+                    region == category,
+                    palette,
+                )
+                .on_click(cx.listener(move |view, _, _, cx| view.select_ranking(category, cx)))
             }))
     }
 
     fn popular_entries(&self, palette: Palette, cx: &Context<Self>) -> Div {
         let active = self.home_feed().borrow().popular;
-        let entry = |label: &'static str, icon: IconName| {
-            Button::new(label)
-                .large()
-                .ghost()
-                .font_weight(FontWeight::MEDIUM)
-                .icon(icon)
-                .label(label)
-        };
         let category = |page, label, icon| {
-            let selected = active == page;
-            entry(label, icon)
-                .selected(selected)
-                .when(selected, |button| button.bg(rgb(palette.selection)))
+            ui::chip(label, label, active == page, palette)
+                .icon(icon)
                 .on_click(cx.listener(move |view, _, _, cx| view.select_popular(page, cx)))
         };
         div()
@@ -184,8 +181,9 @@ impl MainView {
                     .gap_2()
                     .child(category(Popular::Videos, "综合热门", IconName::Activity))
                     .child(
-                        entry("排行榜", IconName::SortDescending).on_click(cx.listener(
-                            |view, _, window, cx| {
+                        ui::chip("popular-ranking", "排行榜", false, palette)
+                            .icon(IconName::SortDescending)
+                            .on_click(cx.listener(|view, _, window, cx| {
                                 view.open_page(Page::Home(HomeTab::Ranking), window, cx)
                             },
                         )),
@@ -417,7 +415,8 @@ impl MainView {
                     .then_some(index)
             })
             .collect();
-        let any = !indices.is_empty();
+        let visible_cards = indices.len();
+        let any = visible_cards > 0;
         if any {
             let scale = self.settings.scale();
             let card = FeedCardLayout::new(grid.width, scale, window);
@@ -535,14 +534,33 @@ impl MainView {
             Status::Ready => {}
         }
         if let Some(cursor) = state.ready_cursor() {
-            body = self.on_list_near_bottom(
-                body,
-                PaginationTrigger::HalfViewportBeforeBottom,
-                cx,
-                move |view, page, cx| {
-                    view.append_home_feed(page, feed, cursor, cx);
-                },
-            );
+            if !matches!(feed, Feed::Recommended(_)) || state.can_prefetch(visible_cards) {
+                body = self.on_list_near_bottom(
+                    body,
+                    PaginationTrigger::HalfViewportBeforeBottom,
+                    cx,
+                    move |view, page, cx| {
+                        view.append_home_feed(
+                            page,
+                            feed,
+                            cursor,
+                            AppendTrigger::Prefetch { visible_cards },
+                            cx,
+                        );
+                    },
+                );
+            } else {
+                body = body.child(
+                    div().flex().justify_center().child(
+                        ui::button("more-recommendations", "继续加载", false).on_click(cx.listener(
+                            move |view, _, _, cx| {
+                                let page = view.feed_page().clone();
+                                view.append_home_feed(&page, feed, cursor, AppendTrigger::Button, cx);
+                            },
+                        )),
+                    ),
+                );
+            }
         }
         body
     }
@@ -1037,18 +1055,13 @@ fn cover_label(text: String, scale: f32) -> Div {
 }
 
 fn metric(icon: IconName, count: u64, scale: f32) -> Div {
-    let label = match count {
-        100_000_000.. => format!("{:.1}亿", count as f64 / 100_000_000.),
-        10_000.. => format!("{:.1}万", count as f64 / 10_000.),
-        _ => count.to_string(),
-    };
     div()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(4. * scale))
         .child(Icon::new(icon).size(px(12. * scale)))
-        .child(label)
+        .child(ui::abbreviated_count(count))
 }
 
 fn duration_label(seconds: u64) -> String {

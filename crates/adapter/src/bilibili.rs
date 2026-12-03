@@ -470,6 +470,10 @@ impl Detail {
                     number,
                     cid,
                     title: page.part.clone().unwrap_or_default(),
+                    duration: page
+                        .duration
+                        .filter(|&seconds| seconds > 0)
+                        .map(std::time::Duration::from_secs),
                 })
             })
             .collect();
@@ -623,18 +627,24 @@ impl SeasonEpisode {
                     .or_else(|| self.arc.as_ref()?.aid.and_then(NonZeroU64::new))
                     .map(VideoId::Av)
             })?;
-        let part = self
+        let page = self
             .page
-            .and_then(|page| page.page)
-            .and_then(NonZeroU32::new)
+            .filter(|page| page.page.and_then(NonZeroU32::new).is_some())
             .or_else(|| {
                 let cid = NonZeroU64::new(self.cid?)?;
                 self.pages?
                     .into_iter()
-                    .find(|page| page.cid == Some(cid.get()))?
-                    .page
-                    .and_then(NonZeroU32::new)
+                    .find(|page| page.cid == Some(cid.get()))
             });
+        let part = page
+            .as_ref()
+            .and_then(|page| page.page)
+            .and_then(NonZeroU32::new);
+        let duration = page
+            .and_then(|page| page.duration)
+            .or_else(|| self.arc.as_ref().and_then(|arc| arc.duration))
+            .filter(|&seconds| seconds > 0)
+            .map(std::time::Duration::from_secs);
         let title = self
             .title
             .filter(|title| !title.trim().is_empty())
@@ -650,6 +660,7 @@ impl SeasonEpisode {
                 start: None,
             },
             title,
+            duration,
         })
     }
 }

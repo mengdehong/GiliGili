@@ -15,7 +15,9 @@ use app_core::space::relations::{
 
 use crate::ui::{self, Read};
 
-use super::{Editor, Following, Panel, RelationsEvent, RelationsView};
+use super::{
+    Editor, Following, OwnRelationsTab, Panel, Presentation, RelationsEvent, RelationsView,
+};
 
 #[derive(PartialEq, Eq)]
 enum EditorLocation {
@@ -27,10 +29,31 @@ enum EditorLocation {
 
 impl Render for RelationsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.show_profile {
-            return column()
-                .when(self.editor.is_none(), |body| body.children(self.feedback()))
-                .child(self.render_panel(Panel::Blacklist, cx));
+        match self.presentation {
+            Presentation::Blacklist => {
+                return column()
+                    .when(self.editor.is_none(), |body| body.children(self.feedback()))
+                    .child(self.render_panel(Panel::Blacklist, cx));
+            }
+            Presentation::Connections => {
+                let tabs = [
+                    (OwnRelationsTab::Following, "my-following", "关注"),
+                    (OwnRelationsTab::Fans, "my-fans", "粉丝"),
+                ];
+                return column()
+                    .child(row().children(tabs.map(|(tab, id, label)| {
+                        self.action(
+                            id,
+                            label,
+                            self.panel == Some(tab.into()),
+                            cx,
+                            move |view, _, cx| view.select_own_tab(tab, cx),
+                        )
+                    })))
+                    .when(self.editor.is_none(), |body| body.children(self.feedback()))
+                    .children(self.panel.map(|panel| self.render_panel(panel, cx)));
+            }
+            Presentation::Profile => {}
         }
         let mut controls = row();
         for (panel, id, label) in [

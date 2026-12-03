@@ -137,6 +137,7 @@ impl FavoriteResource {
         Some(Episode {
             link,
             title: self.title,
+            duration: None,
         })
     }
 }

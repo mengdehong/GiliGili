@@ -1,13 +1,17 @@
 pub(crate) mod export;
 
-use std::{collections::HashSet, num::NonZeroU32, sync::Arc};
+use std::{
+    collections::HashSet,
+    num::NonZeroU32,
+    sync::{Arc, LazyLock},
+};
 
 use gpui_kit::{
-    App, Asset, Div, ElementId, FontWeight, Global, ImageSource, ObjectFit, RenderImage,
-    RenderOnce, ScrollHandle, Stateful, Task, Window,
+    App, Asset, Div, ElementId, FontFeatures, FontWeight, Global, ImageSource, ObjectFit,
+    RenderImage, RenderOnce, ScrollHandle, Stateful, Task, Window,
     assets::IconName,
     component::{
-        ActiveTheme, Icon,
+        ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
         scroll::Scrollbar,
         spinner::Spinner,
@@ -22,9 +26,18 @@ use app_core::RequestError;
 
 pub(crate) mod icons;
 pub(crate) mod player;
+pub(crate) mod secondary_sidebar;
 pub(crate) mod split;
 pub(crate) mod theme;
 pub use theme::{ACCENT, ACCENT_INK, Palette};
+
+pub(crate) fn abbreviated_count(count: u64) -> String {
+    match count {
+        100_000_000.. => format!("{:.1}亿", count as f64 / 100_000_000.),
+        10_000.. => format!("{:.1}万", count as f64 / 10_000.),
+        _ => count.to_string(),
+    }
+}
 
 pub(crate) fn scroll_area(scroll: &ScrollHandle, content: Stateful<Div>) -> Div {
     let scrollbar = Scrollbar::vertical(scroll)
@@ -46,6 +59,17 @@ pub(crate) fn scroll_area(scroll: &ScrollHandle, content: Stateful<Div>) -> Div 
                 .track_scroll(scroll),
         )
         .child(scrollbar)
+}
+
+pub(crate) fn nested_vertical_scroll(content: Stateful<Div>) -> Stateful<Div> {
+    content.overflow_y_scroll().on_scroll(|event, window, cx| {
+        let delta = event.delta.pixel_delta(window.line_height());
+        if (delta.x != px(0.) || delta.y != px(0.))
+            && (!event.source.is_trackpad() || delta.y.abs() >= delta.x.abs())
+        {
+            cx.stop_propagation();
+        }
+    })
 }
 
 pub enum Load<T> {
@@ -190,6 +214,16 @@ pub fn cover(url: Option<&String>, fit: ObjectFit) -> Div {
     cover_image(url.cloned().map(CoverSource::Thumbnail), fit, px(4.))
 }
 
+pub(crate) fn load_original_image(
+    url: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let source = CoverSource::Original(url.to_owned());
+    cx.default_global::<CoverAssets>().0.insert(source.clone());
+    window.use_asset::<CoverImage>(&source, cx).flatten()
+}
+
 pub(crate) fn original_image(url: &str, fit: ObjectFit) -> Div {
     cover_image(Some(CoverSource::Original(url.to_owned())), fit, px(0.))
 }
@@ -241,6 +275,12 @@ impl RenderOnce for Cover {
     }
 }
 
+pub(crate) fn tabular_numbers() -> FontFeatures {
+    static TABULAR: LazyLock<FontFeatures> =
+        LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
+    TABULAR.clone()
+}
+
 pub fn button(id: impl Into<ElementId>, label: &str, primary: bool) -> Button {
     Button::new(id)
         .label(label.to_owned())
@@ -250,6 +290,34 @@ pub fn button(id: impl Into<ElementId>, label: &str, primary: bool) -> Button {
         .flex_none()
         .text_size(px(13.))
         .line_height(px(18.))
+}
+
+pub(crate) fn chip(
+    id: impl Into<ElementId>,
+    label: impl Into<gpui_kit::SharedString>,
+    selected: bool,
+    palette: Palette,
+) -> Button {
+    let label = label.into();
+    Button::new(id)
+        .small()
+        .ghost()
+        .when(!label.is_empty(), |button| button.label(label))
+        .selected(selected)
+        .when(selected, |chip| {
+            chip.bg(rgb(palette.accent).opacity(0.15))
+                .text_color(rgb(palette.accent))
+        })
+}
+
+pub(crate) fn submit_button(id: &'static str, label: &str, disabled: bool) -> Button {
+    Button::new(id)
+        .label(label.to_owned())
+        .primary()
+        .disabled(disabled)
+        .when(!disabled, |button| {
+            button.bg(rgb(0x22679e)).text_color(rgb(0xffffff))
+        })
 }
 
 pub fn badge(

@@ -89,6 +89,9 @@ impl DetailView {
             return;
         };
         self.tools.close_panel();
+        if matches!(panel, Panel::More) && self.tools.tags.is_none() {
+            self.load_video_tags(cx);
+        }
         self.tools.panel = Some(panel);
         self.tools.panel_origin = Some(origin);
         self.tools.notice = None;
@@ -215,7 +218,15 @@ impl DetailView {
         let video = self.video()?;
         let panel = self.video_panel_at(site)?;
         let (title, body) = match panel {
-            Panel::More => ("更多操作", self.more_video_actions(video, cx)),
+            Panel::More => (
+                "更多操作",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(self.more_video_actions(video, cx))
+                    .child(self.video_details(video, cx)),
+            ),
             Panel::Report => ("举报视频", self.video_report(video, cx)),
             Panel::Coins => ("投币", self.coin_options(cx)),
             Panel::Folders(data) => (
@@ -580,13 +591,12 @@ impl DetailView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(
+            .child(ui::nested_vertical_scroll(
                 div()
                     .id("video-folder-list")
                     .max_h(px(180.))
-                    .overflow_y_scroll()
                     .child(button_row().children(options)),
-            )
+            ))
             .child(
                 button_row().child(
                     self.video_button("apply-video-folders", "保存收藏", true)
@@ -685,13 +695,12 @@ impl DetailView {
             .flex_col()
             .gap_2()
             .when(parts.len() > 1, |panel| {
-                panel.child(
+                panel.child(ui::nested_vertical_scroll(
                     div()
                         .id("share-parts")
                         .max_h(px(150.))
-                        .overflow_y_scroll()
                         .child(button_row().children(options)),
-                )
+                ))
             })
             .child(
                 button_row()

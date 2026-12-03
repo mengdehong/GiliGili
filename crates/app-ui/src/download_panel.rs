@@ -354,10 +354,8 @@ impl DownloadPanel {
                     ),
             )
             .child(
-                div()
-                    .id("cache-episode-picker")
+                ui::nested_vertical_scroll(div().id("cache-episode-picker"))
                     .max_h(rems(13.))
-                    .overflow_y_scroll()
                     .child(
                         flow().children(selection.catalog.episodes.iter().enumerate().map(
                             |(index, episode)| {

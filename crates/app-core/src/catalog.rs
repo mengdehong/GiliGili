@@ -7,6 +7,7 @@ use http::HeaderValue;
 use std::{
     fmt,
     num::{NonZeroU32, NonZeroU64},
+    time::Duration,
 };
 use url::Url;
 #[derive(Clone)]
@@ -42,12 +43,14 @@ pub struct VideoPart {
     pub number: NonZeroU32,
     pub cid: NonZeroU64,
     pub title: String,
+    pub duration: Option<Duration>,
 }
 
 #[derive(Clone)]
 pub struct Episode {
     pub link: VideoLink,
     pub title: String,
+    pub duration: Option<Duration>,
 }
 
 impl Episode {

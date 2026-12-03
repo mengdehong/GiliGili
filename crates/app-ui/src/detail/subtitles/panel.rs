@@ -3,7 +3,6 @@ use gpui_kit::{
     component::{
         Sizable,
         button::Button,
-        checkbox::Checkbox,
         menu::{DropdownMenu, PopupMenuItem},
     },
     div,
@@ -21,18 +20,9 @@ use super::{DetailView, OptionsPage, Playback, Selection, TrackSource};
 
 impl DetailView {
     pub(in crate::detail) fn subtitle_button(&self, cx: &Context<Self>) -> Button {
-        let open = self.settings_open && self.options_page == OptionsPage::Subtitles;
-        ui::button("subtitles", "字幕", open)
-            .aria_expanded(open)
-            .on_click(cx.listener(|view, _, window, cx| {
-                view.settings_open =
-                    !view.settings_open || view.options_page != OptionsPage::Subtitles;
-                view.options_page = OptionsPage::Subtitles;
-                if view.is_player_fullscreen(window) {
-                    view.show_controls(window, cx);
-                }
-                cx.notify();
-            }))
+        ui::button("subtitles", "字幕", false).on_click(cx.listener(|view, _, window, cx| {
+            view.open_media_page(OptionsPage::Subtitles, window, cx);
+        }))
     }
 
     pub(in crate::detail) fn subtitle_options(&self, cx: &Context<Self>) -> Div {
@@ -178,14 +168,14 @@ impl DetailView {
                 |style| &mut style.bottom_margin,
                 cx,
             ))
-            .child(
-                Checkbox::new("drag-subtitles")
-                    .label("允许拖拽字幕")
-                    .checked(options.draggable)
-                    .on_change(cx.listener(|view, checked: &bool, _, cx| {
-                        view.edit_options(cx, |options| options.subtitles.draggable = *checked);
-                    })),
-            )
+            .child(self.playback_checkbox(
+                "drag-subtitles",
+                "允许拖拽字幕",
+                options.draggable,
+                cx.listener(|view, checked: &bool, _, cx| {
+                    view.edit_options(cx, |options| options.subtitles.draggable = *checked);
+                }),
+            ))
     }
 
     fn subtitle_export_row(&self, cx: &Context<Self>) -> Option<Div> {
@@ -255,7 +245,7 @@ impl DetailView {
         active: bool,
         cx: &Context<Self>,
     ) -> Button {
-        ui::button(id, label, active)
+        ui::chip(id, label, active, self.palette)
             .on_click(cx.listener(move |view, _, _, cx| view.select_subtitle(selection, cx)))
     }
 
@@ -269,14 +259,19 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> Div {
         let button = |sign: &'static str, delta| {
-            ui::button(SharedString::from(format!("{label}{sign}")), sign, false)
-                .accessibility_label(format!("{label}{sign}"))
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.edit_options(cx, |options| {
-                        let field = field(&mut options.subtitles);
-                        *field = field.saturating_add_signed(delta);
-                    });
-                }))
+            ui::chip(
+                SharedString::from(format!("{label}{sign}")),
+                sign,
+                false,
+                self.palette,
+            )
+            .accessibility_label(format!("{label}{sign}"))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.edit_options(cx, |options| {
+                    let field = field(&mut options.subtitles);
+                    *field = field.saturating_add_signed(delta);
+                });
+            }))
         };
         row(label)
             .child(button("−", -step))

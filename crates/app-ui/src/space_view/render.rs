@@ -5,36 +5,31 @@ use app_core::{
     space::content::{ContentItem, ContentKind, ItemTarget, Medal, Profile, SpaceTab},
 };
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Div, FontWeight, ObjectFit, Window,
+    AnyElement, ClipboardItem, Context, Div, ElementId, FontWeight, ObjectFit, Window,
     assets::IconName,
+    base::{Tab, Tabs},
     component::{
-        Disableable, Selectable,
+        ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
         input::Input,
         menu::{DropdownMenu, PopupMenuItem},
     },
     div,
     prelude::*,
-    px, rgb,
+    px, rgb, transparent_black,
 };
 
 use crate::{
     ShareMessage,
     gallery::{OpenGallery, Photo, VideoCardMenu, VideoCreator},
+    relations_view::OwnRelationsTab,
     ui::{self, Load, Read},
 };
 
-use super::{Content, Panel, SpaceEvent, SpaceView, search_label};
+use super::{Content, Copied, Mode, Panel, SpaceEvent, SpaceView, search_label};
 
 impl Render for SpaceView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let scale = f32::from(window.rem_size()) / 16.;
-        let inset = if self.width / scale < 560. {
-            12.
-        } else {
-            24. * scale
-        };
-        let width = (self.width - 2. * inset).clamp(1., 1120. * scale);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = match &self.profile {
             Load::Loading => ui::notice(self.palette, "正在加载用户空间…", None),
             Load::Failed(error) => {
@@ -44,23 +39,29 @@ impl Render for SpaceView {
                         .on_click(cx.listener(|view, _, window, cx| view.activate(window, cx))),
                 )
             }
-            Load::Ready(profile) => self.profile_page(profile, width, cx),
+            Load::Ready(profile) => self.profile_page(profile, cx),
         };
         div()
             .id("user-space")
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .px(px(inset))
+            .px(px(self.layout.inset))
             .py_4()
-            .child(div().w_full().max_w(px(width)).mx_auto().child(page))
-            .into_any_element()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(self.layout.width))
+                    .mx_auto()
+                    .child(page),
+            )
     }
 }
 
 impl SpaceView {
-    fn profile_page(&self, profile: &Profile, width: f32, cx: &Context<Self>) -> Div {
+    fn profile_page(&self, profile: &Profile, cx: &Context<Self>) -> Div {
         let selected = match &self.panel {
             Panel::Home => Some(SpaceTab::Home),
             Panel::Content(content) => Some(content.tab),
@@ -68,10 +69,8 @@ impl SpaceView {
         };
         let own = self.viewer == Some(profile.uid);
         let about: AnyElement = match &self.panel {
-            Panel::Home => self.home(profile, width, cx).into_any_element(),
-            Panel::Content(content) => self
-                .content_panel(profile, content, width, cx)
-                .into_any_element(),
+            Panel::Home => self.home(profile, cx).into_any_element(),
+            Panel::Content(content) => self.content_panel(profile, content, cx).into_any_element(),
             Panel::Medals(medals) => self.medal_panel(medals, cx).into_any_element(),
             Panel::Account => div()
                 .children(self.account.as_ref().map(|(view, _)| view.clone()))
@@ -84,33 +83,33 @@ impl SpaceView {
             .child(self.header(profile, cx))
             .children(self.relations.as_ref().map(|(view, _)| view.clone()))
             .child(
-                self.flow()
-                    .gap_1()
-                    .pt_1()
-                    .pb_2()
+                Tabs::new("space-tabs")
+                    .flex()
+                    .flex_wrap()
+                    .gap_x_1()
                     .border_b_1()
                     .border_color(rgb(self.palette.border))
                     .children(profile.tabs.iter().map(|tab| {
                         let kind = tab.kind;
-                        Button::new(("space-tab", kind as usize))
-                            .ghost()
-                            .label(kind.label())
-                            .selected(selected == Some(kind))
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.open_tab(kind, window, cx)
-                            }))
+                        self.profile_tab(
+                            ("space-tab", kind as usize),
+                            kind.label(),
+                            selected == Some(kind),
+                        )
+                        .on_click(
+                            cx.listener(move |view, _, window, cx| view.open_tab(kind, window, cx)),
+                        )
                     }))
                     .when(own, |row| {
                         row.child(
-                            Button::new("own-space-account")
-                                .ghost()
-                                .label("空间管理")
-                                .selected(matches!(self.panel, Panel::Account))
-                                .on_click(
-                                    cx.listener(|view, _, window, cx| {
-                                        view.open_account(window, cx)
-                                    }),
-                                ),
+                            self.profile_tab(
+                                "own-space-account",
+                                "空间管理",
+                                matches!(self.panel, Panel::Account),
+                            )
+                            .on_click(
+                                cx.listener(|view, _, window, cx| view.open_account(window, cx)),
+                            ),
                         )
                     }),
             )
@@ -123,42 +122,45 @@ impl SpaceView {
                     .as_ref()
                     .map(|error| self.muted(error.to_string())),
             )
-            .children(self.later_notice.as_ref().map(|notice| self.muted(notice.clone())))
+            .children(
+                self.later_notice
+                    .as_ref()
+                    .map(|notice| self.muted(notice.clone())),
+            )
             .child(about)
     }
 
+    fn profile_tab(&self, id: impl Into<ElementId>, label: &'static str, selected: bool) -> Tab {
+        let accent = rgb(self.palette.accent);
+        let hover = rgb(self.palette.hover);
+        Tab::new(id)
+            .accessibility_label(label)
+            .selected(selected)
+            .h_9()
+            .px_3()
+            .flex_none()
+            .cursor_pointer()
+            .whitespace_nowrap()
+            .border_b_2()
+            .border_color(transparent_black())
+            .text_sm()
+            .text_color(rgb(self.palette.muted))
+            .styles(|styles| styles.selected(|tab| tab.border_color(accent).text_color(accent)))
+            .hover(move |tab| tab.text_color(accent))
+            .focus_visible(move |tab| tab.bg(hover).text_color(accent))
+            .child(label)
+    }
+
     fn header(&self, profile: &Profile, cx: &Context<Self>) -> Div {
-        let uid = profile.uid;
-        let actions = self
-            .flow()
-            .child(
-                Button::new("share-space")
-                    .ghost()
-                    .icon(IconName::Copy)
-                    .label("分享主页")
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(
-                            LinkTarget::user_home(uid).into(),
-                        ));
-                        view.copied = Some("已复制主页链接");
-                        cx.notify();
-                    })),
-            )
-            .children(profile.medals_visible.then(|| {
-                Button::new("space-medals")
-                    .ghost()
-                    .label("粉丝勋章")
-                    .selected(matches!(self.panel, Panel::Medals(_)))
-                    .on_click(cx.listener(|view, _, _, cx| view.open_medals(cx)))
-            }))
-            .children(self.copied.map(|message| self.muted(message)));
+        let scale = self.layout.scale;
+        let narrow = self.layout.width / scale < 580.;
         self.card()
             .overflow_hidden()
             .when_some(profile.banner.as_ref(), |card, banner| {
                 card.child(
                     div()
                         .w_full()
-                        .h(px(124.))
+                        .h(px(144. * scale))
                         .child(ui::original_image(banner, ObjectFit::Cover)),
                 )
             })
@@ -171,66 +173,188 @@ impl SpaceView {
                     .child(
                         div()
                             .flex()
+                            .items_start()
                             .gap_3()
-                            .items_center()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(px(68.))
-                                    .rounded_full()
-                                    .overflow_hidden()
-                                    .child(ui::cover(profile.avatar.as_ref(), ObjectFit::Cover)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        self.flow()
-                                            .child(
-                                                div()
-                                                    .text_xl()
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .line_clamp(1)
-                                                    .child(profile.name.clone()),
-                                            )
-                                            .children(
-                                                profile
-                                                    .level
-                                                    .map(|level| self.muted(format!("LV{level}"))),
-                                            ),
-                                    )
-                                    .child(
-                                        Button::new("copy-space-uid")
-                                            .ghost()
-                                            .label(format!("UID {uid}"))
-                                            .self_start()
-                                            .on_click(cx.listener(move |view, _, _, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    uid.to_string(),
-                                                ));
-                                                view.copied = Some("已复制 UID");
-                                                cx.notify();
-                                            })),
-                                    ),
-                            ),
+                            .when(narrow, |row| row.flex_col())
+                            .child(self.identity(profile, cx))
+                            .child(self.profile_actions(profile, cx)),
                     )
                     .when(!profile.description.trim().is_empty(), |card| {
-                        card.child(
-                            div()
-                                .text_sm()
-                                .text_color(rgb(self.palette.muted))
-                                .child(profile.description.clone()),
-                        )
+                        card.child(self.muted(profile.description.clone()))
                     })
-                    .child(actions),
+                    .when(self.mode == Mode::Mine, |card| {
+                        card.child(
+                            self.flow()
+                                .child(self.metric(
+                                    "space-followings",
+                                    "关注",
+                                    profile.following,
+                                    OwnRelationsTab::Following,
+                                    cx,
+                                ))
+                                .child(self.metric(
+                                    "space-fans",
+                                    "粉丝",
+                                    profile.followers,
+                                    OwnRelationsTab::Fans,
+                                    cx,
+                                )),
+                        )
+                    }),
             )
     }
 
-    fn home(&self, profile: &Profile, width: f32, cx: &Context<Self>) -> Div {
+    fn profile_actions(&self, profile: &Profile, cx: &Context<Self>) -> Div {
+        let uid = profile.uid;
+        self.flow()
+            .child(
+                Button::new("share-space")
+                    .ghost()
+                    .icon(IconName::Copy)
+                    .label("分享主页")
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(
+                            LinkTarget::user_home(uid).into(),
+                        ));
+                        view.copied = Some(Copied::HomeLink);
+                        cx.notify();
+                    })),
+            )
+            .children(profile.medals_visible.then(|| {
+                Button::new("space-medals")
+                    .ghost()
+                    .label("粉丝勋章")
+                    .selected(matches!(self.panel, Panel::Medals(_)))
+                    .on_click(cx.listener(|view, _, _, cx| view.open_medals(cx)))
+            }))
+            .when(self.copied == Some(Copied::HomeLink), |row| {
+                row.child(self.muted("已复制主页链接"))
+            })
+    }
+
+    fn identity(&self, profile: &Profile, cx: &Context<Self>) -> Div {
+        let scale = self.layout.scale;
+        let uid = profile.uid;
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .max_w_full()
+            .gap_3()
+            .items_center()
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(82. * scale))
+                    .rounded_full()
+                    .border_4()
+                    .border_color(rgb(self.palette.surface))
+                    .overflow_hidden()
+                    .when(profile.banner.is_some(), |avatar| {
+                        avatar.mt(px(-46. * scale))
+                    })
+                    .child(ui::avatar(profile.avatar.as_ref())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_2xl()
+                                    .font_weight(FontWeight::BOLD)
+                                    .truncate()
+                                    .child(profile.name.clone()),
+                            )
+                            .children(profile.level.map(|level| {
+                                div()
+                                    .flex_none()
+                                    .rounded_full()
+                                    .px_2()
+                                    .py_0p5()
+                                    .bg(rgb(self.palette.info.tint))
+                                    .text_color(rgb(self.palette.info.ink))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(format!("LV{level}"))
+                            })),
+                    )
+                    .child(
+                        self.flow()
+                            .gap_y_0()
+                            .child(
+                                Button::new("copy-space-uid")
+                                    .ghost()
+                                    .small()
+                                    .px_0()
+                                    .max_w_full()
+                                    .group("space-uid")
+                                    .cursor_pointer()
+                                    .accessibility_label(format!("复制 UID {uid}"))
+                                    .child(
+                                        self.muted(format!("UID {uid}"))
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(cx.theme().mono_font_family.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("space-uid-icon")
+                                            .flex_none()
+                                            .opacity(0.)
+                                            .group_hover("space-uid", |icon| icon.opacity(1.))
+                                            .child(Icon::new(IconName::Copy).size(px(13. * scale))),
+                                    )
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            uid.to_string(),
+                                        ));
+                                        view.copied = Some(Copied::Uid);
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(self.copied == Some(Copied::Uid), |row| {
+                                row.child(self.muted("已复制 UID"))
+                            }),
+                    ),
+            )
+    }
+
+    fn metric(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        count: Option<u64>,
+        tab: OwnRelationsTab,
+        cx: &Context<Self>,
+    ) -> Button {
+        Button::new(id)
+            .ghost()
+            .small()
+            .cursor_pointer()
+            .accessibility_label(
+                count.map_or_else(|| label.to_owned(), |count| format!("{label} {count}")),
+            )
+            .children(count.map(|count| self.heading(count.to_string())))
+            .child(self.muted(label))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(SpaceEvent::Relations(tab))))
+    }
+
+    fn home(&self, profile: &Profile, cx: &Context<Self>) -> Div {
+        let preview_count = if self.mode == Mode::Mine {
+            usize::from(self.layout.grid.columns)
+        } else {
+            4
+        };
         div()
             .flex()
             .flex_col()
@@ -259,7 +383,7 @@ impl SpaceView {
                     .flex_col()
                     .gap_2()
                     .child(heading)
-                    .child(self.items(tab, kind, items.get(..4).unwrap_or(items), width, cx))
+                    .child(self.items(tab, kind, &items[..items.len().min(preview_count)], cx))
             }))
     }
 
@@ -317,13 +441,7 @@ impl SpaceView {
         ))
     }
 
-    fn content_panel(
-        &self,
-        profile: &Profile,
-        content: &Content,
-        width: f32,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn content_panel(&self, profile: &Profile, content: &Content, cx: &Context<Self>) -> Div {
         let kind = content.kind;
         let tab = content.tab;
         let subnav = if let Some((_, title)) = &content.collection {
@@ -375,7 +493,7 @@ impl SpaceView {
                 };
                 ui::notice(self.palette, message, None)
             }
-            Read::Ready(page) => self.items(tab, kind, &page.items, width, cx),
+            Read::Ready(page) => self.items(tab, kind, &page.items, cx),
         };
         let number = content.cursors.len();
         let next = matches!(&content.data, Read::Ready(page) if page.next.is_some());
@@ -460,27 +578,28 @@ impl SpaceView {
         tab: SpaceTab,
         kind: ContentKind,
         items: &[ContentItem],
-        width: f32,
         cx: &Context<Self>,
     ) -> Div {
-        let columns = ((width + 12.) / 235.).floor().clamp(1., 4.);
-        let card_width = ((width - (columns - 1.) * 12.) / columns).max(1.).floor();
+        let grid = self.layout.grid;
+        let cover_height = px((grid.width * 9. / 16.).min(200. * self.layout.scale));
+        let hover = rgb(self.palette.hover);
+        let border = rgb(self.palette.input);
         div().child(
-            div()
+            grid.container()
                 .id(("space-items", kind as usize))
-                .flex()
-                .flex_wrap()
-                .gap(px(12.))
+                .gap_y(px(grid.gap))
                 .children(items.iter().enumerate().map(|(index, item)| {
                     let target = item.target.clone();
                     let title = item.title.clone();
                     let clickable = !matches!(target, ItemTarget::None);
+                    let collection = matches!(target, ItemTarget::Collection(_));
                     let accent = self.palette.accent;
                     let share = share_card(kind, item);
                     let creator = match (kind, &self.profile) {
-                        (ContentKind::Videos | ContentKind::ChargingVideos, Load::Ready(profile)) => {
-                            VideoCreator::known(Some(profile.uid), &profile.name)
-                        }
+                        (
+                            ContentKind::Videos | ContentKind::ChargingVideos,
+                            Load::Ready(profile),
+                        ) => VideoCreator::known(Some(profile.uid), &profile.name),
                         _ => None,
                     };
                     let video = match &target {
@@ -489,11 +608,12 @@ impl SpaceView {
                         }
                         _ => None,
                     };
-                    let content = div().id(("space-item-content", index))
+                    let content = div()
+                        .id(("space-item-content", index))
                         .children(item.image.as_ref().map(|image| {
                             div()
                                 .w_full()
-                                .h(px((card_width * 9. / 16.).min(200.)))
+                                .h(cover_height)
                                 .child(ui::cover(Some(image), ObjectFit::Cover))
                         }))
                         .child(
@@ -532,9 +652,14 @@ impl SpaceView {
                         });
                     self.card()
                         .id(("space-item", index))
-                        .w(px(card_width))
-                        .flex_none()
+                        .min_w_0()
                         .overflow_hidden()
+                        .when(collection, |card| {
+                            card.bg(rgb(self.palette.chrome).opacity(0.5))
+                        })
+                        .when(clickable, |card| {
+                            card.hover(move |card| card.bg(hover).border_color(border))
+                        })
                         .child(VideoCardMenu::bind(content, video))
                         .when(!item.pictures.is_empty(), |card| {
                             let photos = item.pictures.iter().map(Photo::from).collect::<Vec<_>>();
@@ -543,14 +668,20 @@ impl SpaceView {
                             } else {
                                 "查看图片"
                             };
-                            card.child(self.flow().px_2().pb_2().child(
-                                Button::new("space-open-gallery")
-                                    .ghost()
-                                    .label(label)
-                                    .on_click(move |_, window, cx| {
-                                        OpenGallery { photos: photos.clone(), index: 0 }.open(window, cx);
-                                    }),
-                            ))
+                            card.child(
+                                self.flow().px_2().pb_2().child(
+                                    Button::new("space-open-gallery")
+                                        .ghost()
+                                        .label(label)
+                                        .on_click(move |_, window, cx| {
+                                            OpenGallery {
+                                                photos: photos.clone(),
+                                                index: 0,
+                                            }
+                                            .open(window, cx);
+                                        }),
+                                ),
+                            )
                         })
                         .when(share.is_some() || item.dynamic_video.is_some(), |card| {
                             card.child(
@@ -591,9 +722,11 @@ impl SpaceView {
             .dropdown_menu(move |menu, _, _| {
                 let view = view.clone();
                 let video = video.clone();
-                menu.item(PopupMenuItem::new("加入稍后再看").on_click(move |_, _, cx| {
-                    let _ = view.update(cx, |view, cx| view.add_watch_later(video.clone(), cx));
-                }))
+                menu.item(
+                    PopupMenuItem::new("加入稍后再看").on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |view, cx| view.add_watch_later(video.clone(), cx));
+                    }),
+                )
             })
     }
 

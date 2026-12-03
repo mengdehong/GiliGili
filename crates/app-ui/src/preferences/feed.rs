@@ -7,16 +7,26 @@ use super::contains_keyword;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct FeedPrefs {
-    pub source: Source,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
     pub keep_on_refresh: bool,
     pub show_marker: bool,
     pub filters: Filters,
 }
 
+impl FeedPrefs {
+    pub const SOURCES: [(Option<Source>, &'static str); 4] = [
+        (None, "自动"),
+        (Some(Source::App), Source::App.label()),
+        (Some(Source::Web), Source::Web.label()),
+        (Some(Source::Desktop), Source::Desktop.label()),
+    ];
+}
+
 impl Default for FeedPrefs {
     fn default() -> Self {
         Self {
-            source: Source::default(),
+            source: None,
             keep_on_refresh: true,
             show_marker: true,
             filters: Filters::default(),
@@ -129,6 +139,12 @@ mod tests {
 
     use super::*;
     use crate::preferences::parse_keywords;
+
+    #[test]
+    fn default_recommendations_do_not_persist_a_manual_source() {
+        let prefs = serde_json::to_value(FeedPrefs::default()).unwrap();
+        assert_eq!(prefs.get("source"), None);
+    }
 
     #[test]
     fn filters_titles_and_categories_in_their_respective_scopes() {

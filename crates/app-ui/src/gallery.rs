@@ -1,5 +1,6 @@
 mod cover;
 mod export;
+mod lightbox;
 mod video_card;
 
 use app_core::{SITE, comments::Picture, image_url};
@@ -30,6 +31,7 @@ use media_core::{
 
 use self::export::{Save, SaveStatus};
 use cover::VideoCover;
+pub(crate) use lightbox::{Lightbox, OpenLightbox, bind_keys as bind_lightbox_keys};
 pub(crate) use cover::{CoverActivation, CoverPress};
 pub(crate) use video_card::{VideoCardAction, VideoCardMenu, VideoCreator};
 

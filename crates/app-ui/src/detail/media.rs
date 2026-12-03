@@ -523,12 +523,20 @@ impl DetailView {
         cx.notify();
     }
 
-    fn open_media_page(&mut self, page: OptionsPage, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::detail) fn open_media_page(
+        &mut self,
+        page: OptionsPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if page == OptionsPage::Timer {
             self.timer
                 .update(cx, |timer, cx| timer.set_layout(self.palette, false, cx));
         }
-        self.settings_open = !self.settings_open || self.options_page != page;
+        let open = self.control_panel != Some(super::chrome::ControlPanel::Settings)
+            || self.options_page != page;
+        self.close_control_panel();
+        self.control_panel = open.then_some(super::chrome::ControlPanel::Settings);
         self.options_page = page;
         if self.is_player_fullscreen(window) {
             self.show_controls(window, cx);
@@ -573,8 +581,13 @@ impl DetailView {
             ui::player::text_button("track-settings", button_label, cx)
                 .px_2()
                 .max_w(px(104.))
-                .tooltip(tooltip)
-                .aria_expanded(self.settings_open && self.options_page == OptionsPage::Media)
+                .when(self.control_panel.is_none(), |button| {
+                    button.tooltip(tooltip)
+                })
+                .aria_expanded(
+                    self.control_panel == Some(super::chrome::ControlPanel::Settings)
+                        && self.options_page == OptionsPage::Media,
+                )
                 .on_click(cx.listener(|view, _, window, cx| {
                     view.open_media_page(OptionsPage::Media, window, cx);
                 })),
@@ -586,7 +599,7 @@ impl DetailView {
         if !self.cached_audio()
             && matches!(&self.detail, Load::Ready(video) if !video.detail.interactive)
         {
-            buttons.push(
+            buttons.push((
                 ui::button(
                     "audio-mode",
                     if self.media.audio_only {
@@ -597,6 +610,7 @@ impl DetailView {
                     false,
                 )
                 .on_click(cx.listener(|view, _, window, cx| {
+                    view.close_control_panel();
                     view.media.audio_only = !view.media.audio_only;
                     view.fullscreen.pending = false;
                     if view.is_player_fullscreen(window) && view.media.audio_only {
@@ -607,27 +621,40 @@ impl DetailView {
                     } else {
                         OptionsPage::Media
                     };
-                    view.settings_open = view.media.audio_only;
+                    view.control_panel = view
+                        .media
+                        .audio_only
+                        .then_some(super::chrome::ControlPanel::Settings);
                     view.restart_selection(window, cx);
                     cx.notify();
                 })),
-            );
+                if self.media.audio_only {
+                    "media-video"
+                } else {
+                    "sound-high"
+                },
+            ));
         }
         if self.media.audio_only {
-            buttons.push(
+            buttons.push((
                 ui::button("audio-playlist", "音频播放列表", false).on_click(cx.listener(
                     |view, _, window, cx| view.open_media_page(OptionsPage::Audio, window, cx),
                 )),
-            );
+                "list-video",
+            ));
         }
-        buttons.push(
+        buttons.push((
             ui::button("shutdown-timer", &self.timer.read(cx).label(), false).on_click(
                 cx.listener(|view, _, window, cx| {
                     view.open_media_page(OptionsPage::Timer, window, cx)
                 }),
             ),
-        );
+            "clock",
+        ));
         buttons
+            .into_iter()
+            .map(|(button, icon)| self.menu_row(button, icon, None, cx))
+            .collect()
     }
 
     pub(super) fn media_options(&self, cx: &Context<Self>) -> Div {
@@ -645,10 +672,14 @@ impl DetailView {
                     .child(
                         super::options::row("画质")
                             .child(
-                                ui::button(
+                                ui::chip(
                                     "stream-quality-auto",
-                                    current_auto_label.as_deref().unwrap_or(auto_label),
+                                    current_auto_label
+                                        .as_deref()
+                                        .unwrap_or(auto_label)
+                                        .to_owned(),
                                     automatic,
+                                    self.palette,
                                 )
                                 .on_click(cx.listener(
                                     |view, _, window, cx| view.select_automatic_quality(window, cx),
@@ -657,10 +688,11 @@ impl DetailView {
                             .children(streams.catalog.video.iter().filter_map(|track| {
                                 let quality = track.quality;
                                 qualities.insert(quality).then(|| {
-                                    ui::button(
+                                    ui::chip(
                                         ("stream-quality", quality as usize),
-                                        &track.label,
+                                        track.label.clone(),
                                         !automatic && quality == current.quality,
+                                        self.palette,
                                     )
                                     .on_click(cx.listener(
                                         move |view, _, window, cx| {
@@ -677,10 +709,11 @@ impl DetailView {
                                     let codec =
                                         track.codec.filter(|_| track.quality == current.quality)?;
                                     Some(
-                                        ui::button(
+                                        ui::chip(
                                             ("stream-codec", index),
                                             codec.label(),
                                             index == selection.video,
+                                            self.palette,
                                         )
                                         .on_click(
                                             cx.listener(move |view, _, window, cx| {
@@ -711,10 +744,11 @@ impl DetailView {
                             .iter()
                             .enumerate()
                             .map(|(index, track)| {
-                                ui::button(
+                                ui::chip(
                                     ("stream-audio", index),
-                                    &track.label,
+                                    track.label.clone(),
                                     selection.audio == Some(index),
+                                    self.palette,
                                 )
                                 .on_click(cx.listener(
                                     move |view, _, window, cx| {
@@ -754,13 +788,19 @@ impl DetailView {
             .filter(|host| hosts.contains(host));
         let mut row = super::options::row("首选视频 CDN")
             .child(
-                ui::button("cdn-auto", "自动", active.is_none())
+                ui::chip("cdn-auto", "自动", active.is_none(), self.palette)
                     .on_click(cx.listener(|view, _, window, cx| view.set_cdn(None, window, cx))),
             )
             .children(hosts.iter().cloned().enumerate().map(|(index, host)| {
-                ui::button(("cdn-host", index), &host, active == Some(&host)).on_click(cx.listener(
-                    move |view, _, window, cx| view.set_cdn(Some(host.clone()), window, cx),
-                ))
+                ui::chip(
+                    ("cdn-host", index),
+                    host.clone(),
+                    active == Some(&host),
+                    self.palette,
+                )
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.set_cdn(Some(host.clone()), window, cx)
+                }))
             }));
         if !hosts.is_empty() {
             row = row.child(if matches!(self.media.tests, CdnTests::Running { .. }) {

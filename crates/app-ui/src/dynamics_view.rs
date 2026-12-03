@@ -505,6 +505,10 @@ impl DynamicsView {
         }
     }
 
+    pub(crate) fn has_overlay(&self) -> bool {
+        self.composer.is_some() || self.panel.is_some() || self.menu.is_some()
+    }
+
     pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some((editor, _)) = &self.composer {
             if !editor.read(cx).is_submitting() {

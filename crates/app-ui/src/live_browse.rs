@@ -26,6 +26,7 @@ use crate::{
     content::{BrowseCardLayout, CardGrid, PaginationTrigger},
     detail::VideoIdentity,
     live_view::room_from_url,
+    navigation::chrome::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab},
     ui::{self, AppendPage, DialogSize, Palette, Read},
 };
 
@@ -34,10 +35,13 @@ enum Scope {
     #[default]
     Hot,
     Following,
-    Area {
-        parent: NonZeroU32,
-        child: Option<NonZeroU32>,
-    },
+    Area(Option<AreaSelection>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AreaSelection {
+    parent: NonZeroU32,
+    child: Option<NonZeroU32>,
 }
 
 impl Scope {
@@ -56,10 +60,11 @@ impl Scope {
                     .live_following(page, identity.account().cookie)
                     .map(Some)
             }
-            Self::Area { parent, child } => api
+            Self::Area(Some(AreaSelection { parent, child })) => api
                 .live_directory()
                 .live_area_rooms(parent, child, page)
                 .map(Some),
+            Self::Area(None) => unreachable!(),
         }
     }
 
@@ -67,7 +72,7 @@ impl Scope {
         match self {
             Self::Hot => "暂无热门直播",
             Self::Following => "关注的主播暂未开播",
-            Self::Area { .. } => "当前分区暂无直播",
+            Self::Area(_) => "当前分区暂无直播",
         }
     }
 }
@@ -148,13 +153,13 @@ impl MainView {
 
     pub(crate) fn enter_live_browse(&mut self, cx: &mut Context<Self>) {
         let page = self.live_page();
-        if matches!(page.live().borrow().areas, Read::Idle) {
+        let state = page.live().borrow();
+        let load_areas = state.scope == Scope::Area(None) && matches!(state.areas, Read::Idle);
+        let load_rooms = matches!(state.list.load, AppendPage::Available(NonZeroU32::MIN));
+        drop(state);
+        if load_areas {
             Self::load_live_areas(page, cx);
-        }
-        if matches!(
-            page.live().borrow().list.load,
-            AppendPage::Available(NonZeroU32::MIN)
-        ) {
+        } else if load_rooms {
             Self::load_live_rooms(page, cx);
         }
     }
@@ -191,7 +196,14 @@ impl MainView {
         state.list = RoomList::default();
         drop(state);
         page.reset_scroll();
-        Self::load_live_rooms(page, cx);
+        if scope == Scope::Area(None) {
+            if !matches!(page.live().borrow().areas, Read::Loading { .. }) {
+                Self::load_live_areas(page, cx);
+            }
+        } else {
+            Self::load_live_rooms(page, cx);
+        }
+        cx.notify();
     }
 
     fn load_live_areas(page: &Rc<PageState>, cx: &mut Context<Self>) {
@@ -204,7 +216,25 @@ impl MainView {
                 .await;
             let Some(page) = visit.upgrade() else { return };
             let _ = view.update(cx, |_, cx| {
-                page.live().borrow_mut().areas = result.into();
+                let parent = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|areas| areas.first())
+                    .map(|area| area.id);
+                let mut state = page.live().borrow_mut();
+                state.areas = result.into();
+                let pending = state.scope == Scope::Area(None);
+                drop(state);
+                if let Some(parent) = parent.filter(|_| pending) {
+                    Self::select_live_scope(
+                        &page,
+                        Scope::Area(Some(AreaSelection {
+                            parent,
+                            child: None,
+                        })),
+                        cx,
+                    );
+                }
                 cx.notify();
             });
         });
@@ -216,6 +246,9 @@ impl MainView {
         let visit = Rc::downgrade(page);
         let mut state = page.live().borrow_mut();
         let scope = state.scope;
+        if scope == Scope::Area(None) {
+            return;
+        }
         let Some(page_number) = state.list.load.page_to_load() else {
             return;
         };
@@ -256,55 +289,103 @@ impl MainView {
         cx.notify();
     }
 
+    pub(crate) fn live_toolbar_tabs(&self, cx: &Context<Self>) -> Vec<ToolbarTab> {
+        let page = self.live_page();
+        let active = page.live().borrow().scope;
+        [
+            (Scope::Hot, "热门"),
+            (Scope::Following, "关注"),
+            (Scope::Area(None), "全部分区"),
+        ]
+        .into_iter()
+        .map(|(scope, label)| {
+            let selected = scope == active
+                || matches!((scope, active), (Scope::Area(_), Scope::Area(_)));
+            ToolbarTab::new(
+                label,
+                selected,
+                Self::live_click(page, cx, move |_, page, _, cx| {
+                    let scope = if scope == Scope::Area(None) {
+                        let state = page.live().borrow();
+                        if matches!(state.scope, Scope::Area(_)) {
+                            return;
+                        }
+                        let selected = match &state.areas {
+                            Read::Ready(areas) => areas.first().map(|area| AreaSelection {
+                                parent: area.id,
+                                child: None,
+                            }),
+                            _ => None,
+                        };
+                        Scope::Area(selected)
+                    } else {
+                        scope
+                    };
+                    Self::select_live_scope(page, scope, cx);
+                }),
+            )
+        })
+        .collect()
+    }
+
+    pub(crate) fn live_toolbar_actions(&self, cx: &Context<Self>) -> [ToolbarButton; 2] {
+        [
+            ToolbarButton::icon(
+                Self::icon_button(
+                    "live-refresh",
+                    IconName::RefreshCw,
+                    "刷新直播",
+                    TOOLBAR_BUTTON,
+                )
+                .on_click(Self::live_click(
+                    self.live_page(),
+                    cx,
+                    |_, page, _, cx| {
+                        if page.live().borrow().scope == Scope::Area(None) {
+                            Self::load_live_areas(page, cx);
+                        } else {
+                            page.live().borrow_mut().list = RoomList::default();
+                            page.reset_scroll();
+                            Self::load_live_rooms(page, cx);
+                        }
+                    },
+                )),
+            ),
+            ToolbarButton::icon(
+                Self::icon_button(
+                    "live-room-entry-trigger",
+                    IconName::LogIn,
+                    "打开直播间",
+                    TOOLBAR_BUTTON,
+                )
+                .accessibility_id("live-room-entry-trigger")
+                .on_click(
+                    cx.listener(|view, _, window, cx| view.open_live_room_dialog(window, cx)),
+                ),
+            ),
+        ]
+    }
+
     pub(crate) fn live_browse_contents(
         &self,
-        width: f32,
+        grid: CardGrid,
         palette: Palette,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
         let page = self.live_page();
         let scope = page.live().borrow().scope;
-        let tabs = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .flex_wrap()
-            .gap_2()
-            .children(
-                [(Scope::Hot, "热门"), (Scope::Following, "关注")]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (item, label))| {
-                        ui::button(("live-tab", index), label, scope == item).on_click(
-                            Self::live_click(page, cx, move |_, page, _, cx| {
-                                Self::select_live_scope(page, item, cx);
-                            }),
-                        )
-                    }),
-            )
-            .children(Self::live_area_tabs(page, palette, cx));
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                div().flex().items_start().gap_2().child(tabs).child(
-                    Self::icon_button(
-                        "live-room-entry-trigger",
-                        IconName::LogIn,
-                        "打开直播间",
-                        32.,
-                    )
-                    .flex_none()
-                    .accessibility_id("live-room-entry-trigger")
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.open_live_room_dialog(window, cx);
-                    })),
-                ),
-            )
-            .children(Self::live_area_filters(page, cx))
-            .child(self.live_room_cards(page, width, palette, window, cx))
+            .when(matches!(scope, Scope::Area(_)), |body| {
+                body.child(Self::live_area_tabs(page, palette, cx))
+                    .children(Self::live_area_filters(page, palette, cx))
+            })
+            .when(scope != Scope::Area(None), |body| {
+                body.child(self.live_room_cards(page, grid, palette, window, cx))
+            })
     }
 
     fn open_live_room_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -354,41 +435,41 @@ impl MainView {
         }
     }
 
-    fn live_area_tabs(
-        page: &Rc<PageState>,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Vec<gpui_kit::AnyElement> {
+    fn live_area_tabs(page: &Rc<PageState>, palette: Palette, cx: &Context<Self>) -> Div {
         let state = page.live().borrow();
+        let retry = || {
+            ui::button("live-areas-retry", "重新加载分区", false).on_click(Self::live_click(
+                page,
+                cx,
+                |_, page, _, cx| Self::load_live_areas(page, cx),
+            ))
+        };
         match &state.areas {
-            Read::Idle | Read::Loading { .. } => vec![],
-            Read::Failed(error) => vec![
-                ui::notice(palette, "分区加载失败", Some(&error.to_string()))
-                    .child(ui::button("live-areas-retry", "重新加载分区", false).on_click(
-                        Self::live_click(page, cx, |_, page, _, cx| {
-                            Self::load_live_areas(page, cx);
-                        }),
-                    ))
-                    .into_any_element(),
-            ],
-            Read::Ready(areas) => areas
-                .iter()
-                .map(|area| {
-                    let parent = area.id;
-                    let selected = matches!(state.scope, Scope::Area { parent: current, .. } if current == parent);
-                    ui::button(("live-area", parent.get() as usize), &area.name, selected)
-                        .on_click(Self::live_click(page, cx, move |_, page, _, cx| {
-                            Self::select_live_scope(page, Scope::Area { parent, child: None }, cx);
-                        }))
-                        .into_any_element()
-                })
-                .collect(),
+            Read::Idle | Read::Loading { .. } => ui::notice(palette, "正在加载分区…", None),
+            Read::Failed(error) => {
+                ui::notice(palette, "分区加载失败", Some(&error.to_string())).child(retry())
+            }
+            Read::Ready(areas) if areas.is_empty() => {
+                ui::notice(palette, "暂无直播分区", None).child(retry())
+            }
+            Read::Ready(areas) => div().flex().flex_wrap().gap_2().children(areas.iter().map(|area| {
+                let parent = area.id;
+                let selected = matches!(state.scope, Scope::Area(Some(selection)) if selection.parent == parent);
+                ui::chip(("live-area", parent.get() as usize), area.name.clone(), selected, palette)
+                    .on_click(Self::live_click(page, cx, move |_, page, _, cx| {
+                        Self::select_live_scope(page, Scope::Area(Some(AreaSelection { parent, child: None })), cx);
+                    }))
+            })),
         }
     }
 
-    fn live_area_filters(page: &Rc<PageState>, cx: &Context<Self>) -> Option<Div> {
+    fn live_area_filters(
+        page: &Rc<PageState>,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         let state = page.live().borrow();
-        let Scope::Area { parent, child } = state.scope else {
+        let Scope::Area(Some(AreaSelection { parent, child })) = state.scope else {
             return None;
         };
         let Read::Ready(areas) = &state.areas else {
@@ -410,8 +491,9 @@ impl MainView {
         let view = cx.weak_entity();
         let visit = Rc::downgrade(page);
         let subareas = Button::new("live-subareas")
+            .ghost()
             .label(format!("子分区 · {selected}"))
-            .icon(IconName::ChevronDown)
+            .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
                 menu = menu.scrollable(true).max_h(px(340.));
                 for (id, label) in &options {
@@ -426,7 +508,7 @@ impl MainView {
                                     if let Some(page) = view.active_page(&visit) {
                                         Self::select_live_scope(
                                             &page,
-                                            Scope::Area { parent, child: id },
+                                            Scope::Area(Some(AreaSelection { parent, child: id })),
                                             cx,
                                         );
                                     }
@@ -448,10 +530,11 @@ impl MainView {
                         .into_iter()
                         .enumerate()
                         .map(|(index, preview)| {
-                            ui::button(
+                            ui::chip(
                                 ("live-preview", index),
                                 preview.label(),
                                 preview == state.preview,
+                                palette,
                             )
                             .on_click(Self::live_click(
                                 page,
@@ -469,7 +552,7 @@ impl MainView {
     fn live_room_cards(
         &self,
         page: &Rc<PageState>,
-        width: f32,
+        grid: CardGrid,
         palette: Palette,
         window: &Window,
         cx: &Context<Self>,
@@ -513,7 +596,6 @@ impl MainView {
         };
 
         let scope = state.scope;
-        let grid = CardGrid::videos(width, &self.settings);
         let scale = self.settings.scale();
         let body = div()
             .flex()
@@ -538,7 +620,7 @@ impl MainView {
                             };
                             let state = page.live().borrow();
                             let preview = match state.scope {
-                                Scope::Area { .. } => state.preview,
+                                Scope::Area(_) => state.preview,
                                 _ => Preview::Cover,
                             };
                             rows.render(|index| {

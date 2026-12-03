@@ -1,9 +1,10 @@
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, IntoElement, ObjectFit, SharedString, Window,
+    AnyElement, App, Context, Div, Entity, FontWeight, IntoElement, ObjectFit, SharedString,
+    Window,
     accesskit::Role,
     assets::IconName,
     component::{
-        Disableable, Sizable,
+        Disableable, Selectable, Sizable, Size,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::Input,
@@ -22,6 +23,7 @@ use app_core::{
 use crate::{
     content::list_playback_buttons,
     gallery::{VideoCardMenu, VideoCreator},
+    navigation::chrome::ToolbarButton,
     ui,
 };
 use url::Url;
@@ -41,74 +43,9 @@ impl Render for SearchView {
         } else {
             24. * scale
         });
-        let value = self.input.read(cx).value();
-        let term = value.trim();
-        let uid = numeric_uid(term);
-        let default = BrowseHints::entity(cx)
-            .read(cx)
-            .default
-            .as_ref()
-            .filter(|_| value.is_empty());
-        let bar = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div().min_w_0().flex_1().child(
-                    Input::new(&self.input)
-                        .h(px((36. * scale).clamp(28., 48.)))
-                        .cleanable(true)
-                        .when_some(default, |input, hint| {
-                            let label = if matches!(hint, BrowseHint::Failed(_)) {
-                                "换词失败，重试"
-                            } else {
-                                "换一个搜索推荐"
-                            };
-                            input.suffix(
-                                Button::new("next-default-search")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::RefreshCw)
-                                    .accessibility_label(label)
-                                    .tooltip(label)
-                                    .disabled(hint.is_loading())
-                                    .on_click(|_, _, cx| {
-                                        BrowseHints::entity(cx)
-                                            .clone()
-                                            .update(cx, BrowseHints::reload_default);
-                                    }),
-                            )
-                        }),
-                ),
-            )
-            .child(
-                ui::button("submit-search", "搜索", true).on_click(cx.listener(
-                    |view, _, window, cx| {
-                        view.submit(window, cx);
-                    },
-                )),
-            )
-            .child(
-                ui::button("search-options", "选项", self.options_open).on_click(cx.listener(
-                    |view, _, _, cx| {
-                        view.options_open = !view.options_open;
-                        cx.notify();
-                    },
-                )),
-            );
-        let suggestions = &self.suggestions.words;
-        let body = match &self.results {
-            Some(results) => self.results_panel(results, cx).into_any_element(),
-            None => self
-                .home_panel((width - 2. * f32::from(inset)) / scale, cx)
-                .into_any_element(),
-        };
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(
+        let uid = numeric_uid(self.input.read(cx).value().trim());
+        let feedback = (uid.is_some() || self.link_request.is_some() || self.notice.is_some())
+            .then(|| {
                 div()
                     .flex_none()
                     .bg(rgb(self.palette.surface))
@@ -124,7 +61,6 @@ impl Render for SearchView {
                             .flex()
                             .flex_col()
                             .gap_2()
-                            .child(bar)
                             .children(uid.map(|uid| {
                                 div().flex().child(
                                     ui::button("open-uid", "打开 UID 主页", false).on_click(
@@ -146,8 +82,21 @@ impl Render for SearchView {
                                     .map(|_| self.note("正在解析短链接…")),
                             )
                             .children(self.notice.as_ref().map(|notice| self.note(notice.clone()))),
-                    ),
-            )
+                    )
+            });
+        let suggestions = &self.suggestions.words;
+        let body = match &self.results {
+            Some(results) => self.results_panel(results, cx).into_any_element(),
+            None => self
+                .home_panel((width - 2. * f32::from(inset)) / scale, cx)
+                .into_any_element(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .children(feedback)
             .child(
                 div()
                     .id("search-content")
@@ -180,6 +129,78 @@ impl Render for SearchView {
 }
 
 impl SearchView {
+    pub(crate) fn toolbar_input(
+        &self,
+        view: &Entity<Self>,
+        scale: f32,
+        window: &Window,
+        cx: &App,
+    ) -> Input {
+        let default = BrowseHints::entity(cx)
+            .read(cx)
+            .default
+            .as_ref()
+            .filter(|_| self.input.read(cx).value().is_empty());
+        let icon_size = Size::Size(px(24. * scale));
+        Styled::h(Input::new(&self.input), px(36. * scale))
+            .text_size(px(14. * scale))
+            .line_height(px(20. * scale))
+            .cleanable(true)
+            .prefix(
+                Button::new("submit-search")
+                    .ghost()
+                    .with_size(icon_size)
+                    .icon(IconName::Search)
+                    .accessibility_label("搜索")
+                    .tooltip("搜索")
+                    .on_click(
+                        window.listener_for(view, |view, _, window, cx| view.submit(window, cx)),
+                    ),
+            )
+            .when_some(default, |input, hint| {
+                let label = if matches!(hint, BrowseHint::Failed(_)) {
+                    "换词失败，重试"
+                } else {
+                    "换一个搜索推荐"
+                };
+                input.suffix(
+                    Button::new("next-default-search")
+                        .ghost()
+                        .with_size(icon_size)
+                        .icon(IconName::RefreshCw)
+                        .accessibility_label(label)
+                        .tooltip(label)
+                        .disabled(hint.is_loading())
+                        .on_click(|_, _, cx| {
+                            BrowseHints::entity(cx)
+                                .clone()
+                                .update(cx, BrowseHints::reload_default);
+                        }),
+                )
+            })
+    }
+
+    pub(crate) fn toolbar_action(&self, view: &Entity<Self>, window: &Window) -> ToolbarButton {
+        let label = "筛选选项";
+        ToolbarButton::labeled(
+            Button::new("search-options")
+                .ghost()
+                .icon(IconName::Settings)
+                .accessibility_label(label)
+                .selected(self.options_open)
+                .aria_expanded(self.options_open)
+                .on_click(window.listener_for(view, |view, _, _, cx| {
+                    view.options_open = !view.options_open;
+                    if view.options_open {
+                        view.scroll.set_offset(Default::default());
+                    }
+                    cx.notify();
+                })),
+            label,
+            112.,
+        )
+    }
+
     fn home_panel(&self, width: f32, cx: &Context<Self>) -> Div {
         let history = match &self.history {
             Ok(history) if history.terms.is_empty() => None,

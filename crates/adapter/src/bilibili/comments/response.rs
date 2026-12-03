@@ -8,8 +8,8 @@ use serde_json::Value;
 use url::Url;
 
 use super::{
-    Author, Comment, Content, Emote, Page, Picture, Pin, RequestError, Subject, SubjectKind, Vote,
-    subject_kind,
+    Author, Comment, Content, Emote, EmoteSize, Page, Picture, Pin, RequestError, Subject,
+    SubjectKind, Vote, subject_kind,
 };
 
 pub(super) fn page(value: &Value, prior_offset: Option<&str>) -> Page {
@@ -214,6 +214,7 @@ pub(super) fn dynamic(html: &str, id: NonZeroU64) -> Result<Content, RequestErro
                                 token: token.into(),
                                 url,
                                 label: emote_label(token),
+                                size: emote_size(emoji),
                             },
                         );
                     }
@@ -280,10 +281,22 @@ fn emote(value: &Value, token: &str) -> Option<Emote> {
     Some(Emote {
         token: token.into(),
         url: asset(&value["url"])?,
-        label: text(&value["jump_title"])
-            .or_else(|| text(&value["meta"]["alias"]))
-            .map_or_else(|| emote_label(token), str::to_owned),
+        label: if token.contains('_') {
+            emote_label(token)
+        } else {
+            text(&value["jump_title"])
+                .or_else(|| text(&value["meta"]["alias"]))
+                .map_or_else(|| emote_label(token), str::to_owned)
+        },
+        size: emote_size(value),
     })
+}
+
+fn emote_size(value: &Value) -> EmoteSize {
+    match number(&value["meta"]["size"]) {
+        Some(2) => EmoteSize::Large,
+        _ => EmoteSize::Small,
+    }
 }
 
 fn emote_label(token: &str) -> String {
@@ -291,7 +304,7 @@ fn emote_label(token: &str) -> String {
         .strip_prefix('[')
         .and_then(|name| name.strip_suffix(']'))
         .unwrap_or(token)
-        .into()
+        .replacen('_', " · ", 1)
 }
 
 pub(super) fn number(value: &Value) -> Option<u64> {
@@ -383,7 +396,7 @@ mod tests {
                     "member": { "mid": "7", "uname": "测试" },
                     "folder": { "is_folded": true },
                     "content": {
-                        "message": "@测试 [doge] 商品",
+                        "message": "@测试 [doge] [香奈美·追寻那道光_委屈] 商品",
                         "at_name_to_mid": { "测试": "7" },
                         "jump_url": {
                             "商品": {
@@ -394,7 +407,10 @@ mod tests {
                         "pictures": [
                             { "img_src": "//i0.hdslb.com/image.png", "img_width": "16", "img_height": 32 }
                         ],
-                        "emote": { "[doge]": { "url": "//i0.hdslb.com/emote.png" } }
+                        "emote": {
+                            "[doge]": { "url": "//i0.hdslb.com/emote.png", "meta": { "size": 1 } },
+                            "[香奈美·追寻那道光_委屈]": { "url": "//i0.hdslb.com/dress.png", "meta": { "size": 2 } }
+                        }
                     }
                 }
             ],
@@ -411,6 +427,10 @@ mod tests {
         assert_eq!(item.mentions["测试"].get(), 7);
         assert_eq!(item.links["商品"], "https://www.bilibili.com/");
         assert_eq!(item.emotes["[doge]"].label, "doge");
+        assert_eq!(item.emotes["[doge]"].size, EmoteSize::Small);
+        let dress = &item.emotes["[香奈美·追寻那道光_委屈]"];
+        assert_eq!(dress.size, EmoteSize::Large);
+        assert_eq!(dress.label, "香奈美·追寻那道光 · 委屈");
         assert_eq!(item.pictures[0].height, 32);
     }
 }

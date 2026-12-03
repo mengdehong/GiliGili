@@ -49,8 +49,10 @@ impl DetailView {
                 .session
                 .as_ref()
                 .is_some_and(|session| session.device().protocol() == protocol);
-            ui::button(label, label, active)
-                .on_click(cx.listener(move |view, _, _, cx| view.discover_devices(protocol, cx)))
+            ui::button(label, label, active).on_click(cx.listener(move |view, _, _, cx| {
+                view.close_control_panel();
+                view.discover_devices(protocol, cx);
+            }))
         })
     }
 

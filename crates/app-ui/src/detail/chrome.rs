@@ -1,10 +1,11 @@
 use gpui_kit::{
-    Anchor, Context, Div, Window,
+    Anchor, Context, Div, SharedString, Window,
     component::{
-        Disableable, Icon, Selectable,
+        ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
-        menu::{DropdownMenu, PopupMenuItem},
+        kbd::Kbd,
         popover::Popover,
+        slider::Slider,
     },
     div, linear_color_stop, linear_gradient,
     prelude::*,
@@ -14,12 +15,34 @@ use media_core::playback::{Phase, Status};
 
 use crate::{
     CurrentSettings,
-    shortcuts::{Shortcut, THEATER_KEYS, display_key},
+    shortcuts::{PLAYER, Shortcut, display_key},
     ui::{player, theme::player as player_color},
-    volume_control,
 };
 
 use super::{DetailView, Progress, SEEK_SECONDS, options::rate_label, seek};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ControlPanel {
+    Speed,
+    Settings,
+    Volume,
+    DanmakuStyle,
+    DanmakuSettings,
+    More,
+    Seek,
+    Info,
+    Segments,
+    DanmakuList,
+}
+
+impl ControlPanel {
+    fn trigger(self) -> Self {
+        match self {
+            Self::Seek | Self::Info | Self::Segments | Self::DanmakuList => Self::More,
+            panel => panel,
+        }
+    }
+}
 
 impl DetailView {
     pub(super) fn poster_play(&self, hint: Option<String>, cx: &Context<Self>) -> Div {
@@ -107,8 +130,11 @@ impl DetailView {
             _ => ("play", "播放"),
         };
         let video = !self.media.audio_only;
-        let danmaku = self.has_danmaku_toolbar().then(|| self.danmaku_toolbar(cx));
+        let popup_width = (width - 40.).max(1.);
         let stacked = self.stacks_controls(width);
+        let danmaku = self
+            .has_danmaku_toolbar()
+            .then(|| self.danmaku_toolbar(popup_width, stacked, cx));
         let quality_label_width = if danmaku.is_some() && !stacked {
             660.
         } else {
@@ -138,15 +164,22 @@ impl DetailView {
                             .items_center()
                             .gap_1()
                             .child(
-                                player::icon_button("toggle", icon, label, cx)
-                                    .disabled(matches!(self.playback, super::Playback::Resolving))
-                                    .on_click(
-                                        cx.listener(|view, _, window, cx| view.toggle(window, cx)),
-                                    ),
+                                self.control_icon(
+                                    "toggle",
+                                    icon,
+                                    label,
+                                    Some(Shortcut::PlayPause),
+                                    cx,
+                                )
+                                .disabled(matches!(self.playback, super::Playback::Resolving))
+                                .on_click(
+                                    cx.listener(|view, _, window, cx| view.toggle(window, cx)),
+                                ),
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(px(11.))
+                                    .font_family(cx.theme().mono_font_family.clone())
                                     .line_height(px(16.))
                                     .whitespace_nowrap()
                                     .child(format!(
@@ -164,17 +197,30 @@ impl DetailView {
                             .items_center()
                             .gap_1()
                             .children(self.stream_button(width < quality_label_width, cx))
-                            .child(self.speed_menu(cx))
-                            .child(self.settings_button(cx))
-                            .child(volume_control::popover(
-                                self.player_volume(),
-                                &self.volume_slider,
-                                Self::toggle_player_mute,
-                                cx,
-                            ))
+                            .child(self.speed_menu(popup_width, cx))
+                            .child(
+                                self.control_popover(
+                                    "player-settings-popover",
+                                    ControlPanel::Settings,
+                                    false,
+                                    self.control_icon(
+                                        "playback-settings",
+                                        "settings",
+                                        "播放设置",
+                                        None,
+                                        cx,
+                                    ),
+                                    popup_width.min(540.),
+                                    (self.control_panel == Some(ControlPanel::Settings))
+                                        .then(|| self.settings_panel(cx)),
+                                    cx,
+                                ),
+                            )
+                            .child(self.volume_menu(popup_width, cx))
                             .child(self.control_menu(
                                 active.map(|(status, _)| status),
                                 fullscreen,
+                                popup_width,
                                 cx,
                             ))
                             .when(self.theater_available(window), |row| {
@@ -183,25 +229,21 @@ impl DetailView {
                                 } else {
                                     "影院模式"
                                 };
-                                let key = cx
-                                    .global::<CurrentSettings>()
-                                    .0
-                                    .shortcuts
-                                    .keys(Shortcut::Theater, THEATER_KEYS)
-                                    .next();
                                 row.child(
-                                    player::icon_button("theater", "media-video", label, cx)
-                                        .when_some(key, |button, key| {
-                                            button.tooltip(format!(
-                                                "{label} ({})",
-                                                display_key(key, cx.platform_info().os)
-                                            ))
-                                        })
-                                        .selected(self.theater)
-                                        .toggled(self.theater)
-                                        .on_click(cx.listener(|view, _, window, cx| {
+                                    self.control_icon(
+                                        "theater",
+                                        "media-video",
+                                        label,
+                                        Some(Shortcut::Theater),
+                                        cx,
+                                    )
+                                    .selected(self.theater)
+                                    .toggled(self.theater)
+                                    .on_click(cx.listener(
+                                        |view, _, window, cx| {
                                             view.toggle_theater(window, cx);
-                                        })),
+                                        },
+                                    )),
                                 )
                             })
                             .when(video, |row| {
@@ -212,57 +254,248 @@ impl DetailView {
             .children(lower.map(|toolbar| toolbar.w_full().mx_auto()))
     }
 
-    fn speed_menu(&self, cx: &Context<Self>) -> impl IntoElement {
-        let weak = cx.weak_entity();
-        let rates = self.options.rates.clone();
+    pub(super) fn close_control_panel(&mut self) {
+        if self.control_panel == Some(ControlPanel::Segments) {
+            self.close_segment_panel();
+        }
+        if self.control_panel == Some(ControlPanel::DanmakuSettings) {
+            self.clear_danmaku_rule_editor();
+        }
+        self.control_panel = None;
+    }
+
+    pub(super) fn control_icon(
+        &self,
+        id: &'static str,
+        icon: &'static str,
+        label: impl Into<SharedString>,
+        shortcut: Option<Shortcut>,
+        cx: &Context<Self>,
+    ) -> Button {
+        let label = label.into();
+        player::icon_control(id, icon, label.clone(), cx).when(
+            self.control_panel.is_none(),
+            |button| {
+                if let Some(key) = shortcut.and_then(|shortcut| self.shortcut_label(shortcut, cx)) {
+                    button.tooltip(format!("{label}  [{key}]"))
+                } else {
+                    button.tooltip(label)
+                }
+            },
+        )
+    }
+
+    pub(super) fn shortcut_label(&self, shortcut: Shortcut, cx: &Context<Self>) -> Option<String> {
+        let defaults = PLAYER.iter().find(|(id, _, _)| *id == shortcut)?.2;
+        let key = cx
+            .global::<CurrentSettings>()
+            .0
+            .shortcuts
+            .keys(shortcut, defaults)
+            .next()?;
+        Some(display_key(key, cx.platform_info().os))
+    }
+
+    pub(super) fn control_popover(
+        &self,
+        id: &'static str,
+        panel: ControlPanel,
+        lower_row: bool,
+        trigger: Button,
+        width: f32,
+        content: Option<Div>,
+        cx: &Context<Self>,
+    ) -> Popover {
+        let open = self
+            .control_panel
+            .is_some_and(|active| active.trigger() == panel);
+        let anchor = match panel {
+            ControlPanel::DanmakuStyle | ControlPanel::DanmakuSettings => Anchor::BottomLeft,
+            _ => Anchor::BottomRight,
+        };
+        let gap = if lower_row {
+            player::CONTROL_SIZE + 10.
+        } else {
+            6.
+        };
+        Popover::new(id)
+            .anchor(anchor)
+            .offset(px(gap))
+            .open(open)
+            .when(panel == ControlPanel::DanmakuStyle, |popover| {
+                popover.track_focus(&self.danmaku_style_focus)
+            })
+            .trigger(trigger.aria_expanded(open))
+            .on_open_change(cx.listener(move |view, opening: &bool, window, cx| {
+                if *opening {
+                    view.close_control_panel();
+                    view.control_panel = Some(panel);
+                    if panel == ControlPanel::DanmakuStyle {
+                        view.load_danmaku_membership(cx);
+                    }
+                } else if view
+                    .control_panel
+                    .is_some_and(|active| active.trigger() == panel)
+                {
+                    view.close_control_panel();
+                }
+                view.show_controls(window, cx);
+                cx.notify();
+            }))
+            .children(content.map(|content| {
+                div()
+                    .id("control-popover-scroll")
+                    .w(px(width))
+                    .max_w_full()
+                    .max_h(px(self.content_height * 0.55))
+                    .overflow_y_scroll()
+                    .when(panel == ControlPanel::DanmakuStyle, |content| {
+                        content.track_focus(&self.danmaku_style_focus)
+                    })
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .child(content)
+            }))
+    }
+
+    fn speed_menu(&self, width: f32, cx: &Context<Self>) -> Popover {
         let selected = self.video_options().rate;
         let label = if selected == 100 {
             "倍速".into()
         } else {
             rate_label(selected)
         };
-        player::text_button("speed-menu", label, cx)
-            .tooltip("播放倍速")
-            .w(px(42.))
-            .px_0()
-            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
-                for &rate in &rates {
-                    let weak = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(rate_label(rate))
-                            .checked(rate == selected)
-                            .on_click(move |_, _, cx| {
-                                let _ =
-                                    weak.update(cx, |view, cx| view.set_shortcut_rate(rate, cx));
-                            }),
-                    );
-                }
-                menu
-            })
+        let content = (self.control_panel == Some(ControlPanel::Speed)).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .children(self.options.rates.iter().map(|&rate| {
+                    crate::ui::chip(
+                        ("player-rate", rate as usize),
+                        rate_label(rate),
+                        rate == selected,
+                        self.palette,
+                    )
+                    .w_full()
+                    .justify_start()
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.close_control_panel();
+                        view.set_shortcut_rate(rate, cx);
+                        view.show_controls(window, cx);
+                    }))
+                }))
+        });
+        self.control_popover(
+            "player-speed-popover",
+            ControlPanel::Speed,
+            false,
+            player::text_button("speed-menu", label, cx)
+                .w(px(42.))
+                .px_0()
+                .when(self.control_panel.is_none(), |button| {
+                    button.tooltip("播放倍速")
+                }),
+            width.min(128.),
+            content,
+            cx,
+        )
+    }
+
+    fn volume_menu(&self, width: f32, cx: &Context<Self>) -> Popover {
+        let volume = self.player_volume();
+        let muted = volume.level == 0;
+        let label = format!("音量 {}%", volume.level);
+        let trigger = self.control_icon(
+            "player-volume-button",
+            if muted { "sound-off" } else { "sound-high" },
+            label.clone(),
+            Some(Shortcut::Mute),
+            cx,
+        );
+        let content = (self.control_panel == Some(ControlPanel::Volume)).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .font_features(crate::ui::tabular_numbers())
+                .child(label)
+                .child(
+                    Slider::new(&self.volume_slider)
+                        .horizontal()
+                        .accessibility_label("音量"),
+                )
+                .child(
+                    crate::ui::chip(
+                        "player-mute",
+                        if muted { "取消静音" } else { "静音" },
+                        muted,
+                        self.palette,
+                    )
+                    .on_click(
+                        cx.listener(|view, _, window, cx| view.toggle_player_mute(window, cx)),
+                    ),
+                )
+        });
+        self.control_popover(
+            "player-volume",
+            ControlPanel::Volume,
+            false,
+            trigger,
+            width.min(180.),
+            content,
+            cx,
+        )
     }
 
     fn control_menu(
         &self,
         status: Option<&Status>,
         fullscreen: bool,
+        width: f32,
         cx: &Context<Self>,
     ) -> Popover {
-        let weak = cx.weak_entity();
-        let status = status.cloned();
-        Popover::new("player-controls-menu")
-            .anchor(Anchor::BottomRight)
-            .trigger(player::icon_button(
-                "more-player",
-                "more-horiz",
-                "更多播放操作",
-                cx,
-            ))
-            .content(move |_, _, cx| {
-                weak.update(cx, |view, cx| {
-                    view.control_menu_body(status.as_ref(), fullscreen, cx)
-                })
-                .unwrap_or_else(|_| div())
-            })
+        let (panel_width, content) = match self.control_panel {
+            Some(ControlPanel::More) => {
+                (252., Some(self.control_menu_body(status, fullscreen, cx)))
+            }
+            Some(ControlPanel::Info) => (380., Some(self.info_panel(cx))),
+            Some(ControlPanel::Seek) => (280., Some(self.seek_editor(cx))),
+            Some(ControlPanel::Segments) => (540., self.segment_panel(cx)),
+            Some(ControlPanel::DanmakuList) => (420., self.danmaku_list(cx)),
+            _ => (252., None),
+        };
+        self.control_popover(
+            "player-controls-menu",
+            ControlPanel::More,
+            false,
+            self.control_icon("more-player", "more-horiz", "更多播放操作", None, cx),
+            width.min(panel_width),
+            content,
+            cx,
+        )
+    }
+
+    pub(super) fn menu_row(
+        &self,
+        button: Button,
+        icon: &'static str,
+        shortcut: Option<Shortcut>,
+        cx: &Context<Self>,
+    ) -> Button {
+        button
+            .ghost()
+            .small()
+            .w_full()
+            .justify_start()
+            .icon(
+                Icon::empty()
+                    .path(format!("iconoir/{icon}.svg"))
+                    .size(px(16.)),
+            )
+            .child(div().flex_1())
+            .when_some(
+                shortcut.and_then(|shortcut| self.shortcut_label(shortcut, cx)),
+                |button, key| button.child(Kbd::label(key)),
+            )
     }
 
     fn control_menu_body(
@@ -271,76 +504,138 @@ impl DetailView {
         fullscreen: bool,
         cx: &Context<Self>,
     ) -> Div {
-        let active = status.is_some();
+        let row = |button, icon, shortcut| self.menu_row(button, icon, shortcut, cx);
+        let button = |id, label| crate::ui::button(id, label, false);
+        let group = || div().flex().flex_col().gap(px(1.));
+        let has_video = !self.media.audio_only;
+        let can_list = has_video && self.cached.is_none() && self.source.video_link().is_some();
         div()
-            .w(px(286.))
-            .p_1()
             .flex()
-            .flex_wrap()
-            .gap_2()
-            .when(active, |menu| {
-                menu.child(
-                    crate::ui::button("rewind", "快退 10 秒", false)
-                        .on_click(cx.listener(|view, _, _, cx| view.seek(-SEEK_SECONDS, cx))),
-                )
-                .child(
-                    crate::ui::button("forward", "快进 10 秒", false)
-                        .on_click(cx.listener(|view, _, _, cx| view.seek(SEEK_SECONDS, cx))),
-                )
-            })
-            .when(status.is_some_and(seek::can_seek), |menu| {
-                menu.child(self.seek_button(cx))
-            })
-            .children(status.and_then(|status| self.chapter_button(status, cx)))
-            .children(self.segments_button(cx))
-            .children(self.manual_segment_button(cx))
-            .when(
-                self.source.video_link().is_some() && !self.media.audio_only,
-                |menu| {
-                    menu.child(self.subtitle_button(cx))
-                        .when(self.cached.is_none(), |menu| {
-                            menu.child(self.danmaku_list_button(cx))
-                        })
-                },
-            )
-            .children(self.translation_button(cx))
-            .children(self.media_buttons(cx))
-            .when(
-                !self.media.audio_only && (!fullscreen || self.options.show_screenshot),
-                |menu| menu.child(self.screenshot_button(cx)),
-            )
-            .when(fullscreen, |menu| {
-                menu.child(
-                    crate::ui::button("lock-controls", "锁定控件", false).on_click(
-                        cx.listener(|view, _, window, cx| view.toggle_control_lock(window, cx)),
-                    ),
-                )
-            })
-            .when(!fullscreen && !self.media.audio_only, |menu| {
-                menu.children(self.player_window_buttons(cx))
-            })
-            .when(
-                !self.media.audio_only
-                    && self.cached.is_none()
-                    && self.source.video_link().is_some(),
-                |menu| menu.children(self.cast_buttons(cx)),
+            .flex_col()
+            .child(
+                group()
+                    .when(status.is_some(), |group| {
+                        group.children(
+                            [
+                                (
+                                    "rewind",
+                                    "快退 10 秒",
+                                    "skip-prev",
+                                    Shortcut::SeekBackward,
+                                    -SEEK_SECONDS,
+                                ),
+                                (
+                                    "forward",
+                                    "快进 10 秒",
+                                    "skip-next",
+                                    Shortcut::SeekForward,
+                                    SEEK_SECONDS,
+                                ),
+                            ]
+                            .map(
+                                |(id, label, icon, shortcut, delta)| {
+                                    row(
+                                        button(id, label).on_click(cx.listener(
+                                            move |view, _, window, cx| {
+                                                view.close_control_panel();
+                                                view.seek(delta, cx);
+                                                view.show_controls(window, cx);
+                                                cx.notify();
+                                            },
+                                        )),
+                                        icon,
+                                        Some(shortcut),
+                                    )
+                                },
+                            ),
+                        )
+                    })
+                    .when(status.is_some_and(seek::can_seek), |group| {
+                        group.child(row(self.seek_button(cx), "clock", None))
+                    })
+                    .children(status.and_then(|status| self.chapter_button(status, cx)))
+                    .children(
+                        self.segments_button(cx)
+                            .map(|button| row(button, "list-video", None)),
+                    )
+                    .children(
+                        self.manual_segment_button(cx)
+                            .map(|button| row(button, "skip-next", Some(Shortcut::SkipOrCompose))),
+                    )
+                    .when(self.source.video_link().is_some() && has_video, |group| {
+                        group.child(row(self.subtitle_button(cx), "subtitles", None))
+                    })
+                    .when(can_list, |group| {
+                        group.child(row(
+                            self.danmaku_list_button(fullscreen, cx),
+                            "chat-lines",
+                            None,
+                        ))
+                    })
+                    .children(
+                        self.translation_button(cx)
+                            .map(|button| row(button, "sound-high", None)),
+                    )
+                    .children(self.media_buttons(cx)),
             )
             .child(
-                crate::ui::button("playback-information", "播放信息", self.info_open).on_click(
-                    cx.listener(|view, _, window, cx| {
-                        view.info_open = !view.info_open;
-                        view.show_controls(window, cx);
-                        cx.notify();
-                    }),
-                ),
+                group()
+                    .mt_1()
+                    .pt_1()
+                    .border_t_1()
+                    .border_color(rgb(self.palette.border))
+                    .when(
+                        has_video && (!fullscreen || self.options.show_screenshot),
+                        |group| {
+                            group.child(row(
+                                self.screenshot_button(cx),
+                                "camera",
+                                fullscreen.then_some(Shortcut::Screenshot),
+                            ))
+                        },
+                    )
+                    .when(fullscreen, |group| {
+                        group.child(row(
+                            button("lock-controls", "锁定控件").on_click(cx.listener(
+                                |view, _, window, cx| view.toggle_control_lock(window, cx),
+                            )),
+                            "shield",
+                            Some(Shortcut::Lock),
+                        ))
+                    })
+                    .when(!fullscreen && has_video, |group| {
+                        group.children(self.player_window_buttons(cx)).child(row(
+                            button("in-app-fullscreen", "应用内全屏").on_click(cx.listener(
+                                |view, _, window, cx| {
+                                    view.change_fullscreen(super::FullscreenMode::InApp, window, cx)
+                                },
+                            )),
+                            "expand",
+                            Some(Shortcut::InAppFullscreen),
+                        ))
+                    })
+                    .child(row(
+                        button("playback-information", "播放信息").on_click(cx.listener(
+                            |view, _, _, cx| {
+                                view.control_panel = Some(ControlPanel::Info);
+                                cx.notify();
+                            },
+                        )),
+                        "info-circle",
+                        None,
+                    )),
             )
-            .when(!fullscreen && !self.media.audio_only, |menu| {
+            .when(can_list, |menu| {
                 menu.child(
-                    crate::ui::button("in-app-fullscreen", "应用内全屏", false).on_click(
-                        cx.listener(|view, _, window, cx| {
-                            view.change_fullscreen(super::FullscreenMode::InApp, window, cx);
-                        }),
-                    ),
+                    group()
+                        .mt_1()
+                        .pt_1()
+                        .border_t_1()
+                        .border_color(rgb(self.palette.border))
+                        .children(
+                            self.cast_buttons(cx)
+                                .map(|button| row(button, "media-video", None)),
+                        ),
                 )
             })
     }

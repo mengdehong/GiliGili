@@ -1,11 +1,12 @@
 pub(crate) mod chrome;
+pub(crate) mod swipe;
 
 use std::{collections::HashMap, rc::Rc};
 
 use gpui_kit::{Entity, Subscription, assets::IconName};
 use serde::{Deserialize, Serialize};
 
-use crate::{detail::DetailView, library_view::LibraryView};
+use crate::detail::DetailView;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,7 +44,7 @@ impl Destination {
         Self::MENU[7].0,
     ];
 
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         Self::MENU[self as usize].1
     }
 
@@ -55,32 +56,21 @@ impl Destination {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HomeTab {
-    Live,
     #[default]
     Recommend,
     Popular,
     Ranking,
-    Anime,
     Film,
 }
 
 impl HomeTab {
-    pub const ALL: [Self; 6] = [
-        Self::Live,
-        Self::Recommend,
-        Self::Popular,
-        Self::Ranking,
-        Self::Anime,
-        Self::Film,
-    ];
+    pub const ALL: [Self; 4] = [Self::Recommend, Self::Popular, Self::Ranking, Self::Film];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Live => "直播",
             Self::Recommend => "推荐",
             Self::Popular => "热门",
             Self::Ranking => "分区",
-            Self::Anime => "番剧",
             Self::Film => "影视",
         }
     }
@@ -113,8 +103,8 @@ impl Library {
         match self {
             Self::History => "观看记录",
             Self::WatchLater => "稍后再看",
-            Self::Favorites => "收藏",
-            Self::Subscriptions => "订阅",
+            Self::Favorites => "我的收藏",
+            Self::Subscriptions => "我的订阅",
             Self::Offline => "离线缓存",
         }
     }
@@ -130,11 +120,42 @@ impl Library {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MineTab {
+    Library(Library),
+    Profile,
+    Connections,
+    Blacklist,
+}
+
+impl MineTab {
+    pub(crate) const PERSONAL_SPACE: [Self; 3] = [Self::Profile, Self::Connections, Self::Blacklist];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Library(item) => item.label(),
+            Self::Profile => "我的主页",
+            Self::Connections => "关注与粉丝",
+            Self::Blacklist => "屏蔽与黑名单",
+        }
+    }
+
+    pub(crate) fn icon(self) -> IconName {
+        match self {
+            Self::Library(item) => item.icon(),
+            Self::Profile => IconName::CircleUser,
+            Self::Connections => IconName::Users,
+            Self::Blacklist => IconName::Shield,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
     Home(HomeTab),
     Section(Destination),
-    Offline,
+    Mine(MineTab),
 }
 
 impl Page {
@@ -142,7 +163,7 @@ impl Page {
         match self {
             Self::Home(_) => Destination::Home,
             Self::Section(destination) => destination,
-            Self::Offline => Destination::Me,
+            Self::Mine(_) => Destination::Me,
         }
     }
 }
@@ -158,19 +179,16 @@ pub enum Route {
     PgcReviews(Entity<crate::pgc_reviews::PgcReviews>),
     Dynamics {
         view: Entity<crate::dynamics_view::DynamicsView>,
-        _events: Rc<Subscription>,
+        _subscriptions: Rc<[Subscription; 2]>,
     },
     Space {
         view: Entity<crate::space_view::SpaceView>,
         _events: Rc<Subscription>,
     },
-    Library {
-        view: Entity<LibraryView>,
-        _events: Rc<Subscription>,
-    },
     Favorites {
         view: Entity<crate::favorites_view::FavoritesView>,
         _events: Rc<Subscription>,
+        mine: Option<MineTab>,
     },
     Detail {
         view: Entity<DetailView>,
@@ -180,6 +198,16 @@ pub enum Route {
         view: Entity<crate::live_view::LiveView>,
         _volume: Rc<Subscription>,
     },
+}
+
+impl Route {
+    pub(crate) fn mine_tab(&self) -> Option<MineTab> {
+        match self {
+            Self::List(Page::Mine(tab), _) => Some(*tab),
+            Self::Favorites { mine, .. } => *mine,
+            _ => None,
+        }
+    }
 }
 
 pub struct History {
@@ -241,7 +269,7 @@ impl History {
             .rev()
             .find_map(|route| match route {
                 Route::List(page, _) => Some(page.destination()),
-                Route::Library { .. } => Some(Destination::Me),
+                Route::Favorites { mine: Some(_), .. } => Some(Destination::Me),
                 Route::Live { .. } => Some(Destination::Live),
                 Route::Dynamics { .. } => Some(Destination::Dynamics),
                 Route::Detail { .. }

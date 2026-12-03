@@ -64,6 +64,8 @@ impl Episode {
                 number: self.part,
                 cid: self.cid,
                 title: self.title.clone(),
+                duration: (self.duration_ms > 0)
+                    .then(|| std::time::Duration::from_millis(self.duration_ms)),
             }],
             playback: Ok(()),
         }

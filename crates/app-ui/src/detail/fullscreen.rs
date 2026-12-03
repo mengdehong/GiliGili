@@ -45,7 +45,6 @@ pub(super) struct Fullscreen {
     pub(super) visible: bool,
     hovered: bool,
     origin: Option<FocusHandle>,
-    pub(super) hint: chrome::Hint,
     timer: Option<Task<()>>,
 }
 
@@ -72,6 +71,7 @@ impl DetailView {
             return;
         }
         self.cancel_player_input(cx);
+        self.close_control_panel();
         if self.tools.panel_open() {
             self.dismiss_video_panel(window, cx);
         }
@@ -88,6 +88,7 @@ impl DetailView {
             origin: current.and(origin.clone()),
             ..Fullscreen::default()
         };
+        self.hint.clear();
         if current.is_some() {
             window.focus(&self.focus, cx);
             self.show_controls(window, cx);
@@ -102,11 +103,7 @@ impl DetailView {
         self.fullscreen.locked = !self.fullscreen.locked;
         if self.fullscreen.locked {
             self.fullscreen.timer.take();
-            self.settings_open = false;
-            self.info_open = false;
-            self.seek_input.open = false;
-            self.close_danmaku_panel();
-            self.close_segment_panel();
+            self.close_control_panel();
             self.tools.close_panel();
             self.cancel_player_input(cx);
         } else {
@@ -132,11 +129,7 @@ impl DetailView {
             || !matches!(&self.playback, Playback::Active {
                 status, progress: super::Progress::Following | super::Progress::Seeking { .. }, ..
             } if status.phase == Phase::Playing)
-            || self.settings_open
-            || self.info_open
-            || self.seek_input.open
-            || self.danmaku_panel_open()
-            || self.segment_panel_open()
+            || self.control_panel.is_some()
             || self.tools.panel_open()
     }
 
@@ -146,12 +139,7 @@ impl DetailView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.fullscreen.hint = chrome::Hint::show(
-            |view: &mut Self| &mut view.fullscreen.hint,
-            text,
-            window,
-            cx,
-        );
+        self.hint = chrome::Hint::show(|view: &mut Self| &mut view.hint, text, window, cx);
         cx.notify();
     }
 
@@ -261,7 +249,7 @@ impl DetailView {
         if !visibility.is_visible() {
             self.cancel_player_input(cx);
             self.fullscreen.timer.take();
-            self.fullscreen.hint.clear();
+            self.hint.clear();
         }
         let Playback::Active { player, status, .. } = &self.playback else {
             self.paused_while_hidden = false;
@@ -313,17 +301,8 @@ impl DetailView {
                             .id("fullscreen-options")
                             .max_h(viewport.height * 0.55)
                             .overflow_y_scroll()
-                            .when(self.settings_open, |panel| {
-                                panel.child(self.settings_panel(cx))
-                            })
-                            .when(self.info_open, |panel| panel.child(self.info_panel(cx)))
-                            .when(self.seek_input.open, |panel| {
-                                panel.child(self.seek_editor(cx))
-                            })
                             .children(self.video_feedback())
-                            .children(self.video_panel(ActionSite::Fullscreen, cx))
-                            .children(self.danmaku_panel(cx))
-                            .children(self.segment_panel(cx)),
+                            .children(self.video_panel(ActionSite::Fullscreen, cx)),
                     )
                     .when(
                         self.options.show_interactions && self.source.video_link().is_some(),
@@ -414,10 +393,11 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let label = if fullscreen { "退出全屏" } else { "全屏" };
-        chrome::icon_button(
+        self.control_icon(
             "toggle-fullscreen",
             if fullscreen { "collapse" } else { "expand" },
             label,
+            Some(crate::shortcuts::Shortcut::Fullscreen),
             cx,
         )
         .track_focus(&self.fullscreen_focus)

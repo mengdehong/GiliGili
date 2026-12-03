@@ -162,6 +162,10 @@ impl ArticleView {
         }
     }
 
+    pub(crate) fn is_editing(&self) -> bool {
+        self.editor.is_some()
+    }
+
     pub(crate) fn dismiss_editor(&mut self, cx: &mut Context<Self>) -> bool {
         let Some((editor, _)) = &self.editor else {
             return false;
