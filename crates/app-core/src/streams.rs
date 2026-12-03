@@ -1,4 +1,5 @@
 mod live;
+mod quality;
 
 use std::{collections::HashSet, num::NonZeroU64};
 
@@ -8,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 pub use live::{LiveArea, LiveRoom, LiveRoomInfo, LiveStream};
+pub use quality::{Rebuffering, RebufferingPhase, VideoQualityPreference};
 
 use crate::{RequestError, links::Bvid, pgc::PlaybackEpisode, segments::PgcSegment};
 
@@ -180,24 +182,25 @@ pub struct CdnEndpoint {
 impl StreamCatalog {
     pub fn default_selection(
         &self,
-        video: VideoQuality,
+        video: VideoQualityPreference,
         audio: AudioQuality,
         codecs: &[Codec],
     ) -> Selection {
-        let video = self
-            .video
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, track)| {
-                let codec = track
-                    .codec
-                    .and_then(|codec| codecs.iter().position(|&item| item == codec));
-                (
-                    quality_distance(track.quality, video.code()),
-                    codec.unwrap_or(usize::MAX),
-                )
-            })
-            .map_or(0, |(index, _)| index);
+        let video = match video {
+            VideoQualityPreference::Automatic => self.highest_video(codecs),
+            VideoQualityPreference::Fixed(video) => self
+                .video
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, track)| {
+                    (
+                        quality_distance(track.quality, video.code()),
+                        codec_rank(track.codec, codecs),
+                    )
+                })
+                .map(|(index, _)| index),
+        }
+        .unwrap_or(0);
         let audio = self
             .audio
             .iter()
@@ -208,6 +211,41 @@ impl StreamCatalog {
             })
             .map(|(index, _)| index);
         Selection { video, audio }
+    }
+
+    pub fn highest_video(&self, codecs: &[Codec]) -> Option<usize> {
+        let quality = self.video.iter().map(|track| track.quality).max()?;
+        self.video_for_quality(quality, None, codecs)
+    }
+
+    pub fn lower_video(&self, selection: Selection, codecs: &[Codec]) -> Option<usize> {
+        let current = self.video.get(selection.video)?;
+        let quality = self
+            .video
+            .iter()
+            .map(|track| track.quality)
+            .filter(|&quality| quality < current.quality)
+            .max()?;
+        self.video_for_quality(quality, current.codec, codecs)
+    }
+
+    pub fn video_for_quality(
+        &self,
+        quality: u32,
+        preferred_codec: Option<Codec>,
+        codecs: &[Codec],
+    ) -> Option<usize> {
+        self.video
+            .iter()
+            .enumerate()
+            .filter(|(_, track)| track.quality == quality)
+            .min_by_key(|(_, track)| {
+                (
+                    preferred_codec.is_some() && track.codec != preferred_codec,
+                    codec_rank(track.codec, codecs),
+                )
+            })
+            .map(|(index, _)| index)
     }
 
     pub fn media(
@@ -364,6 +402,12 @@ fn preferred_urls<'a>(
         )
 }
 
+fn codec_rank(codec: Option<Codec>, codecs: &[Codec]) -> usize {
+    codec
+        .and_then(|codec| codecs.iter().position(|&item| item == codec))
+        .unwrap_or(usize::MAX)
+}
+
 pub fn quality_distance(current: u32, preferred: u32) -> (bool, u32) {
     (current > preferred, current.abs_diff(preferred))
 }
@@ -394,4 +438,90 @@ pub trait StreamsPort {
         audio_only: bool,
         cookie: Option<&HeaderValue>,
     ) -> Result<LiveRoom, RequestError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automatic_starts_highest_and_steps_down_distinct_qualities() {
+        let catalog = StreamCatalog {
+            video: [
+                (80, Some(Codec::Hevc)),
+                (116, Some(Codec::Avc)),
+                (112, Some(Codec::Avc)),
+                (116, Some(Codec::Av1)),
+                (112, Some(Codec::Hevc)),
+                (64, None),
+                (112, Some(Codec::Av1)),
+                (80, Some(Codec::Avc)),
+            ]
+            .into_iter()
+            .map(|(quality, codec)| VideoTrack {
+                quality,
+                codec,
+                label: String::new(),
+                separate_audio: false,
+                sources: vec![],
+            })
+            .collect(),
+            audio: vec![],
+            translations: vec![],
+            translation: AudioTranslation::Off,
+            preview: false,
+            pgc_segments: vec![],
+            resume_position: None,
+            referer: String::new(),
+        };
+        let codecs = &[Codec::Hevc, Codec::Av1, Codec::Avc];
+        let initial = catalog.default_selection(
+            VideoQualityPreference::Automatic,
+            AudioQuality::default(),
+            codecs,
+        );
+        assert_eq!(initial.video, 3);
+        assert_eq!(catalog.lower_video(initial, codecs), Some(6));
+        assert_eq!(
+            catalog.lower_video(
+                Selection {
+                    video: 6,
+                    ..initial
+                },
+                codecs
+            ),
+            Some(0),
+        );
+        assert_eq!(
+            catalog.lower_video(
+                Selection {
+                    video: 5,
+                    ..initial
+                },
+                codecs
+            ),
+            None,
+        );
+        assert_eq!(catalog.video_for_quality(120, None, codecs), None);
+        assert_eq!(
+            catalog
+                .default_selection(
+                    VideoQualityPreference::Fixed(VideoQuality::P1080p60),
+                    AudioQuality::default(),
+                    codecs,
+                )
+                .video,
+            initial.video,
+        );
+        assert_eq!(
+            catalog
+                .default_selection(
+                    VideoQualityPreference::Fixed(VideoQuality::P720p60),
+                    AudioQuality::default(),
+                    codecs,
+                )
+                .video,
+            5,
+        );
+    }
 }

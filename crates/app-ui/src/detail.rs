@@ -948,6 +948,7 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) {
         self.cancel_player_input(cx);
+        self.media.reset_quality_monitor();
         let mut output = self.media_prefs.output(false, self.super_resolution(cx));
         output.volume = self.player_volume();
         let options = media_core::playback::Options {
@@ -1399,6 +1400,7 @@ impl DetailView {
                 let position = status.confirmed_position.filter(|_| confirmed);
                 media_track.publish(status, position, !self.interaction_waiting());
             }
+            self.watch_automatic_quality(window, cx);
             cx.notify();
         }
     }
@@ -1416,6 +1418,7 @@ impl DetailView {
         match event {
             SliderEvent::Change(SliderValue::Single(value)) => {
                 *progress = Progress::Dragging(f64::from(*value) * status.duration);
+                self.media.reset_quality_monitor();
                 self.cancel_segment_preview();
                 self.moving_segment_position();
             }
@@ -1458,7 +1461,8 @@ impl DetailView {
                     cx.notify();
                 }
                 Phase::Playing | Phase::Paused | Phase::Buffering => {
-                    player.send(Command::TogglePause)
+                    self.media.reset_quality_monitor();
+                    player.send(Command::TogglePause);
                 }
                 _ => {}
             },
@@ -1488,6 +1492,7 @@ impl DetailView {
             MediaCommand::Play => player.send(Command::SetPaused(false)),
             MediaCommand::Pause => {
                 self.paused_while_hidden = false;
+                self.media.reset_quality_monitor();
                 player.send(Command::SetPaused(true));
             }
             MediaCommand::Toggle => {
@@ -1542,6 +1547,7 @@ impl DetailView {
             self.seek_revision += 1;
             let revision = self.seek_revision;
             *progress = Progress::Seeking { position, revision };
+            self.media.reset_quality_monitor();
             player.send(Command::SeekTo { position, revision });
         }
     }

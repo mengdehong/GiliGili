@@ -1,4 +1,4 @@
-use app_core::streams::{AudioQuality, LiveQuality, VideoQuality};
+use app_core::streams::{AudioQuality, LiveQuality, VideoQuality, VideoQualityPreference};
 use gpui_kit::{
     AnyElement, Context, Div,
     assets::IconName,
@@ -261,11 +261,16 @@ fn profile_rows(
             labels[0],
             select(
                 labels[0],
-                VideoQuality::ALL
-                    .iter()
-                    .map(|&value| (value, value.label())),
-                profile.video,
-                move |prefs, value| access(prefs).video = value,
+                std::iter::once(VideoQualityPreference::Automatic)
+                    .chain(
+                        VideoQuality::ALL
+                            .iter()
+                            .copied()
+                            .map(VideoQualityPreference::Fixed),
+                    )
+                    .map(|value| (value, value.label())),
+                profile.video_quality,
+                move |prefs, value| access(prefs).video_quality = value,
                 cx,
             )
             .into_any_element(),

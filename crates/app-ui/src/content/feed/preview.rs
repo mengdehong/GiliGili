@@ -4,7 +4,7 @@ use app_core::{
     Application, RequestError,
     feed::Card,
     links::VideoId,
-    streams::{AudioQuality, Codec, StreamOptions, VideoQuality},
+    streams::{AudioQuality, Codec, StreamOptions, VideoQuality, VideoQualityPreference},
 };
 use gpui_kit::{AppContext, Context, Entity, Task, Window};
 use media_core::{
@@ -177,8 +177,11 @@ fn preview_source(api: &Application, card: &Card) -> Result<Source, RequestError
             translation: None,
         },
     )?;
-    let mut selection =
-        catalog.default_selection(VideoQuality::P360, AudioQuality::default(), &[Codec::Avc]);
+    let mut selection = catalog.default_selection(
+        VideoQualityPreference::Fixed(VideoQuality::P360),
+        AudioQuality::default(),
+        &[Codec::Avc],
+    );
     selection.audio = None;
     Ok(Source::Online(catalog.media(selection, None, false, false)))
 }

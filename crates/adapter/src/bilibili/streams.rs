@@ -544,7 +544,11 @@ mod tests {
         }))
         .unwrap();
         add_playback(&mut catalog, playback, VideoQuality::P1080.code());
-        let selected = catalog.default_selection(VideoQuality::P1080, AudioQuality::Kbps132, &[]);
+        let selected = catalog.default_selection(
+            VideoQualityPreference::Fixed(VideoQuality::P1080),
+            AudioQuality::Kbps132,
+            &[],
+        );
 
         let follows = catalog.media(selected, Some("mirror.example"), true, false);
         assert_eq!(follows.candidates[0].url, mirror);

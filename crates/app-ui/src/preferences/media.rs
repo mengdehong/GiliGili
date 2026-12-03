@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use app_core::streams::{AudioQuality, Codec, LiveQuality, VideoQuality};
+use app_core::streams::{AudioQuality, Codec, LiveQuality, VideoQualityPreference};
 use media_core::playlist::EndBehavior;
 
 use media_core::playback::{
@@ -56,7 +56,8 @@ fn metered_connection() -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct StreamPrefs {
-    pub video: VideoQuality,
+    #[serde(default)]
+    pub video_quality: VideoQualityPreference,
     pub audio: AudioQuality,
     pub codecs: Vec<Codec>,
     pub live: LiveQuality,
@@ -65,7 +66,7 @@ pub struct StreamPrefs {
 impl Default for StreamPrefs {
     fn default() -> Self {
         Self {
-            video: VideoQuality::P720,
+            video_quality: VideoQualityPreference::Automatic,
             audio: AudioQuality::Kbps192,
             codecs: Codec::ALL.to_vec(),
             live: LiveQuality::Original,
@@ -138,7 +139,6 @@ impl Default for MediaPrefs {
         Self {
             regular: StreamPrefs::default(),
             cellular: StreamPrefs {
-                video: VideoQuality::P480,
                 audio: AudioQuality::Kbps64,
                 live: LiveQuality::Fluent,
                 ..StreamPrefs::default()

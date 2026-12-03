@@ -1,12 +1,18 @@
 use gpui_kit::component::button::Button;
 mod translation;
 
-use std::{num::NonZeroU64, time::Duration};
+use std::{
+    num::NonZeroU64,
+    time::{Duration, Instant},
+};
 
 use app_core::{
     RequestError,
     pgc::PlaybackEpisode,
-    streams::{AudioTranslation, Selection, StreamCatalog},
+    streams::{
+        AudioTranslation, Rebuffering, RebufferingPhase, Selection, StreamCatalog, VideoQuality,
+        VideoQualityPreference,
+    },
 };
 use gpui_kit::{Context, Div, Task, Window, div, prelude::*, px, rgb};
 use media_core::source::LocalMedia;
@@ -20,7 +26,7 @@ use media_core::{
     source::Source,
 };
 
-use super::{DetailView, Load, OptionsPage, Playback};
+use super::{DetailView, Load, OptionsPage, Playback, Progress};
 
 pub(super) enum ResolvedPlayback {
     Local(Box<LocalMedia>),
@@ -40,6 +46,13 @@ struct SelectedStreams {
     catalog: StreamCatalog,
     selection: Selection,
     profile: StreamPrefs,
+    automatic: Option<AutomaticQuality>,
+}
+
+#[derive(Default)]
+struct AutomaticQuality {
+    buffering: Rebuffering,
+    timer: Option<Task<()>>,
 }
 
 impl SelectedStreams {
@@ -49,12 +62,12 @@ impl SelectedStreams {
             .selection
             .audio
             .map(|index| self.catalog.audio[index].quality);
-        let defaults = catalog.default_selection(profile.video, profile.audio, &profile.codecs);
+        let preferred = VideoQuality::from_code(video.quality)
+            .map_or(profile.video_quality, VideoQualityPreference::Fixed);
+        let defaults = catalog.default_selection(preferred, profile.audio, &profile.codecs);
         Selection {
             video: catalog
-                .video
-                .iter()
-                .position(|track| track.quality == video.quality && track.codec == video.codec)
+                .video_for_quality(video.quality, video.codec, &profile.codecs)
                 .unwrap_or(defaults.video),
             audio: audio
                 .and_then(|quality| {
@@ -88,8 +101,18 @@ impl MediaState {
         match playback {
             ResolvedPlayback::Local(local) => Source::Local(*local),
             ResolvedPlayback::Online(catalog, profile) => {
+                let automatic = self.streams.as_ref().map_or(
+                    profile.video_quality == VideoQualityPreference::Automatic,
+                    |streams| streams.automatic.is_some(),
+                );
                 let selection = self.streams.as_ref().map_or_else(
-                    || catalog.default_selection(profile.video, profile.audio, &profile.codecs),
+                    || {
+                        catalog.default_selection(
+                            profile.video_quality,
+                            profile.audio,
+                            &profile.codecs,
+                        )
+                    },
                     |streams| streams.selection_in(&catalog, &profile),
                 );
                 self.tests = CdnTests::Idle;
@@ -97,6 +120,7 @@ impl MediaState {
                     catalog,
                     selection,
                     profile,
+                    automatic: automatic.then(AutomaticQuality::default),
                 });
                 Source::Online(self.online_source(prefs).expect("streams were selected"))
             }
@@ -132,6 +156,16 @@ impl MediaState {
 
     pub(super) fn reset_picture(&mut self) {
         self.super_resolution = None;
+    }
+
+    pub(super) fn reset_quality_monitor(&mut self) {
+        if let Some(automatic) = self
+            .streams
+            .as_mut()
+            .and_then(|streams| streams.automatic.as_mut())
+        {
+            *automatic = AutomaticQuality::default();
+        }
     }
 }
 
@@ -237,6 +271,7 @@ impl DetailView {
     pub fn pause_for_timer(&mut self, cx: &mut Context<Self>) {
         self.play_on_load = false;
         self.paused_while_hidden = false;
+        self.media.reset_quality_monitor();
         match &mut self.playback {
             Playback::Active {
                 player,
@@ -335,42 +370,118 @@ impl DetailView {
     }
 
     fn select_quality(&mut self, quality: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(streams) = &self.media.streams else {
+        let Some(streams) = &mut self.media.streams else {
             return;
         };
-        let codec = streams.catalog.video[streams.selection.video].codec;
-        let Some((index, _)) = streams
+        let current = &streams.catalog.video[streams.selection.video];
+        let video = if current.quality == quality {
+            streams.selection.video
+        } else if let Some(video) =
+            streams
+                .catalog
+                .video_for_quality(quality, current.codec, &streams.profile.codecs)
+        {
+            video
+        } else {
+            return;
+        };
+        streams.automatic = None;
+        let selection = Selection {
+            video,
+            ..streams.selection
+        };
+        self.set_streams(selection, window, cx);
+        cx.notify();
+    }
+
+    fn select_automatic_quality(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(streams) = &mut self.media.streams else {
+            return;
+        };
+        if streams.automatic.is_some() {
+            return;
+        }
+        let Some(video) = streams.catalog.highest_video(&streams.profile.codecs) else {
+            return;
+        };
+        streams.automatic = Some(AutomaticQuality::default());
+        let selection = Selection {
+            video,
+            ..streams.selection
+        };
+        self.set_streams(selection, window, cx);
+        self.watch_automatic_quality(window, cx);
+        cx.notify();
+    }
+
+    fn rebuffering_phase(&self) -> RebufferingPhase {
+        if self.media.audio_only
+            || self.paused_while_hidden
+            || self.return_playback.is_some()
+            || self.previewing_segment()
+            || self.interaction_waiting()
+        {
+            return RebufferingPhase::Inactive;
+        }
+        match &self.playback {
+            Playback::Active {
+                status,
+                progress: Progress::Following,
+                ..
+            } if status.confirmed_position.is_some() => match status.phase {
+                Phase::Playing => RebufferingPhase::Playing,
+                Phase::Buffering => RebufferingPhase::Buffering,
+                _ => RebufferingPhase::Inactive,
+            },
+            _ => RebufferingPhase::Inactive,
+        }
+    }
+
+    pub(super) fn watch_automatic_quality(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .media
+            .streams
+            .as_ref()
+            .is_none_or(|streams| streams.automatic.is_none())
+        {
+            return;
+        }
+        let phase = self.rebuffering_phase();
+        let Some(streams) = &mut self.media.streams else {
+            return;
+        };
+        let Some(automatic) = &mut streams.automatic else {
+            return;
+        };
+        let Some(deadline) = automatic.buffering.observe(phase, Instant::now()) else {
+            automatic.timer = None;
+            return;
+        };
+        if automatic.timer.is_some() {
+            return;
+        }
+        let Some(video) = streams
             .catalog
-            .video
-            .iter()
-            .enumerate()
-            .filter(|(_, track)| track.quality == quality)
-            .min_by_key(|(_, track)| {
-                (
-                    codec != track.codec,
-                    track
-                        .codec
-                        .and_then(|codec| {
-                            streams
-                                .profile
-                                .codecs
-                                .iter()
-                                .position(|&item| item == codec)
-                        })
-                        .unwrap_or(usize::MAX),
-                )
-            })
+            .lower_video(streams.selection, &streams.profile.codecs)
         else {
             return;
         };
-        self.set_streams(
-            Selection {
-                video: index,
-                ..streams.selection
-            },
-            window,
-            cx,
-        );
+        let selection = Selection {
+            video,
+            ..streams.selection
+        };
+        automatic.timer = Some(cx.spawn_in(window, async move |view, cx| {
+            cx.background_executor()
+                .timer(deadline.saturating_duration_since(Instant::now()))
+                .await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                if view.rebuffering_phase() == RebufferingPhase::Buffering {
+                    view.set_streams(selection, window, cx);
+                } else {
+                    view.watch_automatic_quality(window, cx);
+                }
+            });
+        }));
     }
 
     fn set_cdn(&mut self, host: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -444,11 +555,25 @@ impl DetailView {
                     .as_str(),
             )
         };
+        let automatic = !self.media.audio_only && streams.automatic.is_some();
+        let auto_label = VideoQualityPreference::Automatic.label();
+        let button_label = if automatic {
+            auto_label
+        } else if compact {
+            kind
+        } else {
+            label
+        };
+        let tooltip = if automatic {
+            format!("{kind} · {auto_label} · {label}")
+        } else {
+            format!("{kind} · {label}")
+        };
         Some(
-            ui::player::text_button("track-settings", if compact { kind } else { label }, cx)
+            ui::player::text_button("track-settings", button_label, cx)
                 .px_2()
                 .max_w(px(104.))
-                .tooltip(format!("{kind} · {label}"))
+                .tooltip(tooltip)
                 .aria_expanded(self.settings_open && self.options_page == OptionsPage::Media)
                 .on_click(cx.listener(|view, _, window, cx| {
                     view.open_media_page(OptionsPage::Media, window, cx);
@@ -511,17 +636,31 @@ impl DetailView {
             let selection = streams.selection;
             let current = &streams.catalog.video[selection.video];
             if !self.media.audio_only {
+                let automatic = streams.automatic.is_some();
+                let auto_label = VideoQualityPreference::Automatic.label();
+                let current_auto_label =
+                    automatic.then(|| format!("{auto_label} · {}", current.label));
                 let mut qualities = std::collections::HashSet::new();
-                panel =
-                    panel
-                        .child(super::options::row("画质").children(
-                            streams.catalog.video.iter().filter_map(|track| {
+                panel = panel
+                    .child(
+                        super::options::row("画质")
+                            .child(
+                                ui::button(
+                                    "stream-quality-auto",
+                                    current_auto_label.as_deref().unwrap_or(auto_label),
+                                    automatic,
+                                )
+                                .on_click(cx.listener(
+                                    |view, _, window, cx| view.select_automatic_quality(window, cx),
+                                )),
+                            )
+                            .children(streams.catalog.video.iter().filter_map(|track| {
                                 let quality = track.quality;
                                 qualities.insert(quality).then(|| {
                                     ui::button(
                                         ("stream-quality", quality as usize),
                                         &track.label,
-                                        quality == current.quality,
+                                        !automatic && quality == current.quality,
                                     )
                                     .on_click(cx.listener(
                                         move |view, _, window, cx| {
@@ -529,9 +668,10 @@ impl DetailView {
                                         },
                                     ))
                                 })
-                            }),
-                        ))
-                        .child(super::options::row("视频编码").children(
+                            })),
+                    )
+                    .child(
+                        super::options::row("视频编码").children(
                             streams.catalog.video.iter().enumerate().filter_map(
                                 |(index, track)| {
                                     let codec =
@@ -557,7 +697,8 @@ impl DetailView {
                                     )
                                 },
                             ),
-                        ));
+                        ),
+                    );
             }
             if !streams.catalog.audio.is_empty()
                 && (self.media.audio_only || current.separate_audio)
