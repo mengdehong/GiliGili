@@ -8,7 +8,7 @@ use app_core::{
 use chrono::{DateTime, Local};
 use gpui_kit::{
     Anchor, AnyElement, App, Context, Div, FontWeight, ObjectFit, Pixels, RenderOnce, SharedString,
-    Window,
+    TextOverflow, Window,
     assets::IconName,
     component::{
         Disableable, Icon, Selectable, Sizable, Size,
@@ -788,6 +788,7 @@ impl MainView {
                     .font_weight(FontWeight::MEDIUM)
                     .line_height(px(22. * scale))
                     .line_clamp(2)
+                    .text_overflow(TextOverflow::Truncate("...".into()))
                     .cursor_pointer()
                     .hover(move |title| title.text_color(rgb(palette.accent)))
                     .on_click(move |event, window, cx| open(event, window, cx))
