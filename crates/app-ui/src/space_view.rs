@@ -91,7 +91,7 @@ impl Layout {
         } * scale;
         let width = (width - 2. * inset).max(1.);
         let width = match mode {
-            Mode::User => width.min(1120. * scale),
+            Mode::User => width.min(1200. * scale),
             Mode::Mine => width,
         };
         Self {
@@ -103,13 +103,18 @@ impl Layout {
     }
 }
 
+struct ProfileRelations {
+    view: Entity<RelationsView>,
+    _subscriptions: [Subscription; 2],
+}
+
 pub struct SpaceView {
     link: SpaceLink,
     mode: Mode,
     viewer: Option<NonZeroU64>,
     profile: Load<Profile>,
     panel: Panel,
-    relations: Option<(Entity<RelationsView>, Subscription)>,
+    relations: Option<ProfileRelations>,
     account: Option<(Entity<SpaceAccountView>, Subscription)>,
     input: Entity<InputState>,
     scroll: ScrollHandle,
@@ -181,8 +186,8 @@ impl SpaceView {
             self.later_request = None;
             self.scroll.set_offset(Default::default());
         }
-        if let Some((relations, _)) = &self.relations {
-            relations.update(cx, |view, cx| view.activate(cx));
+        if let Some(relations) = &self.relations {
+            relations.view.update(cx, |view, cx| view.activate(cx));
         }
         if self.profile_request.is_none() && !matches!(self.profile, Load::Ready(_)) {
             self.fetch_profile(client, window, cx);
@@ -240,8 +245,10 @@ impl SpaceView {
         self.layout = layout;
         if self.palette != palette {
             self.palette = palette;
-            if let Some((view, _)) = &self.relations {
-                view.update(cx, |view, cx| view.set_palette(palette, cx));
+            if let Some(relations) = &self.relations {
+                relations
+                    .view
+                    .update(cx, |view, cx| view.set_palette(palette, cx));
             }
             if let Some((view, _)) = &self.account {
                 view.update(cx, |view, cx| view.set_palette(palette, cx));
@@ -285,7 +292,7 @@ impl SpaceView {
     fn install_profile(&mut self, profile: Profile, window: &mut Window, cx: &mut Context<Self>) {
         let initial = !matches!(self.profile, Load::Ready(_));
         if self.mode == Mode::User {
-            let (relations, _) = self.relations.get_or_insert_with(|| {
+            let relations = self.relations.get_or_insert_with(|| {
                 let view = cx.new(|cx| {
                     let mut view = RelationsView::new(self.link.uid, self.viewer, window, cx);
                     view.set_palette(self.palette, cx);
@@ -296,9 +303,13 @@ impl SpaceView {
                     let RelationsEvent::OpenSpace(uid) = *event;
                     cx.emit(SpaceEvent::Profile(uid));
                 });
-                (view, events)
+                let updates = cx.observe(&view, |_, _, cx| cx.notify());
+                ProfileRelations {
+                    view,
+                    _subscriptions: [events, updates],
+                }
             });
-            relations.update(cx, |view, cx| {
+            relations.view.update(cx, |view, cx| {
                 view.set_counts(profile.following, profile.followers, cx);
                 view.set_name(&profile.name, cx);
             });

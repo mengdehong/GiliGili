@@ -588,6 +588,7 @@ fn content_from_favorites(data: FavoritePage, page: u64) -> ContentPage {
                 description: item.subtitle,
                 image: item.cover,
                 target: item.target.map_or(ItemTarget::None, ItemTarget::Link),
+                video_metadata: None,
                 dynamic_video: None,
                 article_id: None,
                 pictures: Vec::new(),

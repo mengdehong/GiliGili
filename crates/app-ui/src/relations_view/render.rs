@@ -2,14 +2,14 @@ use std::num::NonZeroU64;
 
 use chrono::{DateTime, Local};
 use gpui_kit::{
-    Context, Div, ElementId, FontWeight, ObjectFit, ScrollHandle, Stateful, Window,
+    Context, Div, ElementId, Entity, FontWeight, ObjectFit, ScrollHandle, Stateful, Window,
     accesskit::Role,
     assets::IconName,
     component::{
         Disableable, Sizable,
         button::{Button, ButtonVariants},
         input::Input,
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
         tab::Tab,
     },
     div,
@@ -28,7 +28,7 @@ use crate::{
         self, Read,
         page::{
             PageHeader, PageLayout, RowActions, empty_state, icon_button, interactive_row,
-            search_input, segmented_filter, underline_tab, underline_tabs,
+            profile_metric, search_input, segmented_filter, underline_tab, underline_tabs,
         },
     },
 };
@@ -58,46 +58,19 @@ impl Render for RelationsView {
             }
             Presentation::Profile => {}
         }
-        let mut controls = row();
-        for (panel, id, label) in [
-            (
-                Panel::Following,
-                "space-followings",
-                count_label("关注", self.counts.0),
-            ),
-            (
-                Panel::Fans,
-                "space-fans",
-                count_label("粉丝", self.counts.1),
-            ),
-            (Panel::Mutual, "space-mutual", "共同关注".into()),
-            (Panel::Blacklist, "space-blacklist", "平台黑名单".into()),
-            (Panel::Hidden, "space-hidden", "本地屏蔽名单".into()),
-        ] {
-            let visible = match panel {
-                Panel::Mutual => self.viewer.is_some() && !self.is_own(),
-                Panel::Blacklist => self.is_own(),
-                Panel::Hidden => self.is_own() || self.viewer.is_none(),
-                _ => true,
-            };
-            if visible {
-                controls = controls.child(self.action(
-                    id,
-                    &label,
-                    self.panel == Some(panel),
-                    cx,
-                    move |view, _, cx| {
-                        view.select_panel(panel, cx);
-                    },
-                ));
-            }
-        }
+        let status = self.profile_status(cx);
+        let editor = self.editor_at(EditorLocation::Profile, cx);
+        let feedback = self.editor.is_none().then(|| self.feedback()).flatten();
+        let panel = self.panel.map(|panel| self.render_panel(panel, cx));
         column()
-            .child(controls)
-            .when(!self.is_own(), |body| body.child(self.profile_actions(cx)))
-            .children(self.editor_at(EditorLocation::Profile, cx))
-            .when(self.editor.is_none(), |body| body.children(self.feedback()))
-            .children(self.panel.map(|panel| self.render_panel(panel, cx)))
+            .when(
+                status.is_some() || editor.is_some() || feedback.is_some() || panel.is_some(),
+                |body| body.mt_3(),
+            )
+            .children(status)
+            .children(editor)
+            .children(feedback)
+            .children(panel)
     }
 }
 
@@ -275,184 +248,202 @@ impl RelationsView {
             .child(message.to_owned())
     }
 
-    fn profile_actions(&self, cx: &Context<Self>) -> Div {
+    pub(crate) fn profile_metrics(
+        &self,
+        entity: &Entity<Self>,
+        window: &Window,
+    ) -> impl Iterator<Item = Button> {
+        [
+            (Panel::Following, "space-followings", "关注", self.counts.0),
+            (Panel::Fans, "space-fans", "粉丝", self.counts.1),
+            (Panel::Mutual, "space-mutual", "共同关注", None),
+        ]
+        .into_iter()
+        .filter(|(panel, _, _, _)| {
+            *panel != Panel::Mutual || (self.viewer.is_some() && !self.is_own())
+        })
+        .map(|(panel, id, label, count)| {
+            profile_metric(id, label, count, self.panel == Some(panel), self.palette)
+                .disabled(self.pending.is_some())
+                .on_click(window.listener_for(entity, move |view, _, _, cx| {
+                    view.select_panel(panel, cx);
+                }))
+        })
+    }
+
+    pub(crate) fn profile_controls(&self, entity: &Entity<Self>, window: &Window) -> Option<Div> {
+        self.viewer.filter(|_| !self.is_own())?;
+        use RelationshipChange::{Follow, Unfollow};
+        let follow = match &self.status {
+            Read::Ready(status) if status.relationship.blocked() => None,
+            Read::Ready(status) if status.relationship.follows() => Some(
+                Button::new("space-unfollow")
+                    .small()
+                    .outline()
+                    .label("取消关注")
+                    .disabled(self.pending.is_some())
+                    .on_click(window.listener_for(entity, |view, _, window, cx| {
+                        view.change_relationship("取消关注", Unfollow, window, cx);
+                    })),
+            ),
+            Read::Ready(_) => Some(
+                Button::new("space-follow")
+                    .small()
+                    .primary()
+                    .icon(IconName::Plus)
+                    .label("关注")
+                    .disabled(self.pending.is_some())
+                    .on_click(window.listener_for(entity, |view, _, window, cx| {
+                        view.change_relationship("关注", Follow, window, cx);
+                    })),
+            ),
+            _ => None,
+        };
+        Some(
+            row().gap_1().children(follow).child(
+                Button::new("space-message")
+                    .small()
+                    .outline()
+                    .label("私信")
+                    .disabled(self.pending.is_some())
+                    .on_click(window.listener_for(entity, |view, _, window, cx| {
+                        window.dispatch_action(
+                            Box::new(crate::MessageUser(view.uid, view.name.clone())),
+                            cx,
+                        );
+                    })),
+            ),
+        )
+    }
+
+    pub(crate) fn profile_menu(
+        &self,
+        mut menu: PopupMenu,
+        entity: &Entity<Self>,
+        window: &Window,
+    ) -> PopupMenu {
+        use RelationshipChange::{Block, RemoveFan, Unblock};
+
+        let disabled = self.pending.is_some();
+        let list_item = |panel, label| {
+            PopupMenuItem::new(label)
+                .checked(self.panel == Some(panel))
+                .disabled(disabled)
+                .on_click(window.listener_for(entity, move |view, _, _, cx| {
+                    view.select_panel(panel, cx);
+                }))
+        };
+        if self.is_own() {
+            return menu
+                .separator()
+                .item(list_item(Panel::Blacklist, "平台黑名单"))
+                .item(list_item(Panel::Hidden, "本地屏蔽名单"));
+        }
+
+        let relationship_item = |label, change| {
+            PopupMenuItem::new(label)
+                .disabled(disabled)
+                .on_click(window.listener_for(entity, move |view, _, window, cx| {
+                    view.change_relationship(label, change, window, cx);
+                }))
+        };
+        if let Read::Ready(status) = &self.status {
+            let relation = &status.relationship;
+            if !relation.blocked() && relation.follows() {
+                let special = relation.special();
+                menu = menu
+                    .separator()
+                    .item(
+                        PopupMenuItem::new(if special {
+                            "移除特别关注"
+                        } else {
+                            "加入特别关注"
+                        })
+                        .disabled(disabled)
+                        .on_click(window.listener_for(
+                            entity,
+                            move |view, _, window, cx| {
+                                view.run_edit(
+                                    RelationEdit::Special(view.uid, !special),
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )),
+                    )
+                    .item(PopupMenuItem::new("设置分组").disabled(disabled).on_click(
+                        window.listener_for(entity, |view, _, _, cx| {
+                            view.open_assignment(view.uid, view.name.clone(), cx);
+                        }),
+                    ))
+                    .item(PopupMenuItem::new("关注时间").disabled(disabled).on_click(
+                        window.listener_for(entity, |view, _, _, cx| {
+                            view.open_editor(Editor::FollowTime, cx);
+                        }),
+                    ));
+            }
+        }
+
+        menu = menu.separator();
+        if let Read::Ready(status) = &self.status {
+            menu = menu.item(if status.relationship.blocked() {
+                relationship_item("解除拉黑", Unblock)
+            } else {
+                relationship_item("拉黑", Block).danger()
+            });
+            if matches!(status.followed_by, Ok(true)) {
+                menu = menu.item(relationship_item("移除粉丝", RemoveFan));
+            }
+        }
         let hidden = self.has_hidden(self.uid);
-        let hide = self.action(
-            "space-hide-user",
-            if hidden {
+        menu = menu.item(
+            PopupMenuItem::new(if hidden {
                 "解除本地屏蔽"
             } else {
                 "本地屏蔽"
-            },
-            false,
-            cx,
-            move |view, window, cx| {
+            })
+            .disabled(disabled)
+            .on_click(window.listener_for(entity, move |view, _, window, cx| {
                 let name = view.name.clone();
                 view.set_hidden(view.uid, &name, !hidden, window, cx);
-            },
+            })),
         );
-        if self.viewer.is_none() {
-            return row().child(hide);
-        }
-
-        let actions = row();
-        let extra = [
-            self.action("space-message", "私信", false, cx, |view, window, cx| {
-                window.dispatch_action(
-                    Box::new(crate::MessageUser(view.uid, view.name.clone())),
-                    cx,
-                );
-            }),
-            hide,
-            self.action("space-report", "举报", false, cx, |view, _, cx| {
-                view.open_editor(
-                    Editor::Report {
-                        content: Default::default(),
-                        reason: None,
-                    },
-                    cx,
-                );
-            }),
-        ];
-
-        match &self.status {
-            Read::Idle | Read::Loading { .. } => column()
-                .child(actions.children(extra))
-                .child(self.muted("正在读取关注关系…")),
-            Read::Failed(error) => column()
-                .child(actions.children(extra))
-                .child(self.muted(&error.to_string()))
-                .child(row().child(self.action(
-                    "space-retry-status",
-                    "重试关注关系",
-                    false,
-                    cx,
-                    |view, _, cx| view.load_status(cx),
-                ))),
-            Read::Ready(status) => {
-                let mut actions = actions;
-                use RelationshipChange::{Block, Follow, RemoveFan, Unblock, Unfollow};
-
-                let relation = &status.relationship;
-                if relation.blocked() {
-                    actions = actions.child(self.relationship_action(
-                        "space-unblock",
-                        "解除拉黑",
-                        Unblock,
-                        false,
-                        cx,
-                    ));
-                } else {
-                    if relation.follows() {
-                        let special = relation.special();
-                        actions = actions
-                            .child(self.relationship_action(
-                                "space-unfollow",
-                                "取消关注",
-                                Unfollow,
-                                false,
-                                cx,
-                            ))
-                            .child(self.action(
-                                "space-special",
-                                if special {
-                                    "移除特别关注"
-                                } else {
-                                    "加入特别关注"
-                                },
-                                false,
-                                cx,
-                                move |view, window, cx| {
-                                    view.run_edit(
-                                        RelationEdit::Special(view.uid, !special),
-                                        window,
-                                        cx,
-                                    )
-                                },
-                            ))
-                            .child(self.action(
-                                "space-assign-groups",
-                                "设置分组",
-                                false,
-                                cx,
-                                |view, _, cx| {
-                                    view.open_assignment(view.uid, view.name.clone(), cx);
-                                },
-                            ))
-                            .child(self.action(
-                                "space-follow-time",
-                                "关注时间",
-                                false,
-                                cx,
-                                |view, _, cx| {
-                                    view.open_editor(Editor::FollowTime, cx);
-                                },
-                            ));
-                    } else {
-                        actions = actions.child(self.relationship_action(
-                            "space-follow",
-                            "关注",
-                            Follow,
-                            true,
+        if self.viewer.is_some() {
+            menu.item(
+                PopupMenuItem::new("举报")
+                    .disabled(disabled)
+                    .on_click(window.listener_for(entity, |view, _, _, cx| {
+                        view.open_editor(
+                            Editor::Report {
+                                content: Default::default(),
+                                reason: None,
+                            },
                             cx,
-                        ));
-                    }
-                    actions = actions.child(self.relationship_action(
-                        "space-block",
-                        "拉黑",
-                        Block,
-                        false,
-                        cx,
-                    ));
-                }
-                if matches!(status.followed_by, Ok(true)) {
-                    actions = actions.child(self.relationship_action(
-                        "space-remove-fan",
-                        "移除粉丝",
-                        RemoveFan,
-                        false,
-                        cx,
-                    ));
-                }
-                column().child(actions.children(extra)).children(
-                    status.followed_by.as_ref().err().map(|error| {
-                        row()
-                            .child(self.muted(&format!("粉丝关系：{error}")))
-                            .child(self.action(
-                                "space-retry-inbound",
-                                "重试",
-                                false,
-                                cx,
-                                |view, _, cx| view.load_status(cx),
-                            ))
-                    }),
-                )
-            }
+                        );
+                    })),
+            )
+        } else {
+            menu.item(list_item(Panel::Hidden, "本地屏蔽名单"))
         }
     }
 
-    fn relationship_action(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        change: RelationshipChange,
-        primary: bool,
-        cx: &Context<Self>,
-    ) -> Button {
-        self.action(id, label, primary, cx, move |view, window, cx| {
-            let change_edit = RelationEdit::Relationship(view.uid, change);
-            match change {
-                RelationshipChange::Block | RelationshipChange::RemoveFan => view.open_editor(
-                    Editor::Confirm {
-                        action: label,
-                        subject: view.name.clone(),
-                        change: change_edit,
-                    },
-                    cx,
-                ),
-                _ => view.run_edit(change_edit, window, cx),
-            }
-        })
+    fn profile_status(&self, cx: &Context<Self>) -> Option<Div> {
+        self.viewer.filter(|_| !self.is_own())?;
+        let retry =
+            |id, label| self.action(id, label, false, cx, |view, _, cx| view.load_status(cx));
+        match &self.status {
+            Read::Idle | Read::Loading { .. } => Some(self.muted("正在读取关注关系…")),
+            Read::Failed(error) => Some(
+                row()
+                    .child(self.muted(&error.to_string()))
+                    .child(retry("space-retry-status", "重试关注关系")),
+            ),
+            Read::Ready(status) => status.followed_by.as_ref().err().map(|error| {
+                row()
+                    .child(self.muted(&format!("粉丝关系：{error}")))
+                    .child(retry("space-retry-inbound", "重试"))
+            }),
+        }
     }
 
     fn render_panel(&self, panel: Panel, cx: &Context<Self>) -> Div {

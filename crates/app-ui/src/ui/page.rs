@@ -8,7 +8,7 @@ use gpui_kit::{
     base::{Tab, Tabs, input::InputState},
     black,
     component::{
-        ActiveTheme, Icon, Sizable,
+        ActiveTheme, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::Input,
@@ -255,6 +255,35 @@ pub(crate) fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'sta
 
 pub(crate) fn more_button(id: impl Into<ElementId>) -> Button {
     icon_button(id, IconName::Ellipsis, "更多操作")
+}
+
+pub(crate) fn profile_metric(
+    id: &'static str,
+    label: &'static str,
+    count: Option<u64>,
+    selected: bool,
+    palette: Palette,
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .compact()
+        .px_1()
+        .selected(selected)
+        .accessibility_label(count.map_or_else(
+            || label.to_owned(),
+            |count| format!("{label} {}", super::grouped_count(count)),
+        ))
+        .when_some(count, |button, count| {
+            button
+                .tooltip(format!("{label} {}", super::grouped_count(count)))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(super::abbreviated_count(count)),
+                )
+        })
+        .child(div().text_color(rgb(palette.muted)).child(label))
 }
 
 pub(crate) fn underline_tabs(id: impl Into<ElementId>) -> Tabs {

@@ -2,7 +2,9 @@ use crate::{
     comments::Picture,
     links::{LinkTarget, VideoId},
 };
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, time::Duration};
+
+use chrono::{DateTime, Utc};
 mod profile;
 pub use profile::{Live, Medal, Profile, Reservation, SpaceTab, Tab};
 
@@ -94,8 +96,16 @@ pub struct ContentItem {
     pub description: String,
     pub image: Option<String>,
     pub target: ItemTarget,
+    pub video_metadata: Option<VideoMetadata>,
     pub dynamic_video: Option<VideoId>,
     pub pictures: Vec<Picture>,
+}
+
+#[derive(Clone, Debug)]
+pub struct VideoMetadata {
+    pub duration: Option<Duration>,
+    pub views: Option<u64>,
+    pub published_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Debug)]

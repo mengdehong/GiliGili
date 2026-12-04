@@ -1,17 +1,22 @@
+use std::num::NonZeroU64;
+
 use app_core::{
     comments::Source as CommentSource,
     links::{LinkTarget, VideoId},
     messages::{ShareCard, ShareSource},
-    space::content::{ContentItem, ContentKind, ItemTarget, Medal, Profile, SpaceTab},
+    space::content::{
+        ContentItem, ContentKind, ItemTarget, Medal, Profile, SpaceTab, VideoMetadata,
+    },
 };
+use chrono::{DateTime, Local, Utc};
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Div, FontWeight, ObjectFit, Window,
+    Anchor, AnyElement, ClipboardItem, Context, Div, FontWeight, ObjectFit, Stateful, Window,
     assets::IconName,
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
-        input::Input,
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
+        tab::Tab,
     },
     div, linear_color_stop, linear_gradient,
     prelude::*,
@@ -24,14 +29,22 @@ use crate::{
     relations_view::OwnRelationsTab,
     ui::{
         self, Load, Read,
-        page::{underline_tab, underline_tabs},
+        page::{
+            more_button, profile_metric, search_input, segmented_filter, thumbnail, underline_tab,
+            underline_tabs,
+        },
     },
 };
 
 use super::{Content, Mode, Panel, SpaceEvent, SpaceView, search_label};
 
+const AVATAR_SIZE: f32 = 80.;
+const HEADER_PADDING: f32 = 16.;
+const IDENTITY_GAP: f32 = 12.;
+const NARROW_HEADER_WIDTH: f32 = 520.;
+
 impl Render for SpaceView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let page = match &self.profile {
             Load::Loading => ui::notice(self.palette, "正在加载用户空间…", None),
             Load::Failed(error) => {
@@ -41,7 +54,7 @@ impl Render for SpaceView {
                         .on_click(cx.listener(|view, _, window, cx| view.activate(window, cx))),
                 )
             }
-            Load::Ready(profile) => self.profile_page(profile, cx),
+            Load::Ready(profile) => self.profile_page(profile, window, cx),
         };
         div()
             .id("user-space")
@@ -51,7 +64,8 @@ impl Render for SpaceView {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .px(px(self.layout.inset))
-            .py_4()
+            .pt(px(18.))
+            .pb_4()
             .child(
                 div()
                     .w_full()
@@ -63,7 +77,7 @@ impl Render for SpaceView {
 }
 
 impl SpaceView {
-    fn profile_page(&self, profile: &Profile, cx: &Context<Self>) -> Div {
+    fn profile_page(&self, profile: &Profile, window: &Window, cx: &Context<Self>) -> Div {
         let selected = match &self.panel {
             Panel::Home => Some(SpaceTab::Home),
             Panel::Content(content) => Some(content.tab),
@@ -71,7 +85,7 @@ impl SpaceView {
         };
         let own = self.viewer == Some(profile.uid);
         let about: AnyElement = match &self.panel {
-            Panel::Home => self.home(profile, cx).into_any_element(),
+            Panel::Home => self.home(profile, own, cx).into_any_element(),
             Panel::Content(content) => self.content_panel(profile, content, cx).into_any_element(),
             Panel::Medals(medals) => self.medal_panel(medals, cx).into_any_element(),
             Panel::Account => div()
@@ -82,8 +96,17 @@ impl SpaceView {
             .flex()
             .flex_col()
             .gap_4()
-            .child(self.header(profile, cx))
-            .children(self.relations.as_ref().map(|(view, _)| view.clone()))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(self.header(profile, own, window, cx))
+                    .children(
+                        self.relations
+                            .as_ref()
+                            .map(|relations| relations.view.clone()),
+                    ),
+            )
             .child(
                 underline_tabs("space-tabs")
                     .border_b_1()
@@ -114,7 +137,6 @@ impl SpaceView {
                         )
                     }),
             )
-            .children(self.live_info(profile, own, cx))
             .when(self.unavailable_tab, |view| {
                 view.child(self.muted("此用户空间未开放该栏目"))
             })
@@ -131,9 +153,10 @@ impl SpaceView {
             .child(about)
     }
 
-    fn header(&self, profile: &Profile, cx: &Context<Self>) -> Div {
+    fn header(&self, profile: &Profile, own: bool, window: &Window, cx: &Context<Self>) -> Div {
         let scale = self.layout.scale;
-        let narrow = self.layout.width / scale < 580.;
+        let narrow = self.layout.width / scale < NARROW_HEADER_WIDTH;
+        let metrics = self.header_metrics(profile, window, cx);
         self.card()
             .overflow_hidden()
             .when_some(profile.banner.as_ref(), |card, banner| {
@@ -141,7 +164,7 @@ impl SpaceView {
                     div()
                         .relative()
                         .w_full()
-                        .h(px(144. * scale))
+                        .h(px(136. * scale))
                         .child(ui::original_image(banner, ObjectFit::Cover))
                         .child(
                             div()
@@ -152,7 +175,7 @@ impl SpaceView {
                                 .h(px(36. * scale))
                                 .bg(linear_gradient(
                                     0.,
-                                    linear_color_stop(rgb(self.palette.surface).opacity(0.85), 0.),
+                                    linear_color_stop(rgb(self.palette.surface).opacity(0.7), 0.),
                                     linear_color_stop(transparent_black(), 1.),
                                 )),
                         ),
@@ -160,69 +183,98 @@ impl SpaceView {
             })
             .child(
                 div()
-                    .p_4()
+                    .p(px(HEADER_PADDING * scale))
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap_2()
                     .child(
                         div()
                             .flex()
                             .items_start()
-                            .gap_3()
-                            .when(narrow, |row| row.flex_col())
-                            .child(self.identity(profile, cx))
-                            .child(self.profile_actions(profile, cx)),
+                            .gap_2()
+                            .when(narrow, |row| row.flex_col().items_stretch())
+                            .child(self.identity(profile, own, cx))
+                            .child(self.header_actions(profile.uid, window, cx)),
                     )
-                    .when(!profile.description.trim().is_empty(), |card| {
-                        card.child(self.muted(profile.description.clone()))
-                    })
-                    .when(self.mode == Mode::Mine, |card| {
-                        card.child(
-                            self.flow()
-                                .child(self.metric(
-                                    "space-followings",
-                                    "关注",
-                                    profile.following,
-                                    OwnRelationsTab::Following,
-                                    cx,
-                                ))
-                                .child(self.metric(
-                                    "space-fans",
-                                    "粉丝",
-                                    profile.followers,
-                                    OwnRelationsTab::Fans,
-                                    cx,
-                                )),
-                        )
-                    }),
+                    .child(metrics.when(!narrow, |row| {
+                        row.pl(px((AVATAR_SIZE + IDENTITY_GAP) * scale))
+                    })),
             )
     }
 
-    fn profile_actions(&self, profile: &Profile, cx: &Context<Self>) -> Div {
-        let uid = profile.uid;
+    fn header_actions(&self, uid: NonZeroU64, window: &Window, cx: &Context<Self>) -> Div {
+        let relations = self.relations.as_ref().map(|relations| &relations.view);
+        let weak = relations.map(|view| view.downgrade());
         self.flow()
-            .child(
-                Button::new("share-space")
-                    .ghost()
-                    .icon(IconName::Copy)
-                    .label("分享主页")
-                    .on_click(move |_, window, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(
-                            LinkTarget::user_home(uid).into(),
-                        ));
-                        window.push_notification("已复制主页链接", cx);
-                    }),
-            )
-            .children(profile.medals_visible.then(|| {
-                Button::new("space-medals")
-                    .ghost()
-                    .label("粉丝勋章")
-                    .selected(matches!(self.panel, Panel::Medals(_)))
-                    .on_click(cx.listener(|view, _, _, cx| view.open_medals(cx)))
-            }))
+            .flex_none()
+            .gap_1()
+            .justify_end()
+            .children(relations.and_then(|view| view.read(cx).profile_controls(view, window)))
+            .child(more_button("space-profile-menu").dropdown_menu_with_anchor(
+                Anchor::TopRight,
+                move |menu, window, cx| {
+                    let menu = menu.item(
+                        PopupMenuItem::new("分享主页")
+                            .icon(IconName::Copy)
+                            .on_click(move |_, window, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    LinkTarget::user_home(uid).into(),
+                                ));
+                                window.push_notification("已复制主页链接", cx);
+                            }),
+                    );
+                    if let Some(view) = weak.as_ref().and_then(|view| view.upgrade()) {
+                        view.read(cx).profile_menu(menu, &view, window)
+                    } else {
+                        menu
+                    }
+                },
+            ))
     }
 
-    fn identity(&self, profile: &Profile, cx: &Context<Self>) -> Div {
+    fn header_metrics(&self, profile: &Profile, window: &Window, cx: &Context<Self>) -> Div {
+        let row = self.flow().gap_x_2().gap_y_0();
+        let row = if let Some(relations) = &self.relations {
+            let view = &relations.view;
+            row.children(view.read(cx).profile_metrics(view, window))
+        } else {
+            row.children(
+                [
+                    (
+                        "space-followings",
+                        "关注",
+                        profile.following,
+                        OwnRelationsTab::Following,
+                    ),
+                    (
+                        "space-fans",
+                        "粉丝",
+                        profile.followers,
+                        OwnRelationsTab::Fans,
+                    ),
+                ]
+                .map(|(id, label, count, tab)| {
+                    profile_metric(id, label, count, false, self.palette).on_click(cx.listener(
+                        move |_, _, _, cx| {
+                            cx.emit(SpaceEvent::Relations(tab));
+                        },
+                    ))
+                }),
+            )
+        };
+        row.children(profile.medals_visible.then(|| {
+            profile_metric(
+                "space-medals",
+                "粉丝勋章",
+                None,
+                matches!(self.panel, Panel::Medals(_)),
+                self.palette,
+            )
+            .on_click(cx.listener(|view, _, _, cx| view.open_medals(cx)))
+        }))
+    }
+
+    fn identity(&self, profile: &Profile, own: bool, cx: &Context<Self>) -> Div {
         let scale = self.layout.scale;
         let uid = profile.uid;
         div()
@@ -230,18 +282,18 @@ impl SpaceView {
             .flex_1()
             .min_w_0()
             .max_w_full()
-            .gap_3()
-            .items_center()
+            .gap(px(IDENTITY_GAP * scale))
+            .items_start()
             .child(
                 div()
                     .flex_none()
-                    .size(px(82. * scale))
+                    .size(px(AVATAR_SIZE * scale))
                     .rounded_full()
-                    .border_4()
+                    .border(px(4. * scale))
                     .border_color(rgb(self.palette.surface))
                     .overflow_hidden()
                     .when(profile.banner.is_some(), |avatar| {
-                        avatar.mt(px(-46. * scale))
+                        avatar.mt(px(-(HEADER_PADDING + AVATAR_SIZE / 2.) * scale))
                     })
                     .child(ui::avatar(profile.avatar.as_ref())),
             )
@@ -276,7 +328,29 @@ impl SpaceView {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(format!("LV{level}"))
-                            })),
+                            }))
+                            .children(
+                                profile
+                                    .live
+                                    .as_ref()
+                                    .filter(|live| live.online && !own)
+                                    .and_then(|live| live_target(live.room))
+                                    .map(|target| {
+                                        Button::new("space-live-badge")
+                                            .small()
+                                            .ghost()
+                                            .compact()
+                                            .flex_none()
+                                            .icon(IconName::Radio)
+                                            .label("直播中")
+                                            .bg(rgb(self.palette.danger.tint))
+                                            .text_color(rgb(self.palette.danger.ink))
+                                            .tooltip("进入直播间")
+                                            .on_click(cx.listener(move |_, _, _, cx| {
+                                                cx.emit(SpaceEvent::Content(target.clone()));
+                                            }))
+                                    }),
+                            ),
                     )
                     .child(
                         self.flow().gap_y_0().child(
@@ -309,31 +383,14 @@ impl SpaceView {
                                     window.push_notification("已复制 UID", cx);
                                 }),
                         ),
-                    ),
+                    )
+                    .when(!profile.description.trim().is_empty(), |identity| {
+                        identity.child(self.muted(profile.description.clone()))
+                    }),
             )
     }
 
-    fn metric(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        count: Option<u64>,
-        tab: OwnRelationsTab,
-        cx: &Context<Self>,
-    ) -> Button {
-        Button::new(id)
-            .ghost()
-            .small()
-            .cursor_pointer()
-            .accessibility_label(
-                count.map_or_else(|| label.to_owned(), |count| format!("{label} {count}")),
-            )
-            .children(count.map(|count| self.heading(count.to_string())))
-            .child(self.muted(label))
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(SpaceEvent::Relations(tab))))
-    }
-
-    fn home(&self, profile: &Profile, cx: &Context<Self>) -> Div {
+    fn home(&self, profile: &Profile, own: bool, cx: &Context<Self>) -> Div {
         let preview_count = if self.mode == Mode::Mine {
             usize::from(self.layout.grid.columns)
         } else {
@@ -343,6 +400,7 @@ impl SpaceView {
             .flex()
             .flex_col()
             .gap_5()
+            .children(self.live_info(profile, own, cx))
             .children(profile.previews.iter().map(|(kind, items)| {
                 let kind = *kind;
                 let tab = profile
@@ -376,91 +434,192 @@ impl SpaceView {
         if live.is_none() && profile.reservations.is_empty() {
             return None;
         }
+        let scale = self.layout.scale;
+        let narrow = self.layout.width / scale < NARROW_HEADER_WIDTH;
         let profile_live = live.map(|live| {
-            let target = LinkTarget::parse(&format!("https://live.bilibili.com/{}", live.room));
-            self.flow()
-                .child(self.heading("直播间"))
-                .child(self.muted(if live.online {
-                    "直播中"
-                } else {
-                    "未开播"
-                }))
-                .when(!live.title.is_empty(), |row| {
-                    row.child(div().min_w_0().line_clamp(2).child(live.title.clone()))
-                })
-                .children(target.map(|target| {
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .when(narrow, |info| info.flex_col().items_start().gap_1())
+                        .child(
+                            self.flow().flex_none().child(self.heading("直播间")).child(
+                                ui::badge(
+                                    self.palette,
+                                    if live.online {
+                                        "直播中"
+                                    } else {
+                                        "未开播"
+                                    },
+                                    live.online.then_some(self.palette.danger),
+                                    false,
+                                )
+                                .when(!live.online, |badge| badge.bg(rgb(self.palette.chrome))),
+                            ),
+                        )
+                        .when(!live.title.is_empty(), |info| {
+                            info.child(div().min_w_0().line_clamp(2).child(live.title.clone()))
+                        }),
+                )
+                .children(live_target(live.room).map(|target| {
                     Button::new("open-space-live")
                         .ghost()
+                        .small()
+                        .flex_none()
                         .label("进入直播间")
+                        .child(Icon::new(IconName::ExternalLink).size(px(14. * scale)))
                         .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(SpaceEvent::Content(target.clone()))
+                            cx.emit(SpaceEvent::Content(target.clone()));
                         }))
                 }))
         });
         Some(self.card().p_3().gap_3().children(profile_live).when(
             !profile.reservations.is_empty(),
             |card| {
-                card.child(self.heading("直播预约")).children(
-                    profile
-                        .reservations
-                        .iter()
-                        .enumerate()
-                        .map(|(index, item)| {
-                            self.flow()
-                                .child(div().min_w_0().line_clamp(2).child(item.title.clone()))
-                                .children(item.time.as_ref().map(|time| self.muted(time.clone())))
-                                .children(item.url.clone().map(|url| {
-                                    Button::new(("space-reservation", index))
-                                        .ghost()
-                                        .label("查看预约")
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.emit(SpaceEvent::Content(LinkTarget::Page(
-                                                url.clone(),
-                                            )))
+                card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .when(live.is_some(), |list| {
+                            list.border_t_1()
+                                .border_color(rgb(self.palette.border))
+                                .pt_3()
+                        })
+                        .child(self.heading("直播预约"))
+                        .children(
+                            profile
+                                .reservations
+                                .iter()
+                                .enumerate()
+                                .map(|(index, item)| {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(
+                                                    div().line_clamp(2).child(item.title.clone()),
+                                                )
+                                                .children(
+                                                    item.time
+                                                        .as_ref()
+                                                        .map(|time| self.muted(time.clone())),
+                                                ),
+                                        )
+                                        .children(item.url.clone().map(|url| {
+                                            Button::new(("space-reservation", index))
+                                                .ghost()
+                                                .small()
+                                                .flex_none()
+                                                .label("查看预约")
+                                                .child(
+                                                    Icon::new(IconName::ExternalLink)
+                                                        .size(px(14. * scale)),
+                                                )
+                                                .on_click(cx.listener(move |_, _, _, cx| {
+                                                    cx.emit(SpaceEvent::Content(LinkTarget::Page(
+                                                        url.clone(),
+                                                    )));
+                                                }))
                                         }))
-                                }))
-                        }),
+                                }),
+                        ),
                 )
             },
         ))
     }
 
-    fn content_panel(&self, profile: &Profile, content: &Content, cx: &Context<Self>) -> Div {
+    fn content_controls(
+        &self,
+        sections: &[ContentKind],
+        content: &Content,
+        cx: &Context<Self>,
+    ) -> Div {
         let kind = content.kind;
         let tab = content.tab;
-        let subnav = if let Some((_, title)) = &content.collection {
-            self.flow()
+        if let Some((_, title)) = &content.collection {
+            return self
+                .flow()
                 .child(
                     Button::new("back-space-collections")
                         .ghost()
                         .icon(IconName::ArrowLeft)
                         .label("返回列表")
                         .on_click(cx.listener(move |view, _, window, cx| {
-                            view.open_kind(tab, kind, window, cx)
+                            view.open_kind(tab, kind, window, cx);
                         })),
                 )
-                .child(self.heading(title.clone()))
+                .child(self.heading(title.clone()));
+        }
+        if tab == SpaceTab::Uploads {
+            let sections = sections.to_vec();
+            let selected = sections.iter().position(|&section| section == kind);
+            let filter = segmented_filter("space-upload-sections", cx)
+                .flex_none()
+                .children(sections.iter().map(|&section| {
+                    Tab::new().label(if section == ContentKind::Collections {
+                        "合集与列表"
+                    } else {
+                        section.label()
+                    })
+                }))
+                .when_some(selected, |filter, index| filter.selected_index(index))
+                .on_click(cx.listener(move |view, &index: &usize, window, cx| {
+                    let section = sections[index];
+                    if kind != section {
+                        view.open_kind(tab, section, window, cx);
+                    }
+                }));
+
+            return self.flow().justify_between().child(filter).when(
+                search_label(kind).is_some(),
+                |row| {
+                    row.child(
+                        search_input(&self.input, cx)
+                            .w(px(220. * self.layout.scale))
+                            .flex_none()
+                            .ml_auto(),
+                    )
+                },
+            );
+        }
+        if sections.len() > 1 {
+            self.flow()
+                .children(sections.iter().copied().map(|section| {
+                    Button::new(("space-section", section as usize))
+                        .label(section.label())
+                        .selected(section == kind)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.open_kind(tab, section, window, cx);
+                        }))
+                }))
         } else {
-            let sections = profile
-                .tabs
-                .iter()
-                .find(|entry| entry.kind == tab)
+            self.flow().child(self.heading(kind.label()))
+        }
+    }
+
+    fn content_panel(&self, profile: &Profile, content: &Content, cx: &Context<Self>) -> Div {
+        let kind = content.kind;
+        let tab = content.tab;
+        let entry = profile.tabs.iter().find(|entry| entry.kind == tab);
+        let controls = self.content_controls(
+            entry
                 .map(|entry| entry.sections.as_slice())
-                .unwrap_or_default();
-            if sections.len() > 1 {
-                self.flow()
-                    .children(sections.iter().copied().map(|section| {
-                        Button::new(("space-section", section as usize))
-                            .label(section.label())
-                            .selected(section == kind)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.open_kind(tab, section, window, cx)
-                            }))
-                    }))
-            } else {
-                self.flow().child(self.heading(kind.label()))
-            }
-        };
+                .unwrap_or_default(),
+            content,
+            cx,
+        );
         let results = match &content.data {
             Read::Idle | Read::Loading { .. } => ui::notice(self.palette, "正在加载…", None),
             Read::Failed(error) => ui::notice(self.palette, "加载失败", Some(&error.to_string()))
@@ -485,37 +644,17 @@ impl SpaceView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(subnav)
+            .child(controls)
             .when(
-                content.collection.is_none() && search_label(kind).is_some(),
-                |panel| {
-                    panel.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .max_w(px(440.))
-                                    .child(Input::new(&self.input).cleanable(true)),
-                            )
-                            .child(
-                                Button::new("search-space-content")
-                                    .label("搜索")
-                                    .on_click(cx.listener(|view, _, _, cx| view.search(cx))),
-                            ),
-                    )
-                },
+                tab != SpaceTab::Uploads
+                    && content.collection.is_none()
+                    && search_label(kind).is_some(),
+                |panel| panel.child(search_input(&self.input, cx)),
             )
             .when(
                 kind == ContentKind::Collections && content.collection.is_none(),
                 |panel| {
-                    let collections = profile
-                        .tabs
-                        .iter()
-                        .find(|entry| entry.kind == tab)
+                    let collections = entry
                         .map(|entry| entry.collections.as_slice())
                         .unwrap_or_default();
                     if collections.is_empty() {
@@ -566,6 +705,7 @@ impl SpaceView {
     ) -> Div {
         let grid = self.layout.grid;
         let cover_height = px((grid.width * 9. / 16.).min(200. * self.layout.scale));
+        let now = Utc::now();
         let hover = rgb(self.palette.hover);
         let border = rgb(self.palette.input);
         div().child(
@@ -592,14 +732,31 @@ impl SpaceView {
                         }
                         _ => None,
                     };
-                    let content = div()
-                        .id(("space-item-content", index))
-                        .children(item.image.as_ref().map(|image| {
+                    let upload_video =
+                        matches!(kind, ContentKind::Videos | ContentKind::ChargingVideos)
+                            || (tab == SpaceTab::Uploads
+                                && matches!(&target, ItemTarget::Link(LinkTarget::Video(_))));
+                    let metadata = item.video_metadata.as_ref().filter(|_| upload_video);
+                    let cover = if upload_video {
+                        Some(div().relative().w_full().aspect_ratio(16. / 9.).child(
+                            div().absolute().inset_0().child(thumbnail(
+                                ui::cover(item.image.as_ref(), ObjectFit::Cover),
+                                metadata.and_then(|metadata| metadata.duration),
+                                None,
+                                self.palette,
+                            )),
+                        ))
+                    } else {
+                        item.image.as_ref().map(|image| {
                             div()
                                 .w_full()
                                 .h(cover_height)
                                 .child(ui::cover(Some(image), ObjectFit::Cover))
-                        }))
+                        })
+                    };
+                    let content = div()
+                        .id(("space-item-content", index))
+                        .children(cover)
                         .child(
                             div()
                                 .min_w_0()
@@ -607,6 +764,7 @@ impl SpaceView {
                                 .flex_col()
                                 .gap_1()
                                 .p_3()
+                                .when(upload_video, |body| body.p_2())
                                 .child(
                                     div()
                                         .text_sm()
@@ -614,7 +772,11 @@ impl SpaceView {
                                         .line_clamp(2)
                                         .child(title.clone()),
                                 )
-                                .when(!item.description.is_empty(), |body| {
+                                .children(
+                                    metadata
+                                        .and_then(|metadata| self.video_metadata(metadata, now)),
+                                )
+                                .when(!item.description.is_empty() && !upload_video, |body| {
                                     body.child(self.muted(item.description.clone()).line_clamp(3))
                                 }),
                         )
@@ -634,6 +796,11 @@ impl SpaceView {
                                     ItemTarget::None => {}
                                 }))
                         });
+                    let content = if share.is_some() || item.dynamic_video.is_some() {
+                        self.content_menu(content, share, item.dynamic_video.clone(), cx)
+                    } else {
+                        VideoCardMenu::bind(content, video)
+                    };
                     self.card()
                         .id(("space-item", index))
                         .min_w_0()
@@ -644,7 +811,7 @@ impl SpaceView {
                         .when(clickable, |card| {
                             card.hover(move |card| card.bg(hover).border_color(border))
                         })
-                        .child(VideoCardMenu::bind(content, video))
+                        .child(content)
                         .when(!item.pictures.is_empty(), |card| {
                             let photos: std::sync::Arc<[_]> = item.pictures.clone().into();
                             let label = if photos.iter().any(|photo| photo.motion.is_some()) {
@@ -668,53 +835,71 @@ impl SpaceView {
                                 ),
                             )
                         })
-                        .when(share.is_some() || item.dynamic_video.is_some(), |card| {
-                            card.child(
-                                self.flow()
-                                    .justify_end()
-                                    .px_2()
-                                    .pb_2()
-                                    .children(share.map(|share| {
-                                        Button::new("share-space-item-message")
-                                            .ghost()
-                                            .label("分享至站内私信")
-                                            .on_click(move |_, window, cx| {
-                                                window.dispatch_action(
-                                                    Box::new(ShareMessage(share.clone())),
-                                                    cx,
-                                                );
-                                            })
-                                    }))
-                                    .children(
-                                        item.dynamic_video
-                                            .clone()
-                                            .map(|video| self.dynamic_menu(video, cx)),
-                                    ),
-                            )
-                        })
                 })),
         )
     }
 
-    fn dynamic_menu(&self, video: VideoId, cx: &Context<Self>) -> impl IntoElement {
+    fn video_metadata(&self, metadata: &VideoMetadata, now: DateTime<Utc>) -> Option<Div> {
+        let VideoMetadata {
+            views,
+            published_at,
+            ..
+        } = *metadata;
+        if views.is_none() && published_at.is_none() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap_1()
+                .whitespace_nowrap()
+                .text_size(px(11. * self.layout.scale))
+                .text_color(rgb(self.palette.muted))
+                .children(views.map(|views| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(Icon::new(IconName::Play).size(px(12. * self.layout.scale)))
+                        .child(ui::abbreviated_count(views))
+                }))
+                .when(views.is_some() && published_at.is_some(), |row| {
+                    row.child("·")
+                })
+                .children(published_at.map(|date| published_label(date, now))),
+        )
+    }
+
+    fn content_menu(
+        &self,
+        card: Stateful<Div>,
+        share: Option<ShareCard>,
+        video: Option<VideoId>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let view = cx.weak_entity();
-        Button::new("space-dynamic-menu")
-            .ghost()
-            .icon(IconName::Ellipsis)
-            .accessibility_label("更多动态操作")
-            .tooltip("更多")
-            .disabled(self.later_request.is_some())
-            .dropdown_menu(move |menu, _, _| {
-                let view = view.clone();
-                let video = video.clone();
-                menu.item(
-                    PopupMenuItem::new("加入稍后再看").on_click(move |_, window, cx| {
-                        let _ = view.update(cx, |view, cx| {
-                            view.add_watch_later(video.clone(), window, cx);
-                        });
-                    }),
-                )
+        let busy = self.later_request.is_some();
+        card.focusable()
+            .tab_stop(true)
+            .context_menu(move |menu, _, _| {
+                menu.when_some(share.as_ref(), |menu, share| {
+                    menu.menu("分享至站内私信", Box::new(ShareMessage(share.clone())))
+                })
+                .when_some(video.as_ref(), |menu, video| {
+                    let view = view.clone();
+                    let video = video.clone();
+                    menu.item(PopupMenuItem::new("加入稍后再看").disabled(busy).on_click(
+                        move |_, window, cx| {
+                            let _ = view.update(cx, |view, cx| {
+                                view.add_watch_later(video.clone(), window, cx);
+                            });
+                        },
+                    ))
+                })
             })
+            .into_any_element()
     }
 
     fn medal_panel(&self, medals: &Read<Vec<Medal>>, cx: &Context<Self>) -> Div {
@@ -780,6 +965,27 @@ impl SpaceView {
             .text_color(rgb(self.palette.muted))
             .child(text.into())
     }
+}
+
+fn published_label(date: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let age = now.signed_duration_since(date);
+    if age.num_seconds() < 0 || age.num_weeks() >= 4 {
+        date.with_timezone(&Local).format("%Y-%m-%d").to_string()
+    } else if age.num_weeks() > 0 {
+        format!("{}周前", age.num_weeks())
+    } else if age.num_days() > 0 {
+        format!("{}天前", age.num_days())
+    } else if age.num_hours() > 0 {
+        format!("{}小时前", age.num_hours())
+    } else if age.num_minutes() > 0 {
+        format!("{}分钟前", age.num_minutes())
+    } else {
+        "刚刚".into()
+    }
+}
+
+fn live_target(room: NonZeroU64) -> Option<LinkTarget> {
+    LinkTarget::parse(&format!("https://live.bilibili.com/{room}"))
 }
 
 fn share_card(kind: ContentKind, item: &ContentItem) -> Option<ShareCard> {

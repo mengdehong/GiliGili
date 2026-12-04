@@ -8,7 +8,7 @@ use crate::bilibili::{accounts::Session, api_error, http_error, search::nonempty
 
 use super::{
     AV_PAGE_SIZE, ContentItem, ContentPage, ItemTarget, LinkTarget, RequestError, SpaceClient,
-    entries::image,
+    entries::{image, published_at, video_metadata},
 };
 
 impl SpaceClient {
@@ -122,6 +122,11 @@ impl ArchiveSearchEntry {
             description: nonempty(&archive.description).unwrap_or_default(),
             image: image(Some(archive.cover)),
             target: link.map_or(ItemTarget::None, ItemTarget::Link),
+            video_metadata: video_metadata(
+                archive.duration.and_then(|seconds| seconds.try_into().ok()),
+                archive.stat.and_then(|stat| stat.views.try_into().ok()),
+                published_at(archive.pubdate.and_then(|seconds| seconds.try_into().ok())),
+            ),
             dynamic_video: None,
             pictures: Vec::new(),
         })
@@ -136,6 +141,18 @@ struct Archive {
     cover: String,
     #[prost(string, tag = "7")]
     title: String,
+    #[prost(int64, optional, tag = "8")]
+    pubdate: Option<i64>,
     #[prost(string, tag = "10")]
     description: String,
+    #[prost(int64, optional, tag = "16")]
+    duration: Option<i64>,
+    #[prost(message, optional, tag = "23")]
+    stat: Option<ArchiveStat>,
+}
+
+#[derive(Message)]
+struct ArchiveStat {
+    #[prost(int32, tag = "2")]
+    views: i32,
 }

@@ -1,15 +1,18 @@
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, time::Duration};
 
+use chrono::DateTime;
 use serde::Deserialize;
+use serde_json::Value;
 use url::Url;
 
 use crate::bilibili::{
     comments::Picture,
+    dynamics::read::response::number,
     image_url,
     links::{Bvid, VideoId, VideoLink},
 };
 
-use super::{CollectionId, ContentItem, ItemTarget, LinkTarget};
+use super::{CollectionId, ContentItem, ItemTarget, LinkTarget, VideoMetadata};
 
 pub(super) fn image(value: Option<String>) -> Option<String> {
     crate::bilibili::image_url(value.as_deref()?).map(Into::into)
@@ -29,6 +32,7 @@ fn item(
         description: description.unwrap_or_default(),
         image: image(cover),
         target,
+        video_metadata: None,
         dynamic_video: None,
         pictures: Vec::new(),
     }
@@ -80,6 +84,16 @@ pub(super) struct VideoEntry {
     uri: Option<String>,
     link: Option<String>,
     newest_ep_index: Option<String>,
+    #[serde(default)]
+    duration: Value,
+    #[serde(default)]
+    play: Value,
+    #[serde(default)]
+    stat: Value,
+    #[serde(default)]
+    pubdate: Value,
+    #[serde(default)]
+    ctime: Value,
 }
 
 impl VideoEntry {
@@ -120,7 +134,34 @@ impl VideoEntry {
 
 pub(super) fn video(entry: VideoEntry) -> ContentItem {
     let link = entry.video_link();
-    entry.into_item(target(link))
+    let metadata = video_metadata(
+        number(&entry.duration),
+        number(&entry.stat["view"]).or_else(|| number(&entry.play)),
+        published_at(number(&entry.pubdate)).or_else(|| published_at(number(&entry.ctime))),
+    );
+    let mut item = entry.into_item(target(link));
+    item.video_metadata = metadata;
+    item
+}
+
+pub(super) fn published_at(seconds: Option<u64>) -> Option<chrono::DateTime<chrono::Utc>> {
+    let seconds = i64::try_from(NonZeroU64::new(seconds?)?.get()).ok()?;
+    DateTime::from_timestamp(seconds, 0)
+}
+
+pub(super) fn video_metadata(
+    seconds: Option<u64>,
+    views: Option<u64>,
+    published_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Option<VideoMetadata> {
+    let duration = seconds
+        .and_then(NonZeroU64::new)
+        .map(|seconds| Duration::from_secs(seconds.get()));
+    (duration.is_some() || views.is_some() || published_at.is_some()).then_some(VideoMetadata {
+        duration,
+        views,
+        published_at,
+    })
 }
 
 pub(super) fn season(entry: VideoEntry) -> ContentItem {

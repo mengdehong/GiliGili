@@ -534,6 +534,27 @@ impl RelationsView {
         cx.notify();
     }
 
+    fn change_relationship(
+        &mut self,
+        action: &'static str,
+        change: RelationshipChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let edit = RelationEdit::Relationship(self.uid, change);
+        match change {
+            RelationshipChange::Block | RelationshipChange::RemoveFan => self.open_editor(
+                Editor::Confirm {
+                    action,
+                    subject: self.name.clone(),
+                    change: edit,
+                },
+                cx,
+            ),
+            _ => self.run_edit(edit, window, cx),
+        }
+    }
+
     fn run_edit(&mut self, edit: RelationEdit, window: &mut Window, cx: &mut Context<Self>) {
         let Some(owner) = self.viewer else { return };
         if self.pending.is_some() {
