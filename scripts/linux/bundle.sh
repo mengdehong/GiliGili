@@ -1,13 +1,14 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -ne 2 ]; then
-    printf 'Usage: %s <giligili executable> <AppImage path>\n' "$0" >&2
+if [ "$#" -ne 3 ]; then
+    printf 'Usage: %s <giligili executable> <AppImage path> <Cargo build output directory>\n' "$0" >&2
     exit 2
 fi
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-icons="$script_dir/../../crates/app-ui/assets/iconoir"
+root="$script_dir/../.."
+version=$(cat "$3/release-version")
 work_dir=$(mktemp -d)
 trap 'rm -rf -- "$work_dir"' EXIT
 app_dir="$work_dir/GiliGili.AppDir"
@@ -39,13 +40,17 @@ chmod +x "$linuxdeploy" "$appimagetool"
 webkit_dir="$(pkg-config --variable=libdir webkit2gtk-4.1)/webkit2gtk-4.1"
 mkdir -p "$app_dir$webkit_dir"
 cp -R "$webkit_dir"/WebKit* "$webkit_dir/injected-bundle" "$app_dir$webkit_dir/"
-install -Dm644 "$icons/LICENSE" "$app_dir/usr/share/licenses/iconoir/LICENSE"
+install -Dm644 "$root/crates/app-ui/assets/iconoir/LICENSE" "$app_dir/usr/share/licenses/iconoir/LICENSE"
+
+desktop_file="$work_dir/giligili.desktop"
+cp "$script_dir/giligili.desktop" "$desktop_file"
+printf 'X-AppImage-Version=%s\n' "$version" >> "$desktop_file"
 
 export APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 PATCHELF="$work_dir/bin/patchelf"
 "$linuxdeploy" --appdir "$app_dir" \
     --executable "$1" --deploy-deps-only "$app_dir$webkit_dir" \
-    --desktop-file "$script_dir/giligili.desktop" \
-    --icon-file "$icons/tv.svg" --icon-filename giligili \
+    --desktop-file "$desktop_file" \
+    --icon-file "$root/logo.svg" --icon-filename giligili \
     --custom-apprun "$script_dir/AppRun"
 
 webkit_lib="$app_dir/usr/lib/libwebkit2gtk-4.1.so.0"

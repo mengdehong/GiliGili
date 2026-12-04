@@ -88,21 +88,27 @@ jobs:
             test "$GITHUB_REF_NAME" = "v$version"
           fi
           rustup toolchain install --profile minimal --no-self-update --target "$RUST_TARGET"
-          cargo build --locked --release --package giligili --bin giligili --target "$RUST_TARGET"
+          cargo build --locked --release --package giligili --bin giligili --target "$RUST_TARGET" \
+            --message-format=json-render-diagnostics > release-build.json
+          resources=$(jq -bers '
+            first(.[] | select(.reason == "compiler-artifact" and .target.name == "giligili" and .executable) | .package_id) as $app
+            | first(.[] | select(.reason == "build-script-executed" and .package_id == $app) | .out_dir)
+          ' release-build.json)
+          printf 'RELEASE_RESOURCES=%s\n' "$resources" >> "$GITHUB_ENV"
 
       - name: Build Linux AppImage
         if: runner.os == 'Linux'
         shell: bash
         run: |
           mkdir -p dist
-          sh scripts/linux/bundle.sh "target/$RUST_TARGET/release/giligili" "dist/$ARTIFACT_NAME"
+          sh scripts/linux/bundle.sh "target/$RUST_TARGET/release/giligili" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
 
       - name: Build Apple Silicon DMG
         if: runner.os == 'macOS'
         shell: bash
         run: |
           mkdir -p dist
-          sh scripts/macos/bundle.sh "target/$RUST_TARGET/release/giligili" "dist/$ARTIFACT_NAME"
+          sh scripts/macos/bundle.sh "target/$RUST_TARGET/release/giligili" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
 
       - name: Build Windows installer
         if: runner.os == 'Windows'
@@ -110,7 +116,7 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           choco install nsis --yes --no-progress
-          ./scripts/windows/bundle.ps1 -BinaryDir "target/$env:RUST_TARGET/release" -MpvDir $env:MPV_DIR -MingwBin $env:MINGW_BIN -OutputPath "dist/$env:ARTIFACT_NAME"
+          ./scripts/windows/bundle.ps1 -BinaryDir "target/$env:RUST_TARGET/release" -ResourcesDir $env:RELEASE_RESOURCES -MpvDir $env:MPV_DIR -MingwBin $env:MINGW_BIN -OutputPath "dist/$env:ARTIFACT_NAME"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

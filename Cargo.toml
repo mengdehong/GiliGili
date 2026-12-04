@@ -103,6 +103,11 @@ app-ui.workspace = true
 media-mpv.workspace = true
 storage.workspace = true
 
+[build-dependencies]
+embed-resource = "3.0.12"
+image = { workspace = true, features = ["ico"] }
+resvg.workspace = true
+
 [dev-dependencies]
 serde_json.workspace = true
 

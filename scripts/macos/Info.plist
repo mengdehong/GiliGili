@@ -8,6 +8,10 @@
     <string>io.github.wenmou.giligili</string>
     <key>CFBundleName</key>
     <string>GiliGili</string>
+    <key>CFBundleDisplayName</key>
+    <string>GiliGili</string>
+    <key>CFBundleIconFile</key>
+    <string>GiliGili.icns</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleURLTypes</key>

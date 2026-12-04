@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$BinaryDir,
+    [Parameter(Mandatory)][string]$ResourcesDir,
     [Parameter(Mandatory)][string]$MpvDir,
     [Parameter(Mandatory)][string]$MingwBin,
     [Parameter(Mandatory)][string]$OutputPath
@@ -20,6 +21,13 @@ if (!$compiler) {
 }
 
 $BinaryDir = (Resolve-Path -LiteralPath $BinaryDir).ProviderPath
+$version = (Get-Content -LiteralPath (Join-Path $ResourcesDir 'release-version') -Raw).Trim()
+$icon = (Resolve-Path -LiteralPath (Join-Path $ResourcesDir 'giligili.ico')).ProviderPath
+$metadata = (Get-Item -LiteralPath (Join-Path $BinaryDir 'giligili.exe')).VersionInfo
+if (!$metadata.ProductName -or $metadata.ProductVersion -cne $version) {
+    throw "Executable metadata does not match the Cargo build version $version."
+}
+$windowsVersion = @($metadata.ProductMajorPart, $metadata.ProductMinorPart, $metadata.ProductBuildPart, $metadata.ProductPrivatePart) -join '.'
 $MpvDir = (Resolve-Path -LiteralPath $MpvDir).ProviderPath
 $MingwBin = (Resolve-Path -LiteralPath $MingwBin).ProviderPath
 $webViewLoaders = @(
@@ -41,6 +49,10 @@ $compilerArguments = @(
     "${define}VULKAN_DIR=$MingwBin"
     "${define}WEBVIEW_DIR=$($webViewLoaders[0].DirectoryName)"
     "${define}OUTPUT_PATH=$output"
+    "${define}APP_ICON=$icon"
+    "${define}APP_NAME=$($metadata.ProductName)"
+    "${define}APP_VERSION=$version"
+    "${define}WINDOWS_VERSION=$windowsVersion"
     (Join-Path $PSScriptRoot 'installer.nsi')
 )
 & $compiler @compilerArguments
