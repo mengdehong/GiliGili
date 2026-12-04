@@ -2572,7 +2572,6 @@ dependencies = [
  "app-core",
  "app-ui",
  "media-mpv",
- "serde",
  "serde_json",
  "storage",
 ]

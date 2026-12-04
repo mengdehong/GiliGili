@@ -538,10 +538,6 @@ impl Settings {
     pub fn scale(&self) -> f32 {
         f32::from(self.scale) / 100.
     }
-
-    pub fn network(&self) -> &NetworkPrefs {
-        &self.network
-    }
 }
 
 impl BackupSettings for Settings {
