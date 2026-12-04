@@ -83,6 +83,10 @@ jobs:
       - name: Build release
         shell: bash
         run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version=$(sed -n '/^\[workspace.package\]$/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
           rustup toolchain install --profile minimal --no-self-update --target "$RUST_TARGET"
           cargo build --locked --release --package giligili --bin giligili --target "$RUST_TARGET"
 
