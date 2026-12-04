@@ -59,7 +59,7 @@ impl Write {
 
 impl DetailView {
     pub(in crate::detail) fn segment_panel_open(&self) -> bool {
-        self.control_panel == Some(ControlPanel::Segments)
+        self.control_menu.active() == Some(ControlPanel::Segments)
     }
 
     pub(super) fn editing_segments(&self) -> bool {
@@ -93,7 +93,7 @@ impl DetailView {
                     if view.segment_panel_open() {
                         view.close_control_panel();
                     } else {
-                        view.control_panel = Some(ControlPanel::Segments);
+                        view.control_menu.replace_content(ControlPanel::Segments);
                         if view.editing_segments() {
                             view.release_segment_effects();
                         }

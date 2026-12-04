@@ -14,13 +14,7 @@ use gpui_kit::{
 
 use crate::{
     OpenSpace, ShareMessage,
-    detail::{
-        FITS,
-        input::{FullscreenMode, PressedKeys},
-        pip::{
-            PipAction, PipContent, PipControls, PipKeyResult, PipPlayback, PipSource, PlayerWindow,
-        },
-    },
+    detail::FITS,
     playback::render_frame,
     preferences::media::{LiveDisplay, MediaChange, SuperChatDisplay},
     shortcuts::{Shortcut, ShortcutBindings},
@@ -29,6 +23,12 @@ use crate::{
         self, Palette,
         player::{
             self,
+            input::{FullscreenMode, PressedKeys},
+            menu::{self, HoverScope, HoverTarget, MenuActivation, MenuEvent},
+            pip::{
+                PipAction, PipContent, PipControls, PipKeyResult, PipPlayback, PipSource,
+                PlayerWindow,
+            },
             volume::{MENU_WIDTH, VolumeMenu},
         },
         split::{HandleEdge, horizontal_split_handle},
@@ -561,35 +561,34 @@ impl LiveView {
             Panel::Volume => "player-volume",
             Panel::Tools(_) => "live-tools-menu",
         };
-        let open = self.panel.is_some_and(|current| current.trigger() == panel);
-        let hover_focus = self
-            .menu_hover
-            .as_ref()
-            .filter(|_| open)
-            .map(|hover| &hover.focus);
-        let popover = player::control_popover(id, trigger, open)
-            .when_some(hover_focus, |popover, focus| popover.track_focus(focus))
+        let popover = self
+            .control_menu
+            .popover(id, panel, trigger, HoverScope::Trigger)
             .on_open_change(cx.listener(move |view, opening: &bool, window, cx| {
                 if *opening {
                     view.open_control_panel(panel, window, cx);
-                } else if view.panel.is_some_and(|current| current.trigger() == panel) {
+                } else if view.control_menu.is_open_for(panel) {
                     view.dismiss_control_menu(window, cx);
                 }
             }));
-        player::hover_popover(
+        menu::render_popover(
             id,
             popover,
             content,
-            move |view, event, window, cx| view.hover_control_menu(panel, *event, window, cx),
+            MenuActivation::Hover(
+                move |view: &mut Self,
+                      event: &MenuEvent,
+                      window: &mut Window,
+                      cx: &mut Context<Self>| {
+                    view.hover_control_menu(panel, *event, window, cx);
+                },
+            ),
             cx,
         )
     }
 
     fn open_control_panel(&mut self, panel: Panel, window: &Window, cx: &mut Context<Self>) {
-        if self.panel != Some(panel) {
-            self.close_control_panel();
-            self.panel = Some(panel);
-        }
+        self.control_menu.open(panel);
         self.show_controls(window, cx);
         cx.notify();
     }
@@ -603,33 +602,23 @@ impl LiveView {
     fn hover_control_menu(
         &mut self,
         panel: Panel,
-        event: player::MenuEvent,
+        event: MenuEvent,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let open = self.panel.is_some_and(|current| current.trigger() == panel);
-        if event == player::MenuEvent::Trigger(true)
-            && !open
-            && window.is_window_active()
-            && !self.controls_locked
+        let target = HoverTarget {
+            panel,
+            scope: HoverScope::Trigger,
+            locked: self.controls_locked,
+            player_focus: &self.focus,
+        };
+        if self
+            .control_menu
+            .hover(target, event, window, cx, Self::dismiss_control_menu)
+            .is_some()
         {
-            let hover = player::MenuHover::begin(
-                self.menu_hover.as_ref(),
-                self.panel.is_some(),
-                &self.focus,
-                window,
-                cx,
-            );
-            self.open_control_panel(panel, window, cx);
-            self.menu_hover = Some(hover);
-        } else if open {
-            player::MenuHover::update(
-                &mut self.menu_hover,
-                event,
-                window,
-                cx,
-                Self::dismiss_control_menu,
-            );
+            self.show_controls(window, cx);
+            cx.notify();
         }
     }
 
@@ -648,7 +637,7 @@ impl LiveView {
         palette: Palette,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let content = match self.panel {
+        let content = match self.control_menu.active() {
             Some(Panel::Tools(page)) => {
                 let (width, body) = match page {
                     ToolPage::Menu => (224., self.live_tools(fullscreen, palette, cx)),
@@ -690,7 +679,9 @@ impl LiveView {
         self.playback_popover(
             Panel::Tools(ToolPage::Menu),
             player::icon_control("live-more-trigger", "settings", "播放设置", cx)
-                .when(self.panel.is_none(), |trigger| trigger.tooltip("播放设置")),
+                .when(self.control_menu.active().is_none(), |trigger| {
+                    trigger.tooltip("播放设置")
+                }),
             content,
             cx,
         )
@@ -796,11 +787,11 @@ impl LiveView {
             .px_2()
             .max_w(px(92.))
             .accessibility_label("线路与清晰度")
-            .when(self.panel.is_none(), |trigger| {
+            .when(self.control_menu.active().is_none(), |trigger| {
                 trigger.tooltip("线路与清晰度")
             });
         let scale = cx.global::<crate::CurrentSettings>().0.scale().max(1.);
-        let content = match self.panel {
+        let content = match self.control_menu.active() {
             Some(Panel::Stream) => Some(
                 Self::player_menu_scroll("live-stream-options", 232. * scale, available)
                     .child(self.quality_panel(streams, palette, cx)),
@@ -823,13 +814,15 @@ impl LiveView {
         let (trigger, content) = self.volume.menu(
             self.prefs.volume,
             VolumeMenu {
-                open: self.panel == Some(Panel::Volume),
+                open: self.control_menu.active() == Some(Panel::Volume),
                 wheel_volume: self.prefs.wheel_volume,
                 palette,
             },
             |id, icon, label| {
                 player::icon_control(id, icon, label.clone(), cx)
-                    .when(self.panel.is_none(), |trigger| trigger.tooltip(label))
+                    .when(self.control_menu.active().is_none(), |trigger| {
+                        trigger.tooltip(label)
+                    })
             },
             Self::on_volume_action,
             cx,

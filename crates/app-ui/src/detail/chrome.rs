@@ -1,5 +1,5 @@
 use gpui_kit::{
-    Anchor, Context, Div, ElementId, SharedString, Window,
+    Anchor, Context, Div, SharedString, Window,
     component::{
         ActiveTheme, Disableable, Icon,
         button::{Button, ButtonCustomVariant, ButtonVariants},
@@ -17,6 +17,7 @@ use crate::{
     ui::{
         player::{
             self,
+            menu::{self, HoverScope, HoverTarget, MenuActivation, MenuEvent, MenuPanel},
             volume::{MENU_WIDTH, VolumeMenu},
         },
         theme::player as player_color,
@@ -50,7 +51,7 @@ pub(super) enum ControlPanel {
     DanmakuList,
 }
 
-impl ControlPanel {
+impl MenuPanel for ControlPanel {
     fn trigger(self) -> Self {
         match self {
             Self::Cdn => Self::Quality,
@@ -65,7 +66,9 @@ impl ControlPanel {
             panel => panel,
         }
     }
+}
 
+impl ControlPanel {
     fn opens_on_hover(self) -> bool {
         matches!(
             self,
@@ -247,11 +250,14 @@ impl DetailView {
     }
 
     pub(super) fn close_control_panel(&mut self) {
-        self.control_menu_hover = None;
-        if self.control_panel == Some(ControlPanel::Segments) {
+        let closed = self.control_menu.close();
+        self.control_panel_closed(closed);
+    }
+
+    fn control_panel_closed(&mut self, panel: Option<ControlPanel>) {
+        if panel == Some(ControlPanel::Segments) {
             self.close_segment_panel();
         }
-        self.control_panel = None;
     }
 
     fn dismiss_control_menu(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -266,10 +272,8 @@ impl DetailView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.control_panel != Some(panel) {
-            self.close_control_panel();
-            self.control_panel = Some(panel);
-        }
+        let previous = self.control_menu.open(panel);
+        self.control_panel_closed(previous);
         if panel == ControlPanel::Timer {
             self.timer
                 .update(cx, |timer, cx| timer.set_layout(self.palette, false, cx));
@@ -281,32 +285,23 @@ impl DetailView {
     fn hover_control_menu(
         &mut self,
         panel: ControlPanel,
-        event: player::MenuEvent,
+        event: MenuEvent,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if event == player::MenuEvent::Trigger(true)
-            && self.control_panel.map(ControlPanel::trigger) != Some(panel)
-            && window.is_window_active()
-            && !self.controls_locked(window)
+        let target = HoverTarget {
+            panel,
+            scope: HoverScope::Panel,
+            locked: self.controls_locked(window),
+            player_focus: &self.focus,
+        };
+        if let Some(opened) =
+            self.control_menu
+                .hover(target, event, window, cx, Self::dismiss_control_menu)
         {
-            let hover = player::MenuHover::begin(
-                self.control_menu_hover.as_ref(),
-                self.control_panel.is_some(),
-                &self.focus,
-                window,
-                cx,
-            );
-            self.open_control_panel(panel, window, cx);
-            self.control_menu_hover = Some(hover);
-        } else if self.control_panel == Some(panel) {
-            player::MenuHover::update(
-                &mut self.control_menu_hover,
-                event,
-                window,
-                cx,
-                Self::dismiss_control_menu,
-            );
+            self.control_panel_closed(opened.previous);
+            self.show_controls(window, cx);
+            cx.notify();
         }
     }
 
@@ -320,7 +315,7 @@ impl DetailView {
     ) -> Button {
         let label = label.into();
         player::icon_control(id, icon, label.clone(), cx).when(
-            self.control_panel.is_none(),
+            self.control_menu.active().is_none(),
             |button| {
                 if let Some(key) = shortcut.and_then(|shortcut| self.shortcut_label(shortcut, cx)) {
                     button.tooltip(format!("{label}  [{key}]"))
@@ -352,16 +347,9 @@ impl DetailView {
         content: Option<Div>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let open = self
-            .control_panel
-            .is_some_and(|active| active.trigger() == panel);
-        let hoverable = panel.opens_on_hover();
-        let hover_focus = self
-            .control_menu_hover
-            .as_ref()
-            .filter(|_| self.control_panel == Some(panel))
-            .map(|hover| &hover.focus);
-        let popover = player::control_popover(id, trigger, open)
+        let popover = self
+            .control_menu
+            .popover(id, panel, trigger, HoverScope::Panel)
             .when(
                 matches!(
                     panel,
@@ -372,7 +360,6 @@ impl DetailView {
             .when(lower_row, |popover| {
                 popover.offset(px(player::CONTROL_SIZE + 10.))
             })
-            .when_some(hover_focus, |popover, focus| popover.track_focus(focus))
             .when(panel == ControlPanel::DanmakuStyle, |popover| {
                 popover.track_focus(&self.danmaku_style_focus)
             })
@@ -382,10 +369,7 @@ impl DetailView {
                     if panel == ControlPanel::DanmakuStyle {
                         view.load_danmaku_membership(cx);
                     }
-                } else if view
-                    .control_panel
-                    .is_some_and(|active| active.trigger() == panel)
-                {
+                } else if view.control_menu.is_open_for(panel) {
                     view.dismiss_control_menu(window, cx);
                 }
             }));
@@ -396,28 +380,26 @@ impl DetailView {
                 })
                 .child(content)
         });
-        if hoverable {
-            player::hover_popover(
-                id,
-                popover,
-                content,
-                move |view, event, window, cx| view.hover_control_menu(panel, *event, window, cx),
-                cx,
+        let activation = if panel.opens_on_hover() {
+            MenuActivation::Hover(
+                move |view: &mut Self,
+                      event: &MenuEvent,
+                      window: &mut Window,
+                      cx: &mut Context<Self>| {
+                    view.hover_control_menu(panel, *event, window, cx);
+                },
             )
         } else {
-            div()
-                .id((ElementId::from("control-menu"), id))
-                .child(popover.children(
-                    content.map(|content| div().id("control-popover-content").child(content)),
-                ))
-        }
+            MenuActivation::Click
+        };
+        menu::render_popover(id, popover, content, activation, cx)
     }
 
     fn volume_menu(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
         let (trigger, content) = self.volume.menu(
             self.media_prefs.volume,
             VolumeMenu {
-                open: self.control_panel == Some(ControlPanel::Volume),
+                open: self.control_menu.active() == Some(ControlPanel::Volume),
                 wheel_volume: self.media_prefs.wheel_volume,
                 palette: self.palette,
             },

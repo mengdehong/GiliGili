@@ -1,16 +1,17 @@
+pub(crate) mod input;
+pub(crate) mod menu;
+pub(crate) mod pip;
 pub(crate) mod volume;
 
-use std::{rc::Rc, time::Duration};
+use std::time::Duration;
 
 use gpui_kit::{
-    Anchor, App, Context, Div, ElementId, FocusHandle, FontWeight, Pixels, SharedString, Stateful,
-    Task, Window,
+    App, Context, Div, ElementId, FontWeight, Pixels, SharedString, Stateful, Task, Window,
     assets::IconName,
     base::motion::{Presence, PresenceSample, Transition},
     component::{
         ActiveTheme, Icon, Selectable, Sizable, Size,
         button::{Button, ButtonCustomVariant, ButtonVariants},
-        popover::Popover,
     },
     div,
     prelude::*,
@@ -27,7 +28,6 @@ pub(crate) const CONTROL_SIZE: f32 = 32.;
 pub(crate) const VOD_STRIP: f32 = 68.;
 pub(crate) const LIVE_STRIP: f32 = 48.;
 const FRAME_RADIUS: f32 = 6.;
-const MENU_DISMISS_DELAY: Duration = Duration::from_millis(250);
 
 pub(crate) fn control_delay(long: bool) -> Duration {
     Duration::from_secs(if long { 30 } else { 3 })
@@ -212,112 +212,6 @@ pub(crate) fn menu_choice(
         .child(div().flex_none().w(px(14.)).children(
             selected.then(|| Icon::new(IconName::Check).size(px(14.)).text_color(accent)),
         ))
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MenuEvent {
-    Trigger(bool),
-    Content(bool),
-    Press,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MenuRegion {
-    Trigger,
-    Content,
-}
-
-enum MenuPointer {
-    Inside(MenuRegion),
-    Leaving { _task: Task<()> },
-}
-
-pub(crate) struct MenuHover {
-    pub(crate) focus: FocusHandle,
-    pointer: MenuPointer,
-}
-
-impl MenuHover {
-    pub(crate) fn begin(
-        previous: Option<&Self>,
-        menu_open: bool,
-        player_focus: &FocusHandle,
-        window: &Window,
-        cx: &App,
-    ) -> Self {
-        let focus = previous
-            .map(|hover| hover.focus.clone())
-            .or_else(|| (!menu_open).then(|| window.focused(cx)).flatten())
-            .unwrap_or_else(|| player_focus.clone());
-        Self {
-            focus,
-            pointer: MenuPointer::Inside(MenuRegion::Trigger),
-        }
-    }
-
-    pub(crate) fn update<T: 'static>(
-        state: &mut Option<Self>,
-        event: MenuEvent,
-        window: &Window,
-        cx: &mut Context<T>,
-        dismiss: fn(&mut T, &Window, &mut Context<T>),
-    ) {
-        let (region, hovered) = match event {
-            MenuEvent::Trigger(hovered) => (MenuRegion::Trigger, hovered),
-            MenuEvent::Content(hovered) => (MenuRegion::Content, hovered),
-            MenuEvent::Press => {
-                state.take();
-                return;
-            }
-        };
-        let Some(hover) = state else {
-            return;
-        };
-        if hovered {
-            hover.pointer = MenuPointer::Inside(region);
-        } else if matches!(hover.pointer, MenuPointer::Inside(current) if current == region) {
-            hover.pointer = MenuPointer::Leaving {
-                _task: cx.spawn_in(window, async move |view, cx| {
-                    cx.background_executor().timer(MENU_DISMISS_DELAY).await;
-                    let _ = view.update_in(cx, |view, window, cx| dismiss(view, window, cx));
-                }),
-            };
-        }
-    }
-}
-
-pub(crate) fn control_popover(id: &'static str, trigger: Button, open: bool) -> Popover {
-    Popover::new(id)
-        .anchor(Anchor::BottomCenter)
-        .offset(px(6.))
-        .open(open)
-        .trigger(trigger.aria_expanded(open))
-}
-
-pub(crate) fn hover_popover<T: 'static>(
-    id: &'static str,
-    popover: Popover,
-    content: Option<Stateful<Div>>,
-    on_event: impl Fn(&mut T, &MenuEvent, &mut Window, &mut Context<T>) + 'static,
-    cx: &Context<T>,
-) -> Stateful<Div> {
-    let on_event = Rc::new(cx.listener(on_event));
-    let content = content.map(|content| {
-        let on_hover = on_event.clone();
-        let on_press = on_event.clone();
-        div()
-            .id("control-popover-content")
-            .p_3()
-            .on_hover(move |hovered, window, cx| {
-                on_hover(&MenuEvent::Content(*hovered), window, cx);
-            })
-            .capture_any_mouse_down(move |_, window, cx| on_press(&MenuEvent::Press, window, cx))
-            .child(content)
-    });
-    div()
-        .id((ElementId::from("control-menu"), id))
-        .on_hover(move |hovered, window, cx| on_event(&MenuEvent::Trigger(*hovered), window, cx))
-        .child(popover.p_0().children(content))
 }
 
 pub(crate) fn popover_scroll(id: &'static str, width: f32, height: f32) -> Stateful<Div> {

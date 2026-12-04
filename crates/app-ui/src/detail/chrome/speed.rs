@@ -72,7 +72,7 @@ impl DetailView {
         let selected = self.video_options().rate;
         let label = current_rate_label(selected);
         let scale = cx.global::<CurrentSettings>().0.scale().max(1.);
-        let content = (self.control_panel == Some(ControlPanel::Speed)).then(|| {
+        let content = (self.control_menu.active() == Some(ControlPanel::Speed)).then(|| {
             let owner = cx.weak_entity();
             let panel = div()
                 .id("speed-panel")
@@ -138,7 +138,7 @@ impl DetailView {
                         .w(px(48.))
                         .accessibility_label(format!("倍速 · {label}"))
                         .px_0()
-                        .when(self.control_panel.is_none(), |button| {
+                        .when(self.control_menu.active().is_none(), |button| {
                             button.tooltip("播放倍速")
                         }),
                     width.min(232. * scale),

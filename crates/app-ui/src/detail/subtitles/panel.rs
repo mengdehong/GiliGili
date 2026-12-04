@@ -30,7 +30,7 @@ impl DetailView {
             false,
             trigger,
             width.min(298.),
-            (self.control_panel == Some(ControlPanel::Subtitles))
+            (self.control_menu.active() == Some(ControlPanel::Subtitles))
                 .then(|| self.subtitle_options(cx)),
             cx,
         )

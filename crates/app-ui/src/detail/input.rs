@@ -1,139 +1,29 @@
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    Along, App, Axis, Context, KeyDownEvent, KeyUpEvent, Pixels, Point, ScrollDelta, ScrollEvent,
-    ScrollSource, Task, TouchPhase, Window, px,
+    Along, Axis, Context, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, Task, TouchPhase,
+    Window, px,
 };
 use media_core::playback::NORMAL_RATE;
 
 use crate::{
     shortcuts::{Shortcut, ShortcutBindings, release_key},
-    ui::player::volume::{STEP, VolumeAction},
+    ui::player::{
+        input::{ScrollAction, X11_RELEASE_DELAY},
+        volume::{STEP, VolumeAction},
+    },
 };
 
-use super::{DetailView, Playback, Screenshot, fullscreen::HoldTrigger, timestamp};
+use super::{DetailView, FullscreenMode, Playback, Screenshot, fullscreen::HoldTrigger, timestamp};
 
-const X11_RELEASE_DELAY: Duration = Duration::from_millis(20);
 const POINTER_SCROLL_IDLE: Duration = Duration::from_millis(250);
 const SCROLL_AXIS_THRESHOLD: Pixels = px(8.);
 const SCROLL_AXIS_DOMINANCE: f32 = 1.5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FullscreenMode {
-    Native,
-    InApp,
-}
-
-impl FullscreenMode {
-    pub(crate) fn active(mode: Option<Self>, window: &Window) -> bool {
-        mode == Some(Self::InApp) || window.is_fullscreen()
-    }
-
-    pub(crate) fn toggle(mode: &mut Option<Self>, target: Self, window: &Window) {
-        if Self::active(*mode, window) {
-            *mode = None;
-            if window.is_fullscreen() {
-                window.toggle_fullscreen();
-            }
-        } else {
-            *mode = Some(target);
-            if target == Self::Native {
-                window.toggle_fullscreen();
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Direction {
     Backward,
     Forward,
-}
-
-#[derive(Default)]
-pub(crate) struct PressedKeys {
-    x11: HashMap<String, KeyPress>,
-}
-
-enum KeyPress {
-    Down,
-    Released(Instant),
-}
-
-impl PressedKeys {
-    pub(crate) fn accept(&mut self, event: &KeyDownEvent, shortcut: Shortcut, cx: &App) -> bool {
-        if matches!(
-            shortcut,
-            Shortcut::VolumeUp
-                | Shortcut::VolumeDown
-                | Shortcut::SeekBackward
-                | Shortcut::SeekForward
-        ) {
-            return true;
-        }
-        if cx.compositor_name() != "X11" {
-            return !event.is_held;
-        }
-        let now = Instant::now();
-        self.x11.retain(|_, press| match press {
-            KeyPress::Down => true,
-            KeyPress::Released(at) => now.duration_since(*at) < X11_RELEASE_DELAY,
-        });
-        self.x11
-            .insert(release_key(&event.keystroke).to_owned(), KeyPress::Down)
-            .is_none()
-    }
-
-    pub(crate) fn release(&mut self, event: &KeyUpEvent) -> bool {
-        let Some(press) = self.x11.get_mut(release_key(&event.keystroke)) else {
-            return false;
-        };
-        *press = KeyPress::Released(Instant::now());
-        true
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.x11.clear();
-    }
-}
-
-pub(crate) enum ScrollAction {
-    Volume(f32),
-    Seek(f64),
-}
-
-impl ScrollAction {
-    pub(crate) fn from_event(
-        event: &ScrollEvent,
-        wheel_volume: bool,
-        size: [f32; 2],
-    ) -> Option<Self> {
-        if event.source == ScrollSource::Touch || event.modifiers.modified() {
-            return None;
-        }
-        match event.delta {
-            ScrollDelta::Lines(delta) if delta.x.abs() > delta.y.abs() => {
-                Some(Self::Seek(f64::from(delta.x) * 0.75))
-            }
-            ScrollDelta::Lines(delta) if wheel_volume && delta.y != 0. => {
-                Some(Self::Volume(delta.y.signum() * STEP))
-            }
-            ScrollDelta::Pixels(delta) => {
-                let [x, y] = [f32::from(delta.x), f32::from(delta.y)];
-                if x.abs() > y.abs() && size[0] > 0. {
-                    Some(Self::Seek(f64::from(x / size[0]) * 90.))
-                } else if y != 0. && size[1] > 0. {
-                    Some(Self::Volume(y / size[1] * 200.))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        }
-    }
 }
 
 pub(super) struct SeekJump {
@@ -387,7 +277,7 @@ impl DetailView {
             Shortcut::Rotate if !self.media.audio_only => self.rotate_clockwise(cx),
             Shortcut::Repeat => self.toggle_repeat(cx),
             Shortcut::Stats if matches!(self.playback, Playback::Active { .. }) => {
-                if self.control_panel == Some(super::chrome::ControlPanel::Info) {
+                if self.control_menu.active() == Some(super::chrome::ControlPanel::Info) {
                     self.close_control_panel();
                     cx.notify();
                 } else {
@@ -551,7 +441,7 @@ impl DetailView {
     pub(crate) fn dismiss_player(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if matches!(self.screenshot, Screenshot::Preview(_)) {
             self.clear_screenshot(cx);
-        } else if self.control_panel.is_some() {
+        } else if self.control_menu.active().is_some() {
             self.close_control_panel();
         } else if self.tools.panel_open() {
             self.dismiss_video_panel(window, cx);

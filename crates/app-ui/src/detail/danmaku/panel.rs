@@ -105,7 +105,7 @@ impl DetailView {
                 .hover(ink.opacity(0.08).into())
                 .active(ink.opacity(0.12).into())
         };
-        let settings = (self.control_panel == Some(ControlPanel::DanmakuSettings))
+        let settings = (self.control_menu.active() == Some(ControlPanel::DanmakuSettings))
             .then(|| self.render_danmaku_settings(fullscreen, cx));
         div()
             .flex()
@@ -172,7 +172,7 @@ impl DetailView {
             return;
         }
         if popover {
-            self.control_panel = Some(ControlPanel::DanmakuList);
+            self.control_menu.replace_content(ControlPanel::DanmakuList);
         } else {
             self.sidebar_tab = Some(SidebarTab::Danmaku);
         }

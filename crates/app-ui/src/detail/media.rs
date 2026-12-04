@@ -597,10 +597,10 @@ impl DetailView {
         .px_2()
         .max_w(px(92.))
         .accessibility_label(caption.clone())
-        .when(self.control_panel.is_none(), |button| {
+        .when(self.control_menu.active().is_none(), |button| {
             button.tooltip(caption)
         });
-        let content = match self.control_panel {
+        let content = match self.control_menu.active() {
             Some(ControlPanel::Cdn) => streams.map(|streams| self.cdn_options(streams, cx)),
             Some(ControlPanel::Quality) => Some(streams.map_or_else(
                 || self.super_resolution_options(cx),

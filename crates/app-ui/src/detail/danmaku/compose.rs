@@ -92,7 +92,9 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.cached.is_none() && self.danmaku.composer.is_none() && self.bind_danmaku(cx).is_some()
+        if self.cached.is_none()
+            && self.danmaku.composer.is_none()
+            && self.bind_danmaku(cx).is_some()
         {
             self.danmaku.refresh_account(&self.api);
             self.danmaku.composer = Some(Composer::new(window, cx));
@@ -107,7 +109,7 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let composer = self.danmaku.composer.as_ref()?;
-        let styles = (self.control_panel == Some(ControlPanel::DanmakuStyle))
+        let styles = (self.control_menu.active() == Some(ControlPanel::DanmakuStyle))
             .then(|| self.render_danmaku_styles(composer, cx));
         let row = div()
             .flex_1()
@@ -128,7 +130,7 @@ impl DetailView {
             unavailable.is_none() && composer.input.read(cx).focus_handle(cx).is_focused(window);
         let dimmed = !self.danmaku.prefs.enabled
             && !focused
-            && self.control_panel != Some(ControlPanel::DanmakuStyle);
+            && self.control_menu.active() != Some(ControlPanel::DanmakuStyle);
         let ink = rgb(color::INK);
         let input = if let Some(message) = unavailable {
             div()
@@ -320,7 +322,7 @@ impl DetailView {
         }
         if self.danmaku.refresh_account(&self.api) {
             self.danmaku.notice = Some("主账号已切换，请确认后再操作。".into());
-            if self.control_panel == Some(ControlPanel::DanmakuStyle) {
+            if self.control_menu.active() == Some(ControlPanel::DanmakuStyle) {
                 self.load_danmaku_membership(cx);
             }
         } else {
@@ -376,7 +378,7 @@ impl DetailView {
             size: composer.size,
             color: composer.color(cx),
         };
-        if self.control_panel == Some(ControlPanel::DanmakuStyle) {
+        if self.control_menu.active() == Some(ControlPanel::DanmakuStyle) {
             self.close_control_panel();
         }
         let uid = session.account().mid;

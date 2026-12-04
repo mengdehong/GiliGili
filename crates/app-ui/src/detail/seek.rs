@@ -23,7 +23,7 @@ impl SeekInput {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("如 01:23.5"));
         let events = cx.subscribe_in(&input, window, |view, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. })
-                && view.control_panel == Some(super::chrome::ControlPanel::Seek)
+                && view.control_menu.active() == Some(super::chrome::ControlPanel::Seek)
             {
                 view.submit_seek(window, cx);
             }
@@ -40,7 +40,8 @@ impl DetailView {
     pub(super) fn seek_button(&self, cx: &Context<Self>) -> Button {
         ui::button("timestamp-jump", "跳转到时间", false).on_click(cx.listener(
             |view, _, window, cx| {
-                view.control_panel = Some(super::chrome::ControlPanel::Seek);
+                view.control_menu
+                    .replace_content(super::chrome::ControlPanel::Seek);
                 view.seek_input.error = None;
                 if let Playback::Active {
                     status, progress, ..

@@ -384,7 +384,8 @@ impl DetailView {
             )
             .child(slider)
             .children(
-                self.control_panel
+                self.control_menu
+                    .active()
                     .is_none()
                     .then(|| self.timeline_preview(duration))
                     .flatten(),

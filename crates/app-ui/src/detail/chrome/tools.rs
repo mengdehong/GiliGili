@@ -86,7 +86,7 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let tools_width = 252. * cx.global::<CurrentSettings>().0.scale().max(1.);
-        let (panel_width, content) = match self.control_panel {
+        let (panel_width, content) = match self.control_menu.active() {
             Some(ControlPanel::Tools) => (
                 tools_width,
                 Some(self.session_tools(status, fullscreen, cx)),
@@ -105,7 +105,7 @@ impl DetailView {
             _ => (tools_width, None),
         };
         let content = content.map(|body| {
-            if self.control_panel == Some(ControlPanel::Tools) {
+            if self.control_menu.active() == Some(ControlPanel::Tools) {
                 return body;
             }
             div()

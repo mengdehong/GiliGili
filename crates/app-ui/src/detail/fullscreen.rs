@@ -129,7 +129,7 @@ impl DetailView {
             || !matches!(&self.playback, Playback::Active {
                 status, progress: super::Progress::Following | super::Progress::Seeking { .. }, ..
             } if status.phase == Phase::Playing)
-            || self.control_panel.is_some()
+            || self.control_menu.active().is_some()
             || self.tools.panel_open()
     }
 

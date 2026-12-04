@@ -23,17 +23,15 @@ use crate::playback::VideoFrame;
 
 use crate::{
     account_view::AccountChanges,
-    detail::{
-        input::{FullscreenMode, PressedKeys},
-        pip::PlayerWindow,
-    },
     media_session::{self, Command as MediaCommand},
     preferences::media::{MediaChange, MediaPrefs},
     shutdown,
     ui::{
         Palette,
         player::{
-            MenuHover,
+            input::{FullscreenMode, PressedKeys},
+            menu::{ControlMenu, MenuPanel},
+            pip::PlayerWindow,
             volume::{VolumeAction, VolumeControl},
         },
     },
@@ -95,7 +93,7 @@ enum Panel {
     Tools(ToolPage),
 }
 
-impl Panel {
+impl MenuPanel for Panel {
     fn trigger(self) -> Self {
         match self {
             Self::Lines => Self::Stream,
@@ -140,8 +138,7 @@ pub struct LiveView {
     quality: Option<u32>,
     cdn: CdnChoice,
     audio_only: bool,
-    panel: Option<Panel>,
-    menu_hover: Option<MenuHover>,
+    control_menu: ControlMenu<Panel>,
     messages: Messages,
     chat: Chat,
     #[cfg(target_os = "linux")]
@@ -220,8 +217,7 @@ impl LiveView {
             quality: None,
             cdn: CdnChoice::Default,
             audio_only: false,
-            panel: None,
-            menu_hover: None,
+            control_menu: ControlMenu::default(),
             messages: Messages::default(),
             chat: Chat::new(window, cx),
             #[cfg(target_os = "linux")]
@@ -339,8 +335,7 @@ impl LiveView {
     }
 
     fn close_control_panel(&mut self) -> bool {
-        self.menu_hover = None;
-        self.panel.take().is_some()
+        self.control_menu.close().is_some()
     }
 
     fn toggle_pause(&mut self, cx: &mut Context<Self>) {
@@ -489,10 +484,7 @@ impl LiveView {
         let Some(mut stream) = room.stream else {
             self.state = State::Offline;
             self.streams = None;
-            if self
-                .panel
-                .is_some_and(|panel| panel.trigger() == Panel::Stream)
-            {
+            if self.control_menu.is_open_for(Panel::Stream) {
                 self.close_control_panel();
             }
             self.messages = Messages::default();

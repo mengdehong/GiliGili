@@ -1,12 +1,12 @@
 use gpui_kit::{Context, ScrollEvent, Window, component::WindowExt};
 
 use crate::{
-    detail::{
-        input::{FullscreenMode, ScrollAction},
-        screenshot::save_png,
-    },
+    detail::screenshot::save_png,
     shortcuts::Shortcut,
-    ui::player::volume::{STEP, VolumeAction},
+    ui::player::{
+        input::{FullscreenMode, ScrollAction},
+        volume::{STEP, VolumeAction},
+    },
 };
 
 use super::LiveView;
@@ -59,7 +59,7 @@ impl LiveView {
 
     pub(super) fn keep_controls(&self, window: &Window, cx: &gpui_kit::App) -> bool {
         self.controls_hovered
-            || self.panel.is_some()
+            || self.control_menu.active().is_some()
             || self.active().is_none_or(|active| active.paused)
             || window.focused(cx).is_some_and(|focus| focus != self.focus)
     }

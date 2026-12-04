@@ -68,7 +68,12 @@ use crate::{
     shutdown,
     ui::{
         self, Load, Palette,
-        player::{self, MediaLayout, volume::VolumeControl},
+        player::{
+            self, MediaLayout,
+            input::{FullscreenMode, PressedKeys},
+            pip::PlayerWindow,
+            volume::VolumeControl,
+        },
         split::{HandleEdge, horizontal_split_handle},
         theme::player as player_color,
     },
@@ -78,7 +83,7 @@ use danmaku::DanmakuState;
 use episodes::{EpisodeQueue, SidebarTab};
 use fullscreen::{Fullscreen, HoldTrigger, SpeedHold};
 use gestures::PendingStageClick;
-use input::{FullscreenMode, HeldKey, PlaybackScroll, PressedKeys, SeekJump};
+use input::{HeldKey, PlaybackScroll, SeekJump};
 use interactive::InteractiveState;
 use media::{MediaState, ResolvedPlayback};
 use media_core::{
@@ -368,12 +373,11 @@ pub struct DetailView {
     fullscreen: Fullscreen,
     hint: ui::player::Hint,
     theater: bool,
-    player_window: pip::PlayerWindow<Self>,
+    player_window: PlayerWindow<Self>,
     screenshot: screenshot::Screenshot,
     cast: cast::Cast,
     paused_while_hidden: bool,
-    control_panel: Option<chrome::ControlPanel>,
-    control_menu_hover: Option<player::MenuHover>,
+    control_menu: player::menu::ControlMenu<chrome::ControlPanel>,
     settings_error: Option<String>,
     frame: Entity<VideoFrame>,
     slider: Entity<SliderState>,
@@ -519,7 +523,7 @@ impl DetailView {
         let danmaku_style_focus = cx.focus_handle();
         let input_events = [
             cx.on_focus_out(&danmaku_style_focus, window, |view, _, window, cx| {
-                if view.control_panel == Some(chrome::ControlPanel::DanmakuStyle) {
+                if view.control_menu.active() == Some(chrome::ControlPanel::DanmakuStyle) {
                     view.close_control_panel();
                     view.show_controls(window, cx);
                     cx.notify();
@@ -528,7 +532,7 @@ impl DetailView {
             cx.on_blur(&focus, window, |view, _, cx| view.player_focus_lost(cx)),
             cx.observe_window_activation(window, |view, window, cx| {
                 if !window.is_window_active() {
-                    if view.control_panel == Some(chrome::ControlPanel::DanmakuStyle) {
+                    if view.control_menu.active() == Some(chrome::ControlPanel::DanmakuStyle) {
                         view.close_control_panel();
                         cx.notify();
                     }
@@ -574,12 +578,11 @@ impl DetailView {
             fullscreen: Fullscreen::default(),
             hint: ui::player::Hint::default(),
             theater: false,
-            player_window: pip::PlayerWindow::default(),
+            player_window: PlayerWindow::default(),
             screenshot: screenshot::Screenshot::default(),
             cast: cast::Cast::default(),
             paused_while_hidden: false,
-            control_panel: None,
-            control_menu_hover: None,
+            control_menu: player::menu::ControlMenu::default(),
             settings_error: None,
             frame: cx.new(|_| VideoFrame::default()),
             slider,
