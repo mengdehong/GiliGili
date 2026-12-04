@@ -8,12 +8,10 @@ use app_core::{
     accounts::Purpose,
     comments::Source,
     links::LinkTarget,
-    list::{
-        Cursor, HistoryCategory, HistoryKey, List, ListKey, ListPage, Progress, WatchLaterQuery,
-    },
+    list::{Cursor, HistoryCategory, List, ListItem, ListKey, ListPage, Progress, WatchLaterQuery},
 };
 use gpui_kit::{
-    Context, Entity, EventEmitter, ScrollHandle, Subscription, Window,
+    Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
     base::input::{InputEvent, InputState},
     prelude::*,
 };
@@ -24,10 +22,11 @@ use crate::{
     MainView, PageContent, PlaybackLink,
     account_view::AccountChanges,
     navigation::Library,
+    settings_view::Section,
     ui::{Palette, Read},
 };
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub enum LibraryList {
     History,
     WatchLater,
@@ -45,6 +44,13 @@ impl LibraryList {
         match self {
             Self::History => Purpose::History,
             _ => Purpose::Main,
+        }
+    }
+
+    fn source(self, category: Option<&HistoryCategory>, watch_later: WatchLaterQuery) -> List<'_> {
+        match self {
+            Self::History => List::History(category),
+            Self::WatchLater => List::WatchLater(watch_later),
         }
     }
 }
@@ -69,7 +75,52 @@ struct LibraryAccount {
 
 enum Contents {
     SignIn,
-    Entries(ListPage),
+    Entries(Entries),
+}
+
+enum Append {
+    Ready(Cursor),
+    Loading { _task: Task<()> },
+    Failed { cursor: Cursor, error: RequestError },
+    Finished,
+}
+
+struct Entries {
+    items: Vec<ListItem>,
+    next: Append,
+    consumed: Vec<Cursor>,
+    removed: Vec<NonZeroU64>,
+}
+
+impl Entries {
+    fn new(page: ListPage, removed: Vec<NonZeroU64>) -> Self {
+        let mut entries = Self {
+            items: Vec::new(),
+            next: Append::Finished,
+            consumed: Vec::new(),
+            removed,
+        };
+        entries.append(page);
+        entries
+    }
+
+    fn append(&mut self, page: ListPage) {
+        let mut keys = self
+            .items
+            .iter()
+            .filter_map(|item| item.key.clone())
+            .collect::<BTreeSet<_>>();
+        self.items
+            .extend(page.items.into_iter().filter(|item| match &item.key {
+                Some(ListKey::WatchLater(aid)) if self.removed.contains(aid) => false,
+                Some(key) => keys.insert(key.clone()),
+                None => true,
+            }));
+        self.next = page
+            .next
+            .filter(|cursor| !self.consumed.contains(cursor))
+            .map_or(Append::Finished, Append::Ready);
+    }
 }
 
 pub struct LibraryView {
@@ -82,12 +133,9 @@ pub struct LibraryView {
     history_categories: Vec<HistoryCategory>,
     account: Option<LibraryAccount>,
     account_revision: u64,
-    position: Option<Cursor>,
-    previous: Vec<Option<Cursor>>,
     contents: Read<Contents>,
     actions: actions::Actions,
-    selected: BTreeSet<ListKey>,
-    completed: BTreeSet<HistoryKey>,
+    selection: Option<BTreeSet<ListKey>>,
     scroll: ScrollHandle,
     palette: Palette,
     width: f32,
@@ -101,7 +149,11 @@ impl LibraryView {
             let input = cx
                 .new(|cx| InputState::new(window, cx).placeholder(format!("搜索{}", list.label())));
             let events = cx.subscribe(&input, |view, _, event, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
+                if matches!(event, InputEvent::PressEnter { .. })
+                    || (matches!(event, InputEvent::Change)
+                        && !view.keyword.is_empty()
+                        && view.search.read(cx).value().trim().is_empty())
+                {
                     view.submit(cx);
                 }
             });
@@ -117,17 +169,14 @@ impl LibraryView {
             history_category: None,
             history_categories: Vec::new(),
             account: None,
-            position: None,
-            previous: Vec::new(),
             contents: Read::Idle,
             actions: actions::Actions::default(),
-            selected: BTreeSet::new(),
-            completed: BTreeSet::new(),
+            selection: None,
             scroll: ScrollHandle::new(),
             palette: Palette::LIGHT,
             width: 720.,
         };
-        view.load(&[], cx);
+        view.first_page(&[], cx);
         view
     }
 
@@ -142,18 +191,6 @@ impl LibraryView {
     pub fn refresh_account(&mut self, cx: &mut Context<Self>) {
         if self.account_revision != AccountChanges::revision(cx, self.list.purpose()) {
             self.actions = actions::Actions::default();
-            if self.account.as_ref().is_some_and(|previous| {
-                account(&crate::application(cx), self.list.purpose())
-                    .ok()
-                    .flatten()
-                    .is_some_and(|current| current.uid == previous.uid)
-            }) {
-                self.load(&[], cx);
-                return;
-            }
-            self.account = None;
-            self.history_category = None;
-            self.history_categories.clear();
             self.first_page(&[], cx);
         }
     }
@@ -168,110 +205,79 @@ impl LibraryView {
     }
 
     fn first_page(&mut self, removed: &[NonZeroU64], cx: &mut Context<Self>) {
-        self.position = None;
-        self.previous.clear();
-        self.selected.clear();
-        self.completed.clear();
+        let list = self.list;
+        let revision = AccountChanges::revision(cx, list.purpose());
+        let previous = self.account.as_ref().map(|account| account.uid);
+        if revision != self.account_revision {
+            self.account = None;
+            self.selection = None;
+        } else if let Some(selection) = &mut self.selection {
+            selection.clear();
+        }
+        self.account_revision = revision;
         self.actions.transfer = None;
-        self.load(removed, cx);
-    }
-
-    fn load(&mut self, removed: &[NonZeroU64], cx: &mut Context<Self>) {
-        self.account_revision = AccountChanges::revision(cx, self.list.purpose());
         self.scroll.set_offset(Default::default());
+
         let api = crate::application(cx);
-        let list = self.list.clone();
-        let purpose = list.purpose();
-        let uid = self.account.as_ref().map(|account| account.uid);
         let watch_later = self.watch_later;
         let category = self.history_category.clone();
         let keyword = self.keyword.clone();
-        let position = self.position.clone();
         let removed = removed.to_vec();
         let task = cx.spawn(async move |view, cx| {
-            let account_api = api.clone();
-            let current = cx
-                .background_executor()
-                .spawn(async move { account(&account_api, purpose) })
-                .await;
-            let Some(account) = (match current {
-                Ok(Some(account)) => view
-                    .update(cx, |view, cx| {
-                        if uid != Some(account.uid) {
-                            view.position = None;
-                            view.previous.clear();
-                            view.selected.clear();
-                            view.completed.clear();
-                        }
-                        view.account = Some(account.clone());
-                        view.ensure_history_status(&account, cx);
-                        account
-                    })
-                    .ok(),
-                result => {
-                    let _ = view.update(cx, |view, cx| {
-                        view.account = None;
-                        view.position = None;
-                        view.previous.clear();
-                        view.actions = actions::Actions::default();
-                        view.contents = result.map(|_| Contents::SignIn).into();
-                        cx.notify();
-                    });
-                    None
-                }
-            }) else {
-                return;
-            };
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let same_account = uid == Some(account.uid);
-                    let position = position.as_ref().filter(|_| same_account);
-                    match list {
-                        LibraryList::History => fetch(
-                            &api,
-                            List::History(category.as_ref().filter(|_| same_account)),
-                            account,
-                            &keyword,
-                            position,
-                        ),
-                        LibraryList::WatchLater => {
-                            let mut page = fetch(
-                                &api,
-                                List::WatchLater(watch_later),
-                                account,
-                                &keyword,
-                                position,
-                            )?;
-                            if same_account && !removed.is_empty() {
-                                page.items.retain(|item| match &item.key {
-                                    Some(ListKey::WatchLater(aid)) => !removed.contains(aid),
-                                    _ => true,
-                                });
-                            }
-                            Ok(page)
-                        }
-                    }
+                    account(&api, list.purpose()).map(|account| {
+                        account.map(|account| {
+                            let source = list.source(
+                                category.as_ref().filter(|_| previous == Some(account.uid)),
+                                watch_later,
+                            );
+                            let page =
+                                api.library()
+                                    .content_list(source, &keyword, None, &account.cookie);
+                            (account, page)
+                        })
+                    })
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.contents = result
-                    .map(|mut page| {
-                        if let Some(categories) = page.categories.take() {
-                            view.history_categories = categories;
-                        }
-                        for item in &page.items {
-                            if let Some(ListKey::History(key)) = &item.key {
-                                if item.progress == Some(Progress::Completed) {
-                                    view.completed.insert(key.clone());
-                                } else {
-                                    view.completed.remove(key);
-                                }
+                if revision != AccountChanges::revision(cx, list.purpose()) {
+                    return;
+                }
+                let current = result
+                    .as_ref()
+                    .ok()
+                    .and_then(Option::as_ref)
+                    .map(|(account, _)| account.uid);
+                if current != previous {
+                    view.history_category = None;
+                    view.history_categories.clear();
+                    view.selection = None;
+                }
+                view.contents = match result {
+                    Ok(Some((account, page))) => {
+                        view.ensure_history_status(&account, cx);
+                        view.account = Some(account);
+                        page.map(|mut page| {
+                            if let Some(categories) = page.categories.take() {
+                                view.history_categories = categories;
                             }
-                        }
-                        Contents::Entries(page)
-                    })
-                    .into();
+                            let removed = if current == previous {
+                                removed
+                            } else {
+                                Vec::new()
+                            };
+                            Contents::Entries(Entries::new(page, removed))
+                        })
+                        .into()
+                    }
+                    result => {
+                        view.account = None;
+                        view.actions = actions::Actions::default();
+                        result.map(|_| Contents::SignIn).into()
+                    }
+                };
                 cx.notify();
             });
         });
@@ -279,42 +285,75 @@ impl LibraryView {
         cx.notify();
     }
 
-    fn entries(&self) -> Option<&ListPage> {
+    fn entries(&self) -> Option<&Entries> {
         match &self.contents {
             Read::Ready(Contents::Entries(entries)) => Some(entries),
             _ => None,
         }
     }
 
-    fn next_page(&mut self, cx: &mut Context<Self>) {
-        if !self.actions.working()
-            && let Some(entries) = self.entries()
-            && let Some(next) = entries.next.clone()
-        {
-            self.previous.push(self.position.replace(next));
-            self.load(&[], cx);
+    fn append(&mut self, cx: &mut Context<Self>) {
+        let revision = self.account_revision;
+        if revision != AccountChanges::revision(cx, self.list.purpose()) || self.actions.working() {
+            return;
         }
+        let (Some(account), Read::Ready(Contents::Entries(entries))) =
+            (&self.account, &mut self.contents)
+        else {
+            return;
+        };
+        let Append::Ready(cursor) = &entries.next else {
+            return;
+        };
+        let cursor = cursor.clone();
+        let request_cursor = cursor.clone();
+        let api = crate::application(cx);
+        let list = self.list;
+        let watch_later = self.watch_later;
+        let category = self.history_category.clone();
+        let keyword = self.keyword.clone();
+        let cookie = account.cookie.clone();
+        let task = cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    api.library().content_list(
+                        list.source(category.as_ref(), watch_later),
+                        &keyword,
+                        Some(&request_cursor),
+                        &cookie,
+                    )
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                if revision != AccountChanges::revision(cx, list.purpose()) {
+                    return;
+                }
+                let Read::Ready(Contents::Entries(entries)) = &mut view.contents else {
+                    return;
+                };
+                match result {
+                    Ok(page) => {
+                        entries.consumed.push(cursor);
+                        entries.append(page);
+                    }
+                    Err(error) => entries.next = Append::Failed { cursor, error },
+                }
+                cx.notify();
+            });
+        });
+        entries.next = Append::Loading { _task: task };
+        cx.notify();
     }
 
-    fn previous_page(&mut self, cx: &mut Context<Self>) {
-        if !self.actions.working()
-            && let Some(previous) = self.previous.pop()
+    fn retry_append(&mut self, cx: &mut Context<Self>) {
+        if let Read::Ready(Contents::Entries(entries)) = &mut self.contents
+            && let Append::Failed { cursor, .. } = &entries.next
         {
-            self.position = previous;
-            self.load(&[], cx);
+            entries.next = Append::Ready(cursor.clone());
+            self.append(cx);
         }
     }
-}
-
-fn fetch(
-    api: &Application,
-    source: List<'_>,
-    account: LibraryAccount,
-    keyword: &str,
-    position: Option<&Cursor>,
-) -> Result<ListPage, RequestError> {
-    api.library()
-        .content_list(source, keyword, position, &account.cookie)
 }
 
 fn account(api: &Application, purpose: Purpose) -> Result<Option<LibraryAccount>, RequestError> {
@@ -341,9 +380,7 @@ impl MainView {
                 return;
             }
             match event {
-                LibraryEvent::SignIn => {
-                    view.open_settings_section(crate::settings_view::Section::Accounts, window, cx)
-                }
+                LibraryEvent::SignIn => view.open_settings_section(Section::Accounts, window, cx),
                 LibraryEvent::Playlist(playlist) => {
                     let link = playlist.current().playback_link(true);
                     view.open_detail(link, None, Some(playlist.clone()), None, true, window, cx);

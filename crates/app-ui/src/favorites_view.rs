@@ -30,6 +30,7 @@ use crate::{
     account_view::AccountChanges,
     detail::VideoIdentity,
     navigation::Route,
+    settings_view::Section,
     ui::{Palette, Read},
 };
 
@@ -370,10 +371,16 @@ impl FavoritesView {
                 _ => "搜索此收藏夹",
             })
         });
-        let input_event = cx.subscribe(&input, |view, _, event, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
+        let input_event = cx.subscribe(&input, |view, _, event, cx| match event {
+            InputEvent::PressEnter { .. } => view.search(cx),
+            InputEvent::Change
+                if matches!(view.location, Location::Favorites)
+                    && !view.keyword.is_empty()
+                    && view.input.read(cx).value().is_empty() =>
+            {
                 view.search(cx);
             }
+            _ => {}
         });
         let reverse = matches!(
             location,
@@ -1065,9 +1072,7 @@ impl MainView {
                     }
                     Event::CloseFolder => view.travel(-1, window, cx),
                     Event::FollowChanged => {}
-                    Event::SignIn => {
-                    view.open_settings_section(crate::settings_view::Section::Accounts, window, cx)
-                }
+                    Event::SignIn => view.open_settings_section(Section::Accounts, window, cx),
                 }
             },
         );

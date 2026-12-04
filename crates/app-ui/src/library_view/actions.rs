@@ -1,10 +1,10 @@
 use media_core::playlist::{Order, Playlist};
-use std::{num::NonZeroU64, time::Duration};
+use std::{collections::BTreeSet, num::NonZeroU64};
 
 use app_core::{
     Application, RequestError,
     favorites::Folder,
-    list::{HistoryKey, List, ListItem, ListKey, WatchLaterCleanup, WatchLaterTransfer},
+    list::{HistoryKey, List, ListItem, ListKey, Progress, WatchLaterCleanup, WatchLaterTransfer},
 };
 use gpui_kit::{Context, PromptLevel, Task, Window};
 
@@ -74,9 +74,14 @@ impl Change {
         match self {
             Self::RemoveLater(aids) => api.library().delete_watch_later(cookie, csrf, aids),
             Self::ClearLater(cleanup) => api.library().clear_watch_later(cookie, csrf, *cleanup),
-            Self::TransferLater(aids, folder, operation) => {
-                api.library().transfer_watch_later(cookie, csrf, aids, folder.id, *operation, account.uid)
-            }
+            Self::TransferLater(aids, folder, operation) => api.library().transfer_watch_later(
+                cookie,
+                csrf,
+                aids,
+                folder.id,
+                *operation,
+                account.uid,
+            ),
             Self::RemoveHistory(keys) => api.library().delete_history(cookie, csrf, keys),
             Self::ClearHistory => api.library().clear_history(cookie, csrf),
             Self::PauseHistory(paused) => api.library().set_history_paused(cookie, csrf, *paused),
@@ -176,16 +181,62 @@ impl LibraryView {
         if self.action_account(cx).is_none() {
             return;
         }
-        if !self.selected.remove(key) {
-            self.selected.insert(key.clone());
+        let Some(selection) = &mut self.selection else {
+            return;
+        };
+        if !selection.remove(key) {
+            selection.insert(key.clone());
         }
         self.actions.transfer = None;
         cx.notify();
     }
 
+    pub(super) fn toggle_selection_mode(&mut self, cx: &mut Context<Self>) {
+        if self.action_account(cx).is_some() {
+            self.selection = self.selection.is_none().then(BTreeSet::new);
+            self.actions.transfer = None;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn select_loaded(&mut self, cx: &mut Context<Self>) {
+        if self.action_account(cx).is_none() {
+            return;
+        }
+        let keys = self.loaded_keys().cloned().collect::<BTreeSet<_>>();
+        if let Some(selection) = &mut self.selection {
+            if keys.is_subset(selection) {
+                selection.clear();
+            } else {
+                *selection = keys;
+            }
+            self.actions.transfer = None;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn loaded_keys(&self) -> impl Iterator<Item = &ListKey> {
+        self.entries()
+            .into_iter()
+            .flat_map(|entries| entries.items.iter().filter_map(|item| item.key.as_ref()))
+    }
+
+    pub(super) fn completed_history(&self) -> impl Iterator<Item = &HistoryKey> {
+        self.entries().into_iter().flat_map(|entries| {
+            entries
+                .items
+                .iter()
+                .filter_map(|item| match (&item.key, item.progress) {
+                    (Some(ListKey::History(key)), Some(Progress::Completed)) => Some(key),
+                    _ => None,
+                })
+        })
+    }
+
     fn selected_aids(&self) -> Vec<NonZeroU64> {
-        self.selected
+        self.selection
             .iter()
+            .flatten()
             .filter_map(|key| match key {
                 ListKey::WatchLater(aid) => Some(*aid),
                 ListKey::History(_) => None,
@@ -197,8 +248,9 @@ impl LibraryView {
         let change = match self.list {
             LibraryList::WatchLater => Change::RemoveLater(self.selected_aids()),
             LibraryList::History => Change::RemoveHistory(
-                self.selected
+                self.selection
                     .iter()
+                    .flatten()
                     .filter_map(|key| match key {
                         ListKey::History(key) => Some(key.clone()),
                         ListKey::WatchLater(_) => None,
@@ -211,7 +263,7 @@ impl LibraryView {
 
     pub(super) fn delete_completed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.change(
-            Change::RemoveHistory(self.completed.iter().cloned().collect()),
+            Change::RemoveHistory(self.completed_history().cloned().collect()),
             window,
             cx,
         );
@@ -225,13 +277,16 @@ impl LibraryView {
         let Some(account) = self.action_account(cx) else {
             return;
         };
-        if self.selected.is_empty() {
+        if self.selection.as_ref().is_none_or(BTreeSet::is_empty) {
             return;
         }
         self.actions.transfer = None;
         self.run_action(
             cx,
-            move |api| api.favorites().favorite_folders(account.uid, &account.cookie),
+            move |api| {
+                api.favorites()
+                    .favorite_folders(account.uid, &account.cookie)
+            },
             move |view, result, _| match result {
                 Ok(folders) if folders.is_empty() => {
                     view.actions.notice = Some("当前账号没有收藏夹".into())
@@ -305,7 +360,9 @@ impl LibraryView {
                         view.actions.notice = Some(change.success().into());
                         match change {
                             Change::TransferLater(_, _, WatchLaterTransfer::Copy) => {
-                                view.selected.clear();
+                                if let Some(selection) = &mut view.selection {
+                                    selection.clear();
+                                }
                                 view.actions.transfer = None;
                             }
                             Change::RemoveLater(aids)
@@ -368,15 +425,5 @@ impl LibraryView {
         if self.action_account(cx).is_some() {
             cx.emit(action);
         }
-    }
-}
-
-pub(super) fn time_label(time: Duration) -> String {
-    let seconds = time.as_secs();
-    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes:02}:{seconds:02}")
     }
 }

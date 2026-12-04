@@ -2,6 +2,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
 
 use app_core::list::{HistoryCategory, HistoryKey, HistoryPosition, ListItem, ListKey, Progress};
+use chrono::DateTime;
 use serde::Deserialize;
 use url::Url;
 
@@ -85,6 +86,7 @@ impl WatchLaterEntry {
             key: self.aid.and_then(NonZeroU64::new).map(ListKey::WatchLater),
             progress: progress(self.progress),
             duration: self.duration.map(Duration::from_secs),
+            viewed_at: None,
             queueable: !course && !pgc && self.cid.and_then(NonZeroU64::new).is_some(),
         })
     }
@@ -218,6 +220,11 @@ impl HistoryEntry {
             key,
             progress,
             duration: self.duration.map(Duration::from_secs),
+            viewed_at: self
+                .view_at
+                .and_then(NonZeroU64::new)
+                .and_then(|seconds| i64::try_from(seconds.get()).ok())
+                .and_then(|seconds| DateTime::from_timestamp(seconds, 0)),
             queueable: false,
         })
     }
@@ -396,6 +403,7 @@ mod tests {
                     "kid": 91,
                     "progress": raw,
                     "duration": 220,
+                    "view_at": 1700000000,
                     "history": {"business": "archive", "oid": 42, "page": 2}
                 }]
             }))
@@ -410,6 +418,10 @@ mod tests {
                 }))
             );
             assert_eq!(row.progress, expected);
+            assert_eq!(
+                row.viewed_at.map(|date| date.timestamp()),
+                Some(1_700_000_000)
+            );
             assert_eq!(
                 row.target,
                 Some(LinkTarget::Video(VideoLink {

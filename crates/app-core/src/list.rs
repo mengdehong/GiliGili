@@ -1,5 +1,6 @@
 use crate::{Episode, RequestError, links::LinkTarget};
 use crate::{history::History as HistoryRepository, links::VideoId};
+use chrono::{DateTime, Utc};
 use http::HeaderValue;
 use media_core::playlist::Order;
 use std::{
@@ -79,7 +80,7 @@ impl Progress {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Cursor {
     Page(NonZeroU32),
     History(HistoryPosition),
@@ -100,6 +101,7 @@ pub struct ListItem {
     pub key: Option<ListKey>,
     pub progress: Option<Progress>,
     pub duration: Option<Duration>,
+    pub viewed_at: Option<DateTime<Utc>>,
     pub queueable: bool,
 }
 

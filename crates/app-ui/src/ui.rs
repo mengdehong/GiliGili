@@ -484,36 +484,11 @@ impl MediaRow {
         }
     }
 
-    pub(crate) fn thumbnail(self, image: &String, progress: Option<f32>, palette: Palette) -> Div {
+    pub(crate) fn thumbnail(self, image: impl gpui_kit::IntoElement) -> Div {
         div()
             .w(self.cover.width)
             .h(self.cover.height)
-            .relative()
             .flex_none()
-            .rounded(px(4.))
-            .overflow_hidden()
-            .child(cover(Some(image), ObjectFit::Cover))
-            .children(progress.map(|fraction| {
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(3.))
-                    .bg(rgb(theme::player::TRACK))
-                    .child(
-                        div()
-                            .h_full()
-                            .w(gpui_kit::relative(fraction.clamp(0., 1.)))
-                            .bg(rgb(palette.accent)),
-                    )
-            }))
+            .child(image)
     }
-}
-
-pub(crate) fn input(
-    state: &gpui_kit::Entity<gpui_kit::base::input::InputState>,
-    palette: Palette,
-) -> gpui_kit::component::input::Input {
-    gpui_kit::component::input::Input::new(state).bg(rgb(palette.surface))
 }

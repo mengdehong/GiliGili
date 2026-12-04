@@ -78,7 +78,9 @@ impl Api {
             cookie,
         )?;
         let next = data
-            .next_position()
+            .has_more()
+            .then(|| data.next_position())
+            .flatten()
             .filter(|next| Some(*next) != position)
             .map(Cursor::History);
         Ok(ListPage {
