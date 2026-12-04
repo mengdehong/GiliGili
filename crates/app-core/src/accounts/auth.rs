@@ -1,10 +1,3 @@
-mod password;
-
-pub use password::{
-    CaptchaChallenge, CaptchaProof, PasswordCredentials, PasswordOutcome, PhoneChallenge,
-    PhoneVerification, SmsCode, geetest_parameter,
-};
-
 use std::{fmt, time::Instant};
 
 use url::Url;
@@ -50,12 +43,6 @@ pub enum QrPoll {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AuthError {
     InvalidCookie,
-    InvalidAccount,
-    InvalidPassword,
-    PasswordTooLong,
-    IncorrectCredentials,
-    PhoneUnavailable,
-    InvalidSmsCode,
     Expired,
     MissingCsrf,
     AccountChanged,
@@ -69,14 +56,6 @@ pub enum AuthError {
 impl fmt::Display for AuthError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidAccount => f.write_str("请输入有效的邮箱或手机号。"),
-            Self::InvalidPassword => f.write_str("请输入密码。"),
-            Self::PasswordTooLong => f.write_str("密码超过哔哩哔哩登录接口支持的长度。"),
-            Self::IncorrectCredentials => f.write_str("邮箱、手机号或密码有误。"),
-            Self::PhoneUnavailable => {
-                f.write_str("哔哩哔哩要求验证手机号，但该账号无法接收验证码。")
-            }
-            Self::InvalidSmsCode => f.write_str("请输入六位短信验证码。"),
             Self::InvalidCookie => f.write_str("Cookie 格式无效或缺少 SESSDATA。"),
             Self::Expired => f.write_str("哔哩哔哩登录会话已失效，请重新登录。"),
             Self::MissingCsrf => {
@@ -98,26 +77,6 @@ pub trait Authentication {
     fn begin_qr(&self) -> Result<QrChallenge, AuthError>;
 
     fn poll_qr(&self, challenge: &QrChallenge) -> Result<QrPoll, AuthError>;
-
-    fn login_with_password(
-        &self,
-        credentials: &PasswordCredentials,
-        captcha: Option<&CaptchaProof>,
-    ) -> Result<PasswordOutcome, AuthError>;
-
-    fn phone_captcha(&self) -> Result<CaptchaChallenge, AuthError>;
-
-    fn send_phone_code(
-        &self,
-        phone: PhoneChallenge,
-        captcha: &CaptchaProof,
-    ) -> Result<PhoneVerification, AuthError>;
-
-    fn verify_phone_code(
-        &self,
-        verification: &PhoneVerification,
-        code: &SmsCode,
-    ) -> Result<Session, AuthError>;
 
     fn import_cookie(&self, cookie: &str) -> Result<Session, AuthError>;
 

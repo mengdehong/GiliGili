@@ -38,7 +38,6 @@ UninstPage instfiles
 !macro Payload Action
     !insertmacro ${Action} "${MPV_DIR}" "libmpv-2.dll"
     !insertmacro ${Action} "${VULKAN_DIR}" "vulkan-1.dll"
-    !insertmacro ${Action} "${WEBVIEW_DIR}" "WebView2Loader.dll"
     !insertmacro ${Action} "${APP_DIR}" "${APP_EXE}"
 !macroend
 

@@ -689,9 +689,7 @@ impl PgcReviews {
                     Button::new(("pgc-review-article", index))
                         .secondary()
                         .label("阅读全文")
-                        .on_click(move |_, window, cx| {
-                            crate::webview::open(url.as_str(), window, cx)
-                        }),
+                        .on_click(move |_, _, cx| crate::browser::open(url.as_str(), cx)),
                 )
             }))
     }

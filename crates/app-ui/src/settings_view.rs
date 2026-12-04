@@ -799,22 +799,6 @@ impl MainView {
                 "自定义应用与播放器的快捷键映射",
                 self.shortcut_actions(cx).into_any_element(),
             ),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            row(
-                Card::Links,
-                "链接打开方式",
-                "",
-                segmented(
-                    "browser-mode",
-                    crate::webview::BrowserMode::OPTIONS,
-                    settings.browser,
-                    |view, mode, window, cx| {
-                        view.edit_settings(window, cx, |settings| settings.browser = mode)
-                    },
-                    cx,
-                )
-                .into_any_element(),
-            ),
             #[cfg(any(target_os = "linux", windows))]
             row(
                 Card::Links,

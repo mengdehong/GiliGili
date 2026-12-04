@@ -8,6 +8,4 @@ if [ "$#" -eq 2 ] && [ "$1" = --open-file ]; then
         *) set -- "$1" "$PWD/$2" ;;
     esac
 fi
-export LD_LIBRARY_PATH="$app_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-cd "$app_dir"
 exec "$app_dir/usr/bin/giligili" "$@"

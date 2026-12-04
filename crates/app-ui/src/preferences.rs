@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use crate::{
     navigation::{Destination, HomeTab, Library, MineTab},
     shortcuts::ShortcutBindings,
-    webview::BrowserMode,
 };
 use platform::desktop::WindowPrefs;
 
@@ -447,7 +446,6 @@ pub struct Settings {
     pub(crate) video: VideoPrefs,
     pub(crate) messages: MessagePrefs,
     pub(crate) live_photo: LivePhotoPreview,
-    pub(crate) browser: BrowserMode,
     pub(crate) danmaku: danmaku::Prefs,
     pub(crate) feed: feed::FeedPrefs,
     pub(crate) media: media::MediaPrefs,
@@ -482,7 +480,6 @@ impl Default for Settings {
             video: VideoPrefs::default(),
             messages: MessagePrefs::default(),
             live_photo: LivePhotoPreview::default(),
-            browser: BrowserMode::default(),
             danmaku: danmaku::Prefs::default(),
             feed: feed::FeedPrefs::default(),
             media: media::MediaPrefs::default(),

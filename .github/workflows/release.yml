@@ -42,8 +42,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            desktop-file-utils file libfontconfig-dev libgbm-dev libmpv-dev libssl-dev \
-            libwayland-dev libwebkit2gtk-4.1-dev libx11-xcb-dev libxkbcommon-x11-dev pkg-config
+            desktop-file-utils file libfontconfig-dev libgbm-dev libglib2.0-dev libmpv-dev \
+            libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev pkg-config
 
       - name: Install macOS build tools
         if: runner.os == 'macOS'

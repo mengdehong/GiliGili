@@ -399,7 +399,7 @@ impl MainView {
                         } else if let Some(source) = Source::from_url(url) {
                             view.open_comments(source, url.clone(), window, cx);
                         } else {
-                            Self::open_web_page(url.as_str(), view.settings.browser, window, cx);
+                            crate::browser::open(url.as_str(), cx);
                         }
                     }
                 },

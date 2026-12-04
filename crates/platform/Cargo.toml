@@ -8,18 +8,14 @@ publish.workspace = true
 [dependencies]
 app-core.workspace = true
 async-channel.workspace = true
-async-process.workspace = true
 dirs.workspace = true
 futures-util = { workspace = true, features = ["io"] }
 gpui-kit.workspace = true
 media-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tao.workspace = true
 tempfile.workspace = true
 url.workspace = true
-uuid.workspace = true
-wry.workspace = true
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 interprocess.workspace = true
