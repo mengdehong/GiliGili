@@ -247,7 +247,7 @@ impl<'mpv> GpuRenderer<'mpv> {
         {
             return Ok(None);
         }
-        self.super_resolution.update(size, rotation)?;
+        self.super_resolution.update()?;
         let frame = match &mut self.output {
             Output::Pixels { framebuffer, .. } => framebuffer.render(&self.context, size)?,
             Output::Shared(pool) => {

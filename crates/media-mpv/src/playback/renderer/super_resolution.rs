@@ -5,7 +5,7 @@ use libmpv2_sys as sys;
 use media_core::playback::SuperResolution;
 use tempfile::TempDir;
 
-use super::{check, orient};
+use super::check;
 use crate::playback::dimensions;
 
 const EFFICIENCY_SHADER: &str = "Anime4K_Upscale_CNN_x2_S.glsl";
@@ -57,15 +57,10 @@ impl<'mpv> SuperResolutionState<'mpv> {
         self.effective
     }
 
-    pub(super) fn update(&mut self, size: [u32; 2], rotation: i64) -> Result<(), String> {
+    pub(super) fn update(&mut self) -> Result<(), String> {
         let mode = if self.requested != SuperResolution::Off
-            && dimensions(self.mpv, "video-out-params/w", "video-out-params/h").is_some_and(
-                |source| needs_upscaling(orient(size, rotation), source, self.max_texture_size),
-            )
-            && self
-                .mpv
-                .get_property::<String>("hwdec-current")
-                .is_ok_and(|mode| mode != "no" && !mode.is_empty())
+            && dimensions(self.mpv, "video-out-params/w", "video-out-params/h")
+                .is_some_and(|source| shader_fits(source, self.max_texture_size))
         {
             self.requested
         } else {
@@ -90,11 +85,8 @@ impl<'mpv> SuperResolutionState<'mpv> {
     }
 }
 
-fn needs_upscaling(output: [u32; 2], source: [u32; 2], max_texture_size: u32) -> bool {
-    output.into_iter().zip(source).all(|(output, source)| {
-        let source = u64::from(source);
-        u64::from(output) * 5 > source * 6 && source * 2 <= u64::from(max_texture_size)
-    })
+fn shader_fits(source: [u32; 2], max_texture_size: u32) -> bool {
+    source.into_iter().all(|axis| axis <= max_texture_size / 2)
 }
 
 fn set_shader(mpv: &Mpv, path: Option<&Path>) -> Result<(), String> {
@@ -129,14 +121,12 @@ fn set_shader(mpv: &Mpv, path: Option<&Path>) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::needs_upscaling;
+    use super::shader_fits;
 
     #[test]
-    fn upscaling_requires_both_axes_above_cutoff_and_within_texture_limit() {
-        assert!(!needs_upscaling([120, 61], [100, 50], 200));
-        assert!(!needs_upscaling([121, 60], [100, 50], 200));
-        assert!(needs_upscaling([121, 61], [100, 50], 200));
-        assert!(!needs_upscaling([121, 61], [100, 50], 199));
-        assert!(!needs_upscaling([61, 121], [50, 100], 199));
+    fn doubled_source_must_fit_the_texture_limit_on_both_axes() {
+        assert!(shader_fits([100, 50], 200));
+        assert!(!shader_fits([100, 50], 199));
+        assert!(!shader_fits([50, 100], 199));
     }
 }

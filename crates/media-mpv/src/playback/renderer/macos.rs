@@ -147,7 +147,7 @@ impl<'mpv> CglRenderer<'mpv> {
         {
             return Ok(None);
         }
-        self.super_resolution.update(size, rotation)?;
+        self.super_resolution.update()?;
         if let Some(shared) = &mut self.shared {
             let frame = shared.acquire(size).and_then(|buffer| {
                 buffer
