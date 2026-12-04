@@ -1,5 +1,6 @@
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, time::Duration};
 
+use app_core::dynamics::MediaKind;
 use chrono::{DateTime, Local};
 use serde_json::{Value, json};
 use url::Url;
@@ -123,6 +124,7 @@ pub(super) fn post(item: &Value) -> Option<Post> {
         id,
         author: creator,
         published,
+        published_action: text(&author["pub_action"]).map(str::to_owned),
         title: text(&opus["title"]).unwrap_or_default().into(),
         body,
         caption: caption.map(str::to_owned),
@@ -307,6 +309,10 @@ fn segment(node: &Value) -> Option<Segment> {
     let url = text(&node["jump_url"]).and_then(web_url);
     match kind {
         "RICH_TEXT_NODE_TYPE_VOTE" => None,
+        "RICH_TEXT_NODE_TYPE_LOTTERY" => Some(Segment::Lottery {
+            label: label.into(),
+            url,
+        }),
         "RICH_TEXT_NODE_TYPE_EMOJI" => {
             let emoji = &node["emoji"];
             Some(Segment::Emoji {
@@ -389,6 +395,9 @@ fn media(major: &Value, extra: &Value, basic: &Value, author: Option<&Person>) -
             if kind == "archive" {
                 media.owner = author.cloned();
             }
+            if matches!(kind, "archive" | "ugc_season" | "pgc") {
+                media.kind = video_kind(card);
+            }
             return Some(media);
         }
     }
@@ -413,9 +422,19 @@ fn media(major: &Value, extra: &Value, basic: &Value, author: Option<&Person>) -
         &extra["reserve"],
         &extra["vote"],
     ] {
-        if let Some(media) = media_card(card, None) {
+        if let Some(mut media) = media_card(card, None) {
+            if extra["type"] == "ADDITIONAL_TYPE_UGC" {
+                media.kind = video_kind(card);
+            }
             return Some(media);
         }
+    }
+    if let Some(mut media) = array(&extra["goods"]["items"])
+        .iter()
+        .find_map(|card| media_card(card, None))
+    {
+        media.kind = MediaKind::Product;
+        return Some(media);
     }
     let url = text(&basic["jump_url"]).and_then(web_url)?;
     Some(Media {
@@ -423,24 +442,69 @@ fn media(major: &Value, extra: &Value, basic: &Value, author: Option<&Person>) -
         label: "查看内容".into(),
         url: Some(url),
         cover: None,
+        kind: MediaKind::Other,
     })
 }
 
 fn media_card(card: &Value, fallback: Option<Url>) -> Option<Media> {
     let label = first_text(&[
         &card["title"],
+        &card["name"],
         &card["tips"],
         &card["hint_message"],
         &card["desc"],
     ])?;
+    let url = first_text(&[&card["jump_url"], &card["button"]["jump_url"]])
+        .and_then(web_url)
+        .or(fallback);
+    let game = card["desc1"] == "游戏"
+        || url
+            .as_ref()
+            .and_then(Url::host_str)
+            .is_some_and(|host| host == "biligame.com" || host.ends_with(".biligame.com"));
     Some(Media {
         owner: None,
         label: label.into(),
-        url: first_text(&[&card["jump_url"], &card["button"]["jump_url"]])
-            .and_then(web_url)
-            .or(fallback),
+        url,
         cover: asset(&card["cover"]).or_else(|| array(&card["covers"]).iter().find_map(asset)),
+        kind: if game {
+            MediaKind::Game
+        } else {
+            MediaKind::Other
+        },
     })
+}
+
+fn video_kind(card: &Value) -> MediaKind {
+    let count = |value| {
+        text(value)
+            .map(str::to_owned)
+            .or_else(|| number(value).map(|n| n.to_string()))
+    };
+    let duration = number(&card["duration"])
+        .or_else(|| clock_seconds(text(&card["duration_text"])?))
+        .filter(|seconds| *seconds > 0)
+        .map(Duration::from_secs);
+    MediaKind::Video {
+        duration,
+        views: count(&card["stat"]["play"]),
+        danmaku: count(&card["stat"]["danmaku"]),
+    }
+}
+
+fn clock_seconds(clock: &str) -> Option<u64> {
+    let parts = clock
+        .split(':')
+        .map(str::parse)
+        .collect::<Result<Vec<u64>, _>>()
+        .ok()?;
+    match parts.as_slice() {
+        [minutes, seconds] if *seconds < 60 => minutes.checked_mul(60)?.checked_add(*seconds),
+        [hours, minutes, seconds] if *minutes < 60 && *seconds < 60 => {
+            hours.checked_mul(3600)?.checked_add(minutes * 60 + seconds)
+        }
+        _ => None,
+    }
 }
 
 fn picture(item: &Value) -> Option<Picture> {

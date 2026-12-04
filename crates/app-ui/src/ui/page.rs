@@ -1,0 +1,358 @@
+use std::time::Duration;
+
+use app_core::list::Progress;
+use gpui_kit::{
+    AnyElement, App, Div, ElementId, Entity, FontWeight, ObjectFit, RenderOnce, ScrollHandle,
+    SharedString, Stateful, Window,
+    assets::IconName,
+    base::{Tab, Tabs, input::InputState},
+    black,
+    component::{
+        ActiveTheme, Icon, Sizable,
+        button::{Button, ButtonVariants},
+        input::Input,
+        tab::TabBar,
+    },
+    div,
+    prelude::*,
+    px, relative, rems, rgb, transparent_black, white,
+};
+
+use super::{Palette, scroll_area};
+
+#[derive(IntoElement)]
+pub(crate) struct PageHeader {
+    title: SharedString,
+    palette: Palette,
+    tools: Vec<AnyElement>,
+    filters: Vec<AnyElement>,
+    actions: Vec<AnyElement>,
+}
+
+impl PageHeader {
+    pub(crate) fn new(title: impl Into<SharedString>, palette: Palette) -> Self {
+        Self {
+            title: title.into(),
+            palette,
+            tools: Vec::new(),
+            filters: Vec::new(),
+            actions: Vec::new(),
+        }
+    }
+
+    pub(crate) fn tool(mut self, tool: impl IntoElement) -> Self {
+        self.tools.push(tool.into_any_element());
+        self
+    }
+
+    pub(crate) fn filter(mut self, filter: impl IntoElement) -> Self {
+        self.filters.push(filter.into_any_element());
+        self
+    }
+
+    pub(crate) fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+
+    pub(crate) fn layout(self, scroll: &ScrollHandle, content: Stateful<Div>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .px_4()
+            .pt_4()
+            .gap_3()
+            .child(self)
+            .child(scroll_area(scroll, content.pb_4()))
+    }
+}
+
+impl RenderOnce for PageHeader {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let first = toolbar()
+            .min_h_9()
+            .justify_between()
+            .child(
+                div()
+                    .min_w_0()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.title),
+            )
+            .when(!self.tools.is_empty(), |line| {
+                line.child(
+                    toolbar()
+                        .min_w_0()
+                        .ml_auto()
+                        .justify_end()
+                        .children(self.tools),
+                )
+            });
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(first)
+            .when(
+                !self.filters.is_empty() || !self.actions.is_empty(),
+                |header| {
+                    header.child(
+                        toolbar()
+                            .min_h_9()
+                            .border_b_1()
+                            .border_color(rgb(self.palette.border))
+                            .when(!self.filters.is_empty(), |line| {
+                                line.child(toolbar().min_w_0().children(self.filters))
+                            })
+                            .when(!self.actions.is_empty(), |line| {
+                                line.child(
+                                    toolbar()
+                                        .min_w_0()
+                                        .ml_auto()
+                                        .justify_end()
+                                        .children(self.actions),
+                                )
+                            }),
+                    )
+                },
+            )
+    }
+}
+
+fn toolbar() -> Div {
+    div().flex().flex_wrap().items_center().gap_x_2().gap_y_1()
+}
+
+pub(crate) fn search_input(input: &Entity<InputState>, cx: &App) -> Input {
+    Input::new(input)
+        .small()
+        .w(rems(16.))
+        .max_w_full()
+        .bg(cx.theme().background)
+        .border_color(cx.theme().foreground.alpha(0.08))
+        .rounded(rems(0.45))
+        .prefix(
+            Icon::new(IconName::Search)
+                .size(px(14.))
+                .text_color(cx.theme().muted_foreground),
+        )
+        .cleanable(true)
+}
+
+pub(crate) fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(icon)
+        .tooltip(label)
+        .accessibility_label(label)
+}
+
+pub(crate) fn more_button(id: impl Into<ElementId>) -> Button {
+    icon_button(id, IconName::Ellipsis, "更多操作")
+}
+
+pub(crate) fn underline_tabs(id: impl Into<ElementId>) -> Tabs {
+    Tabs::new(id).flex().flex_wrap().items_center().gap_x_1()
+}
+
+pub(crate) fn underline_tab(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    palette: Palette,
+) -> Tab {
+    let label = label.into();
+    let accent = rgb(palette.accent);
+    let hover = rgb(palette.hover);
+    Tab::new(id)
+        .accessibility_label(label.clone())
+        .selected(selected)
+        .h_9()
+        .px_3()
+        .flex_none()
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .border_b_2()
+        .border_color(transparent_black())
+        .text_sm()
+        .text_color(rgb(palette.muted))
+        .styles(|styles| styles.selected(|tab| tab.border_color(accent).text_color(accent)))
+        .hover(move |tab| tab.text_color(accent))
+        .focus_visible(move |tab| tab.bg(hover).text_color(accent))
+        .child(label)
+}
+
+pub(crate) fn segmented_filter(id: impl Into<ElementId>, cx: &App) -> TabBar {
+    TabBar::new(id)
+        .segmented()
+        .small()
+        .max_w_full()
+        .border_1()
+        .border_color(cx.theme().foreground.alpha(0.08))
+        .bg(cx
+            .theme()
+            .background
+            .blend(cx.theme().foreground.alpha(0.025)))
+}
+
+pub(crate) fn empty_state(
+    icon: IconName,
+    title: &str,
+    message: Option<&str>,
+    palette: Palette,
+) -> Div {
+    super::status_panel(
+        palette,
+        icon,
+        rgb(palette.muted).opacity(0.7).into(),
+        title,
+        message,
+    )
+}
+
+const ROW: &str = "page-row";
+
+pub(crate) fn interactive_row(id: impl Into<ElementId>, palette: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .group(ROW)
+        .rounded_md()
+        .hover(move |row| row.bg(rgb(palette.hover)))
+}
+
+#[derive(Default, IntoElement)]
+pub(crate) struct RowActions {
+    children: Vec<AnyElement>,
+}
+
+impl ParentElement for RowActions {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for RowActions {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = window.use_keyed_state("row-actions-focus", cx, |_, cx| cx.focus_handle());
+        let focus = focus.read(cx);
+        div()
+            .id("row-actions")
+            .track_focus(focus)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .opacity(if focus.contains_focused(window, cx) {
+                1.
+            } else {
+                0.
+            })
+            .group_hover(ROW, |actions| actions.opacity(1.))
+            .children(self.children)
+    }
+}
+
+pub(crate) fn thumbnail(
+    image: impl IntoElement,
+    duration: Option<Duration>,
+    progress: Option<Progress>,
+    palette: Palette,
+) -> Div {
+    let played = match progress {
+        Some(Progress::Completed) => Some(1.),
+        Some(Progress::Elapsed(elapsed)) => duration
+            .filter(|time| !time.is_zero())
+            .map(|time| (elapsed.as_secs_f32() / time.as_secs_f32()).min(1.)),
+        None => None,
+    };
+    div()
+        .relative()
+        .size_full()
+        .rounded_md()
+        .overflow_hidden()
+        .child(image)
+        .children(duration.filter(|time| !time.is_zero()).map(DurationBadge))
+        .children(played.filter(|&played| played > 0.).map(|played| {
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(2.))
+                .bg(black().opacity(0.45))
+                .child(div().h_full().w(relative(played)).bg(rgb(palette.accent)))
+        }))
+}
+
+#[derive(IntoElement)]
+struct DurationBadge(Duration);
+
+impl RenderOnce for DurationBadge {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        div()
+            .absolute()
+            .right(px(4.))
+            .bottom(px(5.))
+            .px_1()
+            .rounded_sm()
+            .text_xs()
+            .font_family(cx.theme().mono_font_family.clone())
+            .bg(black().opacity(0.72))
+            .text_color(white())
+            .child(duration_label(self.0))
+    }
+}
+
+pub(crate) fn duration_label(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    let hours = seconds / 3600;
+    let minutes = seconds / 60 % 60;
+    let seconds = seconds % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    }
+}
+
+pub(crate) enum AttachmentBadge {
+    Play,
+    Duration(Duration),
+}
+
+pub(crate) fn attachment_cover(url: &String, badge: Option<AttachmentBadge>) -> Div {
+    div()
+        .relative()
+        .w(px(120.))
+        .h(px(68.))
+        .flex_none()
+        .rounded_md()
+        .overflow_hidden()
+        .child(super::cover(Some(url), ObjectFit::Cover))
+        .children(badge.map(|badge| {
+            div()
+                .absolute()
+                .right_1()
+                .bottom_1()
+                .rounded_sm()
+                .px_1()
+                .py_0p5()
+                .bg(rgb(0x141820).opacity(0.70))
+                .text_color(white())
+                .text_xs()
+                .font_features(super::tabular_numbers())
+                .child(match badge {
+                    AttachmentBadge::Play => {
+                        Icon::new(IconName::Play).size(px(13.)).into_any_element()
+                    }
+                    AttachmentBadge::Duration(duration) => {
+                        duration_label(duration).into_any_element()
+                    }
+                })
+        }))
+}

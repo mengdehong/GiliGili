@@ -1,4 +1,4 @@
-use std::{num::NonZeroU64, ops::RangeInclusive, path::Path};
+use std::{num::NonZeroU64, ops::RangeInclusive, path::Path, time::Duration};
 
 use chrono::Utc;
 use http::HeaderValue;
@@ -97,14 +97,16 @@ pub enum Segment {
     Mention(Person),
     Topic(Topic),
     Link { label: String, url: Url },
+    Lottery { label: String, url: Option<Url> },
 }
 
 impl Segment {
     pub fn text(&self) -> &str {
         match self {
-            Self::Text(text) | Self::Emoji { token: text, .. } | Self::Link { label: text, .. } => {
-                text
-            }
+            Self::Text(text)
+            | Self::Emoji { token: text, .. }
+            | Self::Link { label: text, .. }
+            | Self::Lottery { label: text, .. } => text,
             Self::Mention(person) => &person.name,
             Self::Topic(topic) => &topic.name,
         }
@@ -116,6 +118,7 @@ pub struct Post {
     pub id: DynamicId,
     pub author: Option<Person>,
     pub published: String,
+    pub published_action: Option<String>,
     pub title: String,
     pub body: Vec<Segment>,
     pub caption: Option<String>,
@@ -144,6 +147,19 @@ pub struct Media {
     pub label: String,
     pub url: Option<Url>,
     pub cover: Option<String>,
+    pub kind: MediaKind,
+}
+
+#[derive(Clone, Debug)]
+pub enum MediaKind {
+    Video {
+        duration: Option<Duration>,
+        views: Option<String>,
+        danmaku: Option<String>,
+    },
+    Game,
+    Product,
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

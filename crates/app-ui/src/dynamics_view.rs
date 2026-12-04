@@ -46,6 +46,7 @@ pub enum DynamicsEvent {
     Open(Screen),
     SignIn,
     User(NonZeroU64),
+    Search(String),
     Link(Url),
     Comments(CommentContent, Url),
     Share(ShareCard),

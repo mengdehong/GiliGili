@@ -1,14 +1,14 @@
-use std::{borrow::Cow, rc::Rc};
+use std::{borrow::Cow, rc::Rc, sync::LazyLock};
 
 use app_core::{
-    dynamics::{Access, DetailTarget, DynamicAction, Post, Segment},
+    dynamics::{Access, DetailTarget, DynamicAction, MediaKind, Post, Segment},
     links::LinkTarget,
 };
 use gpui_kit::{
     Context, Div, FontWeight, HighlightStyle, InteractiveText, ObjectFit, Stateful, StyledText,
     assets::IconName,
     component::{
-        Disableable, Selectable,
+        Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
     },
     div,
@@ -22,9 +22,11 @@ use crate::{
     ui,
 };
 
-use super::{flow, heading};
+use super::{
+    AUTHOR_GAP, AVATAR_SIZE, DETAIL_WIDTH, FEED_PADDING, FEED_WIDTH, INSET, flow, heading,
+};
 use crate::dynamics_view::{
-    DynamicsEvent, DynamicsView, Screen,
+    Body, DynamicsEvent, DynamicsView, Screen,
     actions::{ReactionKind, segment_text},
     compose::ComposeMode,
 };
@@ -32,6 +34,7 @@ use crate::dynamics_view::{
 enum TextAction {
     User(std::num::NonZeroU64),
     Topic(app_core::dynamics::Topic),
+    Search(String),
     Link(Url),
     Emoji(String),
 }
@@ -44,7 +47,7 @@ impl DynamicsView {
             .flex_col()
             .min_w_0()
             .gap_2()
-            .pl(px(44.))
+            .pl(px(AVATAR_SIZE + AUTHOR_GAP))
             .child(self.post_content(post, detail, cx));
         if let Some(original) = &post.original {
             let target = original.id;
@@ -96,19 +99,22 @@ impl DynamicsView {
         }
         self.section()
             .id(format!("dynamic-{}", id.0))
-            .child(self.author_row(post, cx))
+            .group("dynamic-post")
+            .child(self.author_row(post, detail, cx))
             .child(body)
     }
 
-    fn author_row(&self, post: &Post, cx: &Context<Self>) -> Div {
+    fn author_row(&self, post: &Post, detail: bool, cx: &Context<Self>) -> Div {
+        let id = post.id;
         let author = post.author.as_ref();
+        let muted = rgb(self.palette.muted);
         flow()
             .child(
                 div()
                     .id("dynamic-author")
                     .flex()
                     .items_center()
-                    .gap(px(12.))
+                    .gap(px(AUTHOR_GAP))
                     .when_some(author.map(|author| author.id), |row, uid| {
                         row.cursor_pointer()
                             .on_click(cx.listener(move |_, _, _, cx| {
@@ -117,16 +123,23 @@ impl DynamicsView {
                     })
                     .child(self.avatar(author))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                        flow()
+                            .gap_x_1()
                             .child(heading(
                                 author.map_or_else(|| "动态".into(), |author| author.name.clone()),
                             ))
-                            .children(
-                                (!post.published.is_empty())
-                                    .then(|| self.muted(post.published.clone())),
-                            ),
+                            .children((!post.published.is_empty()).then(|| {
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(format!("· {}", post.published))
+                            }))
+                            .children(post.published_action.as_ref().map(|action| {
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(format!("· {action}"))
+                            })),
                     ),
             )
             .when(post.pinned, |row| {
@@ -138,6 +151,35 @@ impl DynamicsView {
                 ))
             })
             .when(post.private, |row| row.child(self.muted("仅自己可见")))
+            .child(
+                div()
+                    .id("dynamic-header-space")
+                    .flex_1()
+                    .h(px(AVATAR_SIZE))
+                    .when(!detail, |spacer| {
+                        spacer
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(DynamicsEvent::Open(Screen::Post(DetailTarget::Dynamic(
+                                    id,
+                                ))))
+                            }))
+                    }),
+            )
+            .child(
+                div()
+                    .id("dynamic-secondary-actions")
+                    .opacity(if self.menu == Some(id) { 1. } else { 0.38 })
+                    .group_hover("dynamic-post", |bar| bar.opacity(1.))
+                    .child(
+                        ui::page::icon_button("dynamic-more", IconName::Ellipsis, "更多")
+                            .selected(self.menu == Some(id))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.menu = (view.menu != Some(id)).then_some(id);
+                                cx.notify();
+                            })),
+                    ),
+            )
     }
 
     pub(super) fn post_content(&self, post: &Post, detail: bool, cx: &Context<Self>) -> Div {
@@ -174,7 +216,12 @@ impl DynamicsView {
                 Button::new(format!("dynamic-post-topic-{}-{}", id.0, topic.id))
                     .self_start()
                     .ghost()
-                    .label(format!("#{}#", topic.name))
+                    .small()
+                    .rounded_full()
+                    .text_color(rgb(self.palette.accent))
+                    .bg(rgb(self.palette.accent).opacity(0.08))
+                    .icon(IconName::Hash)
+                    .label(topic.name.clone())
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(DynamicsEvent::Open(Screen::Topic(topic.clone())));
                     }))
@@ -195,6 +242,9 @@ impl DynamicsView {
                 Button::new(format!("dynamic-full-text-{}", id.0))
                     .self_start()
                     .ghost()
+                    .small()
+                    .px_0()
+                    .text_color(rgb(self.palette.accent))
                     .label(if expanded && !open_full {
                         "收起全文"
                     } else {
@@ -214,60 +264,75 @@ impl DynamicsView {
         }
         if !post.pictures.is_empty() {
             let count = post.pictures.len();
-            let available = (self.width.min(768.) - 92.).clamp(80., 520.);
             let columns = match count {
                 1 => 1,
                 2 | 4 => 2,
                 _ => 3,
             };
-            let cell = (available - 4. * (columns - 1) as f32) / columns as f32;
+            let feed = matches!(self.body, Body::Feed { .. });
+            let column_width =
+                (self.width - 2. * INSET).min(if feed { FEED_WIDTH } else { DETAIL_WIDTH });
+            let content_width = (column_width
+                - if feed { 2. * FEED_PADDING + 2. } else { 0. }
+                - AVATAR_SIZE
+                - AUTHOR_GAP)
+                .max(80.);
+            let cell = (content_width - 4. * (columns - 1) as f32) / columns as f32;
+            let border = rgb(self.palette.border);
             let photos = Rc::new(post.pictures.iter().map(Photo::from).collect::<Vec<_>>());
-            let pictures = div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .max_w_full()
-                .w(px(available))
-                .children(
-                    post.pictures
-                        .chunks(columns)
-                        .enumerate()
-                        .map(|(row, pictures)| {
-                            div()
-                                .flex()
-                                .gap(px(4.))
-                                .children(pictures.iter().enumerate().map(|(column, picture)| {
-                                    let index = row * columns + column;
-                                    let photos = photos.clone();
-                                    let (width, height, fit) = if count == 1 {
-                                        let aspect = if picture.width > 0 && picture.height > 0 {
-                                            picture.width as f32 / picture.height as f32
+            let pictures = div().flex().flex_col().gap(px(4.)).w_full().children(
+                post.pictures
+                    .chunks(columns)
+                    .enumerate()
+                    .map(|(row, pictures)| {
+                        div()
+                            .flex()
+                            .gap(px(4.))
+                            .children(pictures.iter().enumerate().map(|(column, picture)| {
+                                let index = row * columns + column;
+                                let photos = photos.clone();
+                                let single = count == 1;
+                                let aspect = if picture.width > 0 && picture.height > 0 {
+                                    picture.width as f32 / picture.height as f32
+                                } else {
+                                    4. / 3.
+                                };
+                                Button::new(format!("dynamic-image-{}-{index}", id.0))
+                                    .ghost()
+                                    .p_0()
+                                    .min_w_0()
+                                    .rounded_md()
+                                    .overflow_hidden()
+                                    .border_1()
+                                    .border_color(border)
+                                    .when_else(
+                                        single,
+                                        |image| {
+                                            let width = content_width.min(360.).min(280. * aspect);
+                                            image.max_w_full().w(px(width)).h(px(width / aspect))
+                                        },
+                                        |image| image.flex_1().h(px(cell)),
+                                    )
+                                    .accessibility_label(format!("查看图片 {}", index + 1))
+                                    .child(ui::cover(
+                                        Some(&picture.url),
+                                        if single {
+                                            ObjectFit::Contain
                                         } else {
-                                            4. / 3.
-                                        };
-                                        let width = available.min(360.).min(280. * aspect);
-                                        (width, width / aspect, ObjectFit::Contain)
-                                    } else {
-                                        (cell, cell, ObjectFit::Cover)
-                                    };
-                                    Button::new(format!("dynamic-image-{}-{index}", id.0))
-                                        .ghost()
-                                        .p_0()
-                                        .w(px(width))
-                                        .h(px(height))
-                                        .flex_none()
-                                        .accessibility_label(format!("查看图片 {}", index + 1))
-                                        .child(ui::cover(Some(&picture.url), fit))
-                                        .on_click(move |_, window, cx| {
-                                            OpenGallery {
-                                                photos: photos.as_ref().clone(),
-                                                index,
-                                            }
-                                            .open(window, cx);
-                                        })
-                                }))
-                        }),
-                );
+                                            ObjectFit::Cover
+                                        },
+                                    ))
+                                    .on_click(move |_, window, cx| {
+                                        OpenGallery {
+                                            photos: photos.as_ref().clone(),
+                                            index,
+                                        }
+                                        .open(window, cx);
+                                    })
+                            }))
+                            .children((pictures.len()..columns).map(|_| div().flex_1().min_w_0()))
+                    }),
+            );
             content = content.child(pictures);
         }
         if let Some(media) = &post.media {
@@ -282,31 +347,88 @@ impl DynamicsView {
                 .and_then(|target| {
                     VideoCardMenu::from_link(&target, &media.label, media.cover.as_deref(), creator)
                 });
+            let (duration, details) = match &media.kind {
+                MediaKind::Video {
+                    duration,
+                    views,
+                    danmaku,
+                } => {
+                    let details = [
+                        views
+                            .as_deref()
+                            .map(|count| format!("播放 {}", media_count(count))),
+                        danmaku
+                            .as_deref()
+                            .map(|count| format!("弹幕 {}", media_count(count))),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                    (*duration, (!details.is_empty()).then_some(details))
+                }
+                MediaKind::Game => (None, Some("游戏".into())),
+                MediaKind::Product => (None, Some("商品".into())),
+                MediaKind::Other => (None, None),
+            };
+            let linked = link.is_some();
+            let palette = self.palette;
             let card = div()
                 .id(format!("dynamic-media-{}", id.0))
                 .flex()
                 .items_center()
                 .gap_3()
-                .p_2()
+                .min_h(px(70.))
+                .px_2()
+                .py_2()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(self.palette.border))
+                .border_color(rgb(palette.border))
+                .bg(rgb(palette.hover).opacity(0.4))
                 .when_some(link, |card, link| {
                     card.cursor_pointer()
+                        .hover(move |card| card.border_color(rgb(palette.muted).opacity(0.55)))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(DynamicsEvent::Link(link.clone()));
                         }))
                 })
                 .children(media.cover.as_ref().map(|cover| {
-                    div()
-                        .w(px(120.))
-                        .h(px(72.))
-                        .flex_none()
-                        .overflow_hidden()
-                        .rounded_md()
-                        .child(ui::cover(Some(cover), ObjectFit::Cover))
+                    ui::page::attachment_cover(
+                        cover,
+                        duration.map(ui::page::AttachmentBadge::Duration),
+                    )
                 }))
-                .child(div().min_w_0().line_clamp(2).child(media.label.clone()));
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .line_clamp(2)
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(media.label.clone()),
+                        )
+                        .children(details.map(|details| {
+                            div()
+                                .text_xs()
+                                .text_color(rgb(palette.muted))
+                                .child(details)
+                        })),
+                )
+                .when(
+                    linked && !matches!(media.kind, MediaKind::Video { .. }),
+                    |card| {
+                        card.child(
+                            Icon::new(IconName::ChevronRight)
+                                .size(px(14.))
+                                .text_color(rgb(palette.muted)),
+                        )
+                    },
+                );
             content = content.child(VideoCardMenu::bind(card, video));
         }
         if let Some(vote) = post.vote {
@@ -328,9 +450,16 @@ impl DynamicsView {
         let mut text = String::new();
         let mut ranges = Vec::new();
         let mut actions = Vec::new();
+        let mut unlinked_lotteries = Vec::new();
+        static TOPICS: LazyLock<regex::Regex> =
+            LazyLock::new(|| regex::Regex::new(r"#[\p{L}\p{N}_·]+#?").expect("dynamic topic"));
+
         for segment in &post.body {
             let start = text.len();
             let label: Cow<'_, str> = segment_text(segment);
+            if matches!(segment, Segment::Lottery { .. }) {
+                text.push_str("🎁 ");
+            }
             text.push_str(&label);
             if text.len() == start {
                 continue;
@@ -339,6 +468,12 @@ impl DynamicsView {
                 Segment::Mention(person) => Some(TextAction::User(person.id)),
                 Segment::Topic(topic) => Some(TextAction::Topic(topic.clone())),
                 Segment::Link { url, .. } => Some(TextAction::Link(url.clone())),
+                Segment::Lottery { url, .. } => {
+                    if url.is_none() {
+                        unlinked_lotteries.push(start..text.len());
+                    }
+                    url.clone().map(TextAction::Link)
+                }
                 Segment::Emoji { token, .. } if self.emote_hints => {
                     Some(TextAction::Emoji(token.clone()))
                 }
@@ -347,17 +482,40 @@ impl DynamicsView {
             if let Some(action) = action {
                 ranges.push(start..text.len());
                 actions.push(action);
+            } else if let Segment::Text(plain) = segment {
+                for tag in TOPICS.find_iter(plain) {
+                    if plain[..tag.start()]
+                        .ends_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '/')
+                    {
+                        continue;
+                    }
+                    let name = tag.as_str().trim_matches('#');
+                    let action = post
+                        .topic
+                        .as_ref()
+                        .filter(|topic| topic.name == name)
+                        .map_or_else(
+                            || TextAction::Search(name.into()),
+                            |topic| TextAction::Topic(topic.clone()),
+                        );
+                    ranges.push(start + tag.start()..start + tag.end());
+                    actions.push(action);
+                }
             }
         }
-        let highlights = ranges.iter().cloned().map(|range| {
-            (
-                range,
-                HighlightStyle {
-                    color: Some(rgb(self.palette.accent).into()),
-                    ..Default::default()
-                },
-            )
-        });
+        let highlights = ranges
+            .iter()
+            .cloned()
+            .chain(unlinked_lotteries)
+            .map(|range| {
+                (
+                    range,
+                    HighlightStyle {
+                        color: Some(rgb(self.palette.accent).into()),
+                        ..Default::default()
+                    },
+                )
+            });
         let styled = StyledText::new(text).with_highlights(highlights);
         let view = cx.entity().downgrade();
         InteractiveText::new(format!("dynamic-body-{}", post.id.0), styled).on_click(
@@ -368,6 +526,7 @@ impl DynamicsView {
                     TextAction::Topic(topic) => {
                         cx.emit(DynamicsEvent::Open(Screen::Topic(topic.clone())))
                     }
+                    TextAction::Search(query) => cx.emit(DynamicsEvent::Search(query.clone())),
                     TextAction::Link(url) => cx.emit(DynamicsEvent::Link(url.clone())),
                     TextAction::Emoji(token) => {
                         view.notice = Some(token.clone());
@@ -384,17 +543,27 @@ impl DynamicsView {
         let liked = post.stats.liked;
         let comments = post.clone();
         let repost = post.clone();
+        let muted = rgb(self.palette.muted);
+        let likes = ui::reaction_count(post.stats.likes);
+        let forwards = ui::reaction_count(post.stats.forwards);
+        let replies = ui::reaction_count(post.stats.comments);
+        let like_label = if liked { "已点赞" } else { "点赞" };
+        let comment_label = if post.comments_closed {
+            "评论已关闭"
+        } else {
+            "评论"
+        };
         flow()
+            .gap_x_1()
+            .font_features(ui::tabular_numbers())
             .child(
-                Button::new("dynamic-like")
-                    .ghost()
-                    .selected(liked)
+                ui::chip("dynamic-like", likes.clone(), liked, self.palette)
+                    .icon(Icon::new(IconName::ThumbsUp).size(px(15.)))
+                    .when(!liked, |button| button.text_color(muted))
+                    .toggled(liked)
                     .disabled(busy)
-                    .label(format!(
-                        "{} {}",
-                        if liked { "已点赞" } else { "点赞" },
-                        post.stats.likes
-                    ))
+                    .tooltip(like_label)
+                    .accessibility_label(format!("{like_label} {likes}"))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.post_action(id, DynamicAction::Like(!liked), cx);
                     })),
@@ -402,8 +571,13 @@ impl DynamicsView {
             .child(
                 Button::new("dynamic-repost")
                     .ghost()
+                    .small()
+                    .text_color(muted)
+                    .icon(Icon::new(IconName::Repeat2).size(px(15.)))
                     .disabled(busy)
-                    .label(format!("转发 {}", post.stats.forwards))
+                    .label(forwards.clone())
+                    .tooltip("转发")
+                    .accessibility_label(format!("转发 {forwards}"))
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.open_editor(ComposeMode::Repost((&repost).into()), window, cx);
                     })),
@@ -411,23 +585,34 @@ impl DynamicsView {
             .child(
                 Button::new("dynamic-comments")
                     .ghost()
+                    .small()
+                    .text_color(muted)
+                    .icon(Icon::new(IconName::MessageCircle).size(px(15.)))
                     .disabled(post.comment_subject.is_none())
-                    .label(format!(
-                        "{} {}",
-                        if post.comments_closed {
-                            "评论已关闭"
-                        } else {
-                            "评论"
-                        },
-                        post.stats.comments
-                    ))
+                    .label(replies.clone())
+                    .tooltip(comment_label)
+                    .accessibility_label(format!("{comment_label} {replies}"))
                     .on_click(cx.listener(move |view, _, _, cx| view.comments(&comments, cx))),
             )
             .when(!detail, |row| {
                 row.child(
+                    div()
+                        .id("dynamic-footer-space")
+                        .flex_1()
+                        .h(px(24.))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(DynamicsEvent::Open(Screen::Post(DetailTarget::Dynamic(id))))
+                        })),
+                )
+                .child(
                     Button::new("dynamic-open-detail")
                         .ghost()
+                        .small()
+                        .text_xs()
+                        .text_color(muted)
                         .label("详情")
+                        .child(Icon::new(IconName::ChevronRight).size(px(13.)))
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(DynamicsEvent::Open(Screen::Post(DetailTarget::Dynamic(id))))
                         })),
@@ -443,17 +628,6 @@ impl DynamicsView {
                         )
                 }))
             })
-            .child(
-                Button::new("dynamic-more")
-                    .ghost()
-                    .icon(IconName::Ellipsis)
-                    .label("更多")
-                    .selected(self.menu == Some(id))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.menu = (view.menu != Some(id)).then_some(id);
-                        cx.notify();
-                    })),
-            )
     }
 
     fn post_menu(&self, post: &Post, cx: &Context<Self>) -> Div {
@@ -472,12 +646,14 @@ impl DynamicsView {
             .child(
                 Button::new("dynamic-copy-link")
                     .ghost()
+                    .icon(IconName::Link2)
                     .label("复制动态链接")
                     .on_click(cx.listener(move |view, _, _, cx| view.copy_link(&id.url(), cx))),
             )
             .child(
                 Button::new("dynamic-share")
                     .ghost()
+                    .icon(IconName::Send)
                     .label("分享至私信")
                     .disabled(busy)
                     .on_click(cx.listener(move |view, _, _, cx| view.share_post(&share, cx))),
@@ -485,6 +661,7 @@ impl DynamicsView {
             .child(
                 Button::new("dynamic-export")
                     .ghost()
+                    .icon(IconName::ImageDown)
                     .label("保存为 PNG")
                     .disabled(busy)
                     .on_click(
@@ -556,6 +733,7 @@ impl DynamicsView {
                 .child(
                     Button::new("dynamic-report")
                         .ghost()
+                        .icon(IconName::Flag)
                         .label("举报动态")
                         .disabled(busy)
                         .on_click(cx.listener(move |view, _, window, cx| {
@@ -574,4 +752,10 @@ impl DynamicsView {
         }
         menu
     }
+}
+
+fn media_count(count: &str) -> String {
+    count
+        .parse()
+        .map_or_else(|_| count.to_owned(), ui::abbreviated_count)
 }

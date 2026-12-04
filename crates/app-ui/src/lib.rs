@@ -885,6 +885,12 @@ impl MainView {
             }
             match event {
                 DynamicsEvent::Open(screen) => view.open_dynamics(screen.clone(), window, cx),
+                DynamicsEvent::Search(query) => {
+                    view.navigate(Destination::Search, window, cx);
+                    if let Some(search) = view.current_search() {
+                        search.update(cx, |search, cx| search.search_text(query, window, cx));
+                    }
+                }
                 DynamicsEvent::SignIn => account_view::open_or_focus(&mut view.account_window, cx),
                 DynamicsEvent::User(uid) => view.open_space(SpaceLink::home(*uid), window, cx),
                 DynamicsEvent::Link(url) => {

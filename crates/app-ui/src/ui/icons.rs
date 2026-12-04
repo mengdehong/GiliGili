@@ -8,6 +8,24 @@ use gpui_kit::{
 
 const SIDEBAR_PREFIX: &str = "sidebar/";
 
+gpui_kit::assets::icon_assets!(
+    AdditionalIcons,
+    [
+        Hash,
+        ImageDown,
+        Link2,
+        Lock,
+        LockOpen,
+        Maximize2,
+        MessageCircle,
+        Pin,
+        PinOff,
+        Repeat2,
+        RotateCcw,
+        SquareCheckBig
+    ]
+);
+
 macro_rules! icons {
     ($($name:literal => $asset:literal),+ $(,)?) => {
         const ICONS: &[(&str, &[u8])] = &[
@@ -204,9 +222,11 @@ impl AssetSource for Icons {
                     "../../assets/iconoir/LICENSE"
                 ))));
             }
-            return Ok(icon(name).map(Cow::Borrowed));
+            if let Some(bytes) = icon(name) {
+                return Ok(Some(Cow::Borrowed(bytes)));
+            }
         }
-        Ok(None)
+        AdditionalIcons.load(path)
     }
 
     fn list(&self, prefix: &str) -> Result<Vec<SharedString>> {

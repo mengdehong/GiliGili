@@ -137,7 +137,8 @@ fn display_text(segment: &Segment) -> String {
     match segment {
         Segment::Text(text)
         | Segment::Emoji { token: text, .. }
-        | Segment::Link { label: text, .. } => text.clone(),
+        | Segment::Link { label: text, .. }
+        | Segment::Lottery { label: text, .. } => text.clone(),
         Segment::Mention(person) => format!("@{}", person.name),
         Segment::Topic(topic) => format!("#{}#", topic.name),
     }

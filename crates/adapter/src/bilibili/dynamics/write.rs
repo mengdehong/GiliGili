@@ -147,6 +147,11 @@ fn content_node(segment: Segment) -> Value {
         Segment::Mention(person) => node(format!("@{}", person.name), 2, person.id.to_string()),
         Segment::Topic(topic) => node(format!("#{}#", topic.name), 1, String::new()),
         Segment::Link { url, .. } => node(url.as_str(), 1, String::new()),
+        Segment::Lottery { label, url } => node(
+            url.as_ref().map_or(label.as_str(), url::Url::as_str),
+            1,
+            String::new(),
+        ),
     }
 }
 

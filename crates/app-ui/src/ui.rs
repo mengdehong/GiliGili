@@ -7,7 +7,7 @@ use std::{
 };
 
 use gpui_kit::{
-    App, Asset, Div, ElementId, FontFeatures, FontWeight, Global, ImageSource, ObjectFit,
+    App, Asset, Div, ElementId, FontFeatures, FontWeight, Global, Hsla, ImageSource, ObjectFit,
     RenderImage, RenderOnce, ScrollHandle, Stateful, Task, Window,
     assets::IconName,
     component::{
@@ -25,6 +25,7 @@ use smallvec::smallvec;
 use app_core::RequestError;
 
 pub(crate) mod icons;
+pub(crate) mod page;
 pub(crate) mod player;
 pub(crate) mod secondary_sidebar;
 pub(crate) mod split;
@@ -37,6 +38,36 @@ pub(crate) fn abbreviated_count(count: u64) -> String {
         10_000.. => format!("{:.1}万", count as f64 / 10_000.),
         _ => count.to_string(),
     }
+}
+
+pub(crate) fn grouped_count(count: u64) -> String {
+    let digits = count.to_string();
+    let mut grouped = String::with_capacity(digits.len() + (digits.len() - 1) / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
+pub(crate) fn reaction_count(count: u64) -> String {
+    const WAN: u64 = 10_000;
+    const YI: u64 = WAN * WAN;
+    const TENTHS: u64 = 10;
+
+    if count < WAN {
+        return grouped_count(count);
+    }
+
+    let wan_tenths = count.div_ceil(WAN / TENTHS);
+    let (tenths, unit) = if wan_tenths < YI / WAN * TENTHS {
+        (wan_tenths, "万")
+    } else {
+        (count.div_ceil(YI / TENTHS), "亿")
+    };
+    format!("{}.{}{unit}", tenths / TENTHS, tenths % TENTHS)
 }
 
 pub(crate) fn scroll_area(scroll: &ScrollHandle, content: Stateful<Div>) -> Div {
@@ -236,6 +267,14 @@ pub(crate) fn avatar(url: Option<&String>) -> Div {
     )
 }
 
+pub(crate) fn original_avatar(url: Option<&String>) -> Div {
+    cover_image(
+        url.cloned().map(CoverSource::Original),
+        ObjectFit::Contain,
+        px(64.),
+    )
+}
+
 fn cover_image(source: Option<CoverSource>, fit: ObjectFit, radius: gpui_kit::Pixels) -> Div {
     div().size_full().overflow_hidden().child(Cover {
         source,
@@ -360,6 +399,16 @@ pub fn status(palette: Palette, state: Notice, title: &str, message: Option<&str
         Notice::Error => (IconName::CircleAlert, palette.danger.ink),
         Notice::SignIn => (IconName::CircleUser, palette.accent),
     };
+    status_panel(palette, icon, rgb(tint).into(), title, message)
+}
+
+fn status_panel(
+    palette: Palette,
+    icon: IconName,
+    tint: Hsla,
+    title: &str,
+    message: Option<&str>,
+) -> Div {
     div()
         .flex()
         .flex_col()
@@ -370,7 +419,7 @@ pub fn status(palette: Palette, state: Notice, title: &str, message: Option<&str
         .min_h(px(192.))
         .min_w_0()
         .text_center()
-        .child(Icon::new(icon).size(px(24.)).text_color(rgb(tint)))
+        .child(Icon::new(icon).size(px(24.)).text_color(tint))
         .child(
             div()
                 .text_size(px(16.))

@@ -56,7 +56,8 @@ impl Render for DynamicsView {
         );
         let content = panel.map_or_else(|| self.content(cx), |panel| self.panel(panel, cx));
         let inset = INSET;
-        let max_width = px(720.);
+        let feed = panel.is_none() && matches!(self.body, Body::Feed { .. });
+        let max_width = px(if feed { FEED_WIDTH } else { DETAIL_WIDTH });
         let scroll = if panel.is_some() {
             &self.panel_scroll
         } else {
@@ -105,12 +106,31 @@ impl Render for DynamicsView {
                     })
                     .w_full()
                     .px(px(inset))
-                    .py_3()
-                    .child(content.w_full().max_w(max_width).mx_auto()),
+                    .child(
+                        div()
+                            .min_h_full()
+                            .w_full()
+                            .max_w(max_width)
+                            .mx_auto()
+                            .py_3()
+                            .when(feed, |column| {
+                                column
+                                    .border_x_1()
+                                    .border_color(rgb(palette.border))
+                                    .px(px(FEED_PADDING))
+                            })
+                            .child(content),
+                    ),
             ))
             .into_any_element()
     }
 }
+
+const AVATAR_SIZE: f32 = 36.;
+const AUTHOR_GAP: f32 = 12.;
+const FEED_WIDTH: f32 = 644.;
+const DETAIL_WIDTH: f32 = 720.;
+const FEED_PADDING: f32 = 16.;
 
 impl DynamicsView {
     pub(crate) fn toolbar_tabs(&self, entity: &Entity<Self>) -> Vec<ToolbarTab> {
@@ -160,16 +180,12 @@ impl DynamicsView {
         let compose = entity.downgrade();
         let busy = self.work.is_some();
         Some([
-            ToolbarButton::labeled(
-                Button::new("dynamic-topics")
-                    .ghost()
-                    .accessibility_label("话题")
+            ToolbarButton::icon(
+                MainView::icon_button("dynamic-topics", IconName::Hash, "话题", TOOLBAR_BUTTON)
                     .on_click(move |_, _, cx| {
                         let _ =
                             topics.update(cx, |_, cx| cx.emit(DynamicsEvent::Open(Screen::Topics)));
                     }),
-                "话题",
-                46.,
             ),
             ToolbarButton::icon(
                 MainView::icon_button(
@@ -185,7 +201,7 @@ impl DynamicsView {
             ),
             ToolbarButton::labeled(
                 Button::new("dynamic-compose")
-                    .primary()
+                    .secondary()
                     .icon(IconName::Plus)
                     .accessibility_label("发布动态")
                     .disabled(busy)
@@ -195,7 +211,7 @@ impl DynamicsView {
                         });
                     }),
                 "发布动态",
-                108.,
+                100.,
             ),
         ])
     }
@@ -606,11 +622,13 @@ impl DynamicsView {
 
     fn avatar(&self, person: Option<&Person>) -> Div {
         div()
-            .size(px(32.))
+            .size(px(AVATAR_SIZE))
             .flex_none()
             .rounded_full()
             .overflow_hidden()
-            .child(ui::avatar(person.and_then(|person| person.avatar.as_ref())))
+            .child(ui::original_avatar(
+                person.and_then(|person| person.avatar.as_ref()),
+            ))
     }
 
     fn section(&self) -> Div {
