@@ -10,13 +10,13 @@ use app_core::{
     search::{Category, Filters, SearchItem},
 };
 use gpui_kit::{
-    AppContext, Context, Entity, PathPromptOptions, PromptLevel, ScrollAnchor, ScrollHandle, Task,
-    Window,
-    base::input::{InlineToken, InputContent, InputState, TextareaState},
+    AppContext, Context, Entity, FocusHandle, PathPromptOptions, PromptLevel, ScrollAnchor,
+    ScrollHandle, Subscription, Task, Window,
+    base::input::{InlineToken, InputContent, InputEvent, InputState, TextareaState},
 };
 
 use super::{CommentCountChange, CommentsView, Id, Panel, ThreadTarget, format, scroll_to};
-use crate::{LocalHistory, account_view::{offer_login}, ui::Load};
+use crate::{LocalHistory, account_view::offer_login, ui::Load};
 
 const MAX_PICTURES: usize = 9;
 const MAX_LENGTH: usize = 1000;
@@ -42,6 +42,7 @@ pub(super) struct Report {
 
 pub(super) struct Composer {
     pub input: Entity<TextareaState>,
+    pub focus: FocusHandle,
     pub user_input: Entity<InputState>,
     pub report_input: Entity<InputState>,
     pub reply: Option<ReplyTo>,
@@ -54,6 +55,7 @@ pub(super) struct Composer {
     lookup: Option<Task<()>>,
     anchor: ScrollAnchor,
     formula: Option<(InputContent, InputContent)>,
+    _events: [Subscription; 3],
 }
 
 struct Submission {
@@ -65,12 +67,26 @@ struct Submission {
 
 impl Composer {
     pub fn new(scroll: ScrollHandle, window: &mut Window, cx: &mut Context<CommentsView>) -> Self {
-        Self {
-            input: cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .auto_grow(2, 6)
-                    .placeholder("写评论")
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 6)
+                .placeholder("写评论…")
+        });
+        let focus = cx.focus_handle();
+        let events = [
+            cx.on_focus_in(&focus, window, |_, _, cx| cx.notify()),
+            cx.on_focus_out(&focus, window, |_, _, _, cx| cx.notify()),
+            cx.subscribe_in(&input, window, |view, _, event, window, cx| match event {
+                InputEvent::PressEnter {
+                    secondary: true, ..
+                } => view.send(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
             }),
+        ];
+        Self {
+            input,
+            focus,
             user_input: cx.new(|cx| InputState::new(window, cx).placeholder("搜索用户名")),
             report_input: cx.new(|cx| InputState::new(window, cx).placeholder("补充说明")),
             reply: None,
@@ -83,6 +99,7 @@ impl Composer {
             lookup: None,
             anchor: ScrollAnchor::for_handle(scroll),
             formula: None,
+            _events: events,
         }
     }
 
@@ -323,7 +340,11 @@ impl CommentsView {
     }
 
     pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.request.is_some() || self.work.is_some() || self.composer.picking_files.is_some() {
+        if self.request.is_some()
+            || self.thread_request.is_some()
+            || self.work.is_some()
+            || self.composer.picking_files.is_some()
+        {
             return;
         }
         if self.sync_reader(cx) {
@@ -368,20 +389,30 @@ impl CommentsView {
             .composer
             .reply
             .as_ref()
-            .map(|reply| (reply.root, reply.id))
-            .or(match &self.panel {
-                Panel::Thread(thread) => Some((thread.root, thread.root)),
-                _ => None,
-            });
-        self.send_draft(Submission {
-            subject,
-            input: draft,
-            draft: NewComment { message, reply_to, mentions, pictures: Vec::new() },
-            paths: self.composer.paths.clone(),
-        }, window, cx);
+            .map(|reply| (reply.root, reply.id));
+        self.send_draft(
+            Submission {
+                subject,
+                input: draft,
+                draft: NewComment {
+                    message,
+                    reply_to,
+                    mentions,
+                    pictures: Vec::new(),
+                },
+                paths: self.composer.paths.clone(),
+            },
+            window,
+            cx,
+        );
     }
 
-    fn send_draft(&mut self, mut submission: Submission, window: &mut Window, cx: &mut Context<Self>) {
+    fn send_draft(
+        &mut self,
+        mut submission: Submission,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.work.is_some() || self.subject() != Some(submission.subject) {
             return;
         }
@@ -412,10 +443,21 @@ impl CommentsView {
                 .background_executor()
                 .spawn(async move {
                     let result = (|| {
-                        for path in submission.paths.iter().skip(submission.draft.pictures.len()) {
-                            submission.draft.pictures.push(api.comments().upload_comment_picture(path, &account)?);
+                        for path in submission
+                            .paths
+                            .iter()
+                            .skip(submission.draft.pictures.len())
+                        {
+                            submission
+                                .draft
+                                .pictures
+                                .push(api.comments().upload_comment_picture(path, &account)?);
                         }
-                        api.comments().post_comment(submission.subject, submission.draft.clone(), &account)
+                        api.comments().post_comment(
+                            submission.subject,
+                            submission.draft.clone(),
+                            &account,
+                        )
                     })();
                     (submission, result)
                 })
@@ -432,7 +474,9 @@ impl CommentsView {
                         if view.composer.input.read(cx).content() == submission.input
                             && view.composer.paths == submission.paths
                         {
-                            view.composer.input.update(cx, |input, cx| input.set_value("", window, cx));
+                            view.composer
+                                .input
+                                .update(cx, |input, cx| input.set_value("", window, cx));
                             view.composer.reply = None;
                             view.composer.paths.clear();
                             view.composer.formula = None;
@@ -507,7 +551,7 @@ impl CommentsView {
                     cx,
                 );
             }
-        } else if matches!(self.panel, Panel::Comments)
+        } else if (matches!(self.panel, Panel::Comments) || self.inline_thread().is_some())
             && let Load::Ready(page) = &mut self.page
         {
             if !page.items.iter().any(|row| row.id == id) {
@@ -520,10 +564,7 @@ impl CommentsView {
             }
             self.select(id);
         } else {
-            self.open_anchor(
-                app_core::links::CommentAnchor { id, root: None },
-                cx,
-            );
+            self.open_anchor(app_core::links::CommentAnchor { id, root: None }, cx);
         }
     }
 
@@ -561,7 +602,11 @@ impl CommentsView {
         if self.writer(cx).is_none() {
             return;
         }
-        self.composer.report = Some(Report { id, author, reason: None });
+        self.composer.report = Some(Report {
+            id,
+            author,
+            reason: None,
+        });
         self.composer
             .report_input
             .update(cx, |input, cx| input.set_value("", window, cx));

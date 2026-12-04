@@ -104,7 +104,7 @@ impl RenderOnce for Thumbnail {
             .h(px(height))
             .max_w_full()
             .flex_none()
-            .rounded(px(6.))
+            .rounded(px(8.))
             .overflow_hidden()
             .cursor(CursorStyle::ZoomIn)
             .group("comment-picture")
@@ -122,7 +122,7 @@ impl RenderOnce for Thumbnail {
                         let _ = window.paint_image(
                             bounds,
                             image_bounds,
-                            px(6.).into(),
+                            px(8.).into(),
                             preview.image.clone(),
                             0,
                             false,
@@ -135,7 +135,7 @@ impl RenderOnce for Thumbnail {
                 div()
                     .absolute()
                     .inset_0()
-                    .rounded(px(6.))
+                    .rounded(px(8.))
                     .border_1()
                     .border_color(rgba(0xffffff1a))
                     .group_hover("comment-picture", |style| style.bg(rgba(0xffffff16))),

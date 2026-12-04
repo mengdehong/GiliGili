@@ -1,6 +1,83 @@
-use std::{collections::BTreeMap, num::NonZeroU64};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, HashSet},
+    num::NonZeroU64,
+    sync::LazyLock,
+};
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Datelike, Local, NaiveDateTime};
+use regex::Regex;
+use url::Url;
+
+static WEB_LINK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:https?://|b23\.tv/)[a-z0-9%/_~:?#\[\]@!$&'()*+,;=.-]+").unwrap()
+});
+
+pub(super) fn comment_links<'a>(
+    message: &'a str,
+    supplied: &BTreeMap<String, String>,
+) -> (Cow<'a, str>, Vec<(String, Url)>) {
+    let supplied: Vec<_> = supplied
+        .iter()
+        .filter_map(|(label, url)| Some((label.as_str(), web_link(url)?)))
+        .collect();
+    let mut links = Vec::new();
+    let mut seen = HashSet::new();
+    let mut body = String::new();
+    let mut consumed = 0;
+    for matched in WEB_LINK.find_iter(message) {
+        let raw = matched
+            .as_str()
+            .trim_end_matches(['.', ',', ';', '!', '?', ')', ']']);
+        let address = if raw
+            .get(..7)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("b23.tv/"))
+        {
+            Cow::Owned(format!("https://{raw}"))
+        } else {
+            Cow::Borrowed(raw)
+        };
+        let Some(url) = web_link(&address) else {
+            continue;
+        };
+        body.push_str(message[consumed..matched.start()].trim_end_matches([' ', '\t']));
+        consumed = matched.start() + raw.len();
+        if seen.insert(url.clone()) {
+            let label = supplied
+                .iter()
+                .find(|(_, target)| target == &url)
+                .map_or_else(|| link_label(raw), |(label, _)| link_label(label));
+            links.push((label, url));
+        }
+    }
+    let text = if consumed == 0 {
+        Cow::Borrowed(message)
+    } else {
+        body.push_str(&message[consumed..]);
+        Cow::Owned(body.trim().to_owned())
+    };
+    for (label, url) in supplied {
+        if seen.insert(url.clone()) {
+            links.push((link_label(label), url));
+        }
+    }
+    (text, links)
+}
+
+pub(super) fn web_link(input: &str) -> Option<Url> {
+    let url = Url::parse(input).ok()?;
+    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some()).then_some(url)
+}
+
+fn link_label(label: &str) -> String {
+    label
+        .split_once("://")
+        .filter(|(scheme, _)| {
+            scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+        })
+        .map_or(label, |(_, address)| address)
+        .to_owned()
+}
 
 pub(super) fn unicode_math(input: &str) -> String {
     let mut delimiters = Vec::new();
@@ -439,6 +516,23 @@ fn tagged_name<'a>(
 }
 
 pub(super) fn timestamp(seconds: u64) -> String {
+    posted_time(seconds).map_or_else(String::new, |time| {
+        time.format("%Y-%m-%d %H:%M").to_string()
+    })
+}
+
+pub(super) fn timestamp_label(seconds: u64) -> String {
+    posted_time(seconds).map_or_else(String::new, |time| {
+        let pattern = if time.year() == Local::now().year() {
+            "%m-%d %H:%M"
+        } else {
+            "%Y-%m-%d %H:%M"
+        };
+        time.format(pattern).to_string()
+    })
+}
+
+fn posted_time(seconds: u64) -> Option<NaiveDateTime> {
     i64::try_from(seconds)
         .ok()
         .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
@@ -446,14 +540,25 @@ pub(super) fn timestamp(seconds: u64) -> String {
             let offset = *utc.with_timezone(&Local).offset();
             utc.naive_utc().checked_add_offset(offset)
         })
-        .map_or_else(String::new, |time| {
-            time.format("%Y-%m-%d %H:%M").to_string()
-        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comment_links_replace_bare_urls_and_keep_the_surrounding_text() {
+        let url = "https://b23.tv/cm-cmt-1-1Swr5ybn5G5";
+        let supplied = BTreeMap::from([
+            ("相关视频".into(), url.into()),
+            ("另一个标题".into(), url.into()),
+        ]);
+        let message = format!("首曝 {url}，预告见 b23.tv/cm-cmt-1-1Swr5ybn5G5。");
+        let (body, links) = comment_links(&message, &supplied);
+        assert_eq!(body, "首曝，预告见。");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].1.as_str(), url);
+    }
 
     #[test]
     fn math_keeps_non_formula_text_and_preserves_unknown_macros() {

@@ -3,6 +3,7 @@ mod format;
 pub(crate) mod inline;
 mod pictures;
 mod render;
+mod sent;
 mod thread;
 
 use std::{
@@ -14,7 +15,7 @@ use app_core::{
     Application, RequestError,
     accounts::{Account, Purpose},
     comments::{Action, Comment, CommentAccount, Content, Page, Pin, Sort, Source, Subject, Vote},
-    history::{BlockedAuthor, SentComment},
+    history::BlockedAuthor,
     links::CommentAnchor,
 };
 use gpui_kit::{
@@ -30,6 +31,7 @@ use crate::{
     ui::{Load, Palette},
 };
 use compose::Composer;
+use sent::Sent;
 use thread::{Thread, ThreadMode, ThreadTarget};
 
 type Id = NonZeroU64;
@@ -89,7 +91,6 @@ impl Reader {
 enum Panel {
     Comments,
     Thread(Box<Thread>),
-    Sent { rows: Vec<SentComment>, more: bool },
     Blocked,
 }
 
@@ -103,8 +104,6 @@ struct ThreadButtons {
     open: FocusHandle,
     back: FocusHandle,
 }
-
-pub(crate) const SECTION_WIDTH: f32 = 800.;
 
 pub struct CommentsView {
     api: Application,
@@ -131,6 +130,8 @@ pub struct CommentsView {
     episodes_open: bool,
     download_panel: Option<gpui_kit::Entity<crate::download_panel::DownloadPanel>>,
     request: Option<Task<()>>,
+    thread_request: Option<Task<()>>,
+    sent: Sent,
     work: Option<Task<()>>,
     checks: Vec<(Id, Task<()>)>,
     width: f32,
@@ -221,6 +222,8 @@ impl CommentsView {
             episodes_open: false,
             download_panel: None,
             request: None,
+            thread_request: None,
+            sent: Sent::Idle,
             work: None,
             checks: Vec::new(),
             width: f32::from(window.viewport_size().width),
@@ -319,6 +322,8 @@ impl CommentsView {
         let changed = previous != self.uid();
         if changed {
             self.request.take();
+            self.thread_request.take();
+            self.sent = Sent::Idle;
             self.panel = Panel::Comments;
             self.page = Load::Loading;
             self.selected = None;
@@ -434,14 +439,23 @@ impl CommentsView {
 
     fn open_anchor(&mut self, anchor: CommentAnchor, cx: &mut Context<Self>) {
         if let Some(root) = anchor.root.filter(|root| *root != anchor.id) {
+            self.load_page(true, cx);
             self.open_thread(Thread::new(root, Some(ThreadTarget::Link(anchor.id))), cx);
         } else {
+            self.thread_request.take();
             self.panel = Panel::Comments;
             self.fetch_page(true, Some(anchor.id), cx);
         }
     }
 
     fn open_thread_from_list(&mut self, root: Id, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .inline_thread()
+            .is_some_and(|thread| thread.root == root)
+        {
+            self.close_panel(window, cx);
+            return;
+        }
         self.thread_buttons.opener = Some(root);
         let mut thread = Thread::new(root, None);
         thread.return_to = Some(ReturnToComments {
@@ -449,8 +463,14 @@ impl CommentsView {
             selected: self.selected,
         });
         self.open_thread(thread, cx);
-        self.thread_buttons.back.focus(window, cx);
-        self.scroll_to_top(window, cx);
+        self.thread_buttons.open.focus(window, cx);
+    }
+
+    fn inline_thread(&self) -> Option<&Thread> {
+        match &self.panel {
+            Panel::Thread(thread) => Some(thread),
+            _ => None,
+        }
     }
 
     fn open_thread(&mut self, mut thread: Thread, cx: &mut Context<Self>) {
@@ -476,13 +496,13 @@ impl CommentsView {
     }
 
     fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.request.take();
+        self.thread_request.take();
         let previous = std::mem::replace(&mut self.panel, Panel::Comments);
         self.composer.reply = None;
         self.notice = None;
         self.selected = None;
         self.scroll_to_selected = false;
-        if matches!(self.page, Load::Loading) {
+        if self.request.is_none() && matches!(self.page, Load::Loading) {
             self.load_page(true, cx);
         }
         if let Panel::Thread(thread) = previous
@@ -494,13 +514,13 @@ impl CommentsView {
                 scroll.set_offset(origin.offset);
                 window.refresh();
             });
-            if let Load::Ready(page) = &self.page
-                && page.items.iter().any(|row| {
-                    row.id == thread.root
-                        && row.reply_count > 0
-                        && (self.visible(row) || self.selected == Some(row.id))
-                })
-            {
+            if self.feed_rows().into_iter().any(|row| {
+                row.id == thread.root
+                    && row.reply_count > 0
+                    && (self.visible(row)
+                        || self.selected == Some(row.id)
+                        || self.sent.rows().iter().any(|sent| sent.id == row.id))
+            }) {
                 self.thread_buttons.open.focus(window, cx);
             }
             cx.notify();
@@ -589,43 +609,6 @@ impl CommentsView {
             && row.links.is_empty()
             && format::only_mentions(text, &row.mentions);
         !(keywords || commercial || description || mention_limit || mentions_only)
-    }
-
-    fn sent(&mut self, more: bool, cx: &mut Context<Self>) {
-        self.sync_reader(cx);
-        let Some(uid) = self.uid() else {
-            self.notice = Some("请先选择主账号。".into());
-            cx.notify();
-            return;
-        };
-        let offset = match (&self.panel, more) {
-            (Panel::Sent { rows, .. }, true) => u32::try_from(rows.len()).unwrap_or(u32::MAX),
-            _ => 0,
-        };
-        let result = cx.global::<LocalHistory>().store().and_then(|store| {
-            store
-                .sent_comments(uid, offset)
-                .map_err(|error| error.to_string())
-        });
-        match result {
-            Ok(next) => {
-                let more = next.len() == 30;
-                if let Panel::Sent {
-                    rows,
-                    more: has_more,
-                } = &mut self.panel
-                    && offset > 0
-                {
-                    rows.extend(next);
-                    *has_more = more;
-                } else {
-                    self.request.take();
-                    self.panel = Panel::Sent { rows: next, more };
-                }
-            }
-            Err(error) => self.notice = Some(format!("无法读取已发送评论。{error}")),
-        }
-        cx.notify();
     }
 
     fn check_visibility(&mut self, anchor: CommentAnchor, automatic: bool, cx: &mut Context<Self>) {
@@ -718,12 +701,16 @@ impl CommentsView {
                 });
             }
             Action::Delete => {
-                self.request.take();
                 let mut removed = 1;
                 if let Load::Ready(page) = &mut self.page {
                     if let Some(index) = page.items.iter().position(|row| row.id == id) {
                         removed = page.items.remove(index).reply_count.saturating_add(1);
                     }
+                }
+                if let Sent::Ready(rows) = &mut self.sent
+                    && let Some(index) = rows.iter().position(|row| row.id == id)
+                {
+                    removed = removed.max(rows.remove(index).reply_count.saturating_add(1));
                 }
                 let mut parent = None;
                 if let Panel::Thread(thread) = &mut self.panel {
@@ -731,6 +718,7 @@ impl CommentsView {
                         if let Load::Ready(replies) = &thread.data {
                             removed = removed.max(replies.root.reply_count.saturating_add(1));
                         }
+                        self.thread_request.take();
                         self.panel = Panel::Comments;
                     } else if let Load::Ready(replies) = &mut thread.data {
                         replies.items.retain(|row| row.id != id);
@@ -750,11 +738,15 @@ impl CommentsView {
             }
             Action::Pin(pin) => {
                 if let Load::Ready(page) = &mut self.page {
-                    for row in &mut page.items {
-                        if row.pin == Some(Pin::Owner) && (pin || row.id == id) {
-                            row.pin = None;
-                        }
-                    }
+                    clear_owner_pin(&mut page.items, id, pin);
+                }
+                if let Sent::Ready(rows) = &mut self.sent {
+                    clear_owner_pin(rows, id, pin);
+                }
+                if let Panel::Thread(thread) = &mut self.panel
+                    && let Load::Ready(replies) = &mut thread.data
+                {
+                    clear_owner_pin(std::slice::from_mut(&mut replies.root), id, pin);
                 }
                 self.edit_comment(id, |row| {
                     if pin {
@@ -808,6 +800,11 @@ impl CommentsView {
         {
             edit(row);
         }
+        if let Sent::Ready(rows) = &mut self.sent
+            && let Some(row) = rows.iter_mut().find(|row| row.id == id)
+        {
+            edit(row);
+        }
         if let Panel::Thread(thread) = &mut self.panel
             && let Load::Ready(replies) = &mut thread.data
         {
@@ -825,6 +822,14 @@ impl CommentsView {
             root: row.root,
         }
         .url(&self.url)
+    }
+}
+
+fn clear_owner_pin(rows: &mut [Comment], id: Id, pin: bool) {
+    for row in rows {
+        if row.pin == Some(Pin::Owner) && (pin || row.id == id) {
+            row.pin = None;
+        }
     }
 }
 

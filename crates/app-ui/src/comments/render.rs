@@ -8,12 +8,16 @@ use app_core::{
 use gpui_kit::{
     AnyElement, ClipboardItem, Context, Div, FontWeight, HighlightStyle, ObjectFit, Stateful,
     Window,
+    assets::IconName,
     base::{SelectableText, TextSelection},
     component::{
         Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
+        collapsible::Collapsible,
         input::{Input, Textarea},
         menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+        tab::{Tab, TabBar},
+        tooltip::Tooltip,
     },
     div,
     prelude::*,
@@ -22,7 +26,7 @@ use gpui_kit::{
 use url::Url;
 
 use super::{
-    CommentsView, Id, Panel, SECTION_WIDTH, Thread, ThreadMode, compose::Picker, format, scroll_to,
+    CommentsView, Id, Panel, Thread, ThreadMode, compose::Picker, format, scroll_to, sent::Sent,
 };
 use crate::ui::{self, Load};
 use crate::{
@@ -30,6 +34,13 @@ use crate::{
     article_view::OpenArticleLink,
     download_panel::{DownloadPanel, bangumi_source},
 };
+
+const AVATAR_SIZE: f32 = 32.;
+const COMMENT_GAP: f32 = 12.;
+const REPLY_INDENT: f32 = AVATAR_SIZE + COMMENT_GAP;
+const BODY_MAX_WIDTH: f32 = 720.;
+const COMMENT_SORTS: [Sort; 2] = [Sort::Hot, Sort::New];
+const THREAD_MODES: [ThreadMode; 2] = [ThreadMode::List, ThreadMode::Tree];
 
 impl Render for CommentsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -238,61 +249,52 @@ impl CommentsView {
         self.emote_hint = None;
         self.episodes_open = false;
         self.request.take();
+        self.thread_request.take();
+        self.sent = Sent::Idle;
         self.checks.clear();
         self.composer = super::Composer::new(self.scroll.clone(), window, cx);
         self.start(cx);
     }
 
     fn section(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
-        let title = match &self.panel {
-            Panel::Comments => match &self.page {
-                Load::Ready(page) => page
-                    .total
-                    .map_or_else(|| "评论".into(), |total| format!("评论 · {total}")),
-                _ => "评论".into(),
-            },
-            Panel::Thread(_) => "楼中楼".into(),
-            Panel::Sent { .. } => "已发送评论".into(),
-            Panel::Blocked => "已屏蔽作者".into(),
+        let show_main = !matches!(self.panel, Panel::Blocked);
+        let count = match &self.page {
+            Load::Ready(page) if show_main => page.total,
+            _ => None,
         };
         let busy = self.work.is_some();
-        let controls = if matches!(self.panel, Panel::Comments) {
+        let controls = if show_main {
             flow()
                 .child(
-                    Button::new("comments-hot")
-                        .ghost()
-                        .label("热门")
-                        .selected(self.sort == Sort::Hot)
-                        .disabled(busy)
-                        .on_click(cx.listener(|view, _, _, cx| view.sort_page(Sort::Hot, cx))),
+                    ui::page::segmented_filter("comments-sort", cx)
+                        .last_empty_space(div())
+                        .child(Tab::from("热门").disabled(busy))
+                        .child(Tab::from("最新").disabled(busy))
+                        .selected_index(usize::from(self.sort == Sort::New))
+                        .on_click(cx.listener(|view, &index: &usize, _, cx| {
+                            view.sort_page(COMMENT_SORTS[index], cx)
+                        })),
                 )
                 .child(
-                    Button::new("comments-new")
-                        .ghost()
-                        .label("最新")
-                        .selected(self.sort == Sort::New)
-                        .disabled(busy)
-                        .on_click(cx.listener(|view, _, _, cx| view.sort_page(Sort::New, cx))),
+                    ui::chip(
+                        "sent-comments",
+                        "已发送",
+                        !self.sent.rows().is_empty(),
+                        self.palette,
+                    )
+                    .rounded_full()
+                    .toggled(!self.sent.rows().is_empty())
+                    .disabled(busy || matches!(self.sent, Sent::Loading { .. }))
+                    .on_click(cx.listener(|view, _, window, cx| view.sent(window, cx))),
                 )
+                .child(div().w(px(1.)).h(px(14.)).bg(rgb(self.palette.border)))
                 .child(
-                    Button::new("comments-refresh")
-                        .ghost()
-                        .label("刷新")
+                    ui::page::icon_button("comments-refresh", IconName::RefreshCw, "刷新")
                         .disabled(busy)
                         .on_click(cx.listener(|view, _, _, cx| {
                             if !view.sync_reader(cx) {
                                 view.load_page(true, cx);
                             }
-                        })),
-                )
-                .child(
-                    Button::new("sent-comments")
-                        .ghost()
-                        .label("已发送")
-                        .disabled(busy)
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.sent(false, cx);
-                            view.scroll_to_top(window, cx);
                         })),
                 )
                 .when(!self.blocked.is_empty(), |bar| {
@@ -302,7 +304,7 @@ impl CommentsView {
                             .label("已屏蔽作者")
                             .disabled(busy)
                             .on_click(cx.listener(|view, _, window, cx| {
-                                view.request.take();
+                                view.thread_request.take();
                                 view.panel = Panel::Blocked;
                                 view.notice = None;
                                 view.scroll_to_top(window, cx);
@@ -320,9 +322,7 @@ impl CommentsView {
             )
         };
         let rows = match &self.panel {
-            Panel::Comments => self.main_rows(window, cx),
-            Panel::Thread(thread) => self.thread_view(thread, window, cx),
-            Panel::Sent { rows, more } => self.sent_view(rows, *more, cx),
+            Panel::Comments | Panel::Thread(_) => self.main_rows(window, cx),
             Panel::Blocked => div()
                 .flex()
                 .flex_col()
@@ -354,27 +354,27 @@ impl CommentsView {
             .flex()
             .flex_col()
             .gap_3()
-            .max_w(px(if self.source.is_none() {
-                SECTION_WIDTH
-            } else {
-                720.
-            }))
-            .when(self.source.is_some(), |section| section.mx_auto())
             .child(
                 flow()
                     .justify_between()
                     .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .font_features(ui::tabular_numbers())
-                            .child(title),
+                        flow()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(if show_main {
+                                "评论"
+                            } else {
+                                "已屏蔽作者"
+                            }))
+                            .children(count.map(|count| {
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(self.palette.muted))
+                                    .font_features(ui::tabular_numbers())
+                                    .child(ui::grouped_count(count))
+                            })),
                     )
                     .child(controls),
             )
-            .when(
-                matches!(self.panel, Panel::Comments | Panel::Thread(_)),
-                |body| body.child(self.editor(cx)),
-            )
+            .when(show_main, |body| body.child(self.editor(window, cx)))
             .children(self.notice.as_ref().map(|notice| {
                 div()
                     .text_sm()
@@ -387,7 +387,9 @@ impl CommentsView {
     fn sort_page(&mut self, sort: Sort, cx: &mut Context<Self>) {
         if self.sort != sort {
             self.sort = sort;
-            self.selected = None;
+            if self.inline_thread().is_none() {
+                self.selected = None;
+            }
             if !self.sync_reader(cx) {
                 self.load_page(true, cx);
             }
@@ -395,27 +397,44 @@ impl CommentsView {
     }
 
     fn main_rows(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
-        match &self.page {
-            Load::Loading => ui::notice(self.palette, "正在加载评论…", None).into_any_element(),
-            Load::Failed(error) if error.needs_sign_in() => ui::status(
-                self.palette,
-                ui::Notice::SignIn,
-                "登录后查看此评论",
-                Some(&error.to_string()),
-            )
-            .child(crate::account_view::login_button(
-                "login-comment-list",
-                app_core::accounts::Purpose::Main,
-                cx,
-                |view, _, cx| {
-                    if !view.sync_reader(cx) {
-                        view.load_page(true, cx);
-                    }
-                },
-            ))
-            .into_any_element(),
-            Load::Failed(error) => self
-                .retry(
+        let thread = self.inline_thread();
+        let sent_rows = self.sent.rows();
+        let visible: Vec<_> = self
+            .feed_rows()
+            .into_iter()
+            .filter(|row| {
+                self.visible(row)
+                    || self.selected == Some(row.id)
+                    || thread.is_some_and(|thread| thread.root == row.id)
+                    || sent_rows.iter().any(|sent| sent.id == row.id)
+            })
+            .collect();
+        let count = visible.len();
+        let status = match &self.page {
+            Load::Loading => {
+                Some(ui::notice(self.palette, "正在加载评论…", None).into_any_element())
+            }
+            Load::Failed(error) if error.needs_sign_in() => Some(
+                ui::status(
+                    self.palette,
+                    ui::Notice::SignIn,
+                    "登录后查看此评论",
+                    Some(&error.to_string()),
+                )
+                .child(crate::account_view::login_button(
+                    "login-comment-list",
+                    app_core::accounts::Purpose::Main,
+                    cx,
+                    |view, _, cx| {
+                        if !view.sync_reader(cx) {
+                            view.load_page(true, cx);
+                        }
+                    },
+                ))
+                .into_any_element(),
+            ),
+            Load::Failed(error) => Some(
+                self.retry(
                     "评论加载失败",
                     error.to_string(),
                     |view, cx| {
@@ -426,48 +445,102 @@ impl CommentsView {
                     cx,
                 )
                 .into_any_element(),
-            Load::Ready(page) => {
-                let visible = page
-                    .items
-                    .iter()
-                    .filter(|row| self.visible(row) || self.selected == Some(row.id));
-                let count = visible.clone().count();
+            ),
+            Load::Ready(page) if count == 0 => Some(
+                ui::notice(
+                    self.palette,
+                    if page.items.is_empty() {
+                        "暂无评论"
+                    } else {
+                        "本页评论已被过滤"
+                    },
+                    None,
+                )
+                .into_any_element(),
+            ),
+            Load::Ready(_) => None,
+        };
+        div()
+            .flex()
+            .flex_col()
+            .children(
+                thread
+                    .filter(|thread| visible.iter().all(|row| row.id != thread.root))
+                    .map(|thread| self.thread_view(thread, window, cx)),
+            )
+            .children(visible.into_iter().enumerate().map(|(index, row)| {
+                let active = thread.filter(|thread| thread.root == row.id);
                 div()
-                    .flex()
-                    .flex_col()
-                    .when(count == 0, |rows| {
-                        rows.child(ui::notice(
-                            self.palette,
-                            if page.items.is_empty() {
-                                "暂无评论"
-                            } else {
-                                "本页评论已被过滤"
-                            },
-                            None,
-                        ))
-                    })
-                    .children(visible.enumerate().map(|(index, row)| {
+                    .relative()
+                    .child(self.card(row, 0, false, window, cx))
+                    .children(active.map(|thread| {
                         div()
-                            .when(index + 1 < count, |item| {
-                                item.border_b_1().border_color(rgb(self.palette.border))
-                            })
-                            .child(self.card(row, 0, false, window, cx))
+                            .id(("inline-replies", thread.root.get()))
+                            .ml(px(REPLY_INDENT))
+                            .mb_3()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(self.palette.border))
+                            .px_3()
+                            .py_2()
+                            .bg(rgb(self.palette.surface))
+                            .child(self.thread_view(thread, window, cx))
                     }))
-                    .when(page.next.is_some(), |rows| {
-                        rows.child(self.more_button(
-                            "more-comments",
-                            "加载更多评论",
-                            |view, cx| {
-                                if !view.sync_reader(cx) {
-                                    view.load_page(false, cx);
-                                }
-                            },
-                            cx,
-                        ))
+                    .when(active.is_some(), |item| item.child(self.thread_guide(cx)))
+                    .when(index + 1 < count, |item| {
+                        item.child(
+                            div()
+                                .ml(px(REPLY_INDENT))
+                                .h(px(1.))
+                                .bg(rgb(self.palette.border)),
+                        )
                     })
-                    .into_any_element()
-            }
-        }
+            }))
+            .children(status)
+            .when(
+                matches!(&self.page, Load::Ready(page) if page.next.is_some()),
+                |rows| {
+                    rows.child(self.more_button(
+                        "more-comments",
+                        "加载更多评论",
+                        self.request.is_some(),
+                        |view, cx| {
+                            if !view.sync_reader(cx) {
+                                view.load_page(false, cx);
+                            }
+                        },
+                        cx,
+                    ))
+                },
+            )
+            .into_any_element()
+    }
+
+    fn thread_guide(&self, cx: &Context<Self>) -> impl IntoElement {
+        let border = rgb(self.palette.border);
+        let accent = rgb(self.palette.accent);
+        div()
+            .id("collapse-thread-guide")
+            .group("thread-guide")
+            .absolute()
+            .left(px(AVATAR_SIZE / 2. - 5.))
+            .top(px(AVATAR_SIZE + 14.))
+            .bottom_3()
+            .w(px(11.))
+            .flex()
+            .justify_center()
+            .cursor_pointer()
+            .role(gpui_kit::accesskit::Role::Button)
+            .aria_label("沿引导线收起回复")
+            .tooltip(|window, cx| Tooltip::new("收起回复").build(window, cx))
+            .on_click(cx.listener(|view, _, window, cx| view.close_panel(window, cx)))
+            .child(
+                div()
+                    .w(px(1.))
+                    .h_full()
+                    .bg(border)
+                    .group_hover("thread-guide", move |line| line.bg(accent)),
+            )
     }
 
     fn thread_view(&self, thread: &Thread, window: &Window, cx: &Context<Self>) -> AnyElement {
@@ -478,6 +551,14 @@ impl CommentsView {
             Load::Failed(error) => {
                 return self
                     .retry("楼中楼加载失败", error.to_string(), Self::load_thread, cx)
+                    .child(
+                        Button::new("close-failed-thread")
+                            .ghost()
+                            .label("收起回复")
+                            .on_click(
+                                cx.listener(|view, _, window, cx| view.close_panel(window, cx)),
+                            ),
+                    )
                     .into_any_element();
             }
             Load::Ready(replies) => replies,
@@ -485,37 +566,48 @@ impl CommentsView {
         let rows = thread.rows(usize::from(self.prefs.fold_depth), |row| {
             self.visible(row) || self.selected == Some(row.id)
         });
+        let busy = self.thread_request.is_some() || self.work.is_some();
         let controls = flow()
+            .pb_2()
+            .border_b_1()
+            .border_color(rgb(self.palette.border))
             .child(
-                Button::new("thread-hot")
-                    .ghost()
-                    .label("按热度")
-                    .selected(thread.sort == Sort::Hot)
-                    .disabled(self.request.is_some() || self.work.is_some())
-                    .on_click(cx.listener(|view, _, _, cx| view.sort_thread(Sort::Hot, cx))),
+                div()
+                    .flex_1()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .font_features(ui::tabular_numbers())
+                    .child(format!(
+                        "{} 条回复",
+                        ui::grouped_count(replies.root.reply_count)
+                    )),
             )
             .child(
-                Button::new("thread-new")
-                    .ghost()
-                    .label("按时间")
-                    .selected(thread.sort == Sort::New)
-                    .disabled(self.request.is_some() || self.work.is_some())
-                    .on_click(cx.listener(|view, _, _, cx| view.sort_thread(Sort::New, cx))),
+                ui::page::segmented_filter("thread-sort", cx)
+                    .last_empty_space(div())
+                    .child(Tab::from("热度").disabled(busy))
+                    .child(Tab::from("时间").disabled(busy))
+                    .selected_index(usize::from(thread.sort == Sort::New))
+                    .on_click(cx.listener(|view, &index: &usize, _, cx| {
+                        view.sort_thread(COMMENT_SORTS[index], cx)
+                    })),
             )
             .child(
-                Button::new("thread-flat")
-                    .ghost()
-                    .label("平铺")
-                    .selected(thread.mode == ThreadMode::List)
-                    .on_click(cx.listener(|view, _, _, cx| view.thread_mode(ThreadMode::List, cx))),
-            )
-            .child(
-                Button::new("thread-tree")
-                    .ghost()
-                    .label("线程")
-                    .selected(thread.mode == ThreadMode::Tree)
-                    .disabled(self.request.is_some() || self.work.is_some())
-                    .on_click(cx.listener(|view, _, _, cx| view.thread_mode(ThreadMode::Tree, cx))),
+                ui::page::segmented_filter("thread-mode", cx)
+                    .last_empty_space(div())
+                    .child(Tab::from("平铺").icon(Icon::new(IconName::List).size(px(12.))))
+                    .child(
+                        Tab::from("线程")
+                            .icon(Icon::new(IconName::GitBranch).size(px(12.)))
+                            .disabled(busy),
+                    )
+                    .when_some(
+                        THREAD_MODES.iter().position(|mode| *mode == thread.mode),
+                        TabBar::selected_index,
+                    )
+                    .on_click(cx.listener(|view, &index: &usize, _, cx| {
+                        view.thread_mode(THREAD_MODES[index], cx)
+                    })),
             )
             .when(replies.next.is_none(), |bar| {
                 let export = std::iter::once((replies.root.clone(), 0))
@@ -539,7 +631,6 @@ impl CommentsView {
         div()
             .flex()
             .flex_col()
-            .child(self.card(&replies.root, 0, false, window, cx))
             .child(controls)
             .when(matches!(thread.mode, ThreadMode::Context(_)), |body| {
                 body.child(
@@ -550,7 +641,9 @@ impl CommentsView {
                 )
             })
             .when(
-                replies.next.is_some() && self.request.is_some() && thread.mode != ThreadMode::List,
+                replies.next.is_some()
+                    && self.thread_request.is_some()
+                    && thread.mode != ThreadMode::List,
                 |body| {
                     body.child(
                         div()
@@ -568,7 +661,13 @@ impl CommentsView {
                 body.child(ui::notice(self.palette, "暂无回复", None))
             })
             .when(replies.next.is_some(), |body| {
-                body.child(self.more_button("more-replies", "加载更多回复", Self::load_thread, cx))
+                body.child(self.more_button(
+                    "more-replies",
+                    "加载更多回复",
+                    self.thread_request.is_some(),
+                    Self::load_thread,
+                    cx,
+                ))
             })
             .into_any_element()
     }
@@ -591,23 +690,39 @@ impl CommentsView {
         let is_publisher = author.is_some() && author == owner;
         let expanded = self.expanded.contains(&id);
         let platform_fold = row.folded && !expanded;
-        let text_width = (self.width - 110. - depth.min(6) as f32 * 14.).clamp(100., 800.);
+        let width = if self.source.is_none() {
+            self.width
+        } else {
+            (f32::from(window.viewport_size().width) - 32.).min(940.)
+        };
+        let reply = row.root.is_some();
+        let avatar = if reply { 24. } else { AVATAR_SIZE };
+        let thread_indent = if reply { REPLY_INDENT + 16. } else { 0. };
+        let tree_indent = if depth > 0 { 73. } else { 0. };
+        let text_width = (width - avatar - COMMENT_GAP - thread_indent - tree_indent)
+            .clamp(100., BODY_MAX_WIDTH);
         let lines = usize::from(self.prefs.fold_lines);
-        let message = super::inline::Message::new(&row.message, &row.emotes);
+        let (body, links) = format::comment_links(&row.message, &row.links);
+        let message = super::inline::Message::new(&body, &row.emotes);
         let long = message.exceeds_lines(px(text_width), lines, window);
         let clamped = long && !expanded;
-        let tokens = row.mentions.keys().map(|name| format!("@{name}"))
-            .chain(row.links.keys().cloned()).collect();
-        let linked = self.resources(
+        let tokens = row
+            .mentions
+            .keys()
+            .map(|name| format!("@{name}"))
+            .chain(row.links.keys().cloned())
+            .collect();
+        let mentions = self.resources(
             Some(id),
             &row.message,
             &BTreeMap::new(),
             &row.mentions,
-            &row.links,
+            &BTreeMap::new(),
             cx,
         );
         let card = div()
             .id(("comment-card", id.get() as usize))
+            .group("comment-card")
             .when(selected, |card| {
                 card.anchor_scroll(Some(self.selected_anchor.clone()))
                     .bg(rgb(palette.hover))
@@ -615,13 +730,13 @@ impl CommentsView {
             .ml(px(if depth > 0 { 60. } else { 0. }))
             .min_w_0()
             .flex()
-            .gap_3()
-            .py(px(if depth > 0 { 4. } else { 12. }))
+            .gap(px(COMMENT_GAP))
+            .py(px(if reply { 8. } else { 14. }))
             .border_color(rgb(palette.border))
             .when(depth > 0, |card| card.border_l_1().pl(px(12.)))
             .child(
                 div()
-                    .size(px(32.))
+                    .size(px(avatar))
                     .flex_none()
                     .rounded_full()
                     .overflow_hidden()
@@ -630,6 +745,9 @@ impl CommentsView {
         let name = match author {
             Some(uid) => Button::new(("comment-author", id.get() as usize))
                 .ghost()
+                .small()
+                .px_0()
+                .font_weight(FontWeight::SEMIBOLD)
                 .label(row.author.name.clone())
                 .on_click(move |_, window, cx| {
                     window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(uid))), cx);
@@ -640,26 +758,40 @@ impl CommentsView {
                 .child(row.author.name.clone())
                 .into_any_element(),
         };
+        let full_time = format::timestamp(row.posted_at);
+        let muted = rgb(palette.muted);
         let author_bar = flow()
+            .gap_x_1()
+            .flex_1()
             .child(name)
             .when(is_publisher, |bar| {
-                bar.child(ui::badge(palette, "UP 主", None, false))
+                let accent = rgb(palette.accent);
+                bar.child(
+                    div()
+                        .px_1()
+                        .rounded_sm()
+                        .border_1()
+                        .border_color(accent.opacity(0.24))
+                        .bg(accent.opacity(0.08))
+                        .text_xs()
+                        .text_color(accent)
+                        .child("UP"),
+                )
             })
             .when(row.author.vip, |bar| {
-                bar.child(ui::badge(palette, "大会员", None, false))
-            })
-            .when(row.pin.is_some(), |bar| {
-                bar.child(ui::badge(palette, "置顶", Some(palette.info), false))
+                bar.child(div().text_xs().text_color(muted).child("大会员"))
             })
             .when(row.author_liked, |bar| {
                 bar.child(ui::badge(palette, "UP 主点赞", None, false))
             })
             .child(
                 div()
+                    .id("comment-time")
                     .text_xs()
-                    .text_color(rgb(palette.meta))
+                    .text_color(muted)
                     .font_features(ui::tabular_numbers())
-                    .child(format::timestamp(row.posted_at)),
+                    .tooltip(move |window, cx| Tooltip::new(full_time.clone()).build(window, cx))
+                    .child(format!("· {}", format::timestamp_label(row.posted_at))),
             );
 
         let content = if platform_fold {
@@ -673,7 +805,8 @@ impl CommentsView {
                 .flex()
                 .flex_col()
                 .min_w_0()
-                .gap_2()
+                .max_w(px(BODY_MAX_WIDTH))
+                .gap_1()
                 .when(!message.text().trim().is_empty(), |body| {
                     let height = message.line_height();
                     let inline = message.has_emotes();
@@ -682,22 +815,35 @@ impl CommentsView {
                             .text_size(px(14.))
                             .line_height(height)
                             .when(clamped, |text| {
-                                text.overflow_hidden().when(inline, |text| text.max_h(height * lines as f32))
+                                text.overflow_hidden()
+                                    .when(inline, |text| text.max_h(height * lines as f32))
                                     .when(!inline, |text| text.line_clamp(lines).text_ellipsis())
                             })
                             .child(message.into_text(tokens, self.prefs.emote_hints, palette)),
                     )
                 })
-                .children(linked)
+                .children(mentions)
+                .when(!links.is_empty(), |body| {
+                    body.child(
+                        flow().children(
+                            links
+                                .into_iter()
+                                .map(|(label, url)| self.link_chip(label, url)),
+                        ),
+                    )
+                })
                 .when(!row.pictures.is_empty(), |body| {
                     let pictures: Arc<[_]> = row.pictures.clone().into();
                     body.child(flow().children((0..pictures.len()).map(|index| {
-                        super::pictures::Thumbnail { pictures: pictures.clone(), index }
+                        super::pictures::Thumbnail {
+                            pictures: pictures.clone(),
+                            index,
+                        }
                     })))
                 })
                 .into_any_element()
         };
-        let busy = self.work.is_some() || self.request.is_some();
+        let busy = self.work.is_some() || self.request.is_some() || self.thread_request.is_some();
         let vote = |target, label, key, icon| {
             let previous = row.vote;
             let active = previous == target;
@@ -707,7 +853,7 @@ impl CommentsView {
                     button.child(
                         div()
                             .font_features(ui::tabular_numbers())
-                            .child(row.likes.to_string()),
+                            .child(ui::grouped_count(row.likes)),
                     )
                 })
                 .disabled(busy)
@@ -716,7 +862,9 @@ impl CommentsView {
                 }))
         };
         let reply = row.clone();
-        let open_thread = matches!(self.panel, Panel::Comments) && row.reply_count > 0;
+        let inline = self.inline_thread();
+        let expanded_thread = inline.is_some_and(|thread| thread.root == id);
+        let can_open = row.root.is_none() && (row.reply_count > 0 || expanded_thread);
         let mut operations = flow()
             .gap_x_1()
             .child(vote(
@@ -747,31 +895,6 @@ impl CommentsView {
                         cx.listener(move |view, _, window, cx| view.reply_to(&reply, window, cx)),
                     ),
             )
-            .when(open_thread, |bar| {
-                bar.child(
-                    Button::new("open-comment-thread")
-                        .ghost()
-                        .label(format!("查看 {} 条回复", row.reply_count))
-                        .disabled(self.work.is_some())
-                        .when(self.thread_buttons.opener == Some(id), |button| {
-                            button.track_focus(&self.thread_buttons.open)
-                        })
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.open_thread_from_list(id, window, cx);
-                        })),
-                )
-            })
-            .when(row.root.is_some(), |bar| {
-                bar.child(
-                    Button::new("open-reply-context")
-                        .ghost()
-                        .label("对话上下文")
-                        .disabled(busy)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.thread_mode(ThreadMode::Context(id), cx);
-                        })),
-                )
-            })
             .when(long || row.folded, |bar| {
                 bar.child(
                     Button::new("expand-comment")
@@ -901,16 +1024,93 @@ impl CommentsView {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(author_bar)
-                .child(content)
                 .child(
-                    operations.child(
-                        Button::new("comment-menu")
-                            .ghost()
-                            .label("更多")
-                            .dropdown_menu(menu.clone()),
+                    div().flex().items_start().gap_2().child(author_bar).child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when(row.pin.is_some(), |bar| {
+                                bar.child(
+                                    flow()
+                                        .gap_x_1()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(Icon::new(IconName::Pin).size(px(12.)))
+                                        .child("置顶"),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id("secondary-comment-actions")
+                                    .flex()
+                                    .items_center()
+                                    .opacity(0.38)
+                                    .group_hover("comment-card", |bar| bar.opacity(1.))
+                                    .when(row.parent.is_some() && row.parent != row.root, |bar| {
+                                        bar.child(
+                                            Button::new("open-reply-context")
+                                                .ghost()
+                                                .small()
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .label("上下文")
+                                                .accessibility_label("对话上下文")
+                                                .disabled(busy)
+                                                .on_click(cx.listener(move |view, _, _, cx| {
+                                                    view.thread_mode(ThreadMode::Context(id), cx);
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        ui::page::icon_button(
+                                            "comment-menu",
+                                            IconName::Ellipsis,
+                                            "更多",
+                                        )
+                                        .dropdown_menu(menu.clone()),
+                                    ),
+                            ),
                     ),
                 )
+                .child(content)
+                .child(operations)
+                .when(can_open, |body| {
+                    let accent = rgb(palette.accent);
+                    body.child(
+                        div().flex().child(
+                            Button::new("open-comment-thread")
+                                .ghost()
+                                .small()
+                                .px_1()
+                                .text_xs()
+                                .text_color(accent.opacity(0.9))
+                                .icon(Icon::new(IconName::CornerDownRight).size(px(13.)))
+                                .label(if expanded_thread {
+                                    "收起回复".to_owned()
+                                } else {
+                                    format!("查看 {} 条回复", ui::grouped_count(row.reply_count))
+                                })
+                                .child(
+                                    Icon::new(if expanded_thread {
+                                        IconName::ChevronUp
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .size(px(12.)),
+                                )
+                                .aria_expanded(expanded_thread)
+                                .disabled(self.work.is_some())
+                                .when(self.thread_buttons.opener == Some(id), |button| {
+                                    button.track_focus(&self.thread_buttons.open)
+                                })
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.open_thread_from_list(id, window, cx);
+                                })),
+                        ),
+                    )
+                })
                 .children(
                     self.row_notice
                         .as_ref()
@@ -928,7 +1128,6 @@ impl CommentsView {
 
     fn action_icon(&self, id: &'static str, icon: &str, label: &str, active: bool) -> Button {
         ui::chip(id, "", active, self.palette)
-            .px_2()
             .when(!active, |button| button.text_color(rgb(self.palette.muted)))
             .icon(
                 Icon::empty()
@@ -939,31 +1138,72 @@ impl CommentsView {
             .accessibility_label(label.to_owned())
     }
 
-    fn editor(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn link_chip(&self, label: String, url: Url) -> Button {
+        let palette = self.palette;
+        Button::new(format!("comment-link-{url}"))
+            .ghost()
+            .small()
+            .max_w_full()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(palette.border))
+            .bg(rgb(palette.hover).opacity(0.40))
+            .text_color(rgb(palette.muted))
+            .accessibility_label(label.clone())
+            .tooltip(url.as_str().to_owned())
+            .icon(Icon::new(IconName::Link2).size(px(14.)))
+            .child(div().min_w_0().truncate().child(label))
+            .child(Icon::new(IconName::ExternalLink).size(px(12.)))
+            .on_click(move |_, window, cx| {
+                if ArticleSource::from_url(&url).is_some() {
+                    window.dispatch_action(Box::new(OpenArticleLink(url.clone())), cx);
+                } else {
+                    crate::webview::open(url.as_str(), window, cx);
+                }
+            })
+    }
+
+    fn editor(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let busy = self.work.is_some();
+        let focused = self.composer.focus.contains_focused(window, cx);
+        let expanded = focused
+            || !self.composer.input.read(cx).content().text().is_empty()
+            || self.composer.reply.is_some()
+            || self.composer.picker.is_some()
+            || !self.composer.paths.is_empty()
+            || self.composer.picking_files.is_some();
+        let shortcut = if cx.platform_info().is_mac() {
+            "⌘↵"
+        } else {
+            "Ctrl+↵"
+        };
         let math = if self.composer.math_on(cx) {
             "恢复 LaTeX 原文"
         } else {
             "LaTeX 转 Unicode"
         };
         let field = Textarea::new(&self.composer.input)
+            .appearance(false)
             .disabled(busy)
             .accessibility_id("comment-editor");
         let draft = div()
             .id("comment-draft")
             .anchor_scroll(Some(self.composer.anchor()))
+            .track_focus(&self.composer.focus)
             .flex()
             .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(self.palette.muted))
-                    .child(crate::account_view::composer_account(self.account())),
-            )
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(if focused {
+                self.palette.accent
+            } else {
+                self.palette.border
+            }))
+            .bg(rgb(self.palette.surface))
             .child(field)
             .children(self.composer.reply.as_ref().map(|reply| {
                 flow()
+                    .px_2()
                     .child(
                         div()
                             .text_sm()
@@ -982,29 +1222,36 @@ impl CommentsView {
                     )
             }))
             .when(!self.composer.paths.is_empty(), |draft| {
-                draft.child(flow().children(self.composer.paths.iter().enumerate().map(
-                    |(index, path)| {
-                        let name = path
-                            .file_name()
-                            .unwrap_or(path.as_os_str())
-                            .to_string_lossy()
-                            .into_owned();
-                        Button::new(("remove-picture", index))
-                            .secondary()
-                            .label(format!("{name} ×"))
-                            .disabled(busy)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if index < view.composer.paths.len() {
-                                    view.composer.paths.remove(index);
-                                }
-                                cx.notify();
-                            }))
-                    },
-                )))
+                draft.child(
+                    flow()
+                        .p_2()
+                        .children(self.composer.paths.iter().enumerate().map(|(index, path)| {
+                            let name = path
+                                .file_name()
+                                .unwrap_or(path.as_os_str())
+                                .to_string_lossy()
+                                .into_owned();
+                            Button::new(("remove-picture", index))
+                                .secondary()
+                                .label(format!("{name} ×"))
+                                .disabled(busy)
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    if index < view.composer.paths.len() {
+                                        view.composer.paths.remove(index);
+                                    }
+                                    cx.notify();
+                                }))
+                        })),
+                )
             });
         let tools =
             flow()
+                .w_full()
                 .gap_x_1()
+                .px_2()
+                .py_1()
+                .border_t_1()
+                .border_color(rgb(self.palette.border))
                 .child(
                     self.action_icon("pick-pictures", "image", "添加图片", false)
                         .disabled(
@@ -1014,12 +1261,19 @@ impl CommentsView {
                         .on_click(cx.listener(|view, _, _, cx| view.choose_pictures(cx))),
                 )
                 .child(
-                    self.action_icon(
+                    ui::chip(
                         "pick-emotes",
-                        "user-circle",
-                        "表情",
+                        "",
                         self.composer.picker == Some(Picker::Emotes),
+                        self.palette,
                     )
+                    .icon(
+                        Icon::empty()
+                            .path("iconoir/emoji-satisfied.svg")
+                            .size(px(15.)),
+                    )
+                    .tooltip("表情")
+                    .accessibility_label("表情")
                     .disabled(busy)
                     .on_click(cx.listener(|view, _, window, cx| {
                         view.toggle_picker(Picker::Emotes, window, cx)
@@ -1042,22 +1296,37 @@ impl CommentsView {
                         .disabled(busy)
                         .on_click(cx.listener(|view, _, window, cx| view.toggle_math(window, cx))),
                 )
+                .child(div().flex_1().min_w_0())
+                .child(
+                    div()
+                        .px_1()
+                        .text_xs()
+                        .text_color(rgb(self.palette.muted))
+                        .child(shortcut),
+                )
                 .child(
                     ui::submit_button(
                         "send-comment",
-                        if self.composer.reply.is_some() || matches!(self.panel, Panel::Thread(_)) {
+                        if self.composer.reply.is_some() {
                             "发送回复"
                         } else {
                             "发表评论"
                         },
-                        busy || self.request.is_some() || self.composer.picking_files.is_some(),
+                        busy || self.request.is_some()
+                            || self.thread_request.is_some()
+                            || self.composer.picking_files.is_some(),
                     )
-                    .ml_auto()
                     .small()
                     .on_click(cx.listener(|view, _, window, cx| view.send(window, cx))),
                 );
         draft
-            .child(tools)
+            .child(
+                Collapsible::new()
+                    .motion_id("comment-composer-tools")
+                    .w_full()
+                    .open(expanded)
+                    .content(tools),
+            )
             .children(match self.composer.picker {
                 Some(Picker::Emotes) => Some(self.emote_picker(cx)),
                 Some(Picker::Users) => Some(self.user_picker(cx)),
@@ -1223,80 +1492,6 @@ impl CommentsView {
             )
     }
 
-    fn sent_view(
-        &self,
-        rows: &[app_core::history::SentComment],
-        more: bool,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .when(rows.is_empty(), |body| {
-                body.child(ui::notice(self.palette, "没有已发送评论的记录", None))
-            })
-            .children(rows.iter().map(|row| {
-                let link = row.link.clone();
-                let url = Url::parse(&link).ok();
-                let anchor = url.as_ref().and_then(CommentAnchor::parse);
-                let same = url.as_ref().is_some_and(|url| {
-                    url.host_str() == self.url.host_str() && url.path() == self.url.path()
-                });
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .border_t_1()
-                    .border_color(rgb(self.palette.border))
-                    .pt_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(self.palette.muted))
-                            .child(format::timestamp(row.created_at)),
-                    )
-                    .child(SelectableText::new(
-                        ("sent-text", row.id.get() as usize),
-                        row.message.clone(),
-                    ))
-                    .child(
-                        flow()
-                            .child(
-                                Button::new(("sent-jump", row.id.get() as usize))
-                                    .ghost()
-                                    .label("打开评论")
-                                    .on_click(cx.listener(move |view, _, window, cx| {
-                                        if same && let Some(anchor) = anchor {
-                                            view.open_anchor(anchor, cx);
-                                        } else if let Some(url) = &url {
-                                            crate::webview::open(url.as_str(), window, cx);
-                                        }
-                                    })),
-                            )
-                            .child(
-                                Button::new(("sent-copy", row.id.get() as usize))
-                                    .ghost()
-                                    .label("复制链接")
-                                    .on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            link.clone(),
-                                        ))
-                                    }),
-                            ),
-                    )
-            }))
-            .when(more, |body| {
-                body.child(self.more_button(
-                    "more-sent",
-                    "加载更多记录",
-                    |view, cx| view.sent(true, cx),
-                    cx,
-                ))
-            })
-            .into_any_element()
-    }
-
     fn resources(
         &self,
         target: Option<Id>,
@@ -1347,7 +1542,7 @@ impl CommentsView {
                 }))
                 .children(mentions.iter().map(|(name, uid)| {
                     let uid = *uid;
-                    Button::new(("comment-mention", uid.get() as usize))
+                    Button::new(format!("comment-mention-{name}"))
                         .ghost()
                         .label(format!("@{name}"))
                         .on_click(move |_, window, cx| {
@@ -1355,9 +1550,9 @@ impl CommentsView {
                         })
                 }))
                 .children(links.iter().filter_map(|(title, url)| {
-                    let url = web_link(url)?;
+                    let url = format::web_link(url)?;
                     Some(
-                        Button::new(title.clone())
+                        Button::new(format!("comment-link-{title}"))
                             .ghost()
                             .label(title.clone())
                             .on_click(move |_, window, cx| {
@@ -1400,18 +1595,15 @@ impl CommentsView {
         &self,
         id: &'static str,
         title: &'static str,
+        loading: bool,
         load: fn(&mut Self, &mut Context<Self>),
         cx: &Context<Self>,
     ) -> Div {
         div().flex().justify_center().pt_2().child(
             Button::new(id)
                 .secondary()
-                .label(if self.request.is_some() {
-                    "加载中…"
-                } else {
-                    title
-                })
-                .disabled(self.request.is_some() || self.work.is_some())
+                .label(if loading { "加载中…" } else { title })
+                .disabled(loading || self.work.is_some())
                 .on_click(cx.listener(move |view, _, _, cx| load(view, cx))),
         )
     }
@@ -1427,11 +1619,6 @@ fn without_emote_tokens(message: &str, emotes: &BTreeMap<String, Emote>) -> Stri
         text = text.replace(&emote.token, "");
     }
     text
-}
-
-fn web_link(input: &str) -> Option<Url> {
-    let url = Url::parse(input).ok()?;
-    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some()).then_some(url)
 }
 
 pub(super) fn highlights(

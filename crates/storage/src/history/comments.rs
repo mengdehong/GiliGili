@@ -37,25 +37,20 @@ impl CommentHistory for HistoryStore {
         Ok(())
     }
 
-    fn sent_comments(&self, account: NonZeroU64, offset: u32) -> HistoryResult<Vec<SentComment>> {
-        Ok(self.connection
+    fn sent_comment_links(&self, account: NonZeroU64) -> HistoryResult<Vec<String>> {
+        Ok(self
+            .connection
             .prepare(
-                "SELECT id, link, message, created_at FROM sent_comments WHERE account = ?1
-                 ORDER BY created_at DESC, length(id) DESC, id DESC LIMIT 30 OFFSET ?2",
+                "SELECT link FROM sent_comments WHERE account = ?1
+                 ORDER BY created_at DESC, length(id) DESC, id DESC",
             )?
-            .query_map(params![account.to_string(), offset], |row| {
-                Ok(SentComment {
-                    id: read_id(row, 0)?,
-                    link: row.get(1)?,
-                    message: row.get(2)?,
-                    created_at: row.get(3)?,
-                })
-            })?
+            .query_map([account.to_string()], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
 
     fn blocked_authors(&self) -> HistoryResult<Vec<BlockedAuthor>> {
-        Ok(self.connection
+        Ok(self
+            .connection
             .prepare("SELECT uid, name FROM blocked_comment_authors ORDER BY name, uid")?
             .query_map([], |row| {
                 Ok(BlockedAuthor::new(read_id(row, 0)?, row.get(1)?))

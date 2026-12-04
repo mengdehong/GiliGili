@@ -1,4 +1,8 @@
-use crate::{links::Bvid, messages::ConversationId};
+use crate::{
+    comments::{Source, Subject, SubjectKind},
+    links::{Bvid, CommentAnchor, VideoId, VideoLink},
+    messages::ConversationId,
+};
 use media_core::playback::{PlayerOptions, SEEK_SECONDS};
 use std::collections::{BTreeSet, HashSet};
 use std::{
@@ -7,6 +11,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PlaybackSettings {
@@ -51,6 +56,35 @@ pub struct SentComment {
     pub created_at: u64,
 }
 
+pub fn sent_comment_roots(
+    links: &[String],
+    subject: Subject,
+    content_url: &Url,
+) -> Vec<NonZeroU64> {
+    let source = Source::from_url(content_url);
+    let video = VideoLink::parse(content_url.as_str()).map(|link| link.id);
+    let canonical_bvid = Bvid::from_aid(subject.oid).map(VideoId::Bv);
+    let mut seen = HashSet::new();
+    links
+        .iter()
+        .filter_map(|link| {
+            let url = Url::parse(link).ok()?;
+            let same = (url.host_str() == content_url.host_str()
+                && url.path().trim_end_matches('/') == content_url.path().trim_end_matches('/'))
+                || source.is_some_and(|source| Source::from_url(&url) == Some(source))
+                || (subject.kind == SubjectKind::Video
+                    && VideoLink::parse(link).is_some_and(|link| {
+                        video.as_ref() == Some(&link.id)
+                            || canonical_bvid.as_ref() == Some(&link.id)
+                            || link.id == VideoId::Av(subject.oid)
+                    }));
+            let anchor = same.then(|| CommentAnchor::parse(&url)).flatten()?;
+            let root = anchor.root.unwrap_or(anchor.id);
+            seen.insert(root).then_some(root)
+        })
+        .collect()
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct BlockedAuthor {
     pub uid: NonZeroU64,
@@ -79,7 +113,7 @@ pub type HistoryResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 pub trait CommentHistory {
     fn record_sent_comment(&self, account: NonZeroU64, entry: &SentComment) -> HistoryResult<()>;
-    fn sent_comments(&self, account: NonZeroU64, offset: u32) -> HistoryResult<Vec<SentComment>>;
+    fn sent_comment_links(&self, account: NonZeroU64) -> HistoryResult<Vec<String>>;
     fn blocked_authors(&self) -> HistoryResult<Vec<BlockedAuthor>>;
     fn block_author(&self, uid: NonZeroU64, name: &str) -> HistoryResult<()>;
     fn import_blocked_authors(&self, uids: &BTreeSet<NonZeroU64>) -> HistoryResult<usize>;

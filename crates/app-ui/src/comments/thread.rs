@@ -236,13 +236,15 @@ impl CommentsView {
         self.notice = None;
         let api = self.api.clone();
         let cookie = self.cookie();
-        self.request = Some(cx.spawn(async move |view, cx| {
+        self.thread_request = Some(cx.spawn(async move |view, cx| {
             loop {
                 let api = api.clone();
                 let cookie = cookie.clone();
                 let result = cx
                     .background_executor()
-                    .spawn(async move { api.comments().replies(subject, root, page, cookie.as_ref()) })
+                    .spawn(
+                        async move { api.comments().replies(subject, root, page, cookie.as_ref()) },
+                    )
                     .await;
                 let next = view
                     .update(cx, |view, cx| {
@@ -271,7 +273,7 @@ impl CommentsView {
                             }
                         };
                         if next.is_none() {
-                            view.request.take();
+                            view.thread_request.take();
                         }
                         cx.notify();
                         next
