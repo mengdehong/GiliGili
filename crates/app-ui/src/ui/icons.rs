@@ -11,12 +11,14 @@ const SIDEBAR_PREFIX: &str = "sidebar/";
 gpui_kit::assets::icon_assets!(
     AdditionalIcons,
     [
+        ArrowUpDown,
         Hash,
         ImageDown,
         Link2,
         Lock,
         LockOpen,
         Maximize2,
+        Medal,
         MessageCircle,
         Pin,
         PinOff,

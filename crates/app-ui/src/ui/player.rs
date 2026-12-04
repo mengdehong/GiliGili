@@ -1,11 +1,14 @@
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
-    App, Context, Div, ElementId, Pixels, SharedString, Task, Window,
+    Anchor, App, Context, Div, ElementId, FocusHandle, FontWeight, Pixels, SharedString, Stateful,
+    Task, Window,
+    assets::IconName,
     base::motion::{Presence, PresenceSample, Transition},
     component::{
-        ActiveTheme, Icon, Sizable, Size,
+        ActiveTheme, Icon, Selectable, Sizable, Size,
         button::{Button, ButtonCustomVariant, ButtonVariants},
+        popover::Popover,
     },
     div,
     prelude::*,
@@ -14,11 +17,15 @@ use gpui_kit::{
 
 use crate::navigation::chrome::INSET;
 
-use super::theme::player as color;
+use super::{Palette, theme::player as color};
 
+pub(crate) const ASPECT_RATIO: f32 = 16. / 9.;
+pub(crate) const AUDIO_HEIGHT: f32 = 154.;
 pub(crate) const CONTROL_SIZE: f32 = 32.;
 pub(crate) const VOD_STRIP: f32 = 68.;
 pub(crate) const LIVE_STRIP: f32 = 48.;
+const FRAME_RADIUS: f32 = 6.;
+const MENU_DISMISS_DELAY: Duration = Duration::from_millis(250);
 
 pub(crate) fn control_delay(long: bool) -> Duration {
     Duration::from_secs(if long { 30 } else { 3 })
@@ -71,6 +78,254 @@ impl MediaLayout {
         };
         (available / scale - 3. * INSET - player_minimum).min(Self::SIDEBAR_MAX)
     }
+}
+
+pub(crate) fn title(text: impl Into<SharedString>) -> Div {
+    div()
+        .min_w_0()
+        .text_size(px(20.))
+        .line_height(px(30.))
+        .font_weight(FontWeight::MEDIUM)
+        .child(text.into())
+}
+
+pub(crate) fn frame(palette: Palette) -> Div {
+    div()
+        .relative()
+        .w_full()
+        .rounded(px(FRAME_RADIUS))
+        .border_1()
+        .border_color(rgb(palette.ink).opacity(0.08))
+        .bg(rgb(palette.background))
+}
+
+pub(crate) fn stage(height: f32, embedded: bool) -> Div {
+    div()
+        .relative()
+        .w_full()
+        .h(px(height))
+        .flex_none()
+        .overflow_hidden()
+        .bg(rgb(color::CANVAS))
+        .when(embedded, |stage| stage.rounded_t(px(FRAME_RADIUS - 1.)))
+}
+
+pub(crate) fn poster(cover: impl IntoElement) -> Div {
+    div().absolute().inset_0().child(cover).child(
+        div()
+            .absolute()
+            .inset_0()
+            .bg(rgb(color::CANVAS).opacity(0.36)),
+    )
+}
+
+pub(crate) fn audio_card(
+    palette: Palette,
+    cover: impl IntoElement,
+    label: &'static str,
+    title: Option<String>,
+) -> Div {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .gap_4()
+        .px_5()
+        .bg(rgb(palette.surface))
+        .child(
+            div()
+                .size(px(112.))
+                .flex_none()
+                .rounded_md()
+                .overflow_hidden()
+                .child(cover),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_sm().text_color(rgb(palette.muted)).child(label))
+                .children(title.map(|title| {
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .line_clamp(2)
+                        .child(title)
+                })),
+        )
+}
+
+pub(crate) fn sidebar(width: f32) -> Div {
+    div().relative().w(px(width)).min_w_0().flex_none().pl_3()
+}
+
+pub(crate) fn control_row() -> Div {
+    div()
+        .flex_1()
+        .min_h_0()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+}
+
+pub(crate) fn control_group() -> Div {
+    div().flex_none().flex().items_center().gap_1()
+}
+
+pub(crate) fn menu_row(button: Button, icon: &'static str) -> Button {
+    button
+        .ghost()
+        .small()
+        .w_full()
+        .justify_start()
+        .icon(
+            Icon::empty()
+                .path(format!("iconoir/{icon}.svg"))
+                .size(px(16.)),
+        )
+        .child(div().flex_1())
+}
+
+pub(crate) fn menu_choice(
+    id: impl Into<ElementId>,
+    selected: bool,
+    palette: Palette,
+    content: Div,
+) -> Button {
+    let accent = rgb(palette.accent);
+    Button::new(id)
+        .ghost()
+        .small()
+        .w_full()
+        .px_1()
+        .justify_start()
+        .toggled(selected)
+        .selected(selected)
+        .when(selected, |row| {
+            row.bg(accent.opacity(0.09)).text_color(rgb(palette.ink))
+        })
+        .child(content.flex_1().min_w_0())
+        .child(div().flex_none().w(px(14.)).children(
+            selected.then(|| Icon::new(IconName::Check).size(px(14.)).text_color(accent)),
+        ))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MenuEvent {
+    Trigger(bool),
+    Content(bool),
+    Press,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuRegion {
+    Trigger,
+    Content,
+}
+
+enum MenuPointer {
+    Inside(MenuRegion),
+    Leaving { _task: Task<()> },
+}
+
+pub(crate) struct MenuHover {
+    pub(crate) focus: FocusHandle,
+    pointer: MenuPointer,
+}
+
+impl MenuHover {
+    pub(crate) fn begin(
+        previous: Option<&Self>,
+        menu_open: bool,
+        player_focus: &FocusHandle,
+        window: &Window,
+        cx: &App,
+    ) -> Self {
+        let focus = previous
+            .map(|hover| hover.focus.clone())
+            .or_else(|| (!menu_open).then(|| window.focused(cx)).flatten())
+            .unwrap_or_else(|| player_focus.clone());
+        Self {
+            focus,
+            pointer: MenuPointer::Inside(MenuRegion::Trigger),
+        }
+    }
+
+    pub(crate) fn update<T: 'static>(
+        state: &mut Option<Self>,
+        event: MenuEvent,
+        window: &Window,
+        cx: &mut Context<T>,
+        dismiss: fn(&mut T, &Window, &mut Context<T>),
+    ) {
+        let (region, hovered) = match event {
+            MenuEvent::Trigger(hovered) => (MenuRegion::Trigger, hovered),
+            MenuEvent::Content(hovered) => (MenuRegion::Content, hovered),
+            MenuEvent::Press => {
+                state.take();
+                return;
+            }
+        };
+        let Some(hover) = state else {
+            return;
+        };
+        if hovered {
+            hover.pointer = MenuPointer::Inside(region);
+        } else if matches!(hover.pointer, MenuPointer::Inside(current) if current == region) {
+            hover.pointer = MenuPointer::Leaving {
+                _task: cx.spawn_in(window, async move |view, cx| {
+                    cx.background_executor().timer(MENU_DISMISS_DELAY).await;
+                    let _ = view.update_in(cx, |view, window, cx| dismiss(view, window, cx));
+                }),
+            };
+        }
+    }
+}
+
+pub(crate) fn control_popover(id: &'static str, trigger: Button, open: bool) -> Popover {
+    Popover::new(id)
+        .anchor(Anchor::BottomCenter)
+        .offset(px(6.))
+        .open(open)
+        .trigger(trigger.aria_expanded(open))
+}
+
+pub(crate) fn hover_popover<T: 'static>(
+    id: &'static str,
+    popover: Popover,
+    content: Option<Stateful<Div>>,
+    on_event: impl Fn(&mut T, &MenuEvent, &mut Window, &mut Context<T>) + 'static,
+    cx: &Context<T>,
+) -> Stateful<Div> {
+    let on_event = Rc::new(cx.listener(on_event));
+    let content = content.map(|content| {
+        let on_hover = on_event.clone();
+        let on_press = on_event.clone();
+        div()
+            .id("control-popover-content")
+            .p_3()
+            .on_hover(move |hovered, window, cx| {
+                on_hover(&MenuEvent::Content(*hovered), window, cx);
+            })
+            .capture_any_mouse_down(move |_, window, cx| on_press(&MenuEvent::Press, window, cx))
+            .child(content)
+    });
+    div()
+        .id((ElementId::from("control-menu"), id))
+        .on_hover(move |hovered, window, cx| on_event(&MenuEvent::Trigger(*hovered), window, cx))
+        .child(popover.p_0().children(content))
+}
+
+pub(crate) fn popover_scroll(id: &'static str, width: f32, height: f32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(width))
+        .max_w_full()
+        .max_h(px(height))
+        .overflow_y_scroll()
+        .on_scroll(|_, _, cx| cx.stop_propagation())
 }
 
 pub(crate) fn text_button(
@@ -135,6 +390,7 @@ pub(crate) fn strip(height: f32, fullscreen: bool) -> Div {
         .when(!fullscreen, |strip| {
             strip
                 .bg(rgb(color::STRIP))
+                .rounded_b(px(FRAME_RADIUS - 1.))
                 .border_t_1()
                 .border_color(rgb(color::BORDER))
         })

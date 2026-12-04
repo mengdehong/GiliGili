@@ -7,16 +7,17 @@ use std::{
 };
 
 use gpui_kit::{
-    App, Asset, Div, ElementId, FontFeatures, FontWeight, Global, Hsla, ImageSource, ObjectFit,
-    RenderImage, RenderOnce, ScrollHandle, Stateful, Task, Window,
+    AnyElement, App, Asset, Div, ElementId, FontFeatures, FontWeight, Global, Hsla, ImageSource,
+    ListState, ObjectFit, Pixels, RenderImage, RenderOnce, ScrollEvent, ScrollHandle, Stateful,
+    Task, Window,
     assets::IconName,
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
-        scroll::Scrollbar,
+        scroll::{Scrollbar, ScrollbarHandle},
         spinner::Spinner,
     },
-    div, img,
+    div, img, list,
     prelude::*,
     px, rgb,
 };
@@ -24,6 +25,7 @@ use smallvec::smallvec;
 
 use app_core::RequestError;
 
+pub(crate) mod browse;
 mod feed_cover;
 pub(crate) mod icons;
 pub(crate) mod page;
@@ -31,6 +33,7 @@ pub(crate) mod player;
 pub(crate) mod secondary_sidebar;
 pub(crate) mod split;
 pub(crate) mod theme;
+pub(crate) mod tick_slider;
 pub(crate) use feed_cover::{begin_feed_cover_frame, feed_cover};
 pub use theme::{ACCENT, ACCENT_INK, Palette};
 
@@ -72,37 +75,84 @@ pub(crate) fn reaction_count(count: u64) -> String {
     format!("{}.{}{unit}", tenths / TENTHS, tenths % TENTHS)
 }
 
+#[track_caller]
 pub(crate) fn scroll_area(scroll: &ScrollHandle, content: Stateful<Div>) -> Div {
-    let scrollbar = Scrollbar::vertical(scroll)
-        .when_some(gpui_kit::Element::id(&content), |bar, id| {
-            bar.id((id, "scrollbar"))
-        });
-    div()
-        .relative()
-        .flex()
-        .flex_col()
+    let content_id = gpui_kit::Element::id(&content);
+    let content = content
         .flex_1()
         .min_h_0()
-        .min_w_0()
-        .child(
-            content
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(scroll),
-        )
-        .child(scrollbar)
+        .overflow_y_scroll()
+        .track_scroll(scroll);
+    let viewport = div().flex().flex_col().flex_1().min_h_0().min_w_0();
+    with_vertical_scrollbar(viewport.child(content), scroll, content_id)
 }
 
 pub(crate) fn nested_vertical_scroll(content: Stateful<Div>) -> Stateful<Div> {
-    content.overflow_y_scroll().on_scroll(|event, window, cx| {
-        let delta = event.delta.pixel_delta(window.line_height());
-        if (delta.x != px(0.) || delta.y != px(0.))
-            && (!event.source.is_trackpad() || delta.y.abs() >= delta.x.abs())
-        {
-            cx.stop_propagation();
-        }
-    })
+    content
+        .overflow_y_scroll()
+        .on_scroll(stop_vertical_scroll_propagation)
+}
+
+#[track_caller]
+pub(crate) fn nested_list(
+    state: &ListState,
+    height: Pixels,
+    render_row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
+) -> Div {
+    with_vertical_scrollbar(
+        div()
+            .w_full()
+            .h(height)
+            .on_scroll(stop_vertical_scroll_propagation)
+            .child(list(state.clone(), render_row).size_full()),
+        state,
+        None,
+    )
+}
+
+#[track_caller]
+fn with_vertical_scrollbar(
+    viewport: Div,
+    scroll: &(impl ScrollbarHandle + Clone),
+    content_id: Option<ElementId>,
+) -> Div {
+    viewport.relative().child(
+        Scrollbar::vertical(scroll).when_some(content_id, |bar, id| bar.id((id, "scrollbar"))),
+    )
+}
+
+fn stop_vertical_scroll_propagation(event: &ScrollEvent, window: &mut Window, cx: &mut App) {
+    let delta = event.delta.pixel_delta(window.line_height());
+    if (delta.x != px(0.) || delta.y != px(0.))
+        && (!event.source.is_trackpad() || delta.y.abs() >= delta.x.abs())
+    {
+        cx.stop_propagation();
+    }
+}
+
+pub(crate) fn soft_pill(
+    id: impl Into<gpui_kit::ElementId>,
+    label: impl Into<gpui_kit::SharedString>,
+    palette: Palette,
+) -> gpui_kit::base::Button {
+    let accent: gpui_kit::Hsla = rgb(palette.accent).into();
+    gpui_kit::base::Button::new(id)
+        .h(px(26.))
+        .px_2()
+        .flex()
+        .items_center()
+        .rounded_full()
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
+        .bg(rgb(palette.hover))
+        .text_color(rgb(palette.muted))
+        .text_xs()
+        .hover(move |pill| {
+            pill.bg(accent.opacity(0.1))
+                .border_color(accent.opacity(0.25))
+                .text_color(accent)
+        })
+        .child(label.into())
 }
 
 pub enum Load<T> {

@@ -20,6 +20,78 @@ use gpui_kit::{
 
 use super::{Palette, scroll_area};
 
+pub(crate) fn titlebar_search_input(state: &Entity<InputState>, scale: f32) -> Input {
+    Styled::h(Input::new(state), px(36. * scale))
+        .text_size(px(14. * scale))
+        .line_height(px(20. * scale))
+        .cleanable(true)
+}
+
+pub(crate) fn ranked_columns<T, Row: IntoElement>(
+    items: &[T],
+    columns: u16,
+    row: impl Fn(usize, &T) -> Row,
+) -> Div {
+    let rows_per_column = items.len().div_ceil(usize::from(columns)).max(1);
+    div()
+        .grid()
+        .grid_cols(columns)
+        .items_start()
+        .gap_x_4()
+        .children(
+            items
+                .chunks(rows_per_column)
+                .enumerate()
+                .map(|(column, items)| {
+                    div().flex().flex_col().min_w_0().gap_1().children(
+                        items
+                            .iter()
+                            .enumerate()
+                            .map(|(index, item)| row(column * rows_per_column + index, item)),
+                    )
+                }),
+        )
+}
+
+pub(crate) fn ranked_row(
+    id: impl Into<ElementId>,
+    rank: usize,
+    label: String,
+    palette: Palette,
+) -> Button {
+    let color = if rank <= 3 {
+        palette.accent
+    } else {
+        palette.muted
+    };
+    Button::new(id)
+        .ghost()
+        .w_full()
+        .min_w_0()
+        .px_2()
+        .accessibility_label(format!("第 {rank} 名，{label}"))
+        .tooltip(label.clone())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_none()
+                        .w_6()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_features(super::tabular_numbers())
+                        .text_color(rgb(color))
+                        .child(rank.to_string()),
+                )
+                .child(div().min_w_0().truncate().child(label)),
+        )
+}
+
 #[derive(IntoElement)]
 pub(crate) struct PageHeader {
     title: SharedString,
