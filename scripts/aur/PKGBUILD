@@ -4,7 +4,7 @@ pkgrel=1
 pkgdesc='A native Bilibili desktop client'
 arch=(x86_64)
 url='@url@'
-license=('LicenseRef-Unlicensed')
+license=('MIT')
 depends=(cairo gcc-libs gdk-pixbuf2 glib2 glibc gtk3 libglvnd libsoup3 libxcb libxkbcommon libxkbcommon-x11 mesa mpv openssl wayland webkit2gtk-4.1)
 makedepends=(fontconfig git rust)
 options=(!debug !lto !strip)
@@ -26,5 +26,6 @@ package() {
     install -Dm755 target/release/giligili "$pkgdir/usr/bin/giligili"
     install -Dm644 scripts/linux/giligili.desktop "$pkgdir/usr/share/applications/giligili.desktop"
     install -Dm644 crates/app-ui/assets/iconoir/tv.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/giligili.svg"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -Dm644 crates/app-ui/assets/iconoir/LICENSE "$pkgdir/usr/share/licenses/$pkgname/iconoir"
 }
