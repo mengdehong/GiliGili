@@ -752,6 +752,10 @@ fn api_error(code: i32, message: Option<String>) -> RequestError {
     }
     let (retryable, explanation) = match code {
         -403 => (false, "哔哩哔哩限制了此内容的访问"),
+        -10403 => (
+            false,
+            "哔哩哔哩限制了此内容的播放，请在 B 站查看大会员或地区要求（-10403）",
+        ),
         -404 | 62002 | 62004 | 62012 => (false, "此内容在哔哩哔哩上不可用"),
         60004 => (false, "直播间不存在"),
         87008 => (false, "此视频需要付费才能观看"),
@@ -767,7 +771,7 @@ fn api_error(code: i32, message: Option<String>) -> RequestError {
     let details = message
         .as_deref()
         .map(str::trim)
-        .filter(|message| !message.is_empty());
+        .filter(|message| !message.is_empty() && !message.eq_ignore_ascii_case("success"));
     let text = match details {
         Some(details) => format!("{explanation}（{details}）。"),
         None => format!("{explanation}。"),
