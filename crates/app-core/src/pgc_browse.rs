@@ -82,6 +82,11 @@ pub struct IndexGroup {
 #[derive(Clone)]
 pub enum IndexField {
     Order,
+    Region,
+    Style,
+    Year,
+    Status,
+    Version,
     Filter(String),
 }
 
@@ -93,6 +98,8 @@ pub struct IndexOption {
 }
 
 impl IndexGroup {
+    const DEFAULT_SELECTION: usize = 0;
+
     pub fn new(name: String, field: IndexField, options: Vec<IndexOption>) -> Option<Self> {
         if options.is_empty() {
             return None;
@@ -101,8 +108,12 @@ impl IndexGroup {
             name,
             field,
             options,
-            selected: 0,
+            selected: Self::DEFAULT_SELECTION,
         })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     pub fn field(&self) -> &IndexField {
@@ -113,16 +124,16 @@ impl IndexGroup {
         &self.options[self.selected]
     }
 
+    pub fn active_option(&self) -> Option<&IndexOption> {
+        (self.selected != Self::DEFAULT_SELECTION).then(|| self.selected_option())
+    }
+
     pub fn options(&self) -> impl Iterator<Item = &str> {
         self.options.iter().map(|option| option.name.as_str())
     }
 
     pub fn selected(&self) -> usize {
         self.selected
-    }
-
-    pub fn label(&self) -> String {
-        format!("{} · {}", self.name, self.selected_option().name)
     }
 }
 
@@ -140,6 +151,17 @@ impl IndexFilters {
         }
         group.selected = option;
         true
+    }
+
+    pub fn reset(&mut self) -> bool {
+        let mut changed = false;
+        for group in &mut self.0 {
+            if !matches!(group.field, IndexField::Order) && group.active_option().is_some() {
+                group.selected = IndexGroup::DEFAULT_SELECTION;
+                changed = true;
+            }
+        }
+        changed
     }
 }
 

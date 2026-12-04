@@ -19,6 +19,12 @@ use serde::Deserialize;
 
 use ureq::http::HeaderValue;
 
+const REGION_KEY: &str = "area";
+const STYLE_KEY: &str = "style_id";
+const YEAR_KEY: &str = "year";
+const STATUS_KEY: &str = "is_finish";
+const VERSION_KEY: &str = "season_version";
+
 impl Api {
     fn pgc_index_cards<'a>(
         &self,
@@ -62,15 +68,15 @@ impl SeasonDirectory for Api {
         let query = [
             ("st", "1"),
             ("order", "3"),
-            ("season_version", "-1"),
+            (VERSION_KEY, "-1"),
             ("spoken_language_type", "-1"),
-            ("area", "-1"),
-            ("is_finish", "-1"),
+            (REGION_KEY, "-1"),
+            (STATUS_KEY, "-1"),
             ("copyright", "-1"),
             ("season_status", "-1"),
             ("season_month", "-1"),
-            ("year", "-1"),
-            ("style_id", "-1"),
+            (YEAR_KEY, "-1"),
+            (STYLE_KEY, "-1"),
             ("sort", "0"),
             ("season_type", "1"),
             ("pagesize", "20"),
@@ -201,6 +207,11 @@ fn filter_query(filters: &IndexFilters) -> impl Iterator<Item = (&str, &str)> {
         let option = group.selected_option();
         let key = match group.field() {
             IndexField::Order => "order",
+            IndexField::Region => REGION_KEY,
+            IndexField::Style => STYLE_KEY,
+            IndexField::Year => YEAR_KEY,
+            IndexField::Status => STATUS_KEY,
+            IndexField::Version => VERSION_KEY,
             IndexField::Filter(field) => field,
         };
         [(key, option.keyword.as_str())]
@@ -244,7 +255,15 @@ impl IndexConditions {
                                 sort: None,
                             })
                             .collect();
-                        IndexGroup::new(filter.name, IndexField::Filter(filter.field), options)
+                        let field = match filter.field.as_str() {
+                            REGION_KEY => IndexField::Region,
+                            STYLE_KEY => IndexField::Style,
+                            YEAR_KEY => IndexField::Year,
+                            STATUS_KEY => IndexField::Status,
+                            VERSION_KEY => IndexField::Version,
+                            _ => IndexField::Filter(filter.field),
+                        };
+                        IndexGroup::new(filter.name, field, options)
                     }),
             );
         IndexFilters(groups.collect())
@@ -431,11 +450,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn directory_filters_keep_dynamic_fields_and_reject_out_of_range_selection() {
+    fn directory_filters_keep_dynamic_fields_and_reset_without_changing_sort() {
         let conditions: IndexConditions = serde_json::from_value(serde_json::json!({
-            "order": [{"field": "recent", "name": "最新", "sort": "0"}],
+            "order": [
+                {"field": "recent", "name": "最新", "sort": "0"},
+                {"field": "view", "name": "最多播放", "sort": "1"}
+            ],
             "filter": [
                 {"field": "empty", "name": "无选项", "values": []},
+                {"field": "area", "name": "地区", "values": [
+                    {"keyword": "-1", "name": "全部"},
+                    {"keyword": "2", "name": "日本"}
+                ]},
                 {"field": "future_field", "name": "地区", "values": [
                     {"keyword": "-1", "name": "全部"},
                     {"keyword": "新地区", "name": "新地区"}
@@ -444,20 +470,47 @@ mod tests {
         }))
         .unwrap();
         let mut filters = conditions.into_filters();
-        assert_eq!(filters.groups().len(), 2);
-        assert!(!filters.select(1, 2));
-        assert_eq!(
-            filter_query(&filters).collect::<Vec<_>>(),
-            [("order", "recent"), ("sort", "0"), ("future_field", "-1")]
+        assert_eq!(filters.groups().len(), 3);
+        assert!(matches!(filters.groups()[1].field(), IndexField::Region));
+        assert_eq!(filters.groups()[1].name(), "地区");
+        assert!(filters.groups()[1].active_option().is_none());
+        assert!(
+            matches!(filters.groups()[2].field(), IndexField::Filter(field) if field == "future_field")
         );
-        assert!(filters.select(1, 1));
+        assert!(!filters.select(1, 2));
         assert_eq!(
             filter_query(&filters).collect::<Vec<_>>(),
             [
                 ("order", "recent"),
                 ("sort", "0"),
+                ("area", "-1"),
+                ("future_field", "-1")
+            ]
+        );
+        assert!(filters.select(0, 1));
+        assert!(filters.select(1, 1));
+        assert!(filters.select(2, 1));
+        assert_eq!(filters.groups()[1].active_option().unwrap().name, "日本");
+        assert_eq!(
+            filter_query(&filters).collect::<Vec<_>>(),
+            [
+                ("order", "view"),
+                ("sort", "1"),
+                ("area", "2"),
                 ("future_field", "新地区")
             ]
         );
+        assert!(filters.reset());
+        assert!(filters.groups()[1].active_option().is_none());
+        assert_eq!(
+            filter_query(&filters).collect::<Vec<_>>(),
+            [
+                ("order", "view"),
+                ("sort", "1"),
+                ("area", "-1"),
+                ("future_field", "-1")
+            ]
+        );
+        assert!(!filters.reset());
     }
 }

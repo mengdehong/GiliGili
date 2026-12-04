@@ -13,7 +13,6 @@ use gpui_kit::{
         WindowExt,
         button::{Button, ButtonVariants},
         input::Input,
-        menu::{DropdownMenu, PopupMenuItem},
     },
     div,
     prelude::*,
@@ -28,8 +27,13 @@ use crate::{
     live_view::room_from_url,
     navigation::chrome::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab},
     settings_view::Section,
-    ui::{self, AppendPage, DialogSize, Palette, Read},
+    ui::{
+        self, AppendPage, DialogSize, Palette, Read,
+        browse::{ScrollArrows, SubTabAlignment, control_row, reset_filters, sub_tab, sub_tab_bar},
+    },
 };
+
+mod subareas;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Scope {
@@ -86,10 +90,12 @@ enum Preview {
 }
 
 impl Preview {
+    const ALL: [Self; 2] = [Self::Cover, Self::FirstFrame];
+
     fn label(self) -> &'static str {
         match self {
             Self::Cover => "封面",
-            Self::FirstFrame => "直播首帧",
+            Self::FirstFrame => "首帧",
         }
     }
 
@@ -453,14 +459,19 @@ impl MainView {
             Read::Ready(areas) if areas.is_empty() => {
                 ui::notice(palette, "暂无直播分区", None).child(retry())
             }
-            Read::Ready(areas) => div().flex().flex_wrap().gap_2().children(areas.iter().map(|area| {
-                let parent = area.id;
-                let selected = matches!(state.scope, Scope::Area(Some(selection)) if selection.parent == parent);
-                ui::chip(("live-area", parent.get() as usize), area.name.clone(), selected, palette)
-                    .on_click(Self::live_click(page, cx, move |_, page, _, cx| {
-                        Self::select_live_scope(page, Scope::Area(Some(AreaSelection { parent, child: None })), cx);
-                    }))
-            })),
+            Read::Ready(areas) => div().flex().child(sub_tab_bar(
+                "live-area-tabs",
+                areas.iter().map(|area| {
+                    let parent = area.id;
+                    let selected = matches!(state.scope, Scope::Area(Some(selection)) if selection.parent == parent);
+                    sub_tab(("live-area", parent.get()), area.name.clone(), None, selected, palette)
+                        .on_click(Self::live_click(page, cx, move |_, page, _, cx| {
+                            Self::select_live_scope(page, Scope::Area(Some(AreaSelection { parent, child: None })), cx);
+                        }))
+                }),
+                ScrollArrows::OnOverflow(palette),
+                SubTabAlignment::Center,
+            )),
         }
     }
 
@@ -477,77 +488,46 @@ impl MainView {
             return None;
         };
         let area = areas.iter().find(|area| area.id == parent)?;
-        let selected = area
-            .children
-            .iter()
-            .find(|subarea| Some(subarea.id) == child)
-            .map_or("全部", |subarea| subarea.name.as_str());
-        let options = std::iter::once((None, "全部".to_owned()))
-            .chain(
-                area.children
-                    .iter()
-                    .map(|subarea| (Some(subarea.id), subarea.name.clone())),
-            )
-            .collect::<Vec<_>>();
-        let view = cx.weak_entity();
-        let visit = Rc::downgrade(page);
-        let subareas = Button::new("live-subareas")
-            .ghost()
-            .label(format!("子分区 · {selected}"))
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                menu = menu.scrollable(true).max_h(px(340.));
-                for (id, label) in &options {
-                    let view = view.clone();
-                    let visit = visit.clone();
-                    let id = *id;
-                    menu = menu.item(
-                        PopupMenuItem::new(label.clone())
-                            .checked(id == child)
-                            .on_click(move |_, _, cx| {
-                                let _ = view.update(cx, |view, cx| {
-                                    if let Some(page) = view.active_page(&visit) {
-                                        Self::select_live_scope(
-                                            &page,
-                                            Scope::Area(Some(AreaSelection { parent, child: id })),
-                                            cx,
-                                        );
-                                    }
-                                });
-                            }),
+        let subareas = Self::live_subarea_picker(page, area, child, palette, cx);
+        let reset = child.map(|_| {
+            reset_filters("live-reset-filters", palette, cx).on_click(Self::live_click(
+                page,
+                cx,
+                move |_, page, _, cx| {
+                    Self::select_live_scope(
+                        page,
+                        Scope::Area(Some(AreaSelection {
+                            parent,
+                            child: None,
+                        })),
+                        cx,
                     );
+                },
+            ))
+        });
+        let visit = Rc::downgrade(page);
+        let preview = ui::page::segmented_filter("live-preview", cx)
+            .children(Preview::ALL.map(Preview::label))
+            .when_some(
+                Preview::ALL.iter().position(|mode| *mode == state.preview),
+                |bar, index| bar.selected_index(index),
+            )
+            .on_click(cx.listener(move |view, &index, _, cx| {
+                if let Some(page) = view.active_page(&visit) {
+                    page.live().borrow_mut().preview = Preview::ALL[index];
+                    cx.notify();
                 }
-                menu
-            });
-        Some(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(subareas)
-                .children(
-                    [Preview::Cover, Preview::FirstFrame]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, preview)| {
-                            ui::chip(
-                                ("live-preview", index),
-                                preview.label(),
-                                preview == state.preview,
-                                palette,
-                            )
-                            .on_click(Self::live_click(
-                                page,
-                                cx,
-                                move |_, page, _, cx| {
-                                    page.live().borrow_mut().preview = preview;
-                                    cx.notify();
-                                },
-                            ))
-                        }),
-                ),
-        )
+            }));
+        let actions = reset
+            .into_iter()
+            .map(IntoElement::into_any_element)
+            .chain([preview.into_any_element()]);
+        Some(control_row(
+            "live-area-controls",
+            [subareas],
+            actions,
+            palette,
+        ))
     }
 
     fn live_room_cards(

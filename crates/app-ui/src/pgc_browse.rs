@@ -2,14 +2,17 @@ use std::{cell::RefCell, num::NonZeroU32, rc::Rc};
 
 use app_core::{
     Application, RequestError,
-    pgc_browse::{AirDay, CardPage, FilmCategory, IndexCategory, IndexFilters, PgcCard},
+    pgc_browse::{
+        AirDay, CardPage, FilmCategory, IndexCategory, IndexField, IndexFilters, IndexGroup,
+        PgcCard,
+    },
 };
 use gpui_kit::{
-    Context, Div, FontWeight, ObjectFit, Window,
+    Anchor, App, Context, Div, FontWeight, ObjectFit, Window,
     assets::IconName,
     component::{
         button::{Button, ButtonVariants},
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     },
     div,
     prelude::*,
@@ -25,7 +28,13 @@ use crate::{
         chrome::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab, toolbar_tabs_menu},
     },
     settings_view::Section,
-    ui::{self, AppendPage, Palette, Read},
+    ui::{
+        self, AppendPage, Palette, Read,
+        browse::{
+            ScrollArrows, SubTabAlignment, control_row, filter_label, filter_select, reset_filters,
+            sort_select, sub_tab, sub_tab_bar,
+        },
+    },
 };
 
 pub(crate) use app_core::pgc_browse::BrowseKind;
@@ -112,6 +121,44 @@ struct Index {
     film_category: FilmCategory,
     filters: Read<IndexFilters>,
     cards: PagedCards,
+}
+
+enum IndexEdit {
+    Select { group: usize, option: usize },
+    Reset,
+}
+
+type EditIndex = Rc<dyn Fn(IndexEdit, &mut App)>;
+
+#[derive(Clone)]
+struct IndexChoices {
+    group: usize,
+    selected: usize,
+    labels: Vec<String>,
+}
+
+impl IndexChoices {
+    fn new(group: usize, filter: &IndexGroup) -> Self {
+        Self {
+            group,
+            selected: filter.selected(),
+            labels: filter.options().map(str::to_owned).collect(),
+        }
+    }
+
+    fn menu(&self, mut menu: PopupMenu, edit: &EditIndex) -> PopupMenu {
+        menu = menu.scrollable(true).max_h(px(340.));
+        let group = self.group;
+        for (option, label) in self.labels.iter().enumerate() {
+            let edit = edit.clone();
+            menu = menu.item(
+                PopupMenuItem::new(label.clone())
+                    .checked(option == self.selected)
+                    .on_click(move |_, _, cx| edit(IndexEdit::Select { group, option }, cx)),
+            );
+        }
+        menu
+    }
 }
 
 #[derive(Default)]
@@ -507,7 +554,8 @@ impl MainView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let page = self.pgc_page().pgc().borrow();
+        let visit = self.pgc_page();
+        let page = visit.pgc().borrow();
         let category = page.index_category(kind);
         let filters = match &page.index.filters {
             Read::Idle | Read::Loading { .. } => {
@@ -520,36 +568,8 @@ impl MainView {
                     )),
                 )
                 .into_any_element(),
-            Read::Ready(filters) => div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .children(filters.groups().iter().enumerate().map(|(group, filter)| {
-                    let view = cx.weak_entity();
-                    let selected = filter.selected();
-                    let options = filter.options().map(str::to_owned).collect::<Vec<_>>();
-                    Button::new(("pgc-filter", group))
-                        .label(filter.label())
-                        .icon(IconName::ChevronDown)
-                        .dropdown_menu(move |mut menu, _, _| {
-                            menu = menu.scrollable(true).max_h(px(340.));
-                            for (option, label) in options.iter().enumerate() {
-                                let view = view.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::new(label.clone())
-                                        .checked(option == selected)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = view.update(cx, |view, cx| {
-                                                view.select_pgc_filter(
-                                                    kind, category, group, option, cx,
-                                                );
-                                            });
-                                        }),
-                                );
-                            }
-                            menu
-                        })
-                }))
+            Read::Ready(filters) => self
+                .pgc_index_controls(kind, category, filters, palette, cx)
                 .into_any_element(),
         };
         div()
@@ -557,19 +577,19 @@ impl MainView {
             .flex_col()
             .gap_3()
             .when(kind == BrowseKind::Film, |section| {
-                section.child(div().flex().flex_wrap().gap_2().children(
-                    FilmCategory::ALL.into_iter().map(|item| {
-                        ui::chip(
+                section.child(sub_tab_bar(
+                    "pgc-film-categories",
+                    FilmCategory::ALL.map(|item| {
+                        let visit = Rc::downgrade(visit);
+                        sub_tab(
                             ("pgc-film-category", item as usize),
                             item.label(),
+                            None,
                             category == IndexCategory::Film(item),
                             palette,
                         )
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            let Some(page) = view
-                                .current_page()
-                                .filter(|page| matches!(&page.content, PageContent::Pgc(_)))
-                            else {
+                            let Some(page) = view.active_page(&visit) else {
                                 return;
                             };
                             if page.pgc().borrow().index.film_category != item {
@@ -577,10 +597,13 @@ impl MainView {
                                     film_category: item,
                                     ..Index::default()
                                 };
-                                Self::load_pgc_filters(view.pgc_page(), BrowseKind::Film, cx);
+                                page.reset_scroll();
+                                Self::load_pgc_filters(&page, BrowseKind::Film, cx);
                             }
                         }))
                     }),
+                    ScrollArrows::OnOverflow(palette),
+                    SubTabAlignment::Start,
                 ))
             })
             .child(filters)
@@ -589,24 +612,133 @@ impl MainView {
             })
     }
 
-    fn select_pgc_filter(
-        &mut self,
+    fn pgc_index_controls(
+        &self,
         kind: BrowseKind,
         category: IndexCategory,
-        group: usize,
-        option: usize,
+        filters: &IndexFilters,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> Div {
+        let view = cx.weak_entity();
+        let visit = Rc::downgrade(self.pgc_page());
+        let edit: EditIndex = Rc::new(move |edit, cx| {
+            let _ = view.update(cx, |view, cx| {
+                if let Some(page) = view.active_page(&visit) {
+                    Self::edit_pgc_index(&page, kind, category, edit, cx);
+                }
+            });
+        });
+        let mut visible = Vec::new();
+        let mut hidden = Vec::new();
+        let mut hidden_active = 0;
+        let mut can_reset = false;
+        let mut sort = None;
+        for (index, filter) in filters.groups().iter().enumerate() {
+            let choices = IndexChoices::new(index, filter);
+            let field = filter.field();
+            if matches!(field, IndexField::Order) {
+                let edit = edit.clone();
+                sort = Some(
+                    sort_select(
+                        "pgc-index-sort",
+                        &filter.selected_option().name,
+                        palette,
+                        cx,
+                    )
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                        choices.menu(menu, &edit)
+                    })
+                    .into_any_element(),
+                );
+                continue;
+            }
+            let name = if matches!(field, IndexField::Version) {
+                "版本"
+            } else {
+                filter.name()
+            };
+            let selected = filter.active_option().map(|option| option.name.as_str());
+            let active = selected.is_some();
+            let label = filter_label(name, selected);
+            can_reset |= active;
+            let position = match (kind, field) {
+                (BrowseKind::Film, _) => index,
+                (_, IndexField::Region) => 0,
+                (_, IndexField::Style) => 1,
+                (_, IndexField::Year) => 2,
+                (_, IndexField::Status) => 3,
+                _ => {
+                    hidden_active += usize::from(active);
+                    hidden.push((label, choices));
+                    continue;
+                }
+            };
+            let edit = edit.clone();
+            visible.push((
+                position,
+                filter_select(("pgc-filter", index), label, active, palette, cx)
+                    .dropdown_menu(move |menu, _, _| choices.menu(menu, &edit))
+                    .into_any_element(),
+            ));
+        }
+        visible.sort_by_key(|(position, _)| *position);
+        let more = (!hidden.is_empty()).then(|| {
+            let label = if hidden_active == 0 {
+                "更多筛选".to_owned()
+            } else {
+                format!("更多筛选 ({hidden_active})")
+            };
+            let edit = edit.clone();
+            filter_select("pgc-more-filters", label, hidden_active > 0, palette, cx)
+                .dropdown_menu(move |mut menu, window, cx| {
+                    for (label, choices) in &hidden {
+                        let choices = choices.clone();
+                        let edit = edit.clone();
+                        menu = menu.submenu(label.clone(), window, cx, move |menu, _, _| {
+                            choices.menu(menu, &edit)
+                        });
+                    }
+                    menu
+                })
+                .into_any_element()
+        });
+        let reset = can_reset.then(|| {
+            reset_filters("pgc-reset-filters", palette, cx)
+                .on_click(move |_, _, cx| edit(IndexEdit::Reset, cx))
+                .into_any_element()
+        });
+        control_row(
+            "pgc-index-controls",
+            visible.into_iter().map(|(_, control)| control).chain(more),
+            reset.into_iter().chain(sort),
+            palette,
+        )
+    }
+
+    fn edit_pgc_index(
+        page: &Rc<PageState>,
+        kind: BrowseKind,
+        category: IndexCategory,
+        edit: IndexEdit,
         cx: &mut Context<Self>,
     ) {
-        let mut page = self.pgc_page().pgc().borrow_mut();
-        if page.index_category(kind) != category {
+        let mut state = page.pgc().borrow_mut();
+        if state.mode != Mode::Cards(CardList::Index) || state.index_category(kind) != category {
             return;
         }
-        if let Read::Ready(filters) = &mut page.index.filters
-            && filters.select(group, option)
-        {
-            page.index.cards = PagedCards::default();
-            drop(page);
-            Self::load_pgc_cards(self.pgc_page(), kind, CardList::Index, cx);
+        let Read::Ready(filters) = &mut state.index.filters else {
+            return;
+        };
+        let changed = match edit {
+            IndexEdit::Select { group, option } => filters.select(group, option),
+            IndexEdit::Reset => filters.reset(),
+        };
+        if changed {
+            state.index.cards = PagedCards::default();
+            drop(state);
+            page.reset_scroll();
+            Self::load_pgc_cards(page, kind, CardList::Index, cx);
         }
     }
 
@@ -636,11 +768,9 @@ impl MainView {
             Some(_) => ui::notice(palette, "当天暂无更新", None),
             None => ui::notice(palette, "暂无更新日期", None),
         };
-        let dates = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .children(days.iter().enumerate().map(|(index, day)| {
+        let dates = sub_tab_bar(
+            "pgc-schedule-dates",
+            days.iter().map(|day| {
                 let timestamp = day.timestamp;
                 let weekday = match day.weekday {
                     1 => "周一",
@@ -653,9 +783,10 @@ impl MainView {
                     _ => "",
                 };
                 let label = format!("{} {}", day.date, if day.today { "今天" } else { weekday });
-                ui::chip(
-                    ("pgc-schedule-date", index),
+                sub_tab(
+                    ("pgc-schedule-date", timestamp),
                     label,
+                    None,
                     Some(timestamp) == state.selected,
                     palette,
                 )
@@ -663,7 +794,10 @@ impl MainView {
                     view.pgc_page().pgc().borrow_mut().schedule.selected = Some(timestamp);
                     cx.notify();
                 }))
-            }));
+            }),
+            ScrollArrows::OnOverflow(palette),
+            SubTabAlignment::Start,
+        );
         div().flex().flex_col().gap_3().child(dates).child(contents)
     }
 
