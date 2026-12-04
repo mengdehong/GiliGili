@@ -1,8 +1,8 @@
 use std::cell::Cell;
 
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, Pixels, Rems, RenderOnce, ScrollHandle,
-    SharedString, Window,
+    AnyElement, App, ClickEvent, ElementId, Pixels, Rems, RenderOnce, ScrollHandle, SharedString,
+    Window,
     assets::IconName,
     base::{Tab, Tabs},
     component::{
@@ -97,48 +97,122 @@ pub(crate) fn sub_tab(
     SubTab { element, selected }
 }
 
-pub(crate) fn control_row(
-    id: &'static str,
-    filters: impl IntoIterator<Item = impl IntoElement>,
-    actions: impl IntoIterator<Item = impl IntoElement>,
-    palette: Palette,
-) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap_2()
-        .min_w_0()
-        .child(ScrollStrip::new(
-            id,
-            filters,
-            ScrollArrows::OnOverflow(palette),
-            SubTabAlignment::Start,
-        ))
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_1()
-                .children(actions),
-        )
+enum FilterLayout {
+    Wrap,
+    Scroll { id: &'static str, palette: Palette },
 }
 
-pub(crate) fn filter_label(name: &str, selection: Option<&str>) -> String {
-    match selection {
-        Some(value) => format!("{name} · {value}"),
-        None => name.to_owned(),
+#[derive(IntoElement)]
+pub(crate) struct FilterBar {
+    layout: FilterLayout,
+    filters: Vec<AnyElement>,
+    actions: Vec<AnyElement>,
+}
+
+impl FilterBar {
+    pub(crate) fn wrapping() -> Self {
+        Self::new(FilterLayout::Wrap)
+    }
+
+    pub(crate) fn scrolling(id: &'static str, palette: Palette) -> Self {
+        Self::new(FilterLayout::Scroll { id, palette })
+    }
+
+    fn new(layout: FilterLayout) -> Self {
+        Self {
+            layout,
+            filters: Vec::new(),
+            actions: Vec::new(),
+        }
+    }
+
+    pub(crate) fn filter(mut self, filter: impl IntoElement) -> Self {
+        self.filters.push(filter.into_any_element());
+        self
+    }
+
+    pub(crate) fn filters(mut self, filters: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.filters
+            .extend(filters.into_iter().map(IntoElement::into_any_element));
+        self
+    }
+
+    pub(crate) fn actions(mut self, actions: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.actions
+            .extend(actions.into_iter().map(IntoElement::into_any_element));
+        self
+    }
+}
+
+impl RenderOnce for FilterBar {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let bar = div().flex().items_center().gap_2();
+        match self.layout {
+            FilterLayout::Wrap => bar
+                .flex_wrap()
+                .children(self.filters)
+                .children(self.actions),
+            FilterLayout::Scroll { id, palette } => bar
+                .flex_none()
+                .min_w_0()
+                .child(ScrollStrip::new(
+                    id,
+                    self.filters,
+                    ScrollArrows::OnOverflow(palette),
+                    SubTabAlignment::Start,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_1()
+                        .children(self.actions),
+                ),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum FilterSelection<'a> {
+    Value {
+        name: &'a str,
+        selected: Option<&'a str>,
+    },
+    More(usize),
+}
+
+impl FilterSelection<'_> {
+    pub(crate) fn label(self) -> String {
+        match self {
+            Self::Value {
+                name,
+                selected: Some(value),
+            } => format!("{name} · {value}"),
+            Self::Value {
+                name,
+                selected: None,
+            } => name.to_owned(),
+            Self::More(0) => "更多筛选".to_owned(),
+            Self::More(count) => format!("更多筛选 ({count})"),
+        }
+    }
+
+    pub(crate) fn active(self) -> bool {
+        match self {
+            Self::Value { selected, .. } => selected.is_some(),
+            Self::More(count) => count > 0,
+        }
     }
 }
 
 pub(crate) fn filter_select(
     id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    active: bool,
+    selection: FilterSelection<'_>,
     palette: Palette,
     cx: &App,
 ) -> Button {
+    let active = selection.active();
     let accent = rgb(palette.accent);
     let fill = if active {
         accent.opacity(0.15)
@@ -156,7 +230,7 @@ pub(crate) fn filter_select(
     toolbar_button(id)
         .custom(colors)
         .bg(fill)
-        .label(label)
+        .label(selection.label())
         .dropdown_caret(true)
 }
 

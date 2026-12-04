@@ -29,7 +29,7 @@ use crate::{
     settings_view::Section,
     ui::{
         self, AppendPage, DialogSize, Palette, Read,
-        browse::{ScrollArrows, SubTabAlignment, control_row, reset_filters, sub_tab, sub_tab_bar},
+        browse::{FilterBar, ScrollArrows, SubTabAlignment, reset_filters, sub_tab, sub_tab_bar},
     },
 };
 
@@ -479,7 +479,7 @@ impl MainView {
         page: &Rc<PageState>,
         palette: Palette,
         cx: &Context<Self>,
-    ) -> Option<Div> {
+    ) -> Option<FilterBar> {
         let state = page.live().borrow();
         let Scope::Area(Some(AreaSelection { parent, child })) = state.scope else {
             return None;
@@ -522,12 +522,11 @@ impl MainView {
             .into_iter()
             .map(IntoElement::into_any_element)
             .chain([preview.into_any_element()]);
-        Some(control_row(
-            "live-area-controls",
-            [subareas],
-            actions,
-            palette,
-        ))
+        Some(
+            FilterBar::scrolling("live-area-controls", palette)
+                .filter(subareas)
+                .actions(actions),
+        )
     }
 
     fn live_room_cards(

@@ -31,8 +31,8 @@ use crate::{
     ui::{
         self, AppendPage, Palette, Read,
         browse::{
-            ScrollArrows, SubTabAlignment, control_row, filter_label, filter_select, reset_filters,
-            sort_select, sub_tab, sub_tab_bar,
+            FilterBar, FilterSelection, ScrollArrows, SubTabAlignment, filter_select,
+            reset_filters, sort_select, sub_tab, sub_tab_bar,
         },
     },
 };
@@ -619,7 +619,7 @@ impl MainView {
         filters: &IndexFilters,
         palette: Palette,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> FilterBar {
         let view = cx.weak_entity();
         let visit = Rc::downgrade(self.pgc_page());
         let edit: EditIndex = Rc::new(move |edit, cx| {
@@ -658,9 +658,11 @@ impl MainView {
             } else {
                 filter.name()
             };
-            let selected = filter.active_option().map(|option| option.name.as_str());
-            let active = selected.is_some();
-            let label = filter_label(name, selected);
+            let selection = FilterSelection::Value {
+                name,
+                selected: filter.active_option().map(|option| option.name.as_str()),
+            };
+            let active = selection.active();
             can_reset |= active;
             let position = match (kind, field) {
                 (BrowseKind::Film, _) => index,
@@ -670,50 +672,47 @@ impl MainView {
                 (_, IndexField::Status) => 3,
                 _ => {
                     hidden_active += usize::from(active);
-                    hidden.push((label, choices));
+                    hidden.push((selection.label(), choices));
                     continue;
                 }
             };
             let edit = edit.clone();
             visible.push((
                 position,
-                filter_select(("pgc-filter", index), label, active, palette, cx)
+                filter_select(("pgc-filter", index), selection, palette, cx)
                     .dropdown_menu(move |menu, _, _| choices.menu(menu, &edit))
                     .into_any_element(),
             ));
         }
         visible.sort_by_key(|(position, _)| *position);
         let more = (!hidden.is_empty()).then(|| {
-            let label = if hidden_active == 0 {
-                "更多筛选".to_owned()
-            } else {
-                format!("更多筛选 ({hidden_active})")
-            };
             let edit = edit.clone();
-            filter_select("pgc-more-filters", label, hidden_active > 0, palette, cx)
-                .dropdown_menu(move |mut menu, window, cx| {
-                    for (label, choices) in &hidden {
-                        let choices = choices.clone();
-                        let edit = edit.clone();
-                        menu = menu.submenu(label.clone(), window, cx, move |menu, _, _| {
-                            choices.menu(menu, &edit)
-                        });
-                    }
-                    menu
-                })
-                .into_any_element()
+            filter_select(
+                "pgc-more-filters",
+                FilterSelection::More(hidden_active),
+                palette,
+                cx,
+            )
+            .dropdown_menu(move |mut menu, window, cx| {
+                for (label, choices) in &hidden {
+                    let choices = choices.clone();
+                    let edit = edit.clone();
+                    menu = menu.submenu(label.clone(), window, cx, move |menu, _, _| {
+                        choices.menu(menu, &edit)
+                    });
+                }
+                menu
+            })
+            .into_any_element()
         });
         let reset = can_reset.then(|| {
             reset_filters("pgc-reset-filters", palette, cx)
                 .on_click(move |_, _, cx| edit(IndexEdit::Reset, cx))
                 .into_any_element()
         });
-        control_row(
-            "pgc-index-controls",
-            visible.into_iter().map(|(_, control)| control).chain(more),
-            reset.into_iter().chain(sort),
-            palette,
-        )
+        FilterBar::scrolling("pgc-index-controls", palette)
+            .filters(visible.into_iter().map(|(_, control)| control).chain(more))
+            .actions(reset.into_iter().chain(sort))
     }
 
     fn edit_pgc_index(

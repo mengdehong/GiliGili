@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 
 use super::{AreaSelection, MainView, PageState, Palette, Scope};
-use crate::ui::browse::{filter_label, filter_select};
+use crate::ui::browse::{FilterSelection, filter_select};
 
 #[derive(Clone)]
 struct SubareaOption {
@@ -130,8 +130,10 @@ impl MainView {
             .p_1()
             .trigger(filter_select(
                 "live-subareas",
-                filter_label("子分区", selected),
-                selected.is_some(),
+                FilterSelection::Value {
+                    name: "子分区",
+                    selected,
+                },
                 palette,
                 cx,
             ))

@@ -1,7 +1,7 @@
 use chrono::{Local, NaiveDate};
 
 use gpui_kit::{
-    App, Context, Div, Entity, SharedString, Subscription, Window,
+    App, Context, Entity, SharedString, Subscription, Window,
     component::{
         IndexPath,
         date_picker::{DatePicker, DatePickerEvent, DatePickerState},
@@ -18,6 +18,8 @@ use app_core::search::{
     ArticleRegion, Category, ContentSort, Filters, PublishedRange, UserKind, VideoDuration,
     VideoRegion,
 };
+
+use crate::ui::browse::FilterBar;
 
 use super::SearchView;
 
@@ -277,11 +279,11 @@ impl SearchFilters {
         PublishedRange::for_local_dates(start, end, &Local)
     }
 
-    pub(super) fn render(&self, category: Category, cx: &App) -> Div {
-        let mut row = div().flex().flex_wrap().gap_2().items_center();
+    pub(super) fn render(&self, category: Category, cx: &App) -> FilterBar {
+        let mut row = FilterBar::wrapping();
         for (picker, (group, label, _)) in self.pickers.iter().zip(FILTERS) {
             if *group == category {
-                row = row.child(
+                row = row.filter(
                     div()
                         .w(rems(9.125))
                         .max_w_full()
@@ -289,7 +291,7 @@ impl SearchFilters {
                         .child(Select::new(picker).accessibility_label(*label)),
                 );
                 if picker.read(cx).selected_value() == Some(&DateRange) {
-                    row = row.child(
+                    row = row.filter(
                         DatePicker::new(&self.dates)
                             .placeholder("选择日期区间")
                             .cleanable(true),

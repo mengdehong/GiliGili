@@ -20,16 +20,16 @@ use gpui_kit::{
 
 use crate::{
     gallery::{VideoCardMenu, VideoCreator},
-    ui::{self, Load, Read, page::*},
+    ui::{self, Load, Read, browse::FilterBar, page::*},
 };
 
 use super::{Append, Contents, LibraryEvent, LibraryList, LibraryView, actions::Change};
 
 impl LibraryView {
-    fn filters(&self, cx: &Context<Self>) -> Div {
-        let row = div().flex().flex_wrap().items_center().gap_2();
+    fn filters(&self, cx: &Context<Self>) -> FilterBar {
+        let row = FilterBar::wrapping();
         match self.list {
-            LibraryList::History => row.child(self.history_filter(cx)),
+            LibraryList::History => row.filter(self.history_filter(cx)),
             LibraryList::WatchLater => {
                 let filters = [WatchLaterFilter::All, WatchLaterFilter::Unfinished];
                 let filter = segmented_filter("watch-later-filter", cx)
@@ -49,7 +49,7 @@ impl LibraryView {
                     AddedOrder::Oldest => "最早添加",
                 };
                 let view = cx.weak_entity();
-                row.child(filter).child(
+                row.filter(filter).filter(
                     Button::new("watch-later-order")
                         .ghost()
                         .small()
