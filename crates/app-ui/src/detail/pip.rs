@@ -1087,8 +1087,10 @@ impl<T: PipSource> Render for MiniPlayer<T> {
                             )
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|view, event, window, _| {
-                                    view.gesture(event, Gesture::Resize, window)
+                                cx.listener(|view, event, window, cx| {
+                                    window.focus(&view.focus, cx);
+                                    view.gesture(event, Gesture::Resize, window);
+                                    cx.stop_propagation();
                                 }),
                             ),
                     ),
