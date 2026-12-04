@@ -11,7 +11,10 @@ use app_core::{
     live_events::{LiveDanmaku, LiveEvent, SuperChat},
     live_interaction::Shields,
 };
-use gpui_kit::{Context, Div, FontWeight, IntoElement, Task, Window, div, prelude::*, px, rgb};
+use gpui_kit::{
+    Context, Div, FontWeight, IntoElement, Task, Window, component::WindowExt, div, prelude::*, px,
+    rgb,
+};
 
 use crate::{
     detail::danmaku::overlay::{Cue, Overlay, Style, Timeline},
@@ -214,11 +217,11 @@ impl LiveView {
                                 "保存图片",
                                 false,
                             )
-                            .on_click(
-                                cx.listener(move |view, _, _, cx| {
-                                    view.export_chat(save.clone(), cx)
-                                }),
-                            ),
+                            .on_click(cx.listener(
+                                move |view, _, window, cx| {
+                                    view.export_chat(save.clone(), window, cx)
+                                },
+                            )),
                         )
                 }))
         })
@@ -279,7 +282,7 @@ impl LiveView {
         self.messages.error.as_deref()
     }
 
-    fn export_chat(&mut self, chat: SuperChat, cx: &mut Context<Self>) {
+    fn export_chat(&mut self, chat: SuperChat, window: &Window, cx: &mut Context<Self>) {
         if self.messages.export.is_some() {
             return;
         }
@@ -290,11 +293,10 @@ impl LiveView {
         let prompt = cx.prompt_for_new_path(&directory, Some(&name));
         let title = self.title();
         let url = self.url();
-        self.messages.export = Some(cx.spawn(async move |view, cx| {
-            let feedback = match prompt.await {
-                Ok(Ok(Some(path))) => {
-                    let result = cx
-                        .background_executor()
+        self.messages.export = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = match prompt.await {
+                Ok(Ok(Some(path))) => Some(
+                    cx.background_executor()
                         .spawn(async move {
                             if !path
                                 .extension()
@@ -316,17 +318,25 @@ impl LiveView {
                                 &[row],
                                 Some(&url),
                             )?;
-                            Ok(format!("已保存至 {}", path.display()))
+                            Ok::<_, String>(path)
                         })
-                        .await;
-                    Some(result.unwrap_or_else(|error| error))
-                }
+                        .await,
+                ),
                 Ok(Ok(None)) => None,
-                _ => Some("无法打开保存对话框。".into()),
+                _ => Some(Err("无法打开保存对话框。".into())),
             };
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 view.messages.export.take();
-                view.feedback = feedback;
+                match result {
+                    Some(Ok(path)) => {
+                        window.push_notification(
+                            format!("SuperChat 已保存到 {}", path.display()),
+                            cx,
+                        );
+                    }
+                    Some(Err(error)) => window.push_notification(error, cx),
+                    None => {}
+                }
                 cx.notify();
             });
         }));

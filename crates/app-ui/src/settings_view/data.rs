@@ -1,6 +1,6 @@
 use std::{fmt::Display, future::Future, path::PathBuf};
 
-use app_core::backup::{BackupInput, Format, PreparedImport, WebDavPrefs};
+use app_core::backup::{BackupInput, FontChange, Format, PreparedImport, WebDavPrefs};
 use gpui_kit::{
     App, ClipboardItem, Context, Div, ElementId, Entity, Global, PathPromptOptions, Window,
     base::input::{InputState, TextareaState},
@@ -14,7 +14,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    CurrentSettings, MainView, account_view::AccountChanges, local_data, preferences::Settings,
+    CurrentSettings, InterfaceFonts, MainView, account_view::AccountChanges, local_data,
+    preferences::Settings,
 };
 
 use super::{choices, input_field, settings_input};
@@ -229,13 +230,27 @@ impl MainView {
                     .outline(),
                 self.data_button("put-webdav", "备份至 WebDAV", cx, |view, window, cx| {
                     let prefs = view.settings.webdav.clone();
-                    let settings = view.settings.clone();
+                    let settings = cx.global::<CurrentSettings>().0.clone();
                     let application = crate::application(cx);
                     let local = local_data(cx);
-                    view.run_data(window, cx, move || {
-                        application.upload_settings_backup(local.as_ref(), &prefs, &settings)?;
-                        Ok("已备份至 WebDAV。".into())
-                    });
+                    let worker = cx.background_executor().clone();
+                    view.data_task(
+                        window,
+                        cx,
+                        async move {
+                            worker
+                                .spawn(async move {
+                                    application.upload_settings_backup(
+                                        local.as_ref(),
+                                        &prefs,
+                                        &settings,
+                                    )?;
+                                    Ok(Some(()))
+                                })
+                                .await
+                        },
+                        |_, (), window, cx| window.push_notification("已备份至 WebDAV。", cx),
+                    );
                 })
                 .secondary()
                 .outline()
@@ -266,28 +281,6 @@ impl MainView {
             ]))
     }
 
-    pub(super) fn font_file_controls(&self, cx: &Context<Self>) -> Div {
-        choices([
-            self.data_button("import-font-file", "导入字体文件", cx, Self::open_font)
-                .secondary()
-                .outline(),
-            self.data_button(
-                "reset-font-file",
-                "移除字体文件",
-                cx,
-                |view, window, cx| {
-                    let local = local_data(cx);
-                    view.run_data(window, cx, move || {
-                        local.remove_font()?;
-                        Ok("已移除自定义字体，重启后生效。".into())
-                    });
-                },
-            )
-            .secondary()
-            .outline(),
-        ])
-    }
-
     pub(super) fn reset_controls(&self, cx: &Context<Self>) -> Div {
         choices([
             self.data_button(
@@ -311,7 +304,7 @@ impl MainView {
         ])
     }
 
-    fn data_button(
+    pub(super) fn data_button(
         &self,
         id: impl Into<ElementId>,
         label: &'static str,
@@ -405,7 +398,7 @@ impl MainView {
     }
 
     fn copy_backup(&mut self, format: Format, window: &Window, cx: &mut Context<Self>) {
-        let settings = self.settings.clone();
+        let settings = cx.global::<CurrentSettings>().0.clone();
         let local = local_data(cx);
         let worker = cx.background_executor().clone();
         self.data_task(
@@ -420,9 +413,9 @@ impl MainView {
                     })
                     .await
             },
-            |view, text, _, cx| {
+            |_, text, window, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                view.data_settings.notice = Some("已复制 JSON 到剪贴板。".into());
+                window.push_notification("已复制 JSON 到剪贴板。", cx);
             },
         );
     }
@@ -432,7 +425,7 @@ impl MainView {
             .or_else(dirs::home_dir)
             .unwrap_or_else(std::env::temp_dir);
         let prompt = cx.prompt_for_new_path(&directory, Some(format.filename()));
-        let settings = self.settings.clone();
+        let settings = cx.global::<CurrentSettings>().0.clone();
         let local = local_data(cx);
         let worker = cx.background_executor().clone();
         self.data_task(
@@ -445,11 +438,13 @@ impl MainView {
                 worker
                     .spawn(async move {
                         local.write_backup(format, &path, &settings)?;
-                        Ok(Some(()))
+                        Ok(Some(path))
                     })
                     .await
             },
-            |view, (), _, _| view.data_settings.notice = Some("已导出备份文件。".into()),
+            |_, path, window, cx| {
+                window.push_notification(format!("备份已导出到 {}", path.display()), cx);
+            },
         );
     }
 
@@ -552,8 +547,9 @@ impl MainView {
                         if let Some(settings) = report.settings {
                             Self::publish_settings(settings, cx);
                             message.push_str("\n重启后应用全部设置。");
-                        } else if report.font_changed {
-                            message.push_str("\n重启后应用字体文件更改。");
+                        }
+                        if let Some(change) = report.font_change {
+                            InterfaceFonts::apply_change(change, cx);
                         }
                         (message, settings_changed, report.accounts_changed)
                     }
@@ -581,25 +577,51 @@ impl MainView {
         .detach();
     }
 
-    fn open_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = cx.prompt_for_paths(file_picker("选择字体文件"));
         let local = local_data(cx);
         let worker = cx.background_executor().clone();
+        self.change_font(window, cx, async move {
+            let Some(path) = first_path(selected(prompt.await)?) else {
+                return Ok(None);
+            };
+            worker
+                .spawn(async move {
+                    local
+                        .install_font(&path)
+                        .map(|file| Some(FontChange::Installed(file)))
+                })
+                .await
+        });
+    }
+
+    pub(super) fn remove_font(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let local = local_data(cx);
+        let worker = cx.background_executor().clone();
+        self.change_font(window, cx, async move {
+            worker
+                .spawn(async move { local.remove_font().map(|()| Some(FontChange::Removed)) })
+                .await
+        });
+    }
+
+    fn change_font(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        task: impl Future<Output = Result<Option<FontChange>, String>> + 'static,
+    ) {
+        let app = cx.to_async();
         self.data_task(
             window,
             cx,
             async move {
-                let Some(path) = first_path(selected(prompt.await)?) else {
-                    return Ok(None);
-                };
-                worker
-                    .spawn(async move { local.install_font(&path).map(Some) })
-                    .await
+                if let Some(change) = task.await? {
+                    app.update(|cx| InterfaceFonts::apply_change(change, cx));
+                }
+                Ok(None::<()>)
             },
-            |view, families, _, _| {
-                view.data_settings.notice =
-                    Some(format!("已导入 {}，重启后生效。", families.join("、")));
-            },
+            |_, _, _, _| {},
         );
     }
 
@@ -617,10 +639,7 @@ impl MainView {
             cx,
             async move { Ok((prompt.recv().await == Ok(true)).then_some(())) },
             |view, (), _, cx| match local_data(cx).schedule_reset() {
-                Ok(()) => {
-                    view.data_settings.notice = Some("已安排在下次启动时清除应用数据。".into());
-                    cx.restart();
-                }
+                Ok(()) => cx.restart(),
                 Err(error) => {
                     local_data(cx).record_error("无法安排重置", &error.kind().to_string());
                     view.data_settings.notice = Some(format!("无法安排重置。{error}"));

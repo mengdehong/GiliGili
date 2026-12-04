@@ -1,11 +1,9 @@
 use gpui_kit::{
-    Anchor, Context, Div, SharedString, Window,
+    Anchor, Context, Div, ElementId, SharedString, Window,
     component::{
-        ActiveTheme, Disableable, Icon, Sizable,
+        ActiveTheme, Disableable, Icon,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         kbd::Kbd,
-        popover::Popover,
-        slider::Slider,
     },
     div, linear_color_stop, linear_gradient,
     prelude::*,
@@ -17,6 +15,7 @@ use crate::{
     CurrentSettings,
     shortcuts::{PLAYER, Shortcut, display_key},
     ui::{player, theme::player as player_color},
+    volume_control,
 };
 
 use super::{DetailView, Progress};
@@ -60,6 +59,13 @@ impl ControlPanel {
             | Self::Translation => Self::Tools,
             panel => panel,
         }
+    }
+
+    fn opens_on_hover(self) -> bool {
+        matches!(
+            self,
+            Self::Quality | Self::Speed | Self::Subtitles | Self::Volume | Self::Tools
+        )
     }
 }
 
@@ -164,19 +170,9 @@ impl DetailView {
             .when(stacked, |strip| strip.pb_1())
             .child(self.timeline(status, window, cx))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .flex_1()
-                    .min_h_0()
+                player::control_row()
                     .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap_1()
+                        player::control_group()
                             .child(
                                 self.control_icon(
                                     "toggle",
@@ -205,11 +201,7 @@ impl DetailView {
                     )
                     .children(middle.map(|toolbar| toolbar.flex_1()))
                     .child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap_1()
+                        player::control_group()
                             .children(self.stream_menu(popup_width, cx))
                             .child(self.speed_menu(popup_width, cx))
                             .when(video, |row| row.child(self.subtitle_menu(popup_width, cx)))
@@ -250,10 +242,17 @@ impl DetailView {
     }
 
     pub(super) fn close_control_panel(&mut self) {
+        self.control_menu_hover = None;
         if self.control_panel == Some(ControlPanel::Segments) {
             self.close_segment_panel();
         }
         self.control_panel = None;
+    }
+
+    fn dismiss_control_menu(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.close_control_panel();
+        self.show_controls(window, cx);
+        cx.notify();
     }
 
     pub(in crate::detail) fn open_control_panel(
@@ -272,6 +271,38 @@ impl DetailView {
         }
         self.show_controls(window, cx);
         cx.notify();
+    }
+
+    fn hover_control_menu(
+        &mut self,
+        panel: ControlPanel,
+        event: player::MenuEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event == player::MenuEvent::Trigger(true)
+            && self.control_panel.map(ControlPanel::trigger) != Some(panel)
+            && window.is_window_active()
+            && !self.controls_locked(window)
+        {
+            let hover = player::MenuHover::begin(
+                self.control_menu_hover.as_ref(),
+                self.control_panel.is_some(),
+                &self.focus,
+                window,
+                cx,
+            );
+            self.open_control_panel(panel, window, cx);
+            self.control_menu_hover = Some(hover);
+        } else if self.control_panel == Some(panel) {
+            player::MenuHover::update(
+                &mut self.control_menu_hover,
+                event,
+                window,
+                cx,
+                Self::dismiss_control_menu,
+            );
+        }
     }
 
     pub(super) fn control_icon(
@@ -315,27 +346,31 @@ impl DetailView {
         width: f32,
         content: Option<Div>,
         cx: &Context<Self>,
-    ) -> Popover {
+    ) -> impl IntoElement {
         let open = self
             .control_panel
             .is_some_and(|active| active.trigger() == panel);
-        let anchor = match panel {
-            ControlPanel::DanmakuStyle | ControlPanel::DanmakuSettings => Anchor::BottomLeft,
-            _ => Anchor::BottomCenter,
-        };
-        let gap = if lower_row {
-            player::CONTROL_SIZE + 10.
-        } else {
-            6.
-        };
-        Popover::new(id)
-            .anchor(anchor)
-            .offset(px(gap))
-            .open(open)
+        let hoverable = panel.opens_on_hover();
+        let hover_focus = self
+            .control_menu_hover
+            .as_ref()
+            .filter(|_| self.control_panel == Some(panel))
+            .map(|hover| &hover.focus);
+        let popover = player::control_popover(id, trigger, open)
+            .when(
+                matches!(
+                    panel,
+                    ControlPanel::DanmakuStyle | ControlPanel::DanmakuSettings
+                ),
+                |popover| popover.anchor(Anchor::BottomLeft),
+            )
+            .when(lower_row, |popover| {
+                popover.offset(px(player::CONTROL_SIZE + 10.))
+            })
+            .when_some(hover_focus, |popover, focus| popover.track_focus(focus))
             .when(panel == ControlPanel::DanmakuStyle, |popover| {
                 popover.track_focus(&self.danmaku_style_focus)
             })
-            .trigger(trigger.aria_expanded(open))
             .on_open_change(cx.listener(move |view, opening: &bool, window, cx| {
                 if *opening {
                     view.open_control_panel(panel, window, cx);
@@ -346,60 +381,51 @@ impl DetailView {
                     .control_panel
                     .is_some_and(|active| active.trigger() == panel)
                 {
-                    view.close_control_panel();
-                    view.show_controls(window, cx);
-                    cx.notify();
+                    view.dismiss_control_menu(window, cx);
                 }
-            }))
-            .children(content.map(|content| {
-                div()
-                    .id("control-popover-scroll")
-                    .w(px(width))
-                    .max_w_full()
-                    .max_h(px(self.content_height * 0.55))
-                    .overflow_y_scroll()
-                    .when(panel == ControlPanel::DanmakuStyle, |content| {
-                        content.track_focus(&self.danmaku_style_focus)
-                    })
-                    .on_scroll(|_, _, cx| cx.stop_propagation())
-                    .child(content)
-            }))
+            }));
+        let content = content.map(|content| {
+            player::popover_scroll("control-popover-scroll", width, self.content_height * 0.55)
+                .when(panel == ControlPanel::DanmakuStyle, |content| {
+                    content.track_focus(&self.danmaku_style_focus)
+                })
+                .child(content)
+        });
+        if hoverable {
+            player::hover_popover(
+                id,
+                popover,
+                content,
+                move |view, event, window, cx| view.hover_control_menu(panel, *event, window, cx),
+                cx,
+            )
+        } else {
+            div()
+                .id((ElementId::from("control-menu"), id))
+                .child(popover.children(
+                    content.map(|content| div().id("control-popover-content").child(content)),
+                ))
+        }
     }
 
-    fn volume_menu(&self, width: f32, cx: &Context<Self>) -> Popover {
+    fn volume_menu(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
         let volume = self.player_volume();
         let muted = volume.level == 0;
-        let label = format!("音量 {}%", volume.level);
         let trigger = self.control_icon(
             "player-volume-button",
             if muted { "sound-off" } else { "sound-high" },
-            label.clone(),
+            volume_control::label(volume),
             Some(Shortcut::Mute),
             cx,
         );
         let content = (self.control_panel == Some(ControlPanel::Volume)).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .font_features(crate::ui::tabular_numbers())
-                .child(label)
-                .child(
-                    Slider::new(&self.volume_slider)
-                        .horizontal()
-                        .accessibility_label("音量"),
-                )
-                .child(
-                    crate::ui::chip(
-                        "player-mute",
-                        if muted { "取消静音" } else { "静音" },
-                        muted,
-                        self.palette,
-                    )
-                    .on_click(
-                        cx.listener(|view, _, window, cx| view.toggle_player_mute(window, cx)),
-                    ),
-                )
+            volume_control::menu(
+                volume,
+                &self.volume_slider,
+                self.palette,
+                Self::toggle_player_mute,
+                cx,
+            )
         });
         self.control_popover(
             "player-volume",
@@ -419,21 +445,10 @@ impl DetailView {
         shortcut: Option<Shortcut>,
         cx: &Context<Self>,
     ) -> Button {
-        button
-            .ghost()
-            .small()
-            .w_full()
-            .justify_start()
-            .icon(
-                Icon::empty()
-                    .path(format!("iconoir/{icon}.svg"))
-                    .size(px(16.)),
-            )
-            .child(div().flex_1())
-            .when_some(
-                shortcut.and_then(|shortcut| self.shortcut_label(shortcut, cx)),
-                |button, key| button.child(Kbd::label(key)),
-            )
+        player::menu_row(button, icon).when_some(
+            shortcut.and_then(|shortcut| self.shortcut_label(shortcut, cx)),
+            |button, key| button.child(Kbd::label(key)),
+        )
     }
 }
 

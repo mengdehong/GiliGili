@@ -16,7 +16,7 @@ use crate::{
     ui::{self, Palette},
 };
 
-use super::{CloseGallery, Content, Gallery, Photo, Save};
+use super::{CloseGallery, Gallery, Save};
 
 const HOLD: Duration = Duration::from_millis(500);
 const HOLD_SLOP: f64 = 6.;
@@ -25,7 +25,7 @@ const HOLD_SLOP: f64 = 6.;
 pub(crate) struct VideoCover {
     id: VideoId,
     title: String,
-    photo: Photo,
+    url: String,
 }
 
 impl VideoCover {
@@ -34,10 +34,7 @@ impl VideoCover {
         Some(Self {
             id: id.clone(),
             title: title.to_owned(),
-            photo: Photo {
-                still: url.to_string(),
-                motion: None,
-            },
+            url: url.to_string(),
         })
     }
 
@@ -110,12 +107,11 @@ impl MainView {
     fn open_video_cover(&mut self, cover: VideoCover, window: &mut Window, cx: &mut Context<Self>) {
         self.close_gallery(Some(window), cx);
         TextSelection::clear(window, cx);
-        let content = Content::Cover(Panel {
+        let panel = Panel {
             cover,
             later: Later::Ready,
-        });
-        self.gallery =
-            Some(cx.new(|cx| Gallery::with_content(content, self.settings.live_photo, window, cx)));
+        };
+        self.gallery = Some(cx.new(|cx| Gallery::new(panel, window, cx)));
         cx.notify();
     }
 }
@@ -132,17 +128,9 @@ pub(super) struct Panel {
     later: Later,
 }
 
-impl Panel {
-    pub(super) fn photo(&self) -> &Photo {
-        &self.cover.photo
-    }
-}
-
 impl Gallery {
     fn add_cover_to_watch_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Content::Cover(panel) = &mut self.content else {
-            return;
-        };
+        let panel = &mut self.panel;
         if matches!(panel.later, Later::Adding | Later::Added) {
             return;
         }
@@ -164,16 +152,11 @@ impl Gallery {
                 .background_executor()
                 .spawn(async move { client.add_watch_later(&id) })
                 .await;
-            let _ = view.update_in(cx, |view, window, cx| {
-                if let Content::Cover(panel) = &mut view.content
-                    && panel.cover.id == submitted
-                    && matches!(panel.later, Later::Adding)
-                {
+            let _ = view.update_in(cx, |view, _, cx| {
+                let panel = &mut view.panel;
+                if panel.cover.id == submitted && matches!(panel.later, Later::Adding) {
                     panel.later = match result {
-                        Ok(()) => {
-                            window.push_notification("已加入稍后再看", cx);
-                            Later::Added
-                        }
+                        Ok(()) => Later::Added,
                         Err(error) => Later::Failed(error.to_string()),
                     };
                     cx.notify();
@@ -189,7 +172,7 @@ impl Gallery {
         let height = (width * 9. / 16.).min(viewport.height * 0.62);
         let palette = Palette::DARK;
         let title = panel.cover.title.clone();
-        let link = panel.photo().still.clone();
+        let link = panel.cover.url.clone();
         let open = match panel.later {
             Later::Adding => "正在添加…",
             _ => "加入稍后再看",
@@ -241,29 +224,32 @@ impl Gallery {
                                     .gap_2()
                                     .child(
                                         Button::new("copy-cover-title").label("复制标题").on_click(
-                                            move |_, _, cx| {
+                                            move |_, window, cx| {
                                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                                     title.clone(),
-                                                ))
+                                                ));
+                                                window.push_notification("已复制标题", cx);
                                             },
                                         ),
                                     )
                                     .child(
                                         Button::new("copy-cover-link")
                                             .label("复制封面链接")
-                                            .on_click(move |_, _, cx| {
+                                            .on_click(move |_, window, cx| {
                                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                                     link.clone(),
-                                                ))
+                                                ));
+                                                window.push_notification("已复制封面链接", cx);
                                             }),
                                     )
                                     .child(
                                         Button::new("save-cover")
                                             .label("保存封面")
                                             .disabled(self.saving.pending())
-                                            .on_click(cx.listener(|gallery, _, _, cx| {
+                                            .on_click(cx.listener(|gallery, _, window, cx| {
                                                 gallery.save(
-                                                    Save::Image(gallery.photo().still.clone()),
+                                                    Save::Image(gallery.panel.cover.url.clone()),
+                                                    window,
                                                     cx,
                                                 );
                                             })),

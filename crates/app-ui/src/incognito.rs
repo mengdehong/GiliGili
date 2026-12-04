@@ -30,6 +30,14 @@ impl Incognito {
     pub(crate) fn is_enabled(self) -> bool {
         self != Self::Off
     }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Off => "无痕模式",
+            Self::Temporary => "临时无痕模式",
+            Self::Persistent => "永久无痕模式",
+        }
+    }
 }
 
 impl MainView {
@@ -43,7 +51,7 @@ impl MainView {
             Incognito::Temporary
         };
         let menu = menu.item(
-            PopupMenuItem::new("无痕模式")
+            PopupMenuItem::new(mode.label())
                 .icon(if enabled {
                     IconName::EyeOff
                 } else {

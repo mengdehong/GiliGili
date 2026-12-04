@@ -20,7 +20,7 @@ use gpui_kit::{
     assets::IconName,
     base::input::{InputEvent, InputState},
     component::{
-        Disableable, Selectable, Sizable,
+        Disableable, Selectable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::Input,
@@ -797,13 +797,11 @@ impl MainView {
                                 }),
                             ))
                             .child(Button::new("copy-cache-path").label("复制路径").on_click(
-                                cx.listener(move |view, _, _, cx| {
+                                cx.listener(move |_, _, window, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         path.display().to_string(),
                                     ));
-                                    view.maintenance.cache_path.notice =
-                                        Some("已复制缓存路径。".into());
-                                    cx.notify();
+                                    window.push_notification("已复制缓存路径。", cx);
                                 }),
                             ))
                     })),
@@ -938,15 +936,19 @@ fn metadata_details(info: std::io::Result<Metadata>, palette: Palette) -> Div {
 fn refresh_items(menu: PopupMenu, keys: &[Key]) -> PopupMenu {
     let all = keys.to_vec();
     let menu = menu.item(
-        PopupMenuItem::new("更新全部资料").on_click(move |_, _, cx| {
-            downloads::global(cx).update(cx, |queue, cx| queue.refresh(&all, &UpdateKind::ALL, cx));
+        PopupMenuItem::new("更新全部资料").on_click(move |_, window, cx| {
+            downloads::global(cx).update(cx, |queue, cx| {
+                queue.refresh(&all, &UpdateKind::ALL, window.window_handle(), cx)
+            });
         }),
     );
     UpdateKind::ALL.into_iter().fold(menu, |menu, kind| {
         let keys = keys.to_vec();
         menu.item(
-            PopupMenuItem::new(format!("更新{}", kind.label())).on_click(move |_, _, cx| {
-                downloads::global(cx).update(cx, |queue, cx| queue.refresh(&keys, &[kind], cx));
+            PopupMenuItem::new(format!("更新{}", kind.label())).on_click(move |_, window, cx| {
+                downloads::global(cx).update(cx, |queue, cx| {
+                    queue.refresh(&keys, &[kind], window.window_handle(), cx)
+                });
             }),
         )
     })

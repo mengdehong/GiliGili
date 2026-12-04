@@ -30,7 +30,7 @@ use crate::{
     media_session::{self, Command as MediaCommand},
     preferences::media::{MediaChange, MediaPrefs},
     shutdown,
-    ui::Palette,
+    ui::{Palette, player::MenuHover},
     volume_control,
 };
 use media_core::playback::{Command, Phase, Player, Status, Update};
@@ -85,6 +85,24 @@ enum CdnChoice {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Panel {
     Stream,
+    Lines,
+    Volume,
+    Tools(ToolPage),
+}
+
+impl Panel {
+    fn trigger(self) -> Self {
+        match self {
+            Self::Lines => Self::Stream,
+            Self::Tools(_) => Self::Tools(ToolPage::Menu),
+            panel => panel,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToolPage {
+    Menu,
     Picture,
     Display,
     Timer,
@@ -118,7 +136,7 @@ pub struct LiveView {
     cdn: CdnChoice,
     audio_only: bool,
     panel: Option<Panel>,
-    feedback: Option<String>,
+    menu_hover: Option<MenuHover>,
     messages: Messages,
     chat: Chat,
     #[cfg(target_os = "linux")]
@@ -201,7 +219,7 @@ impl LiveView {
             cdn: CdnChoice::Default,
             audio_only: false,
             panel: None,
-            feedback: None,
+            menu_hover: None,
             messages: Messages::default(),
             chat: Chat::new(window, cx),
             #[cfg(target_os = "linux")]
@@ -288,8 +306,7 @@ impl LiveView {
         self.screenshot.take();
         self.state = State::Idle;
         self.streams = None;
-        self.panel = None;
-        self.feedback = None;
+        self.close_control_panel();
         self.messages = Messages::default();
         self.chat.reset(window.as_deref_mut(), cx);
         #[cfg(target_os = "linux")]
@@ -321,6 +338,11 @@ impl LiveView {
             State::Active(active) => Some(active),
             _ => None,
         }
+    }
+
+    fn close_control_panel(&mut self) -> bool {
+        self.menu_hover = None;
+        self.panel.take().is_some()
     }
 
     fn toggle_pause(&mut self, cx: &mut Context<Self>) {
@@ -432,7 +454,6 @@ impl LiveView {
         self.stop_trace();
         let quality = self.quality;
         let audio_only = self.audio_only;
-        self.feedback = None;
         self.frame
             .update(cx, |frame, cx| frame.replace(None, window, cx));
         self.state = State::Loading {
@@ -490,6 +511,12 @@ impl LiveView {
         let Some(mut stream) = room.stream else {
             self.state = State::Offline;
             self.streams = None;
+            if self
+                .panel
+                .is_some_and(|panel| panel.trigger() == Panel::Stream)
+            {
+                self.close_control_panel();
+            }
             self.messages = Messages::default();
             return Ok(());
         };

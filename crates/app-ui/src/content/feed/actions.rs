@@ -1,4 +1,4 @@
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, rc::Rc};
 
 use app_core::{
     Application, RequestError,
@@ -7,7 +7,14 @@ use app_core::{
     links::VideoId,
     video::AiSummary,
 };
-use gpui_kit::{ClipboardItem, Context, PromptLevel, Task, Window, component::WindowExt};
+use gpui_kit::{
+    Context, PromptLevel, Task, Window,
+    component::{
+        Sizable, WindowExt,
+        button::Button,
+        notification::{Notification, NotificationDelivery},
+    },
+};
 
 use crate::{LocalHistory, MainView};
 
@@ -36,7 +43,6 @@ impl Feedback {
     }
 }
 
-#[derive(Clone)]
 struct Receipt {
     source: Source,
     target: CardTarget,
@@ -49,7 +55,7 @@ pub(super) struct CardActions {
     pub notice: Option<String>,
     pub summary: Option<(Feed, String, AiSummary)>,
     work: Option<Task<()>>,
-    undo: Vec<Receipt>,
+    undo: Vec<Rc<Receipt>>,
 }
 
 impl CardActions {
@@ -86,33 +92,36 @@ impl MainView {
         false
     }
 
-    pub(super) fn copy_bvid(&mut self, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.home_feeds.actions.notice = Some("已复制 BV 号".into());
-        cx.notify();
-    }
-
-    pub(super) fn add_watch_later(&mut self, id: VideoId, window: &Window, cx: &mut Context<Self>) {
-        let window = window.window_handle();
+    pub(super) fn add_watch_later(
+        &mut self,
+        id: VideoId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let revision = AccountRevision::read(cx).main;
         self.request_card(
+            window,
             cx,
             Purpose::Main,
             move |api, reader| {
                 let (cookie, csrf) = reader.write_credentials()?;
                 api.feed_actions().watch_later(&cookie, csrf, &id)
             },
-            move |_, _, cx| {
+            move |_, _, window, cx| {
                 if revision == AccountRevision::read(cx).main {
-                    let _ = window.update(cx, |_, window, cx| {
-                        window.push_notification("已加入稍后再看", cx);
-                    });
+                    window.push_notification("已加入稍后再看", cx);
                 }
             },
         );
     }
 
-    pub(super) fn open_ai_summary(&mut self, feed: Feed, card: Card, cx: &mut Context<Self>) {
+    pub(super) fn open_ai_summary(
+        &mut self,
+        feed: Feed,
+        card: Card,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let title = card.title.clone();
         self.home_feeds.actions.summary = None;
         if let Some(page) = self.current_page() {
@@ -120,10 +129,14 @@ impl MainView {
         }
         let revision = AccountRevision::read(cx).main;
         self.request_card(
+            window,
             cx,
             Purpose::Main,
-            move |api, reader| api.feed_actions().ai_summary(reader.cookie().as_ref(), &card),
-            move |view, summary, cx| {
+            move |api, reader| {
+                api.feed_actions()
+                    .ai_summary(reader.cookie().as_ref(), &card)
+            },
+            move |view, summary, _, cx| {
                 if AccountRevision::read(cx).main == revision {
                     view.home_feeds.actions.summary = Some((feed, title, summary));
                 }
@@ -131,19 +144,26 @@ impl MainView {
         );
     }
 
-    pub(super) fn hide_creator(&mut self, uid: NonZeroU64, name: &str, cx: &mut Context<Self>) {
+    pub(super) fn hide_creator(
+        &mut self,
+        uid: NonZeroU64,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let result = cx.global::<LocalHistory>().store().and_then(|store| {
             store
                 .block_author(uid, name)
                 .map_err(|error| error.to_string())
         });
-        self.home_feeds.actions.notice = Some(match result {
+        self.home_feeds.actions.notice = None;
+        match result {
             Ok(()) => {
                 self.refresh_local_blocks(cx);
-                "已在本地屏蔽该 UP 主".into()
+                window.push_notification(format!("已在本地屏蔽 {name}"), cx);
             }
-            Err(error) => error,
-        });
+            Err(error) => self.home_feeds.actions.notice = Some(error),
+        }
         cx.notify();
     }
 
@@ -162,11 +182,12 @@ impl MainView {
             &["拉黑", "取消"],
             cx,
         );
-        cx.spawn(async move |view, cx| {
+        let name = name.to_owned();
+        cx.spawn_in(window, async move |view, cx| {
             if prompt.await == Ok(0) {
-                let _ = view.update(cx, |view, cx| {
+                let _ = view.update_in(cx, |view, window, cx| {
                     if view.card_accounts_current(revision, cx) {
-                        view.platform_block_creator(uid, cx);
+                        view.platform_block_creator(uid, name, window, cx);
                     }
                 });
             }
@@ -174,8 +195,16 @@ impl MainView {
         .detach();
     }
 
-    fn platform_block_creator(&mut self, uid: NonZeroU64, cx: &mut Context<Self>) {
+    fn platform_block_creator(
+        &mut self,
+        uid: NonZeroU64,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let revision = AccountRevision::read(cx).main;
         self.request_card(
+            window,
             cx,
             Purpose::Main,
             move |api, reader| {
@@ -183,14 +212,16 @@ impl MainView {
                 api.feed_actions().block_creator(&cookie, csrf, uid)?;
                 Ok(reader.uid())
             },
-            move |view, owner, cx| {
+            move |view, owner, window, cx| {
                 view.home_feeds.platform_request = None;
                 if view.home_feeds.platform_owner == owner {
                     view.home_feeds.platform_blocks.insert(uid);
                 } else {
                     view.refresh_platform_blocks(cx);
                 }
-                view.home_feeds.actions.notice = Some("已拉黑该 UP 主".into());
+                if revision == AccountRevision::read(cx).main {
+                    window.push_notification(format!("已在哔哩哔哩拉黑 {name}"), cx);
+                }
             },
         );
     }
@@ -200,9 +231,11 @@ impl MainView {
         source: Source,
         target: CardTarget,
         feedback: Feedback,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.request_card(
+            window,
             cx,
             feedback.purpose(),
             move |api, reader| {
@@ -215,52 +248,116 @@ impl MainView {
                     feedback,
                 })
             },
-            |view, receipt, cx| {
-                view.home_feeds.actions.notice = Some(
-                    match receipt.feedback {
-                        Feedback::App(..) => "已提交不感兴趣",
-                        Feedback::Dislike(_) => "已点踩",
-                    }
-                    .into(),
+            |view, receipt, window, cx| {
+                let message = match receipt.feedback {
+                    Feedback::App(..) => "已提交不感兴趣",
+                    Feedback::Dislike(_) => "已点踩",
+                };
+                let receipt = Rc::new(receipt);
+                view.home_feeds.actions.undo.push(receipt.clone());
+                if view
+                    .home_feeds
+                    .feedback_uid(Feed::Recommended(receipt.source))
+                    != Some(receipt.uid)
+                {
+                    return;
+                }
+                let view = cx.weak_entity();
+                window.push_notification(
+                    Notification::success(message)
+                        .id::<Receipt>()
+                        .delivery(NotificationDelivery::InApp)
+                        .action(move |_, _, cx| {
+                            let view = view.clone();
+                            let receipt = receipt.clone();
+                            Button::new("undo-feed-feedback-toast")
+                                .small()
+                                .label("撤销反馈")
+                                .on_click(cx.listener(move |note, _, window, cx| {
+                                    let started = view.update(cx, |view, cx| {
+                                        view.undo_receipt(&receipt, window, cx)
+                                    });
+                                    if matches!(started, Ok(true)) {
+                                        note.dismiss(window, cx);
+                                    }
+                                }))
+                        })
+                        .autohide(true),
+                    cx,
                 );
-                view.home_feeds.actions.undo.push(receipt);
-                cx.notify();
             },
         );
     }
 
-    pub(super) fn undo_feedback(&mut self, feed: Feed, cx: &mut Context<Self>) {
+    pub(super) fn undo_feedback(
+        &mut self,
+        feed: Feed,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let uid = self.home_feeds.feedback_uid(feed);
-        let Some(index) = self.home_feeds.actions.undo.iter().rposition(|receipt| {
-            feed == Feed::Recommended(receipt.source) && uid == Some(receipt.uid)
-        }) else {
-            return;
-        };
-        let receipt = self.home_feeds.actions.undo[index].clone();
+        let receipt = self
+            .home_feeds
+            .actions
+            .undo
+            .iter()
+            .rfind(|receipt| feed == Feed::Recommended(receipt.source) && uid == Some(receipt.uid))
+            .cloned();
+        if let Some(receipt) = receipt {
+            self.undo_receipt(&receipt, window, cx);
+        }
+    }
+
+    fn undo_receipt(
+        &mut self,
+        receipt: &Rc<Receipt>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.home_feeds.actions.pending() {
+            return false;
+        }
+        if !self
+            .home_feeds
+            .actions
+            .undo
+            .iter()
+            .any(|saved| Rc::ptr_eq(saved, receipt))
+        {
+            return false;
+        }
+        let receipt = receipt.clone();
+        let uid = receipt.uid;
+        let feedback = receipt.feedback.clone();
         self.request_card(
+            window,
             cx,
-            receipt.feedback.purpose(),
+            feedback.purpose(),
             move |api, reader| {
-                if reader.uid() != Some(receipt.uid) {
+                if reader.uid() != Some(uid) {
                     return Err(RequestError::Unavailable(
                         "请切回提交反馈时使用的账号。".into(),
                     ));
                 }
-                receipt.feedback.submit(&api, &reader, true)
+                feedback.submit(&api, &reader, true)
             },
-            move |view, _, _| {
-                view.home_feeds.actions.undo.remove(index);
-                view.home_feeds.actions.notice = Some("已撤销反馈".into());
+            move |view, _, _, _| {
+                view.home_feeds
+                    .actions
+                    .undo
+                    .retain(|saved| !Rc::ptr_eq(saved, &receipt));
             },
         );
+        self.home_feeds.actions.pending()
     }
 
     fn request_card<R: Send + 'static>(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
         purpose: Purpose,
         run: impl FnOnce(Application, Reader) -> Result<R, RequestError> + Send + 'static,
-        finish: impl FnOnce(&mut Self, R, &mut Context<Self>) + 'static,
+        finish: impl FnOnce(&mut Self, R, &mut Window, &mut Context<Self>) + 'static,
     ) {
         if self.home_feeds.actions.pending() {
             return;
@@ -274,15 +371,15 @@ impl MainView {
             }
         };
         let api = crate::application(cx);
-        let task = cx.spawn(async move |view, cx| {
+        let task = cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { run(api, reader) })
                 .await;
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 view.home_feeds.actions.work = None;
                 match result {
-                    Ok(result) => finish(view, result, cx),
+                    Ok(result) => finish(view, result, window, cx),
                     Err(error) => view.home_feeds.actions.notice = Some(error.to_string()),
                 }
                 cx.notify();

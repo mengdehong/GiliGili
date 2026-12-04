@@ -1,8 +1,10 @@
+use std::sync::Arc;
+
 use app_core::{
     Application, RequestError,
     accounts::Purpose,
     article::{Article, ArticleBlock, ArticleImage, ArticleSource, ArticleSpan, TextKind},
-    comments::Content,
+    comments::{Content, Picture},
     dynamics::{DynamicAction, DynamicId},
     links::{CommentAnchor, SpaceLink},
     video::VideoAccount,
@@ -12,7 +14,7 @@ use gpui_kit::{
     ObjectFit, ScrollHandle, Subscription, Task, Window,
     base::text::TextView,
     component::{
-        Disableable, Selectable,
+        Disableable, Selectable, WindowExt,
         button::{Button, ButtonVariants},
     },
     div,
@@ -29,7 +31,7 @@ use crate::{
         DynamicsView, Reader, Writer,
         compose::{ComposeMode, ComposerEvent, ComposerView, RepostTarget},
     },
-    gallery::{OpenGallery, Photo},
+    gallery::{OpenLightbox, PicturePresentation},
     ui::{self, Palette, Read},
 };
 
@@ -51,7 +53,7 @@ enum Update {
 
 struct Reading {
     article: Article,
-    photos: Vec<Photo>,
+    photos: Arc<[Picture]>,
 }
 
 pub(crate) struct ArticleView {
@@ -135,16 +137,16 @@ impl ArticleView {
             self.reader = Reader::selected(&crate::application(cx));
             self.work.take();
             self.notice = None;
-            let current = self.reader.as_ref().ok().and_then(|reader| reader.writer.as_ref())
-                .map(|writer| writer.session.account().mid);
-            if self
-                .editor
+            let current = self
+                .reader
                 .as_ref()
-                .is_some_and(|(editor, _)| {
-                    let editor = editor.read(cx);
-                    Some(editor.owner()) != current && !editor.is_submitting()
-                })
-            {
+                .ok()
+                .and_then(|reader| reader.writer.as_ref())
+                .map(|writer| writer.session.account().mid);
+            if self.editor.as_ref().is_some_and(|(editor, _)| {
+                let editor = editor.read(cx);
+                Some(editor.owner()) != current && !editor.is_submitting()
+            }) {
                 self.editor.take();
             }
             self.load(cx);
@@ -193,8 +195,10 @@ impl ArticleView {
                             .blocks
                             .iter()
                             .filter_map(|block| match block {
-                                ArticleBlock::Image(image) => Some(Photo {
-                                    still: image.still.clone(),
+                                ArticleBlock::Image(image) => Some(Picture {
+                                    url: image.still.clone(),
+                                    width: image.size.map_or(0, |size| size.0),
+                                    height: image.size.map_or(0, |size| size.1),
                                     motion: image.motion.clone(),
                                 }),
                                 _ => None,
@@ -279,7 +283,8 @@ impl ArticleView {
                                 csrf: writer.session.csrf(),
                                 access_key: None,
                             };
-                            api.articles().set_article_favorite(source, active, &account)
+                            api.articles()
+                                .set_article_favorite(source, active, &account)
                         }
                     }
                 })
@@ -339,25 +344,32 @@ impl ArticleView {
             )
         });
         editor.update(cx, |editor, cx| editor.set_palette(self.palette, cx));
-        let events = cx.subscribe(&editor, |view, _, event: &ComposerEvent, cx| {
-            view.editor.take();
-            if let ComposerEvent::Published { warning, .. } = event {
-                view.notice = Some(warning.clone().unwrap_or_else(|| "已转发。".into()));
-                if let Read::Ready(reading) = &mut view.page {
-                    reading.article.forwards = reading
-                        .article
-                        .forwards
-                        .map(|count| count.saturating_add(1));
+        let events = cx.subscribe_in(
+            &editor,
+            window,
+            |view, _, event: &ComposerEvent, window, cx| {
+                view.editor.take();
+                if let ComposerEvent::Published { warning, .. } = event {
+                    view.notice = warning.clone();
+                    if warning.is_none() {
+                        window.push_notification("已转发到动态", cx);
+                    }
+                    if let Read::Ready(reading) = &mut view.page {
+                        reading.article.forwards = reading
+                            .article
+                            .forwards
+                            .map(|count| count.saturating_add(1));
+                    }
+                    DynamicsView::note_change(cx);
                 }
-                DynamicsView::note_change(cx);
-            }
-            cx.notify();
-        });
+                cx.notify();
+            },
+        );
         self.editor = Some((editor, events));
         cx.notify();
     }
 
-    fn toolbar(&self, cx: &Context<Self>) -> Div {
+    fn toolbar(&self) -> Div {
         let source = self.article().map_or(self.source, |article| article.source);
         let url = source.url();
         div()
@@ -368,28 +380,32 @@ impl ArticleView {
                 Button::new("article-copy-link")
                     .secondary()
                     .label("复制链接")
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                    .on_click(move |_, window, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
-                        view.notice = Some("已复制链接。".into());
-                        cx.notify();
-                    })),
+                        window.push_notification("已复制链接", cx);
+                    }),
             )
             .child(
                 Button::new("article-browser")
                     .secondary()
                     .label("网页打开")
-                    .on_click(move |_, window, cx| crate::webview::open(source.url().as_str(), window, cx)),
+                    .on_click(move |_, window, cx| {
+                        crate::webview::open(source.url().as_str(), window, cx)
+                    }),
             )
-            .when_some(self.article().and_then(Article::share_card), |bar, share| {
-                bar.child(
-                    Button::new("article-share")
-                        .secondary()
-                        .label("分享至私信")
-                        .on_click(move |_, window, cx| {
-                            window.dispatch_action(Box::new(ShareMessage(share.clone())), cx)
-                        }),
-                )
-            })
+            .when_some(
+                self.article().and_then(Article::share_card),
+                |bar, share| {
+                    bar.child(
+                        Button::new("article-share")
+                            .secondary()
+                            .label("分享至私信")
+                            .on_click(move |_, window, cx| {
+                                window.dispatch_action(Box::new(ShareMessage(share.clone())), cx)
+                            }),
+                    )
+                },
+            )
     }
 
     fn interactions(&self, article: &Article, cx: &Context<Self>) -> impl IntoElement {
@@ -541,13 +557,12 @@ impl ArticleView {
             .child(ui::original_image(&image.still, ObjectFit::Contain))
             .on_click(cx.listener(move |view, _, window, cx| {
                 if let Read::Ready(reading) = &view.page {
-                    window.dispatch_action(
-                        Box::new(OpenGallery {
-                            photos: reading.photos.clone(),
-                            index,
-                        }),
-                        cx,
-                    );
+                    OpenLightbox {
+                        pictures: reading.photos.clone(),
+                        index,
+                        presentation: PicturePresentation::Overlay,
+                    }
+                    .open(window, cx);
                 }
             }))
             .into_any_element()
@@ -605,7 +620,7 @@ impl Render for ArticleView {
                     .flex_none()
                     .border_b_1()
                     .border_color(rgb(palette.border))
-                    .child(self.toolbar(cx).when_some(dynamic, |bar, id| {
+                    .child(self.toolbar().when_some(dynamic, |bar, id| {
                         bar.child(
                             Button::new("article-dynamic")
                                 .secondary()

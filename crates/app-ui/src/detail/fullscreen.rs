@@ -5,7 +5,7 @@ use gpui_kit::{
     relative, rgb,
 };
 
-use media_core::playback::{HoldRate, PictureFit, ProgressStyle};
+use media_core::playback::{HoldRate, ProgressStyle};
 
 use crate::ui::{self, player as chrome, theme::player as color};
 use media_core::playback::{Command, Phase};
@@ -306,7 +306,9 @@ impl DetailView {
                             .children(self.video_panel(ActionSite::Fullscreen, cx)),
                     )
                     .when(
-                        self.options.show_interactions && self.source.video_link().is_some(),
+                        (self.options.show_interactions
+                            || self.reaction_popover_open(ActionSite::Fullscreen))
+                            && self.source.video_link().is_some(),
                         |overlay| {
                             overlay.child(
                                 div()
@@ -377,11 +379,9 @@ impl DetailView {
             )
             .child(
                 ui::button("fullscreen-copy-link", "复制链接", false).on_click(cx.listener(
-                    |view, _, _, cx| {
+                    |view, _, window, cx| {
                         if let Some(link) = view.source.video_link() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                link.to_url().to_string(),
-                            ));
+                            view.copy_video_text(link.to_url().to_string(), window, cx);
                         }
                     },
                 )),
@@ -496,42 +496,5 @@ impl DetailView {
         }
         self.play(window, cx);
         self.private_playback |= private && current.is_some();
-    }
-}
-
-pub(crate) fn video_layout(
-    mode: PictureFit,
-    stage: [f32; 2],
-    display: Option<[u32; 2]>,
-    scale: f32,
-) -> (f32, f32) {
-    let [width, height] = stage;
-    let [source_width, source_height] = display.unwrap_or([640, 360]);
-    let source_width = (source_width as f32 / scale).max(1.);
-    let source_height = (source_height as f32 / scale).max(1.);
-    match mode {
-        PictureFit::Stretch => (width, height),
-        PictureFit::Width => (width, width * source_height / source_width),
-        PictureFit::Height => (height * source_width / source_height, height),
-        PictureFit::Original => (source_width, source_height),
-        PictureFit::Auto | PictureFit::Crop | PictureFit::ScaleDown => {
-            let x = width / source_width;
-            let y = height / source_height;
-            let scale = match mode {
-                PictureFit::Crop => x.max(y),
-                PictureFit::ScaleDown => x.min(y).min(1.),
-                _ => x.min(y),
-            };
-            (source_width * scale, source_height * scale)
-        }
-        PictureFit::FourThree | PictureFit::SixteenNine => {
-            let ratio = if mode == PictureFit::FourThree {
-                4. / 3.
-            } else {
-                16. / 9.
-            };
-            let height = height.min(width / ratio);
-            (height * ratio, height)
-        }
     }
 }

@@ -7,11 +7,11 @@ use app_core::{
 };
 use chrono::{DateTime, Local};
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Div, FontWeight, Pixels, RenderOnce, SharedString,
-    TextOverflow, TextStyle, Window,
+    Anchor, AnyElement, App, ClipboardItem, Context, Div, FontWeight, Pixels, RenderOnce,
+    SharedString, TextOverflow, TextStyle, Window,
     assets::IconName,
     component::{
-        Disableable, Icon, Sizable, Size,
+        Disableable, Icon, Sizable, Size, WindowExt,
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
         skeleton::Skeleton,
@@ -27,7 +27,10 @@ use crate::{
     gallery::{VideoCardMenu, VideoCreator},
     navigation::{HomeTab, Page},
     preferences::feed::FeedPrefs,
-    ui::{self, Palette, Read},
+    ui::{
+        self, Palette, Read,
+        browse::{ScrollArrows, SubTabAlignment, sub_tab, sub_tab_bar},
+    },
 };
 
 use super::{AppendTrigger, CardFocus, Feed, Popular, Start, Status, actions::Feedback};
@@ -134,51 +137,60 @@ impl MainView {
 
     fn ranking_categories(&self, palette: Palette, cx: &Context<Self>) -> Div {
         let region = self.home_feed().borrow().region;
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .children(RankCategory::ALL.map(|category| {
-                ui::chip(
+        div().flex().child(sub_tab_bar(
+            "ranking-categories",
+            RankCategory::ALL.map(|category| {
+                sub_tab(
                     ("ranking-category", category as usize),
                     category.label(),
+                    None,
                     region == category,
                     palette,
                 )
                 .on_click(cx.listener(move |view, _, _, cx| view.select_ranking(category, cx)))
-            }))
+            }),
+            ScrollArrows::Hidden,
+            SubTabAlignment::Center,
+        ))
     }
 
     fn popular_entries(&self, palette: Palette, cx: &Context<Self>) -> Div {
         let active = self.home_feed().borrow().popular;
         let category = |page, label, icon| {
-            ui::chip(label, label, active == page, palette)
-                .icon(icon)
+            sub_tab(label, label, Some(icon), active == page, palette)
                 .on_click(cx.listener(move |view, _, _, cx| view.select_popular(page, cx)))
         };
         div()
             .flex()
-            .flex_wrap()
-            .items_center()
+            .flex_col()
             .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(category(Popular::Videos, "综合热门", IconName::Activity))
-                    .child(
-                        ui::chip("popular-ranking", "排行榜", false, palette)
-                            .icon(IconName::SortDescending)
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.open_page(Page::Home(HomeTab::Ranking), window, cx)
-                            })),
+            .child(sub_tab_bar(
+                "popular-entries",
+                [
+                    category(Popular::Videos, "综合热门", IconName::Activity),
+                    sub_tab(
+                        "popular-ranking",
+                        "排行榜",
+                        Some(IconName::SortDescending),
+                        false,
+                        palette,
                     )
-                    .child(category(Popular::Weekly, "每周必看", IconName::Calendar))
-                    .child(category(Popular::Classics, "入站必刷", IconName::Star)),
-            )
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.open_page(Page::Home(HomeTab::Ranking), window, cx)
+                    })),
+                    category(Popular::Weekly, "每周必看", IconName::Calendar),
+                    category(Popular::Classics, "入站必刷", IconName::Star),
+                ],
+                ScrollArrows::OnOverflow(palette),
+                SubTabAlignment::Center,
+            ))
             .when(active == Popular::Weekly, |bar| {
-                bar.child(div().ml_auto().child(self.weekly_controls(palette, cx)))
+                bar.child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .child(self.weekly_controls(palette, cx)),
+                )
             })
     }
 
@@ -298,9 +310,9 @@ impl MainView {
                             .small()
                             .label("撤销反馈")
                             .disabled(busy)
-                            .on_click(
-                                cx.listener(move |view, _, _, cx| view.undo_feedback(feed, cx)),
-                            ),
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.undo_feedback(feed, window, cx)
+                            })),
                     )
                 })
                 .when(actions.notice.is_some(), |row| {
@@ -901,7 +913,7 @@ impl MainView {
                                         let feedback = feedback.clone();
                                         menu = menu.item(
                                             PopupMenuItem::new(reason.label.clone()).on_click(
-                                                move |_, _, cx| {
+                                                move |_, window, cx| {
                                                     let _ = view.update(cx, |view, cx| {
                                                         if view.card_accounts_current(accounts, cx)
                                                         {
@@ -912,6 +924,7 @@ impl MainView {
                                                                     feedback.clone(),
                                                                     reason.clone(),
                                                                 ),
+                                                                window,
                                                                 cx,
                                                             );
                                                         }
@@ -1016,14 +1029,17 @@ enum MenuAction {
 impl MenuAction {
     fn run(self, view: &mut MainView, window: &mut Window, cx: &mut Context<MainView>) {
         match self {
-            Self::Copy(bvid) => view.copy_bvid(bvid, cx),
+            Self::Copy(bvid) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(bvid));
+                window.push_notification("已复制 BV 号", cx);
+            }
             Self::Later(id) => view.add_watch_later(id, window, cx),
-            Self::Summary(feed, card) => view.open_ai_summary(feed, *card, cx),
+            Self::Summary(feed, card) => view.open_ai_summary(feed, *card, window, cx),
             Self::Feedback(source, target, feedback) => {
-                view.submit_feedback(source, target, feedback, cx)
+                view.submit_feedback(source, target, feedback, window, cx)
             }
             Self::Creator(uid) => view.open_space(SpaceLink::home(uid), window, cx),
-            Self::Hide(uid, name) => view.hide_creator(uid, &name, cx),
+            Self::Hide(uid, name) => view.hide_creator(uid, &name, window, cx),
             Self::Block(uid, name) => view.confirm_creator_block(uid, &name, window, cx),
         }
     }

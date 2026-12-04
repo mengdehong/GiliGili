@@ -1,12 +1,124 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    Axis, Context, DragMoveEvent, ElementId, Empty, Entity, IntoElement, MouseButton, Pixels,
-    Point, Render, Window, base::InteractiveElementExt, component::resizable::resize_handle,
+    App, Axis, Bounds, Context, Div, DragMoveEvent, ElementId, Empty, Entity, IntoElement,
+    MouseButton, Pixels, Point, Render, Window,
+    base::{InteractiveElementExt, ResizeHandle, ResizeHandleState, resize_handle},
+    canvas,
+    component::WindowExt,
+    div, fill, point,
     prelude::*,
+    px, rgb, size,
 };
 
-pub(crate) use gpui_kit::component::resizable::HandleEdge;
+use super::Palette;
+
+pub(crate) use gpui_kit::base::HandleEdge;
+
+pub(crate) fn resize_rail(
+    axis: Axis,
+    edge: Option<HandleEdge>,
+    palette: Palette,
+    state: ResizeHandleState,
+) -> Option<Div> {
+    let (line, grip) = match state {
+        ResizeHandleState::Idle if edge.is_none() => return None,
+        ResizeHandleState::Idle => (rgb(palette.border), None),
+        ResizeHandleState::Hovered => (rgb(palette.ink).opacity(0.24), Some(0.50)),
+        ResizeHandleState::Pressed => (rgb(palette.ink).opacity(0.34), Some(0.64)),
+        ResizeHandleState::Dragging => (rgb(palette.ink).opacity(0.42), Some(0.76)),
+    };
+    let line = div().absolute().bg(line);
+    let rail = div().absolute();
+    let rail = match axis {
+        Axis::Horizontal => {
+            rail.top_0()
+                .bottom_0()
+                .w(px(3.))
+                .child(line.top_0().bottom_0().w(px(1.)).map(|line| match edge {
+                    Some(HandleEdge::Leading) => line.left_0(),
+                    Some(HandleEdge::Trailing) => line.right_0(),
+                    None => line.left(px(1.)),
+                }))
+        }
+        Axis::Vertical => {
+            rail.left_0()
+                .right_0()
+                .h(px(3.))
+                .child(line.left_0().right_0().h(px(1.)).map(|line| match edge {
+                    Some(HandleEdge::Leading) => line.top_0(),
+                    Some(HandleEdge::Trailing) => line.bottom_0(),
+                    None => line.top(px(1.)),
+                }))
+        }
+    };
+    let rail = rail.children(grip.map(|grip| {
+        canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| {
+                let visible = bounds.intersect(&window.content_mask().bounds);
+                if visible.is_empty() {
+                    return;
+                }
+                let center = visible.center();
+                let grip_size = match axis {
+                    Axis::Horizontal => size(visible.size.width, visible.size.height.min(px(24.))),
+                    Axis::Vertical => size(visible.size.width.min(px(24.)), visible.size.height),
+                };
+                let origin = point(
+                    center.x - grip_size.width / 2.,
+                    center.y - grip_size.height / 2.,
+                );
+                let bounds = Bounds::new(origin, grip_size);
+                window
+                    .paint_quad(fill(bounds, rgb(palette.ink).opacity(grip)).corner_radii(px(1.5)));
+            },
+        )
+        .absolute()
+        .inset_0()
+    }));
+    Some(
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(match (axis, edge) {
+                (Axis::Horizontal, Some(HandleEdge::Leading)) => rail.left_0(),
+                (Axis::Horizontal, Some(HandleEdge::Trailing)) => rail.right_0(),
+                (Axis::Vertical, Some(HandleEdge::Leading)) => rail.top_0(),
+                (Axis::Vertical, Some(HandleEdge::Trailing)) => rail.bottom_0(),
+                (_, None) => rail,
+            }),
+    )
+}
+
+pub(crate) fn resize_rail_available(window: &mut Window, cx: &mut App) -> bool {
+    window.is_window_active()
+        && !window.has_active_prompt()
+        && !window.has_active_dialog(cx)
+        && !window.has_active_sheet(cx)
+}
+
+pub(crate) fn rail_handle<T: 'static, E: Render + 'static>(
+    id: &'static str,
+    axis: Axis,
+    edge: HandleEdge,
+    palette: Palette,
+) -> ResizeHandle<T, E> {
+    resize_handle(id, axis)
+        .inside(edge)
+        .with_appearance(Rc::new(move |handle, window, cx| {
+            let state = if resize_rail_available(window, cx) {
+                handle.state()
+            } else {
+                ResizeHandleState::Idle
+            };
+            resize_rail(handle.axis(), handle.edge(), palette, state)
+                .map(IntoElement::into_any_element)
+        }))
+}
 
 #[derive(Clone, Copy)]
 struct SplitPress {
@@ -42,16 +154,27 @@ pub(crate) fn horizontal_split_handle<V: 'static>(
     id: &'static str,
     width: Pixels,
     edge: HandleEdge,
+    palette: Palette,
     window: &mut Window,
     cx: &mut Context<V>,
     update: impl Fn(&mut V, &Option<Pixels>, &mut Window, &mut Context<V>) + 'static,
 ) -> impl IntoElement + 'static {
-    split_handle(id, Axis::Horizontal, width, edge, window, cx, update)
+    split_handle(
+        id,
+        Axis::Horizontal,
+        width,
+        edge,
+        palette,
+        window,
+        cx,
+        update,
+    )
 }
 
 pub(crate) fn vertical_split_handle<V: 'static>(
     id: &'static str,
     height: Pixels,
+    palette: Palette,
     window: &mut Window,
     cx: &mut Context<V>,
     update: impl Fn(&mut V, &Option<Pixels>, &mut Window, &mut Context<V>) + 'static,
@@ -61,6 +184,7 @@ pub(crate) fn vertical_split_handle<V: 'static>(
         Axis::Vertical,
         height,
         HandleEdge::Trailing,
+        palette,
         window,
         cx,
         update,
@@ -72,6 +196,7 @@ fn split_handle<V: 'static>(
     axis: Axis,
     extent: Pixels,
     edge: HandleEdge,
+    palette: Palette,
     window: &mut Window,
     cx: &mut Context<V>,
     update: impl Fn(&mut V, &Option<Pixels>, &mut Window, &mut Context<V>) + 'static,
@@ -80,8 +205,7 @@ fn split_handle<V: 'static>(
     let press = window.use_keyed_state((source, "press"), cx, |_, _| Cell::new(None));
     let update = Rc::new(cx.listener(update));
 
-    resize_handle(id, axis)
-        .inside(edge)
+    rail_handle(id, axis, edge, palette)
         .on_mouse_down(MouseButton::Left, {
             let press = press.clone();
             move |event, _, cx| {

@@ -1,7 +1,8 @@
 use std::{collections::BTreeSet, num::NonZeroU64, path::Path};
 
 use app_core::dynamics::{
-    DynamicAttachments, DynamicId, ReservationDraft, VOTE_OPTIONS, VoteDraft,
+    DynamicAttachments, DynamicId, Reservation, ReservationControl, ReservationDraft,
+    ReservationUpdate, VOTE_OPTIONS, VoteDraft,
 };
 use chrono::Utc;
 use serde::Deserialize;
@@ -48,6 +49,13 @@ struct CreatedVote {
 #[derive(Deserialize)]
 struct CreatedReservation {
     sid: WireId,
+}
+
+#[derive(Deserialize)]
+struct ReservationReceipt {
+    final_btn_status: u32,
+    reserve_update: Option<u64>,
+    desc_update: Option<String>,
 }
 
 impl DynamicAttachments for Api {
@@ -103,6 +111,40 @@ impl DynamicAttachments for Api {
             .sid
             .nonzero()
             .ok_or_else(|| RequestError::Retryable("哔哩哔哩未返回直播预约编号。".into()))
+    }
+
+    fn click_dynamic_reservation(
+        &self,
+        account: &Session,
+        cookie: &HeaderValue,
+        post: DynamicId,
+        reservation: &Reservation,
+    ) -> Result<ReservationUpdate, RequestError> {
+        let ReservationControl::Toggle(toggle) = &reservation.control else {
+            return Err(unavailable("当前无法修改此直播预约。"));
+        };
+        let mut payload = json!({
+            "reserve_id": reservation.id,
+            "cur_btn_status": toggle.status,
+            "dynamic_id_str": post.0.to_string(),
+        });
+        if let Some(total) = reservation.total {
+            payload["reserve_total"] = json!(total);
+        }
+        let receipt: ReservationReceipt = self
+            .dynamic_json(
+                "/x/dynamic/feed/reserve/click",
+                cookie,
+                SITE,
+                [("csrf", csrf(account)?)],
+                payload,
+            )?
+            .ok_or_else(|| RequestError::InvalidResponse("预约结果缺少状态。".into()))?;
+        Ok(ReservationUpdate {
+            status: receipt.final_btn_status,
+            total: receipt.reserve_update,
+            participation: receipt.desc_update,
+        })
     }
 
     fn cast_dynamic_vote(

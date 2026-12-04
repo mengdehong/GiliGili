@@ -132,7 +132,7 @@ pub struct Post {
     pub private: bool,
     pub vote: Option<NonZeroU64>,
     pub vote_title: Option<String>,
-    pub reservation: Option<NonZeroU64>,
+    pub reservation: Option<Reservation>,
     pub comment_subject: Option<Subject>,
     pub folded: Option<String>,
     pub folded_ids: Vec<DynamicId>,
@@ -142,12 +142,55 @@ pub struct Post {
 }
 
 #[derive(Clone, Debug)]
+pub struct Reservation {
+    pub id: NonZeroU64,
+    pub title: String,
+    pub time: Option<String>,
+    pub participation: Option<String>,
+    pub total: Option<u64>,
+    pub control: ReservationControl,
+}
+
+#[derive(Clone, Debug)]
+pub enum ReservationControl {
+    Link { url: Url, label: String },
+    Toggle(ReservationToggle),
+    Unavailable(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct ReservationToggle {
+    pub status: u32,
+    pub checked_status: u32,
+    pub check_label: String,
+    pub uncheck_label: String,
+}
+
+impl ReservationToggle {
+    pub fn reserved(&self) -> bool {
+        self.status == self.checked_status
+    }
+}
+
+pub struct ReservationUpdate {
+    pub status: u32,
+    pub total: Option<u64>,
+    pub participation: Option<String>,
+}
+
+#[derive(Clone, Debug)]
 pub struct Media {
     pub owner: Option<Person>,
     pub label: String,
-    pub url: Option<Url>,
+    pub target: Option<MediaTarget>,
     pub cover: Option<String>,
     pub kind: MediaKind,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MediaTarget {
+    Content(Url),
+    Dynamic(DynamicId),
 }
 
 #[derive(Clone, Debug)]
@@ -568,6 +611,14 @@ pub trait DynamicAttachments {
         cookie: &HeaderValue,
         draft: ReservationDraft,
     ) -> Result<NonZeroU64, RequestError>;
+
+    fn click_dynamic_reservation(
+        &self,
+        account: &Session,
+        cookie: &HeaderValue,
+        post: DynamicId,
+        reservation: &Reservation,
+    ) -> Result<ReservationUpdate, RequestError>;
 
     fn cast_dynamic_vote(
         &self,

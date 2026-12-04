@@ -1,6 +1,10 @@
 use std::{num::NonZeroU64, time::Duration};
 
-use app_core::dynamics::MediaKind;
+use app_core::{
+    comments::Source as CommentSource,
+    dynamics::{MediaKind, MediaTarget, Reservation, ReservationControl, ReservationToggle},
+    links::CommentAnchor,
+};
 use chrono::{DateTime, Local};
 use serde_json::{Value, json};
 use url::Url;
@@ -119,7 +123,7 @@ pub(super) fn post(item: &Value) -> Option<Post> {
         })
         .unwrap_or_default();
     let creator = person(author);
-    let media = media(major, extra, basic, creator.as_ref());
+    let media = media(major, extra, creator.as_ref()).or_else(|| original_media(item, id));
     Some(Post {
         id,
         author: creator,
@@ -150,7 +154,7 @@ pub(super) fn post(item: &Value) -> Option<Post> {
             .and_then(|node| first_text(&[&node["orig_text"], &node["text"]]))
             .or_else(|| first_text(&[&extra["vote"]["title"], &extra["vote"]["desc"]]))
             .map(str::to_owned),
-        reservation: ident(&extra["reserve"]["rid"]),
+        reservation: reservation(&extra["reserve"]),
         comment_subject: comment_subject(basic),
         folded,
         folded_ids,
@@ -159,6 +163,50 @@ pub(super) fn post(item: &Value) -> Option<Post> {
             .any(|action| action == "全文"),
         comments_closed: flag(&stat["comment"]["forbidden"]) || flag(&basic["close_comment"]),
         comments_selected: flag(&basic["up_choose_comment"]),
+    })
+}
+
+fn reservation(card: &Value) -> Option<Reservation> {
+    let id = ident(&card["rid"])?;
+    let button = &card["button"];
+    let button_number =
+        |key: &str| number(&button[key]).and_then(|value| u32::try_from(value).ok());
+    let control = if let Some(url) =
+        first_text(&[&button["jump_url"], &card["jump_url"]]).and_then(web_url)
+    {
+        ReservationControl::Link {
+            url,
+            label: text(&button["jump_style"]["text"])
+                .unwrap_or("查看直播")
+                .into(),
+        }
+    } else if card["state"] == -1 || card["state"] == "-1" {
+        ReservationControl::Unavailable("预约已结束".into())
+    } else if flag(&button["uncheck"]["disable"]) {
+        ReservationControl::Unavailable(
+            text(&button["uncheck"]["text"])
+                .unwrap_or("暂不可预约")
+                .into(),
+        )
+    } else if let (Some(status), Some(checked_status)) =
+        (button_number("status"), button_number("type"))
+    {
+        ReservationControl::Toggle(ReservationToggle {
+            status,
+            checked_status,
+            check_label: text(&button["check"]["text"]).unwrap_or("已预约").into(),
+            uncheck_label: text(&button["uncheck"]["text"]).unwrap_or("预约").into(),
+        })
+    } else {
+        ReservationControl::Unavailable("暂不可预约".into())
+    };
+    Some(Reservation {
+        id,
+        title: text(&card["title"]).unwrap_or("直播预约").into(),
+        time: text(&card["desc1"]["text"]).map(str::to_owned),
+        participation: text(&card["desc2"]["text"]).map(str::to_owned),
+        total: number(&card["reserve_total"]),
+        control,
     })
 }
 
@@ -362,7 +410,7 @@ fn link(label: &str, url: Option<Url>) -> Option<Segment> {
     })
 }
 
-fn media(major: &Value, extra: &Value, basic: &Value, author: Option<&Person>) -> Option<Media> {
+fn media(major: &Value, extra: &Value, author: Option<&Person>) -> Option<Media> {
     for kind in [
         "archive",
         "ugc_season",
@@ -419,7 +467,6 @@ fn media(major: &Value, extra: &Value, basic: &Value, author: Option<&Person>) -
         &extra["common"],
         &extra["match"]["match_info"],
         &extra["upower_lottery"],
-        &extra["reserve"],
         &extra["vote"],
     ] {
         if let Some(mut media) = media_card(card, None) {
@@ -436,11 +483,26 @@ fn media(major: &Value, extra: &Value, basic: &Value, author: Option<&Person>) -
         media.kind = MediaKind::Product;
         return Some(media);
     }
-    let url = text(&basic["jump_url"]).and_then(web_url)?;
+    None
+}
+
+fn original_media(item: &Value, id: DynamicId) -> Option<Media> {
+    let url = text(&item["basic"]["jump_url"]).and_then(web_url)?;
+    let target = if matches!(
+        item["type"].as_str(),
+        Some("DYNAMIC_TYPE_DRAW" | "DYNAMIC_TYPE_WORD" | "DYNAMIC_TYPE_FORWARD")
+    ) && url.port().is_none()
+        && CommentSource::from_url(&url) == Some(CommentSource::Dynamic(id.0))
+        && CommentAnchor::parse(&url).is_none()
+    {
+        MediaTarget::Dynamic(id)
+    } else {
+        MediaTarget::Content(url)
+    };
     Some(Media {
         owner: None,
         label: "查看内容".into(),
-        url: Some(url),
+        target: Some(target),
         cover: None,
         kind: MediaKind::Other,
     })
@@ -465,7 +527,7 @@ fn media_card(card: &Value, fallback: Option<Url>) -> Option<Media> {
     Some(Media {
         owner: None,
         label: label.into(),
-        url,
+        target: url.map(MediaTarget::Content),
         cover: asset(&card["cover"]).or_else(|| array(&card["covers"]).iter().find_map(asset)),
         kind: if game {
             MediaKind::Game
@@ -521,9 +583,13 @@ fn picture(item: &Value) -> Option<Picture> {
 }
 
 pub(super) fn topic(item: &Value) -> Option<Topic> {
+    let name = text(&item["name"])?.trim().trim_matches(['#', '＃']).trim();
+    if name.is_empty() {
+        return None;
+    }
     Some(Topic {
         id: ident(&item["id"])?,
-        name: text(&item["name"])?.into(),
+        name: name.into(),
     })
 }
 
@@ -645,6 +711,46 @@ mod tests {
         let original = forwarded.original.unwrap();
         assert!(original.commercial);
         assert!(original.original.unwrap().commercial);
+    }
+
+    #[test]
+    fn opens_own_dynamic_jump_in_native_detail() {
+        let id = DynamicId(NonZeroU64::new(1277816349013311539).unwrap());
+        let jump_url = "//www.bilibili.com/opus/1277816349013311539?from=dynamic#content";
+        let target = |kind, jump_url| {
+            post(&json!({
+                "id_str": id.0.to_string(),
+                "type": kind,
+                "basic": {"jump_url": jump_url},
+                "modules": {"module_dynamic": {"major": {"opus": {"title": "作品标题"}}}}
+            }))
+            .unwrap()
+            .media
+            .unwrap()
+            .target
+        };
+
+        assert_eq!(
+            target("DYNAMIC_TYPE_DRAW", jump_url),
+            Some(MediaTarget::Dynamic(id))
+        );
+        assert_eq!(
+            target("DYNAMIC_TYPE_ARTICLE", jump_url),
+            Some(MediaTarget::Content(
+                Url::parse(&format!("https:{jump_url}")).unwrap()
+            ))
+        );
+
+        for url in [
+            "https://www.bilibili.com/opus/123",
+            "https://www.bilibili.com/opus/1277816349013311539#reply123",
+            "https://www.bilibili.com:8443/opus/1277816349013311539",
+        ] {
+            assert_eq!(
+                target("DYNAMIC_TYPE_DRAW", url),
+                Some(MediaTarget::Content(Url::parse(url).unwrap()))
+            );
+        }
     }
 
     #[test]

@@ -11,21 +11,23 @@ use app_core::{
 use gpui_kit::{
     Context, Div, Entity, Subscription, Window,
     component::{
-        Disableable, Selectable,
+        Disableable,
         button::{Button, ButtonVariants},
     },
     div,
     prelude::*,
-    rems, rgb,
+    rgb,
 };
 
 use crate::{
     download_panel::DownloadPanel,
     downloads::{self, Refreshed},
-    ui::{self, Load},
+    ui::Load,
 };
 
-use super::{DetailSource, DetailView, PlaybackStart, ReadyVideo, timestamp};
+use super::{
+    DetailSource, DetailView, PlaybackStart, ReadyVideo, episodes::episode_rows, timestamp,
+};
 
 pub(super) struct CachedPlayback {
     pub(super) playlist: Playlist<Key>,
@@ -300,40 +302,57 @@ impl DetailView {
             .gap_2()
             .child(
                 flow()
-                    .child(div().text_sm().text_color(rgb(self.palette.muted)).child(
-                        if self.cached_audio() {
-                            "离线音频"
-                        } else {
-                            "离线播放"
-                        },
-                    ))
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(rgb(self.palette.border))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .child(if self.cached_audio() {
+                                "离线音频"
+                            } else {
+                                "离线播放"
+                            }),
+                    )
                     .when(!self.cached_audio(), |row| {
                         row.child(
-                            Button::new("refresh-cached-danmaku")
-                                .label("更新弹幕")
-                                .disabled(busy)
-                                .on_click(cx.listener(move |_, _, _, cx| {
+                            self.tool_button(
+                                "refresh-cached-danmaku",
+                                "refresh",
+                                "更新弹幕",
+                                false,
+                            )
+                            .disabled(busy)
+                            .on_click(cx.listener(
+                                move |_, _, window, cx| {
                                     downloads::global(cx).update(cx, |queue, cx| {
                                         queue.refresh(
                                             std::slice::from_ref(&key),
                                             &[UpdateKind::Danmaku],
+                                            window.window_handle(),
                                             cx,
                                         )
                                     });
-                                })),
+                                },
+                            )),
                         )
                     })
                     .when(!self.cached_audio(), |row| {
                         row.child(
-                            Button::new("cached-clips")
-                                .label("空降片段")
-                                .selected(cached.clips_open)
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    if let Some(cached) = &mut view.cached {
-                                        cached.clips_open = !cached.clips_open;
-                                    }
-                                    cx.notify();
-                                })),
+                            self.tool_button(
+                                "cached-clips",
+                                "skip-next",
+                                "空降片段",
+                                cached.clips_open,
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if let Some(cached) = &mut view.cached {
+                                    cached.clips_open = !cached.clips_open;
+                                }
+                                cx.notify();
+                            })),
                         )
                     }),
             )
@@ -368,30 +387,39 @@ impl DetailView {
             }))
             .when(cached.playlist.entries().len() > 1, |body| {
                 body.child(
-                    ui::nested_vertical_scroll(div().id("offline-episode-list"))
-                        .max_h(rems(12.))
-                        .child(flow().children(
-                            cached.playlist.entries().iter().enumerate().filter_map(
-                                |(index, key)| {
-                                    let entry = queue
-                                        .get(key)
-                                        .filter(|entry| entry.state == State::Complete)?;
-                                    let title = if entry.episode.title.is_empty() {
-                                        entry.episode.video_title.clone()
-                                    } else {
-                                        entry.episode.title.clone()
-                                    };
-                                    Some(
-                                        Button::new(("play-cached-episode", index))
-                                            .label(title)
-                                            .selected(index == current)
-                                            .on_click(cx.listener(move |view, _, window, cx| {
-                                                view.select_cached(index, window, cx)
-                                            })),
+                    episode_rows("offline-episode-list", 224.).children(
+                        cached
+                            .playlist
+                            .entries()
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(index, key)| {
+                                let entry = queue
+                                    .get(key)
+                                    .filter(|entry| entry.state == State::Complete)?;
+                                let title = if entry.episode.title.is_empty() {
+                                    entry.episode.video_title.clone()
+                                } else {
+                                    entry.episode.title.clone()
+                                };
+                                Some(
+                                    self.episode_button(
+                                        ("play-cached-episode", index),
+                                        format!("{:02}", index + 1),
+                                        title,
+                                        (entry.episode.duration_ms > 0).then(|| {
+                                            Duration::from_millis(entry.episode.duration_ms)
+                                        }),
+                                        index == current,
                                     )
-                                },
-                            ),
-                        )),
+                                    .on_click(cx.listener(
+                                        move |view, _, window, cx| {
+                                            view.select_cached(index, window, cx)
+                                        },
+                                    )),
+                                )
+                            }),
+                    ),
                 )
             })
     }

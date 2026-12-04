@@ -15,6 +15,7 @@ use app_core::{
 use gpui_kit::{
     AppContext, Context, Entity, ScrollHandle, Subscription, Task, Window,
     base::input::{InputEvent, InputState},
+    component::WindowExt,
     px,
 };
 
@@ -23,6 +24,8 @@ use media_core::playback::Phase;
 use super::{LiveView, State};
 
 type Response<T> = Result<T, RequestError>;
+const LIKE_CONFIRMATION_DURATION: Duration = Duration::from_secs(1);
+const SEND_CONFIRMATION_DURATION: Duration = Duration::from_millis(1600);
 
 pub(super) struct Chat {
     composer: Entity<InputState>,
@@ -42,11 +45,13 @@ struct RoomSession {
     accounts: Option<Task<()>>,
     history_update: Option<Task<()>>,
     send: Option<Task<()>>,
+    send_confirmation: Option<Task<()>>,
     report: Option<Task<()>>,
     feedback: Option<String>,
     emotes: Load<Vec<LiveEmote>>,
     shields: Load<Shields>,
     shield_write: Option<Task<()>>,
+    shield_input_error: Option<&'static str>,
     medals: MedalPanel,
     auto_wear_attempted: bool,
     rank: Load<Vec<RankEntry>>,
@@ -60,6 +65,8 @@ struct RoomSession {
 struct Likes {
     pending: u32,
     sending: u32,
+    confirmed: Option<(u32, Task<()>)>,
+    confirmation_id: usize,
     debounce: Option<Task<()>>,
     request: Option<Task<()>>,
 }
@@ -144,11 +151,20 @@ impl Chat {
                 view.send_chat(None, window, cx);
             }
         });
-        let shield_events = cx.subscribe_in(&shield_input, window, |view, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                view.add_shield(false, window, cx);
-            }
-        });
+        let shield_events =
+            cx.subscribe_in(
+                &shield_input,
+                window,
+                |view, _, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => view.add_shield(false, window, cx),
+                    InputEvent::Change => {
+                        if view.chat.session.shield_input_error.take().is_some() {
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
+                },
+            );
         Self {
             composer,
             shield_input,
@@ -314,6 +330,7 @@ impl LiveView {
         let as_text = emote.is_none();
         let submitted = draft.clone();
         self.chat.session.feedback = None;
+        self.chat.session.send_confirmation = None;
         self.chat.session.send = Some(Self::chat_request(
             window,
             cx,
@@ -329,16 +346,26 @@ impl LiveView {
             },
             move |view, result, window, cx| {
                 view.chat.session.send.take();
-                if result.is_ok()
-                    && as_text
-                    && view.chat.composer.read(cx).value().as_ref() == draft
-                {
-                    view.chat
-                        .composer
-                        .update(cx, |input, cx| input.set_value("", window, cx));
-                    view.chat.session.reply = None;
+                match result {
+                    Ok(()) => {
+                        if as_text && view.chat.composer.read(cx).value().as_ref() == draft {
+                            view.chat
+                                .composer
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                            view.chat.session.reply = None;
+                        }
+                        view.chat.session.send_confirmation = Some(cx.spawn(async |view, cx| {
+                            cx.background_executor()
+                                .timer(SEND_CONFIRMATION_DURATION)
+                                .await;
+                            let _ = view.update(cx, |view, cx| {
+                                view.chat.session.send_confirmation = None;
+                                cx.notify();
+                            });
+                        }));
+                    }
+                    Err(error) => view.chat.session.feedback = Some(error.to_string()),
                 }
-                view.chat.session.feedback = Some(feedback(result, "弹幕已发送"));
             },
         ));
         cx.notify();
@@ -378,16 +405,20 @@ impl LiveView {
             cx.notify();
             return;
         };
+        self.chat.session.feedback = None;
         self.chat.session.report = Some(Self::chat_request(
             window,
             cx,
             move || client.report(room, &report, reason),
-            |view, result, _, _| {
+            |view, result, window, cx| {
                 view.chat.session.report.take();
-                if result.is_ok() {
-                    view.chat.session.selected = None;
+                match result {
+                    Ok(()) => {
+                        view.chat.session.selected = None;
+                        window.push_notification("举报已提交", cx);
+                    }
+                    Err(error) => view.chat.session.feedback = Some(error.to_string()),
                 }
-                view.chat.session.feedback = Some(feedback(result, "举报已提交"));
             },
         ));
         cx.notify();
@@ -398,6 +429,7 @@ impl LiveView {
             cx.notify();
             return;
         }
+        self.chat.session.feedback = None;
         let likes = &mut self.chat.session.likes;
         likes.pending = likes.pending.saturating_add(1);
         likes.debounce = Some(cx.spawn_in(window, async |view, cx| {
@@ -424,7 +456,6 @@ impl LiveView {
         let likes = &mut self.chat.session.likes;
         let count = std::mem::take(&mut likes.pending);
         likes.sending = count;
-        self.chat.session.feedback = None;
         likes.request = Some(cx.spawn_in(window, async move |view, cx| {
             let signer = client.clone();
             let prepared = cx
@@ -440,12 +471,25 @@ impl LiveView {
                 Err(error) => Err(error),
             };
             let _ = view.update_in(cx, |view, window, cx| {
-                view.chat.session.likes.request.take();
-                view.chat.session.likes.sending = 0;
-                view.chat.session.feedback = Some(match result {
-                    Ok(()) => format!("已点赞 {count} 次"),
-                    Err(error) => error.to_string(),
-                });
+                let likes = &mut view.chat.session.likes;
+                likes.request.take();
+                likes.sending = 0;
+                match result {
+                    Ok(()) => {
+                        likes.confirmation_id = likes.confirmation_id.wrapping_add(1);
+                        let clear = cx.spawn(async |view, cx| {
+                            cx.background_executor()
+                                .timer(LIKE_CONFIRMATION_DURATION)
+                                .await;
+                            let _ = view.update(cx, |view, cx| {
+                                view.chat.session.likes.confirmed = None;
+                                cx.notify();
+                            });
+                        });
+                        likes.confirmed = Some((count, clear));
+                    }
+                    Err(error) => view.chat.session.feedback = Some(error.to_string()),
+                }
                 view.flush_likes(window, cx);
                 cx.notify();
             });
@@ -487,7 +531,7 @@ impl LiveView {
         let room = info.id;
         self.chat.session.trace = Some(cx.spawn_in(window, async move |view, cx| {
             let executor = cx.background_executor().clone();
-            let run = async {
+            let run: Response<()> = async {
                 let mut trace = executor
                     .spawn(async move { client.begin_trace(room, anchor, area) })
                     .await?;
@@ -499,17 +543,6 @@ impl LiveView {
                     let pending = executor.spawn(async move { trace.prepare() }).await?;
                     let (next, delay) = executor.spawn(async move { pending() }).await?;
                     trace = next;
-                    if view
-                        .update(cx, |view, cx| {
-                            if view.chat.session.trace_feedback.is_none() {
-                                view.chat.session.trace_feedback = Some("观看状态已上报".into());
-                                cx.notify();
-                            }
-                        })
-                        .is_err()
-                    {
-                        return Ok::<_, RequestError>(());
-                    }
                     interval = Some(delay);
                 }
             }
@@ -522,8 +555,4 @@ impl LiveView {
             }
         }));
     }
-}
-
-fn feedback(result: Response<()>, success: &str) -> String {
-    result.map_or_else(|error| error.to_string(), |()| success.into())
 }

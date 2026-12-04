@@ -8,7 +8,10 @@ use gpui_kit::{
 
 use image::ImageDecoder as _;
 
-use crate::{gallery::OpenLightbox, ui::Palette};
+use crate::{
+    gallery::{OpenLightbox, PicturePresentation},
+    ui::Palette,
+};
 
 #[derive(IntoElement)]
 pub(super) struct Thumbnail {
@@ -157,6 +160,7 @@ impl RenderOnce for Thumbnail {
                     Box::new(OpenLightbox {
                         pictures: self.pictures.clone(),
                         index: self.index,
+                        presentation: PicturePresentation::Overlay,
                     }),
                     cx,
                 );

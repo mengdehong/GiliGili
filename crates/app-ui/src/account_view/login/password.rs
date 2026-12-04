@@ -206,7 +206,7 @@ impl Login {
                         });
                         view.notice = Some("短信验证码已发送。".into());
                     }
-                    Ok(None) => view.notice = Some("已取消安全验证。".into()),
+                    Ok(None) => {}
                     Err(error) => view.notice = Some(error),
                 }
                 cx.notify();

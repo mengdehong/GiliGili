@@ -7,7 +7,10 @@ use app_core::{
         TransferEvent, UpdateKind,
     },
 };
-use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Global, Task};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter, Global, Task,
+    component::WindowExt,
+};
 
 struct GlobalDownloads(Entity<Downloads>);
 
@@ -366,7 +369,13 @@ impl Downloads {
         self.refresh.is_some()
     }
 
-    pub fn refresh(&mut self, keys: &[Key], kinds: &[UpdateKind], cx: &mut Context<Self>) {
+    pub fn refresh(
+        &mut self,
+        keys: &[Key],
+        kinds: &[UpdateKind],
+        window: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
         if self.refreshing() {
             return;
         }
@@ -421,10 +430,18 @@ impl Downloads {
             }
             let _ = this.update(cx, |view, cx| {
                 view.refresh.take();
-                view.notice = Some(match first {
-                    Some(error) => format!("已更新 {} 项，{failed} 项失败。{error}", done - failed),
-                    None => format!("已更新 {done} 项缓存资料。"),
-                });
+                view.notice = match first {
+                    Some(error) => Some(format!(
+                        "已更新 {} 项，{failed} 项失败。{error}",
+                        done - failed
+                    )),
+                    None => {
+                        let _ = window.update(cx, |_, window, cx| {
+                            window.push_notification(format!("已更新 {done} 项缓存资料。"), cx);
+                        });
+                        None
+                    }
+                };
                 cx.notify();
             });
         }));

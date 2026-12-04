@@ -7,9 +7,10 @@ use std::{
 };
 
 use gpui_kit::{
-    Anchor, Context, Div, Global, Task, Window,
+    Anchor, Context, Div, ElementId, Global, Stateful, Task, Window,
     component::{
         Disableable,
+        button::Button,
         menu::{DropdownMenu, PopupMenuItem},
     },
     div,
@@ -563,34 +564,22 @@ impl DetailView {
             .filter(|height| resizable && *height <= list_maximum)
             .unwrap_or(default_height);
         let splitter = resizable.then(|| {
-            div()
-                .relative()
-                .h(px(8.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .w(px(28.))
-                        .h(px(2.))
-                        .rounded_full()
-                        .bg(rgb(self.palette.input)),
-                )
-                .child(vertical_split_handle(
-                    "episode-list-height",
-                    px(height),
-                    window,
-                    cx,
-                    move |_: &mut Self, height, _, cx| {
-                        let next = SidebarListHeight(height.map(|height| {
-                            f32::from(height).clamp(MIN_SIDEBAR_LIST_HEIGHT, list_maximum)
-                        }));
-                        if cx.try_global::<SidebarListHeight>() != Some(&next) {
-                            cx.set_global(next);
-                            cx.notify();
-                        }
-                    },
-                ))
+            div().relative().h(px(8.)).child(vertical_split_handle(
+                "episode-list-height",
+                px(height),
+                self.palette,
+                window,
+                cx,
+                move |_: &mut Self, height, _, cx| {
+                    let next = SidebarListHeight(height.map(|height| {
+                        f32::from(height).clamp(MIN_SIDEBAR_LIST_HEIGHT, list_maximum)
+                    }));
+                    if cx.try_global::<SidebarListHeight>() != Some(&next) {
+                        cx.set_global(next);
+                        cx.notify();
+                    }
+                },
+            ))
         });
         let lists = div()
             .flex()
@@ -878,13 +867,8 @@ impl DetailView {
                     })),
             )
             .child(
-                ui::nested_vertical_scroll(div().id("choices"))
-                    .max_h(px(height))
-                    .pb(px(EPISODE_LIST_END_INSET))
-                    .flex()
-                    .flex_col()
-                    .gap(px(EPISODE_ROW_GAP))
-                    .children((0..list.entries().len()).map(|position| {
+                episode_rows("choices", height).children((0..list.entries().len()).map(
+                    |position| {
                         let entries = list.entries();
                         let index = if reverse {
                             entries.len() - 1 - position
@@ -904,46 +888,68 @@ impl DetailView {
                         } else {
                             format!("{:02}", position + 1)
                         };
-                        ui::chip(("episode", index), "", selected, self.palette)
-                            .h(px(EPISODE_ROW_HEIGHT))
-                            .flex_none()
-                            .w_full()
-                            .justify_start()
-                            .px_2()
-                            .accessibility_label(episode.title.clone())
-                            .tooltip(episode.title.clone())
-                            .child(
-                                div()
-                                    .w(px(26.))
-                                    .flex_none()
-                                    .text_xs()
-                                    .font_features(ui::tabular_numbers())
-                                    .when(!selected, |number| {
-                                        number.text_color(rgb(self.palette.muted))
-                                    })
-                                    .child(number),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(episode.title.clone()),
-                            )
-                            .children(episode.duration.map(|duration| {
-                                div()
-                                    .flex_none()
-                                    .text_xs()
-                                    .font_features(ui::tabular_numbers())
-                                    .text_color(rgb(self.palette.meta))
-                                    .child(super::timestamp(duration.as_secs_f64()))
-                            }))
-                            .on_click(cx.listener(move |view, _, window, cx| {
+                        self.episode_button(
+                            ("episode", index),
+                            number,
+                            episode.title.clone(),
+                            episode.duration,
+                            selected,
+                        )
+                        .on_click(cx.listener(
+                            move |view, _, window, cx| {
                                 view.select_episode(source, index, window, cx);
-                            }))
-                    })),
+                            },
+                        ))
+                    },
+                )),
             )
     }
+    pub(super) fn episode_button(
+        &self,
+        id: impl Into<ElementId>,
+        number: String,
+        title: String,
+        duration: Option<Duration>,
+        selected: bool,
+    ) -> Button {
+        ui::chip(id, "", selected, self.palette)
+            .h(px(EPISODE_ROW_HEIGHT))
+            .flex_none()
+            .w_full()
+            .justify_start()
+            .px_2()
+            .accessibility_label(title.clone())
+            .tooltip(title.clone())
+            .child(
+                div()
+                    .w(px(26.))
+                    .flex_none()
+                    .text_xs()
+                    .font_features(ui::tabular_numbers())
+                    .when(!selected, |number| {
+                        number.text_color(rgb(self.palette.muted))
+                    })
+                    .child(number),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(title))
+            .children(duration.map(|duration| {
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .font_features(ui::tabular_numbers())
+                    .text_color(rgb(self.palette.meta))
+                    .child(super::timestamp(duration.as_secs_f64()))
+            }))
+    }
+}
+
+pub(super) fn episode_rows(id: &'static str, height: f32) -> Stateful<Div> {
+    ui::nested_vertical_scroll(div().id(id))
+        .max_h(px(height))
+        .pb(px(EPISODE_LIST_END_INSET))
+        .flex()
+        .flex_col()
+        .gap(px(EPISODE_ROW_GAP))
 }
 
 pub(super) fn episode_index_in_direction<T>(

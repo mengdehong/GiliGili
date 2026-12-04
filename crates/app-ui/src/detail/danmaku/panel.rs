@@ -2,10 +2,10 @@ use std::{sync::Arc, time::Duration};
 
 use app_core::danmaku::{Action, ActionResult, Danmaku, Mode, UserHash, segment_index};
 use gpui_kit::{
-    App, ClipboardItem, Context, Div, Entity, MouseButton, WeakEntity,
+    App, ClipboardItem, Context, Div, Entity, MouseButton, WeakEntity, Window,
     base::input::InputState,
     component::{
-        Disableable, Selectable, Sizable,
+        Disableable, Selectable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         input::Input,
         menu::{ContextMenuExt, PopupMenuItem},
@@ -129,15 +129,11 @@ impl DetailView {
             .children(self.inline_danmaku(width, stacked, cx))
     }
 
-    pub(in crate::detail) fn danmaku_list_button(
-        &self,
-        fullscreen: bool,
-        cx: &Context<Self>,
-    ) -> Button {
+    pub(in crate::detail) fn danmaku_list_button(&self, cx: &Context<Self>) -> Button {
         crate::ui::button("danmaku-list", "弹幕列表", false).on_click(cx.listener(
             move |view, _, window, cx| {
                 view.close_control_panel();
-                view.show_danmaku_list(fullscreen || view.theater, cx);
+                view.show_danmaku_list(true, cx);
                 view.show_controls(window, cx);
                 cx.notify();
             },
@@ -170,11 +166,16 @@ impl DetailView {
     }
 
     pub(in crate::detail) fn danmaku_feedback(&self, cx: &Context<Self>) -> Option<Div> {
-        let notice = self
+        let error = self
             .danmaku
             .notice
+            .as_deref()
+            .or(self.danmaku.prefs_error.as_deref());
+        let notice = error.or(self
+            .danmaku
+            .send_confirmation
             .as_ref()
-            .or(self.danmaku.prefs_error.as_ref())?;
+            .map(|_| "弹幕已发送。"))?;
         Some(
             div()
                 .absolute()
@@ -185,20 +186,23 @@ impl DetailView {
                 .items_center()
                 .gap_1()
                 .pl_2()
+                .when(error.is_none(), |feedback| feedback.pr_2().py_1())
                 .rounded_md()
                 .bg(rgb(self.palette.popover))
                 .text_sm()
                 .text_color(rgb(self.palette.ink))
-                .child(notice.clone())
-                .child(
-                    panel_button("dismiss-danmaku-feedback", "×")
-                        .accessibility_label("关闭弹幕提示")
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.danmaku.notice = None;
-                            view.danmaku.prefs_error = None;
-                            cx.notify();
-                        })),
-                ),
+                .child(notice.to_owned())
+                .when(error.is_some(), |feedback| {
+                    feedback.child(
+                        panel_button("dismiss-danmaku-feedback", "×")
+                            .accessibility_label("关闭弹幕提示")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.danmaku.notice = None;
+                                view.danmaku.prefs_error = None;
+                                cx.notify();
+                            })),
+                    )
+                }),
         )
     }
 
@@ -338,11 +342,11 @@ impl DetailView {
                                         let video = menu_video.clone();
                                         let content = content.clone();
                                         menu.item(PopupMenuItem::new(action.label()).on_click(
-                                            move |_, _, cx| {
+                                            move |_, window, cx| {
                                                 let _ = view.update(cx, |view, cx| {
                                                     if view.danmaku.video == video {
                                                         view.block_danmaku_content(
-                                                            &content, action, cx,
+                                                            &content, action, window, cx,
                                                         );
                                                     }
                                                 });
@@ -448,10 +452,9 @@ impl DetailView {
                     copy_danmaku(&text, cx);
                 }),
             )
-            .child(
-                self.danmaku_like_button("danmaku-like", id)
-                    .on_click(cx.listener(move |view, _, _, cx| view.toggle_danmaku_like(id, cx))),
-            )
+            .child(self.danmaku_like_button("danmaku-like", id).on_click(
+                cx.listener(move |view, _, window, cx| view.toggle_danmaku_like(id, window, cx)),
+            ))
             .when(row.likes > 0, |actions| {
                 actions.child(div().text_sm().child(format!("{} 赞", row.likes)))
             })
@@ -503,8 +506,8 @@ impl DetailView {
                         .child(
                             panel_button("confirm-danmaku-recall", "确认撤回")
                                 .disabled(busy)
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.danmaku_row_action(id, Action::Recall, cx)
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.danmaku_row_action(id, Action::Recall, window, cx)
                                 })),
                         )
                         .child(Self::cancel_row_intent(cx)),
@@ -556,7 +559,7 @@ impl DetailView {
                     .child(
                         panel_button("confirm-danmaku-report", "提交举报")
                             .disabled(reason.is_none() || self.danmaku.write.is_some())
-                            .on_click(cx.listener(move |view, _, _, cx| {
+                            .on_click(cx.listener(move |view, _, window, cx| {
                                 if let Some(reason) = reason {
                                     let detail = input.read(cx).value().trim().to_owned();
                                     if reason == 11 && detail.is_empty() {
@@ -566,6 +569,7 @@ impl DetailView {
                                         view.danmaku_row_action(
                                             id,
                                             Action::Report { reason, detail },
+                                            window,
                                             cx,
                                         );
                                     }
@@ -601,11 +605,11 @@ impl DetailView {
                     .flex()
                     .child(hover_button(
                         self.danmaku_like_button(("danmaku-hover-like", id.get()), id)
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
                                 let _ = like_view.update(cx, |view, cx| {
                                     if view.hovered_danmaku(id, cx).is_some() {
-                                        view.toggle_danmaku_like(id, cx);
+                                        view.toggle_danmaku_like(id, window, cx);
                                     }
                                 });
                             }),
@@ -643,12 +647,14 @@ impl DetailView {
                             panel_button((element, id.get()), label)
                                 .accessibility_label(action.label())
                                 .tooltip(action.label())
-                                .on_click(move |_, _, cx| {
+                                .on_click(move |_, window, cx| {
                                     cx.stop_propagation();
                                     let _ = view.update(cx, |view, cx| {
                                         if let Some(row) = view.hovered_danmaku(id, cx) {
                                             let content = row.display_text().to_owned();
-                                            view.block_danmaku_content(&content, action, cx);
+                                            view.block_danmaku_content(
+                                                &content, action, window, cx,
+                                            );
                                         }
                                     });
                                 }),
@@ -662,6 +668,7 @@ impl DetailView {
         &mut self,
         content: &str,
         action: BlockContent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let keyword = content.trim();
@@ -675,19 +682,19 @@ impl DetailView {
                 let Some(quick) = self.danmaku_quick_mut(cx) else {
                     return;
                 };
-                self.danmaku.notice = Some(if quick.exact.insert(content.to_owned()) {
+                let message = if quick.exact.insert(content.to_owned()) {
                     self.danmaku.rebuild_cues();
-                    "当前分 P 已屏蔽相同内容。".into()
+                    "当前分 P 已屏蔽相同内容。"
                 } else {
-                    "当前分 P 已屏蔽过这段内容。".into()
-                });
+                    "当前分 P 已屏蔽过这段内容。"
+                };
+                window.push_notification(message, cx);
             }
             BlockContent::Keyword if self.danmaku.prefs.has_keyword(keyword) => {
-                self.danmaku.notice = Some("该内容已在全局弹幕屏蔽词中。".into());
+                window.push_notification("该内容已在全局弹幕屏蔽词中。", cx);
             }
             BlockContent::Keyword => {
                 self.danmaku.notice = None;
-                self.danmaku.pending_keyword = Some(keyword.to_owned());
                 cx.emit(DanmakuPreferences::AddKeyword(keyword.to_owned()));
             }
         }
@@ -722,11 +729,17 @@ impl DetailView {
             .is_some_and(|uid| self.danmaku.liked.contains(&(uid, id)))
     }
 
-    fn toggle_danmaku_like(&mut self, id: Id, cx: &mut Context<Self>) {
-        self.danmaku_row_action(id, Action::Like(!self.danmaku_liked(id)), cx);
+    fn toggle_danmaku_like(&mut self, id: Id, window: &Window, cx: &mut Context<Self>) {
+        self.danmaku_row_action(id, Action::Like(!self.danmaku_liked(id)), window, cx);
     }
 
-    fn danmaku_row_action(&mut self, id: Id, action: Action, cx: &mut Context<Self>) {
+    fn danmaku_row_action(
+        &mut self,
+        id: Id,
+        action: Action,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(account) = self.danmaku_writer(cx) else {
             return;
         };
@@ -744,7 +757,7 @@ impl DetailView {
         };
         let recall = matches!(action, Action::Recall);
         self.danmaku.notice = None;
-        self.danmaku.write = Some(cx.spawn(async move |view, cx| {
+        self.danmaku.write = Some(cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -758,11 +771,11 @@ impl DetailView {
                     )
                 })
                 .await;
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 let state = &mut view.danmaku;
                 state.write.take();
                 let success = result.is_ok();
-                state.notice = Some(match result {
+                match result {
                     Ok(_) if recall => {
                         state.sent.remove(&id);
                         state.recalled.insert(id);
@@ -774,7 +787,11 @@ impl DetailView {
                             Arc::make_mut(&mut page.rows).retain(|row| row.id != id);
                         }
                         state.rebuild_cues();
-                        "弹幕已撤回。".into()
+                        if let Some(list) = &mut state.list
+                            && list.selected == Some(id)
+                        {
+                            list.selected = None;
+                        }
                     }
                     Ok(outcome) if let Some(liked) = liked => {
                         if liked {
@@ -794,15 +811,10 @@ impl DetailView {
                                 }
                             }
                         }
-                        if liked {
-                            "已点赞。".into()
-                        } else {
-                            "已取消点赞。".into()
-                        }
                     }
-                    Ok(_) => "举报已提交。".into(),
-                    Err(error) => format!("操作失败。{error}"),
-                });
+                    Ok(_) => window.push_notification("举报已提交。", cx),
+                    Err(error) => state.notice = Some(format!("操作失败。{error}")),
+                }
                 if success && let Some(list) = &mut state.list {
                     list.intent = None;
                 }

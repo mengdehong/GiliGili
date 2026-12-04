@@ -1,35 +1,44 @@
 mod camera;
 
-use std::{
-    io::{Cursor, Write},
-    sync::Arc,
-};
+use std::{io::Cursor, sync::Arc};
 
-use app_core::comments::Picture;
+use app_core::{SITE, comments::Picture, image_url};
 use gpui_kit::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Div, FocusHandle, Image, ImageFormat,
+    App, Bounds, ClipboardItem, Context, CursorStyle, Div, Entity, FocusHandle, Image, ImageFormat,
     KeyDownEvent, MouseButton, ObjectFit, Pixels, Point, RenderImage, Size, Task, Window,
-    WindowBounds, WindowDecorations, WindowKind, WindowOptions,
+    WindowBounds, WindowDecorations, WindowOptions,
+    assets::IconName,
+    canvas,
     component::{
-        Disableable, Sizable,
+        ActiveTheme, Disableable, Icon, Sizable, TitleBar, WindowExt,
         button::{Button, ButtonVariants},
+        menu::{ContextMenuExt, PopupMenuItem},
     },
     div, img, point,
     prelude::*,
     px, rgb, rgba, size,
 };
+use media_core::{
+    playback::{Command, Mode, Phase, Player, Status, SuperResolution},
+    source::{Media, MediaCandidate, Source},
+};
 use smallvec::SmallVec;
 
-use crate::ui::{self, Palette};
+use crate::{
+    playback::VideoFrame,
+    preferences::{LivePhotoPreview, media::MediaPrefs},
+    ui::{self, Palette},
+};
 
 use super::{
     CloseGallery,
-    export::{SaveStatus, filename, temporary_file},
+    export::{Save, SaveStatus, filename},
 };
 
 use camera::{Camera, fit, tall};
 
 const KEY_CONTEXT: &str = "CommentLightbox";
+const NATIVE_BAR_HEIGHT: Pixels = px(38.);
 
 gpui_kit::actions!(
     comment_lightbox,
@@ -42,6 +51,9 @@ pub(crate) fn bind_keys(cx: &mut App) {
     let context = Some(KEY_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("escape", ClosePhoto, context),
+        KeyBinding::new("space", ClosePhoto, context),
+        KeyBinding::new("cmd-w", ClosePhoto, context),
+        KeyBinding::new("ctrl-w", ClosePhoto, context),
         KeyBinding::new("left", PreviousPhoto, context),
         KeyBinding::new("right", NextPhoto, context),
         KeyBinding::new("cmd-c", CopyPhoto, context),
@@ -58,6 +70,19 @@ pub(crate) fn bind_keys(cx: &mut App) {
 pub(crate) struct OpenLightbox {
     pub pictures: Arc<[Picture]>,
     pub index: usize,
+    pub presentation: PicturePresentation,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PicturePresentation {
+    Overlay,
+    Window,
+}
+
+impl OpenLightbox {
+    pub(crate) fn open(self, window: &mut Window, cx: &mut App) {
+        window.dispatch_action(Box::new(self), cx);
+    }
 }
 
 #[derive(Clone)]
@@ -66,16 +91,23 @@ struct Photo {
     pixels: Arc<RenderImage>,
 }
 
+struct Motion {
+    player: Box<dyn Player>,
+    frame: Entity<VideoFrame>,
+    status: Status,
+    _updates: Task<()>,
+}
+
 enum Load {
     Loading { _task: Task<()> },
     Ready(Photo),
     Failed(String),
 }
 
-fn native_size(image: &RenderImage) -> Size<Pixels> {
+fn native_size(image: &RenderImage, window: &Window) -> Size<Pixels> {
     image
         .size(0)
-        .map(|dimension| px(u32::from(dimension) as f32))
+        .map(|dimension| px(u32::from(dimension) as f32 / window.scale_factor()))
 }
 
 pub(crate) struct Lightbox {
@@ -91,28 +123,55 @@ pub(crate) struct Lightbox {
     saving: SaveStatus,
     copying: Option<Task<()>>,
     notice: Option<String>,
+    preferred: LivePhotoPreview,
+    motion: Option<Result<Motion, String>>,
 }
 
 impl Lightbox {
-    pub(crate) fn new(open: OpenLightbox, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let previous_focus = window.focused(cx);
+    pub(crate) fn new(
+        open: OpenLightbox,
+        preferred: LivePhotoPreview,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_image(open, preferred, None, window, cx)
+    }
+
+    fn with_image(
+        open: OpenLightbox,
+        preferred: LivePhotoPreview,
+        initial: Option<(Photo, Option<Arc<RenderImage>>)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let native = open.presentation == PicturePresentation::Window;
+        let previous_focus = (!native).then(|| window.focused(cx)).flatten();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let load = Self::load(&open.pictures[open.index], window, cx);
-        Self {
+        let (load, rotated) = match initial {
+            Some((photo, rotated)) => (Load::Ready(photo), rotated),
+            None => (Self::load(&open.pictures[open.index], window, cx), None),
+        };
+        let mut view = Self {
             pictures: open.pictures,
             index: open.index,
             load,
-            rotated: None,
+            rotated,
             rotation: None,
             camera: Camera::default(),
             focus,
             previous_focus,
-            native: false,
+            native,
             saving: SaveStatus::Ready,
             copying: None,
             notice: None,
+            preferred,
+            motion: None,
+        };
+        if preferred == LivePhotoPreview::Video {
+            view.start_motion(window, cx);
         }
+        view
     }
 
     fn load(picture: &Picture, window: &Window, cx: &mut Context<Self>) -> Load {
@@ -148,6 +207,7 @@ impl Lightbox {
     }
 
     pub(crate) fn close(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.stop_motion(cx);
         self.release_images(cx);
         if let (Some(window), Some(previous)) = (window, self.previous_focus.take()) {
             previous.focus(window, cx);
@@ -182,6 +242,75 @@ impl Lightbox {
             .or_else(|| self.photo().map(|photo| &photo.pixels))
     }
 
+    fn stop_motion(&mut self, cx: &mut Context<Self>) {
+        if let Some(Ok(motion)) = self.motion.take()
+            && let Some(image) = motion.frame.read(cx).current.clone()
+        {
+            cx.defer(move |cx| cx.drop_image(image.image, None));
+        }
+    }
+
+    fn start_motion(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(url) = self.pictures[self.index].motion.clone() else {
+            return;
+        };
+        let source = Source::Online(Media {
+            candidates: vec![MediaCandidate {
+                url: url.into(),
+                audio: None,
+            }],
+            referer: SITE.into(),
+        });
+        let mut output = MediaPrefs::default().output(false, SuperResolution::Off);
+        output.volume.level = 0;
+        let options = media_core::playback::Options {
+            start: Default::default(),
+            mode: Mode::Video,
+            video: Default::default(),
+            output,
+            target: window.video_target(),
+        };
+        let backend = crate::playback_backend(cx);
+        self.motion = Some(
+            backend
+                .start(
+                    source,
+                    "Live Photo".into(),
+                    options,
+                    crate::application(cx).catalog().user_agent(),
+                )
+                .map(|(player, mut updates)| Motion {
+                    player,
+                    frame: cx.new(|_| VideoFrame::contained()),
+                    status: Default::default(),
+                    _updates: cx.spawn_in(window, async move |entity, cx| {
+                        while let Some(update) = updates.next().await {
+                            if entity
+                                .update_in(cx, |view, window, cx| {
+                                    let Some(Ok(motion)) = &mut view.motion else {
+                                        return;
+                                    };
+                                    if let Some(image) = update.frame {
+                                        motion.frame.update(cx, |frame, cx| {
+                                            frame.replace(Some(image), window, cx);
+                                        });
+                                    }
+                                    if let Some(status) = update.status {
+                                        motion.status = status;
+                                        cx.notify();
+                                    }
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }),
+                })
+                .map_err(|error| error.to_string()),
+        );
+    }
+
     fn turn(&mut self, amount: isize, window: &Window, cx: &mut Context<Self>) {
         if let Some(index) = self
             .index
@@ -189,11 +318,15 @@ impl Lightbox {
             .filter(|&index| index < self.pictures.len())
         {
             self.release_images(cx);
+            self.stop_motion(cx);
             self.index = index;
             self.rotation = None;
             self.camera = Camera::default();
             self.notice = None;
             self.load = Self::load(&self.pictures[index], window, cx);
+            if self.preferred == LivePhotoPreview::Video {
+                self.start_motion(window, cx);
+            }
             cx.notify();
         }
     }
@@ -205,8 +338,10 @@ impl Lightbox {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(image) = self.image() {
-            let native = native_size(image);
+        if self.motion.is_none()
+            && let Some(image) = self.image()
+        {
+            let native = native_size(image, window);
             let viewport = window.viewport_size();
             let scale = self.camera.scale.unwrap_or_else(|| fit(native, viewport));
             let anchor = anchor.unwrap_or(point(viewport.width / 2., viewport.height / 2.));
@@ -214,6 +349,116 @@ impl Lightbox {
                 .zoom(native, viewport, anchor, (scale * factor).clamp(0.1, 8.));
             cx.notify();
         }
+    }
+
+    fn toggle_size(
+        &mut self,
+        anchor: Option<Point<Pixels>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.motion.is_some() {
+            return;
+        }
+        if self.camera.scale.is_some() {
+            self.camera = Camera::default();
+        } else if let Some(image) = self.image() {
+            let viewport = window.viewport_size();
+            let anchor = anchor.unwrap_or(point(viewport.width / 2., viewport.height / 2.));
+            self.camera
+                .zoom(native_size(image, window), viewport, anchor, 1.);
+        }
+        cx.notify();
+    }
+
+    fn motion_layer(&self, cx: &Context<Self>) -> Option<Div> {
+        let motion = self.motion.as_ref()?.as_ref().ok()?;
+        let view = cx.weak_entity();
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .when(self.native, |layer| layer.top(NATIVE_BAR_HEIGHT))
+                .child(motion.frame.clone())
+                .child(
+                    canvas(
+                        move |bounds, window, cx| {
+                            if let Some(view) = view.upgrade()
+                                && let Some(Ok(motion)) = &view.read(cx).motion
+                            {
+                                motion.player.resize(
+                                    bounds.size.width.into(),
+                                    bounds.size.height.into(),
+                                    window.scale_factor(),
+                                );
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                ),
+        )
+    }
+
+    fn motion_controls(&self, cx: &Context<Self>) -> Option<Div> {
+        self.pictures[self.index].motion.as_ref()?;
+        let motion = self.motion.is_some();
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .children(
+                    self.motion
+                        .as_ref()
+                        .and_then(|state| state.as_ref().ok())
+                        .map(|motion| {
+                            let playing = motion.status.phase == Phase::Playing;
+                            icon_control(
+                                "photo-motion-play",
+                                if playing {
+                                    IconName::Pause
+                                } else {
+                                    IconName::Play
+                                },
+                                if playing {
+                                    "暂停 Live Photo"
+                                } else {
+                                    "播放 Live Photo"
+                                },
+                            )
+                            .on_click(cx.listener(|view, _, _, _| {
+                                if let Some(Ok(motion)) = &view.motion {
+                                    motion.player.send(if motion.status.phase == Phase::Ended {
+                                        Command::Replay { revision: 0 }
+                                    } else {
+                                        Command::TogglePause
+                                    });
+                                }
+                            }))
+                        }),
+                )
+                .child(
+                    control(
+                        "photo-motion-mode",
+                        "Live",
+                        if motion {
+                            "查看静态图片"
+                        } else {
+                            "切换到 Live Photo"
+                        },
+                    )
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        if view.motion.is_some() {
+                            view.stop_motion(cx);
+                        } else {
+                            view.start_motion(window, cx);
+                        }
+                        cx.notify();
+                    })),
+                ),
+        )
     }
 
     fn rotate(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -257,16 +502,17 @@ impl Lightbox {
         cx.notify();
     }
 
-    fn copy(&mut self, cx: &mut Context<Self>) {
+    fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.copying.is_some() {
             return;
         }
         let Some(photo) = self.photo().cloned() else {
             return;
         };
+        self.notice = None;
         if photo.original.format() == ImageFormat::Png {
             cx.write_to_clipboard(ClipboardItem::new_image(&photo.original));
-            self.notice = Some("已复制图片。".into());
+            window.push_notification("已复制图片。", cx);
             cx.notify();
             return;
         }
@@ -282,116 +528,104 @@ impl Lightbox {
             image.write_to(&mut png, image::ImageFormat::Png).ok()?;
             Some(Image::from_bytes(ImageFormat::Png, png.into_inner()))
         });
-        self.copying = Some(cx.spawn(async move |view, cx| {
+        self.copying = Some(cx.spawn_in(window, async move |view, cx| {
             let image = copy.await;
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.copying = None;
                 if let Some(image) = &image {
                     cx.write_to_clipboard(ClipboardItem::new_image(image));
+                    window.push_notification("已复制图片。", cx);
+                } else {
+                    view.notice = Some("复制图片失败。".into());
                 }
-                view.copying = None;
-                view.notice = Some(
-                    if image.is_some() {
-                        "已复制图片。"
-                    } else {
-                        "复制图片失败。"
-                    }
-                    .into(),
-                );
                 cx.notify();
             });
         }));
         cx.notify();
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
-        if self.saving.pending() {
-            return;
-        }
-        let Some(original) = self.photo().map(|photo| photo.original.clone()) else {
+    fn save(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(image) = self.photo().map(|photo| photo.original.clone()) else {
             return;
         };
-        let directory = dirs::picture_dir()
-            .or_else(dirs::download_dir)
-            .unwrap_or_else(std::env::temp_dir);
-        let extension = original.format().extension();
+        let extension = image.format().extension();
         let name = filename(&self.pictures[self.index].url, "bilibili-image");
         let stem = name
             .rsplit_once('.')
             .map_or(name.as_str(), |(stem, _)| stem);
-        let prompt = cx.prompt_for_new_path(&directory, Some(&format!("{stem}.{extension}")));
+        self.start_save(
+            Save::Original {
+                name: format!("{stem}.{extension}"),
+                image,
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn start_save(&mut self, save: Save, window: &Window, cx: &mut Context<Self>) {
+        if self.saving.pending() {
+            return;
+        }
         self.saving = SaveStatus::Pending;
         self.notice = None;
+        save.start(window, cx, |view, status| view.saving = status);
         cx.notify();
-        cx.spawn(async move |view, cx| {
-            let status = match prompt.await {
-                Ok(Ok(Some(path))) => {
-                    cx.background_executor()
-                        .spawn(async move {
-                            let result = (|| -> Result<(), String> {
-                                let mut temp = temporary_file(&path)?;
-                                temp.write_all(original.bytes())
-                                    .map_err(|error| error.to_string())?;
-                                temp.persist(path).map_err(|error| error.to_string())?;
-                                Ok(())
-                            })();
-                            SaveStatus::Finished(match result {
-                                Ok(()) => "已保存原图。".into(),
-                                Err(error) => format!("保存失败。{error}"),
-                            })
-                        })
-                        .await
-                }
-                Ok(Err(error)) => SaveStatus::Finished(format!("无法打开保存对话框。{error}")),
-                _ => SaveStatus::Ready,
-            };
-            let _ = view.update(cx, |view, cx| {
-                view.saving = status;
-                cx.notify();
-            });
-        })
-        .detach();
+    }
+
+    pub(crate) fn open_native(
+        open: OpenLightbox,
+        preferred: LivePhotoPreview,
+        window: &Window,
+        cx: &mut App,
+    ) -> gpui_kit::Result<()> {
+        Self::open_picture_window(open, preferred, None, window, cx)
+    }
+
+    fn open_picture_window(
+        open: OpenLightbox,
+        preferred: LivePhotoPreview,
+        initial: Option<(Photo, Option<Arc<RenderImage>>)>,
+        window: &Window,
+        cx: &mut App,
+    ) -> gpui_kit::Result<()> {
+        let display = window.display(cx).map(|display| display.id());
+        let bounds = Bounds::centered(display, size(px(760.), px(560.)), cx);
+        let toast = &cx.theme().notification;
+        let min_width = (toast.width + toast.margins.left + toast.margins.right).max(px(410.));
+        let mut options = WindowOptions {
+            display_id: display,
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(min_width, px(280.))),
+            window_decorations: Some(WindowDecorations::Client),
+            ..TitleBar::window_options()
+        };
+        if let Some(titlebar) = &mut options.titlebar {
+            titlebar.title = Some("看图器 · GiliGili".into());
+        }
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| Self::with_image(open, preferred, initial, window, cx))
+        })?;
+        Ok(())
     }
 
     fn pop_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(photo) = self.photo().cloned() else {
             return;
         };
-        let pictures = self.pictures.clone();
-        let index = self.index;
-        let rotated = self.rotated.clone();
-        let display = window.display(cx).map(|display| display.id());
-        let bounds = Bounds::centered(display, size(px(660.), px(520.)), cx);
-        let options = WindowOptions {
-            kind: WindowKind::Floating,
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(360.), px(280.))),
-            window_decorations: Some(WindowDecorations::Client),
-            titlebar: None,
-            app_owns_titlebar_drag: true,
-            is_minimizable: false,
-            ..Default::default()
+        let open = OpenLightbox {
+            pictures: self.pictures.clone(),
+            index: self.index,
+            presentation: PicturePresentation::Window,
         };
-        match cx.open_window(options, |window, cx| {
-            cx.new(|cx| {
-                let focus = cx.focus_handle();
-                focus.focus(window, cx);
-                Self {
-                    pictures,
-                    index,
-                    load: Load::Ready(photo),
-                    rotated,
-                    rotation: None,
-                    camera: Camera::default(),
-                    focus,
-                    previous_focus: None,
-                    native: true,
-                    saving: SaveStatus::Ready,
-                    copying: None,
-                    notice: None,
-                }
-            })
-        }) {
-            Ok(_) => self.dismiss(window, cx),
+        match Self::open_picture_window(
+            open,
+            self.preferred,
+            Some((photo, self.rotated.clone())),
+            window,
+            cx,
+        ) {
+            Ok(()) => self.dismiss(window, cx),
             Err(error) => {
                 self.notice = Some(format!("无法打开独立窗口。{error}"));
                 cx.notify();
@@ -471,12 +705,12 @@ impl Lightbox {
                     .child(
                         control("photo-copy", "复制", "复制图片 (⌘/Ctrl+C)")
                             .disabled(!ready || self.copying.is_some())
-                            .on_click(cx.listener(|view, _, _, cx| view.copy(cx))),
+                            .on_click(cx.listener(|view, _, window, cx| view.copy(window, cx))),
                     )
                     .child(
                         control("photo-save", "保存", "保存原图 (⌘/Ctrl+S)")
                             .disabled(!ready || self.saving.pending())
-                            .on_click(cx.listener(|view, _, _, cx| view.save(cx))),
+                            .on_click(cx.listener(|view, _, window, cx| view.save(window, cx))),
                     )
                     .when(!self.native, |bar| {
                         bar.child(
@@ -496,8 +730,101 @@ impl Lightbox {
                                 .font_features(ui::tabular_numbers())
                                 .child(format!("{} / {}", self.index + 1, self.pictures.len())),
                         )
-                    }),
+                    })
+                    .children(self.motion_controls(cx)),
             )
+    }
+
+    fn native_toolbar(
+        &self,
+        scale: f32,
+        resolution: Option<Size<u32>>,
+        cx: &Context<Self>,
+    ) -> TitleBar {
+        let ready = self.photo().is_some();
+        let still = self.motion.is_none();
+        let bar = div()
+            .flex()
+            .items_center()
+            .size_full()
+            .min_w_0()
+            .gap_1()
+            .pr_2()
+            .when_else(
+                self.pictures.len() > 1,
+                |bar| {
+                    bar.child(
+                        icon_control("photo-prev", IconName::ChevronLeft, "上一张 (←)")
+                            .disabled(self.index == 0)
+                            .on_click(cx.listener(|view, _, window, cx| view.turn(-1, window, cx))),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .flex_none()
+                            .font_features(ui::tabular_numbers())
+                            .child(format!("{} / {}", self.index + 1, self.pictures.len())),
+                    )
+                    .child(
+                        icon_control("photo-next", IconName::ChevronRight, "下一张 (→)")
+                            .disabled(self.index + 1 == self.pictures.len())
+                            .on_click(cx.listener(|view, _, window, cx| view.turn(1, window, cx))),
+                    )
+                },
+                |bar| {
+                    bar.children(resolution.map(|size| {
+                        div()
+                            .text_xs()
+                            .text_color(rgb(Palette::DARK.muted))
+                            .font_features(ui::tabular_numbers())
+                            .child(format!("{} × {}", size.width, size.height))
+                    }))
+                },
+            )
+            .children(self.motion_controls(cx))
+            .child(div().flex_1().min_w(px(22.)).h_full())
+            .child(
+                icon_control("photo-smaller", IconName::Minus, "缩小 (-)")
+                    .disabled(!ready || !still)
+                    .on_click(cx.listener(|view, _, window, cx| view.zoom(0.8, None, window, cx))),
+            )
+            .child(
+                control(
+                    "photo-fit",
+                    format!("{:.0}%", scale * 100.),
+                    if self.camera.scale.is_none() {
+                        "原始大小"
+                    } else {
+                        "适应窗口 (0)"
+                    },
+                )
+                .h(px(28.))
+                .font_features(ui::tabular_numbers())
+                .disabled(!ready || !still)
+                .on_click(cx.listener(|view, _, window, cx| view.toggle_size(None, window, cx))),
+            )
+            .child(
+                icon_control("photo-larger", IconName::Plus, "放大 (+)")
+                    .disabled(!ready || !still)
+                    .on_click(cx.listener(|view, _, window, cx| view.zoom(1.25, None, window, cx))),
+            )
+            .child(div().w(px(1.)).h(px(16.)).mx_1().bg(rgba(0xffffff25)))
+            .child(
+                icon_control("photo-copy", IconName::Copy, "复制图片 (⌘/Ctrl+C)")
+                    .disabled(!ready || self.copying.is_some())
+                    .on_click(cx.listener(|view, _, window, cx| view.copy(window, cx))),
+            )
+            .child(
+                icon_control("photo-save", IconName::Download, "保存原图 (⌘/Ctrl+S)")
+                    .disabled(!ready || self.saving.pending())
+                    .on_click(cx.listener(|view, _, window, cx| view.save(window, cx))),
+            );
+        TitleBar::new()
+            .h(NATIVE_BAR_HEIGHT)
+            .pl(px(if cfg!(target_os = "macos") { 78. } else { 8. }))
+            .border_b_0()
+            .bg(rgb(0x0a0c10))
+            .child(bar)
     }
 }
 
@@ -515,11 +842,31 @@ fn control(
         .text_color(rgb(Palette::DARK.ink))
 }
 
+fn icon_control(id: &'static str, icon: IconName, tooltip: &'static str) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .size(px(28.))
+        .px_0()
+        .rounded_md()
+        .icon(Icon::new(icon).size(px(15.)))
+        .tooltip(tooltip)
+        .accessibility_label(tooltip)
+        .text_color(rgb(Palette::DARK.ink))
+}
+
 impl Render for Lightbox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         let image = self.image().cloned();
-        let extent = image.as_deref().map(native_size);
+        let extent = image.as_deref().map(|image| native_size(image, window));
+        let resolution = image.as_ref().map(|image| image.size(0).map(u32::from));
+        let still = self.motion.is_none();
+        let motion_has_frame = self
+            .motion
+            .as_ref()
+            .and_then(|motion| motion.as_ref().ok())
+            .is_some_and(|motion| motion.frame.read(cx).current.is_some());
         let frame = extent.map(|native| self.camera.frame(native, viewport));
         let scale = extent.map_or(1., |native| {
             self.camera.scale.unwrap_or_else(|| fit(native, viewport))
@@ -533,11 +880,19 @@ impl Render for Lightbox {
                 photo.original.format().extension().to_ascii_uppercase()
             )
         });
-        let can_pan = extent.is_some_and(|native| {
-            scale > fit(native, viewport)
-                || (tall(native) && native.height * scale > viewport.height - px(128.))
-        });
-        let notice = self.notice.as_deref().or_else(|| self.saving.message());
+        let can_pan = still
+            && extent.is_some_and(|native| {
+                scale > fit(native, viewport)
+                    || (tall(native) && native.height * scale > viewport.height - px(128.))
+            });
+        let notice = self
+            .notice
+            .as_deref()
+            .or_else(|| self.saving.message())
+            .or_else(|| self.motion.as_ref()?.as_ref().err().map(String::as_str));
+        let gallery = cx.weak_entity();
+        let pictures = self.pictures.clone();
+        let picture = pictures[self.index].clone();
         div()
             .id("comment-lightbox")
             .absolute()
@@ -549,8 +904,8 @@ impl Render for Lightbox {
             .track_focus(&self.focus)
             .key_context(KEY_CONTEXT)
             .on_action(cx.listener(|view, _: &ClosePhoto, window, cx| view.dismiss(window, cx)))
-            .on_action(cx.listener(|view, _: &CopyPhoto, _, cx| view.copy(cx)))
-            .on_action(cx.listener(|view, _: &SavePhoto, _, cx| view.save(cx)))
+            .on_action(cx.listener(|view, _: &CopyPhoto, window, cx| view.copy(window, cx)))
+            .on_action(cx.listener(|view, _: &SavePhoto, window, cx| view.save(window, cx)))
             .on_action(cx.listener(|view, _: &PreviousPhoto, window, cx| view.turn(-1, window, cx)))
             .on_action(cx.listener(|view, _: &NextPhoto, window, cx| view.turn(1, window, cx)))
             .on_key_down(cx.listener(Self::key_down))
@@ -608,16 +963,11 @@ impl Render for Lightbox {
                         let gpui_kit::ClickEvent::Mouse(event) = event else {
                             return;
                         };
-                        if frame.is_some_and(|bounds| bounds.contains(&event.down.position)) {
-                            if event.up.click_count == 2
-                                && let Some(native) = extent
-                            {
-                                if view.camera.scale.is_some() {
-                                    view.camera = Camera::default();
-                                } else {
-                                    view.camera.zoom(native, viewport, event.up.position, 1.);
-                                }
-                                cx.notify();
+                        if frame.is_some_and(|bounds| bounds.contains(&event.down.position))
+                            || !still
+                        {
+                            if event.up.click_count == 2 {
+                                view.toggle_size(Some(event.up.position), window, cx);
                             }
                         } else if !view.native
                             && (event.up.position - event.down.position).magnitude() < 5.
@@ -628,7 +978,8 @@ impl Render for Lightbox {
                     .on_scroll(cx.listener(
                         move |view, event: &gpui_kit::ScrollEvent, window, cx| {
                             let delta = event.delta.pixel_delta(px(24.));
-                            if let (Some(native), Some(frame)) = (extent, frame)
+                            if still
+                                && let (Some(native), Some(frame)) = (extent, frame)
                                 && tall(native)
                                 && frame.size.height > viewport.height - px(128.)
                                 && !event.modifiers.control
@@ -647,28 +998,32 @@ impl Render for Lightbox {
                             cx.stop_propagation();
                         },
                     ))
-                    .children(image.zip(frame).map(|(image, frame)| {
-                        div()
-                            .absolute()
-                            .left(frame.origin.x)
-                            .top(frame.origin.y)
-                            .w(frame.size.width)
-                            .h(frame.size.height)
-                            .cursor(if self.camera.drag.is_some() {
-                                CursorStyle::ClosedHand
-                            } else if can_pan {
-                                CursorStyle::OpenHand
-                            } else {
-                                CursorStyle::ZoomIn
-                            })
-                            .child(
-                                img(image)
-                                    .id(("lightbox-picture", self.index))
-                                    .size_full()
-                                    .object_fit(ObjectFit::Fill),
-                            )
-                    }))
+                    .children(image.zip(frame).filter(|_| !motion_has_frame).map(
+                        |(image, frame)| {
+                            div()
+                                .absolute()
+                                .left(frame.origin.x)
+                                .top(frame.origin.y)
+                                .w(frame.size.width)
+                                .h(frame.size.height)
+                                .cursor(if self.camera.drag.is_some() {
+                                    CursorStyle::ClosedHand
+                                } else if can_pan {
+                                    CursorStyle::OpenHand
+                                } else {
+                                    CursorStyle::ZoomIn
+                                })
+                                .child(
+                                    img(image)
+                                        .id(("lightbox-picture", self.index))
+                                        .size_full()
+                                        .object_fit(ObjectFit::Fill),
+                                )
+                        },
+                    ))
+                    .children(self.motion_layer(cx))
                     .children(match &self.load {
+                        _ if motion_has_frame => None,
                         Load::Loading { .. } => Some(
                             div()
                                 .absolute()
@@ -697,9 +1052,69 @@ impl Render for Lightbox {
                                 )),
                         ),
                         Load::Ready(_) => None,
+                    })
+                    .context_menu(move |menu, _, _| {
+                        let save = gallery.clone();
+                        let link = picture.url.clone();
+                        let url = image_url(&link);
+                        let all = pictures.clone();
+                        let menu = menu
+                            .item(
+                                PopupMenuItem::new("保存原图").on_click(move |_, window, cx| {
+                                    let _ = save.update(cx, |view, cx| view.save(window, cx));
+                                }),
+                            )
+                            .item(PopupMenuItem::new("复制图片链接").on_click(
+                                move |_, window, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                                    window.push_notification("已复制图片链接", cx);
+                                },
+                            ));
+                        let menu = if let Some(url) = url {
+                            menu.item(
+                                PopupMenuItem::new("在浏览器打开图片")
+                                    .on_click(move |_, _, cx| cx.open_url(url.as_str())),
+                            )
+                        } else {
+                            menu
+                        };
+                        let menu = if pictures.len() > 1 {
+                            let save = gallery.clone();
+                            menu.item(PopupMenuItem::new("保存全部图片").on_click(
+                                move |_, window, cx| {
+                                    let images =
+                                        all.iter().map(|picture| picture.url.clone()).collect();
+                                    let _ = save.update(cx, |view, cx| {
+                                        view.start_save(Save::All(images), window, cx)
+                                    });
+                                },
+                            ))
+                        } else {
+                            menu
+                        };
+                        if let Some(url) = picture.motion.clone() {
+                            let save = gallery.clone();
+                            menu.item(PopupMenuItem::new("保存 Live Photo 视频").on_click(
+                                move |_, window, cx| {
+                                    let _ = save.update(cx, |view, cx| {
+                                        view.start_save(Save::Video(url.clone()), window, cx)
+                                    });
+                                },
+                            ))
+                        } else {
+                            menu
+                        }
                     }),
             )
-            .child(
+            .children(self.native.then(|| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .child(self.native_toolbar(scale, resolution, cx))
+            }))
+            .children((!self.native).then(|| {
                 div()
                     .absolute()
                     .top_0()
@@ -710,16 +1125,6 @@ impl Render for Lightbox {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .when(self.native, |bar| {
-                        bar.child(
-                            div()
-                                .flex_1()
-                                .h_full()
-                                .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                    window.start_window_move()
-                                }),
-                        )
-                    })
                     .child(
                         div()
                             .flex()
@@ -735,9 +1140,9 @@ impl Render for Lightbox {
                             .child(control("photo-close", "×", "关闭 (Esc)").on_click(
                                 cx.listener(|view, _, window, cx| view.dismiss(window, cx)),
                             )),
-                    ),
-            )
-            .when(self.pictures.len() > 1, |root| {
+                    )
+            }))
+            .when(!self.native && self.pictures.len() > 1, |root| {
                 root.child(
                     div()
                         .absolute()
@@ -787,6 +1192,6 @@ impl Render for Lightbox {
                             .child(notice.to_owned()),
                     )
             }))
-            .child(self.toolbar(scale, cx))
+            .children((!self.native).then(|| self.toolbar(scale, cx)))
     }
 }

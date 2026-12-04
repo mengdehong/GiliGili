@@ -1,4 +1,8 @@
-use std::{num::NonZeroU32, sync::Arc};
+use std::{
+    num::NonZeroU32,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use app_core::danmaku::{
     Danmaku, Draft, Mode, SendColor, SendMode, SendSize, UserHash, segment_index,
@@ -23,7 +27,7 @@ use crate::{
     ui::{Load, theme::player as color},
 };
 
-use super::{Account, Id};
+use super::{Account, Id, Phase, Playback};
 
 const COLORS: [u32; 8] = [
     0xffffff, 0xfe5a61, 0xffa136, 0xffda56, 0x6add83, 0x63dddb, 0x5bb5ff, 0xcc93ff,
@@ -366,7 +370,9 @@ impl DetailView {
         }
         let uid = session.account().mid;
         let api = self.api.clone();
+        let seek_revision = self.seek_revision;
         self.danmaku.notice = None;
+        self.danmaku.send_confirmation = None;
         self.danmaku.write = Some(cx.spawn_in(window, async move |view, cx| {
             let (draft, result) = cx
                 .background_executor()
@@ -382,11 +388,20 @@ impl DetailView {
                 })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
+                let fullscreen = view.is_player_fullscreen(window);
                 let state = &mut view.danmaku;
                 state.write.take();
-                state.notice = Some(match result {
+                match result {
                     Ok(id) => {
+                        if let Some(composer) = &state.composer
+                            && composer.input.read(cx).value().trim() == draft.text
+                        {
+                            composer
+                                .input
+                                .update(cx, |input, cx| input.set_value("", window, cx));
+                        }
                         let row = sent_row(id, uid, draft);
+                        let mode = row.mode;
                         let page = state.pages.entry(segment_index(row.position)).or_default();
                         let rows = Arc::make_mut(&mut page.rows);
                         if !rows.iter().any(|existing| existing.id == id) {
@@ -396,15 +411,37 @@ impl DetailView {
                         }
                         state.sent.insert(id, row);
                         state.rebuild_cues();
-                        if let Some(composer) = &state.composer {
-                            composer
-                                .input
-                                .update(cx, |input, cx| input.set_value("", window, cx));
+                        let style = state.style(fullscreen);
+                        let visible_duration = match mode {
+                            Mode::Top | Mode::Bottom if !style.fixed_to_scroll => {
+                                style.fixed_duration
+                            }
+                            _ => style.scroll_duration,
+                        };
+                        let visible = view.seek_revision == seek_revision
+                            && state.prefs.enabled
+                            && style.opacity > 0.
+                            && !state.has_closed_danmaku()
+                            && state.cues.iter().any(|cue| cue.ids.contains(&id))
+                            && matches!(&view.playback, Playback::Active { status, .. }
+                                if status.phase != Phase::Ended
+                                    && status.danmaku_clock.position(Instant::now()).is_some_and(|(now, _)|
+                                        (0. ..f64::from(visible_duration))
+                                            .contains(&(now - position.as_secs_f64()))));
+                        if !visible {
+                            view.danmaku.send_confirmation = Some(cx.spawn(async |view, cx| {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(1600))
+                                    .await;
+                                let _ = view.update(cx, |view, cx| {
+                                    view.danmaku.send_confirmation = None;
+                                    cx.notify();
+                                });
+                            }));
                         }
-                        "弹幕已发送。".into()
                     }
-                    Err(error) => format!("发送失败。{error}"),
-                });
+                    Err(error) => state.notice = Some(format!("发送失败。{error}")),
+                }
                 cx.notify();
             });
         }));

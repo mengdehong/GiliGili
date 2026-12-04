@@ -334,22 +334,23 @@ impl Login {
         cx.notify();
     }
 
-    fn save_qr(&mut self, pixels: Arc<GrayImage>, cx: &mut Context<Self>) {
+    fn save_qr(&mut self, pixels: Arc<GrayImage>, window: &Window, cx: &mut Context<Self>) {
         let directory = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
         let path = cx.prompt_for_new_path(&directory, Some("bilibili-login.png"));
-        self.saving_qr = Some(cx.spawn(async move |view, cx| {
+        self.saving_qr = Some(cx.spawn_in(window, async move |view, cx| {
             let result = match path.await {
                 Ok(Ok(Some(path))) => {
                     cx.background_executor()
                         .spawn(async move {
                             pixels
-                                .save_with_format(path, ImageFormat::Png)
+                                .save_with_format(&path, ImageFormat::Png)
+                                .map(|()| path)
                                 .map_err(|error| format!("无法保存二维码：{error}"))
                         })
                         .await
                 }
                 Ok(Ok(None)) | Err(_) => {
-                    let _ = view.update(cx, |this, cx| {
+                    let _ = view.update_in(cx, |this, _, cx| {
                         this.saving_qr = None;
                         cx.notify();
                     });
@@ -357,9 +358,15 @@ impl Login {
                 }
                 Ok(Err(_)) => Err("无法打开保存对话框".into()),
             };
-            let _ = view.update(cx, |this, cx| {
+            let _ = view.update_in(cx, |this, window, cx| {
                 this.saving_qr = None;
-                this.notice = Some(result.err().unwrap_or_else(|| "已保存二维码".into()));
+                match result {
+                    Ok(path) => {
+                        this.notice = None;
+                        window.push_notification(format!("二维码已保存到 {}", path.display()), cx);
+                    }
+                    Err(error) => this.notice = Some(error),
+                }
                 cx.notify();
             });
         }));
@@ -555,7 +562,9 @@ impl Login {
                                     self.saving_qr.is_some(),
                                 )
                                 .on_click(cx.listener(
-                                    move |view, _, _, cx| view.save_qr(pixels.clone(), cx),
+                                    move |view, _, window, cx| {
+                                        view.save_qr(pixels.clone(), window, cx)
+                                    },
                                 )),
                             ),
                     )

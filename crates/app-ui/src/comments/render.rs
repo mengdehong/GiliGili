@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, ops::Range, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    sync::Arc,
+};
 
 use app_core::{
     article::ArticleSource,
@@ -11,7 +15,7 @@ use gpui_kit::{
     assets::IconName,
     base::{SelectableText, TextSelection},
     component::{
-        Disableable, Icon, Selectable, Sizable,
+        Disableable, Icon, Selectable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         collapsible::Collapsible,
         input::{Input, Textarea},
@@ -41,6 +45,7 @@ const REPLY_INDENT: f32 = AVATAR_SIZE + COMMENT_GAP;
 const BODY_MAX_WIDTH: f32 = 720.;
 const COMMENT_SORTS: [Sort; 2] = [Sort::Hot, Sort::New];
 const THREAD_MODES: [ThreadMode; 2] = [ThreadMode::List, ThreadMode::Tree];
+const INLINE_REPLY_LIMIT: usize = 12;
 
 impl Render for CommentsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -346,6 +351,26 @@ impl CommentsView {
                 }))
                 .into_any_element(),
         };
+        let heading = self
+            .section_heading
+            .as_ref()
+            .and_then(|heading| heading(cx))
+            .unwrap_or_else(|| {
+                flow()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(if show_main {
+                        "评论"
+                    } else {
+                        "已屏蔽作者"
+                    }))
+                    .children(count.map(|count| {
+                        div()
+                            .text_xs()
+                            .text_color(rgb(self.palette.muted))
+                            .font_features(ui::tabular_numbers())
+                            .child(ui::grouped_count(count))
+                    }))
+                    .into_any_element()
+            });
         div()
             .id("comment-section")
             .anchor_scroll(Some(self.top.clone()))
@@ -354,26 +379,7 @@ impl CommentsView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                flow()
-                    .justify_between()
-                    .child(
-                        flow()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(if show_main {
-                                "评论"
-                            } else {
-                                "已屏蔽作者"
-                            }))
-                            .children(count.map(|count| {
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(self.palette.muted))
-                                    .font_features(ui::tabular_numbers())
-                                    .child(ui::grouped_count(count))
-                            })),
-                    )
-                    .child(controls),
-            )
+            .child(flow().justify_between().child(heading).child(controls))
             .when(show_main, |body| body.child(self.editor(window, cx)))
             .children(self.notice.as_ref().map(|notice| {
                 div()
@@ -610,24 +616,68 @@ impl CommentsView {
                     })),
             )
             .when(replies.next.is_none(), |bar| {
-                let export = std::iter::once((replies.root.clone(), 0))
-                    .chain(
-                        thread
-                            .rows(0, |row| self.visible(row))
-                            .into_iter()
-                            .map(|row| (row.comment.clone(), row.depth)),
-                    )
-                    .collect::<Vec<_>>();
                 bar.child(
                     Button::new("export-thread")
                         .ghost()
                         .label("保存评论链 PNG")
                         .disabled(self.work.is_some())
-                        .on_click(
-                            cx.listener(move |view, _, _, cx| view.export(export.clone(), cx)),
-                        ),
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            if let Some(thread) = view.inline_thread()
+                                && let Load::Ready(replies) = &thread.data
+                            {
+                                let export = std::iter::once((replies.root.clone(), 0))
+                                    .chain(
+                                        thread
+                                            .rows(0, |row| view.visible(row))
+                                            .into_iter()
+                                            .map(|row| (row.comment.clone(), row.depth)),
+                                    )
+                                    .collect();
+                                view.export(export, window, cx);
+                            }
+                        })),
                 )
             });
+        let rows = if rows.len() > INLINE_REPLY_LIMIT {
+            thread.layout_rows(&rows);
+            let indices: HashMap<_, _> = replies
+                .items
+                .iter()
+                .enumerate()
+                .map(|(index, row)| (row.id, index))
+                .collect();
+            let rows: Vec<_> = rows
+                .iter()
+                .map(|row| (indices[&row.comment.id], row.depth, row.branch))
+                .collect();
+            let owner = cx.weak_entity();
+            let root = thread.root;
+            ui::nested_list(&thread.list, px(442.), move |index, window, cx| {
+                owner
+                    .update(cx, |view, cx| {
+                        let Some((index, depth, branch)) = rows.get(index).copied() else {
+                            return div().into_any_element();
+                        };
+                        if let Some(thread) = view.inline_thread()
+                            && thread.root == root
+                            && let Load::Ready(replies) = &thread.data
+                            && let Some(comment) = replies.items.get(index)
+                        {
+                            view.card(comment, depth, branch, window, cx)
+                                .into_any_element()
+                        } else {
+                            div().into_any_element()
+                        }
+                    })
+                    .unwrap_or_else(|_| div().into_any_element())
+            })
+        } else {
+            thread.reveal.take();
+            div().flex().flex_col().children(
+                rows.into_iter()
+                    .map(|row| self.card(row.comment, row.depth, row.branch, window, cx)),
+            )
+        };
         div()
             .flex()
             .flex_col()
@@ -653,10 +703,7 @@ impl CommentsView {
                     )
                 },
             )
-            .children(
-                rows.into_iter()
-                    .map(|row| self.card(row.comment, row.depth, row.branch, window, cx)),
-            )
+            .child(rows)
             .when(replies.items.is_empty(), |body| {
                 body.child(ui::notice(self.palette, "暂无回复", None))
             })
@@ -857,8 +904,8 @@ impl CommentsView {
                     )
                 })
                 .disabled(busy)
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.action(id, Action::Vote { previous, next }, cx)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.action(id, Action::Vote { previous, next }, window, cx)
                 }))
         };
         let reply = row.clone();
@@ -959,14 +1006,16 @@ impl CommentsView {
                     }),
                 )
                 .item(
-                    PopupMenuItem::new("复制评论链接").on_click(move |_, _, cx| {
+                    PopupMenuItem::new("复制评论链接").on_click(move |_, window, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                        window.push_notification("已复制评论链接", cx);
                     }),
                 )
                 .item(
-                    PopupMenuItem::new("保存评论 PNG").on_click(move |_, _, cx| {
-                        let _ = handle
-                            .update(cx, |view, cx| view.export(vec![(export.clone(), 0)], cx));
+                    PopupMenuItem::new("保存评论 PNG").on_click(move |_, window, cx| {
+                        let _ = handle.update(cx, |view, cx| {
+                            view.export(vec![(export.clone(), 0)], window, cx);
+                        });
                     }),
                 );
             if own {
@@ -989,9 +1038,10 @@ impl CommentsView {
                 let handle = view.clone();
                 menu = menu.item(
                     PopupMenuItem::new(if pinned { "取消置顶" } else { "置顶" }).on_click(
-                        move |_, _, cx| {
-                            let _ = handle
-                                .update(cx, |view, cx| view.action(id, Action::Pin(!pinned), cx));
+                        move |_, window, cx| {
+                            let _ = handle.update(cx, |view, cx| {
+                                view.action(id, Action::Pin(!pinned), window, cx)
+                            });
                         },
                     ),
                 );
@@ -1008,9 +1058,15 @@ impl CommentsView {
                     let handle = view.clone();
                     let name = author_name.clone();
                     menu = menu.item(PopupMenuItem::new("屏蔽评论作者").on_click(
-                        move |_, _, cx| {
-                            let _ = handle
-                                .update(cx, |view, cx| view.change_block(uid, Some(&name), cx));
+                        move |_, window, cx| {
+                            let _ = handle.update(cx, |view, cx| {
+                                if view.change_block(uid, Some(&name), cx) {
+                                    window.push_notification(
+                                        format!("已在本地屏蔽 {name} 的评论"),
+                                        cx,
+                                    );
+                                }
+                            });
                         },
                     ));
                 }
@@ -1466,9 +1522,13 @@ impl CommentsView {
                         Button::new("report-block-author")
                             .label("本地屏蔽")
                             .disabled(self.work.is_some())
-                            .on_click(cx.listener(move |view, _, _, cx| {
+                            .on_click(cx.listener(move |view, _, window, cx| {
                                 if view.change_block(uid, Some(&name), cx) {
                                     view.composer.report = None;
+                                    window.push_notification(
+                                        format!("已在本地屏蔽 {name} 的评论"),
+                                        cx,
+                                    );
                                 }
                             }))
                     }))
@@ -1477,7 +1537,7 @@ impl CommentsView {
                             .primary()
                             .label("提交举报")
                             .disabled(self.work.is_some())
-                            .on_click(cx.listener(|view, _, _, cx| view.report(cx))),
+                            .on_click(cx.listener(|view, _, window, cx| view.report(window, cx))),
                     )
                     .child(
                         Button::new("cancel-report")

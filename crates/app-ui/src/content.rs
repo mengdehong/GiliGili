@@ -7,7 +7,7 @@ mod resize;
 
 pub(crate) use feed::{HomeFeed, HomeFeeds, local_blocks, related_videos};
 pub(crate) use grid::{BrowseCardLayout, CardGrid};
-pub(crate) use resize::BrowseResize;
+pub(crate) use resize::{BrowseResize, ReadingPage};
 
 use resize::BrowsePane;
 
@@ -133,9 +133,7 @@ impl MainView {
         if !can_resize {
             self.cancel_browse_resize();
         }
-        let inner = pane.map_or(inner, |pane| {
-            self.browse_resize.width(pane, self.settings.browse_width)
-        });
+        let inner = pane.map_or(inner, |pane| self.browse_resize.width(pane, &self.settings));
         let grid = browse.then(|| CardGrid::browse(inner, &self.settings));
         let body = match (page, grid) {
             (Page::Home(tab), Some(grid)) => {
@@ -150,9 +148,16 @@ impl MainView {
             _ => div().into_any_element(),
         };
         let overlay = match (pane, grid) {
-            (Some(pane), Some(grid)) if can_resize => {
-                Some(self.browse_resize_overlay(pane, inner, grid, palette, window, cx))
-            }
+            (Some(pane), Some(grid)) if pane.can_resize() => Some(self.browse_resize_overlay(
+                pane,
+                inner,
+                grid,
+                can_resize,
+                &state.scroll,
+                palette,
+                window,
+                cx,
+            )),
             _ => None,
         };
         let scroll = div()

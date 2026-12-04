@@ -76,7 +76,7 @@ use detail::{DanmakuPreferences, DetailView, OpenRelated, SearchText, SeasonEven
 use dynamics_view::{DynamicsEvent, DynamicsView, Screen as DynamicsScreen};
 use favorites_view::FavoritesView;
 use gallery::{
-    CloseGallery, CoverActivation, CoverPress, Gallery, Lightbox, OpenGallery, OpenLightbox,
+    CloseGallery, CoverActivation, CoverPress, Gallery, Lightbox, OpenLightbox, PicturePresentation,
 };
 use incognito::Incognito;
 use library_view::LibraryView;
@@ -97,7 +97,7 @@ use search_view::{OpenContent, SearchView};
 use space_view::{SpaceEvent, SpaceView};
 use ui::Palette;
 
-use app_core::backup::LocalData;
+use app_core::backup::{CustomFont, FontChange, FontFile, LocalData};
 use media_core::playback::Backend;
 use platform::{APP_NAME, web_login};
 
@@ -199,16 +199,31 @@ impl Global for CurrentSettings {}
 struct InterfaceFonts {
     default: String,
     installed: Vec<String>,
+    loaded: Option<u64>,
+    stored: Option<FontFile>,
 }
 
 impl Global for InterfaceFonts {}
 
 impl InterfaceFonts {
-    fn new(default: String, cx: &gpui_kit::App) -> Self {
+    fn new(default: String, stored: Option<FontFile>, cx: &gpui_kit::App) -> Self {
         Self {
             default,
             installed: cx.text_system().all_font_names(),
+            loaded: stored.as_ref().map(|file| file.content_id),
+            stored,
         }
+    }
+
+    fn apply_change(change: FontChange, cx: &mut gpui_kit::App) {
+        cx.global_mut::<Self>().stored = match change {
+            FontChange::Installed(file) => Some(file),
+            FontChange::Removed => None,
+        };
+    }
+
+    fn restart_needed(&self) -> bool {
+        self.loaded != self.stored.as_ref().map(|file| file.content_id)
     }
 
     fn selected<'a>(&'a self, settings: &'a Settings) -> Option<&'a str> {
@@ -528,7 +543,9 @@ impl MainView {
             StartupRoute::Page(Page::Section(Destination::Dynamics)) => {
                 Self::dynamics_route(DynamicsScreen::Feed, window, cx)
             }
-            StartupRoute::Page(page) => Self::list_route(page, &settings, &account_view, window, cx),
+            StartupRoute::Page(page) => {
+                Self::list_route(page, &settings, &account_view, window, cx)
+            }
         };
         let mut view = Self {
             focus,
@@ -1004,12 +1021,6 @@ impl MainView {
                     view.open_content_url(url.as_str(), view.settings.browser, window, cx)
                 }
                 DynamicsEvent::Share(card) => view.share_message(card.clone(), window, cx),
-                DynamicsEvent::Comments(content, url) => {
-                    view.leave_current(window, cx);
-                    let comments = cx.new(|cx| CommentsView::page_with_content(content.clone(), url.clone(), window, cx));
-                    view.history.push(Route::Comments(comments));
-                    view.show_current(window, cx);
-                }
             }
         });
         let toolbar = cx.observe_in(&dynamics, window, |view, dynamics, _, cx| {
@@ -1353,10 +1364,26 @@ impl MainView {
             window,
             |view, detail, event: &DanmakuPreferences, window, cx| {
                 if matches!(view.history.current(), Route::Detail { view: current, .. } if current == detail) {
+                    let already_blocked = if let DanmakuPreferences::AddKeyword(keyword) = event {
+                        cx.global::<CurrentSettings>().0.danmaku.has_keyword(keyword)
+                    } else {
+                        false
+                    };
                     view.edit_settings(window, cx, |settings| event.apply(&mut settings.danmaku));
                     detail.update(cx, |detail, cx| {
                         detail.set_danmaku_preferences(view.settings.danmaku.clone(), view.settings_error.clone(), cx);
                     });
+                    if let DanmakuPreferences::AddKeyword(keyword) = event
+                        && view.settings_error.is_none()
+                        && view.settings.danmaku.has_keyword(keyword)
+                    {
+                        let message = if already_blocked {
+                            "该内容已在全局弹幕屏蔽词中。"
+                        } else {
+                            "已加入全局屏蔽词，将屏蔽包含该词的弹幕。"
+                        };
+                        window.push_notification(message, cx);
+                    }
                 }
             },
         );
@@ -1418,6 +1445,7 @@ impl MainView {
     }
 
     fn leave_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.scale = cx.global::<CurrentSettings>().0.scale;
         self.cancel_browse_resize();
         self.clear_history_swipe_for_page_change(cx);
         self.cover_press.take();
@@ -1530,6 +1558,7 @@ impl MainView {
             }),
             cx.observe_window_visibility(window, |view, visibility, window, cx| {
                 if !visibility.is_visible() {
+                    view.cancel_sidebar_drag(cx);
                     view.cancel_history_swipe(cx);
                     if view.cancel_browse_resize() {
                         cx.notify();
@@ -1541,7 +1570,7 @@ impl MainView {
             cx.observe_window_activation(window, |view, window, cx| {
                 cx.notify();
                 if !window.is_window_active() {
-                    view.cancel_sidebar_drag(window, cx);
+                    view.cancel_sidebar_drag(cx);
                     view.cancel_history_swipe(cx);
                     view.cancel_browse_resize();
                     view.stop_feed_preview(window, cx);
@@ -1585,7 +1614,7 @@ impl MainView {
         }
         if direction < 0
             && let Route::Dynamics { view, .. } = self.history.current()
-            && view.update(cx, |dynamics, cx| dynamics.dismiss(cx))
+            && view.update(cx, |dynamics, cx| dynamics.dismiss(window, cx))
         {
             return;
         }
@@ -1836,16 +1865,32 @@ impl Render for MainView {
                 (None, view.into_any_element())
             }
             Route::Dynamics { view, .. } => {
+                let reading_scroll = view.read(cx).reading_scroll();
+                let (column_width, rails) = if let Some((page, scroll)) = reading_scroll {
+                    let (width, rails) =
+                        self.reading_width_and_rails(page, width, &scroll, palette, window, cx);
+                    (Some(width), Some(rails))
+                } else {
+                    self.cancel_browse_resize();
+                    (None, None)
+                };
                 view.update(cx, |dynamics, cx| {
-                    dynamics.set_layout(
-                        width,
-                        palette,
-                        &self.settings.dynamics,
-                        self.settings.comments.emote_hints,
-                        cx,
-                    )
+                    dynamics.set_layout(width, column_width, palette, &self.settings, cx)
                 });
-                (None, view.into_any_element())
+                let content = match rails {
+                    Some(rails) => div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .size_full()
+                        .child(view)
+                        .child(rails)
+                        .into_any_element(),
+                    None => view.into_any_element(),
+                };
+                (None, content)
             }
             Route::Space { view, .. } => {
                 view.update(cx, |space, cx| {
@@ -1878,8 +1923,7 @@ impl Render for MainView {
         let titlebar = (!player_fullscreen)
             .then(|| desktop::titlebar(window, cx))
             .flatten();
-        let sidebar_bar =
-            sidebar.map(|layout| self.sidebar_bar(active, layout, palette, window, cx));
+        let sidebar_bar = sidebar.map(|layout| self.sidebar_bar(active, layout, palette, cx));
         let toolbar = (!player_fullscreen)
             .then(|| self.toolbar(sidebar_width, titlebar.is_some(), palette, window, cx));
         let (titlebar, toolbar) = if let Some(titlebar) = titlebar {
@@ -1969,15 +2013,15 @@ impl Render for MainView {
             .capture_any_mouse_up(cx.listener(
                 |view, event: &gpui_kit::MouseUpEvent, window, cx| {
                     if event.button == gpui_kit::MouseButton::Left {
-                        view.finish_sidebar_drag(window, cx);
+                        view.finish_sidebar_drag(event, window, cx);
                         view.cover_press.take();
                     }
                 },
             ))
             .on_mouse_up_out(
                 gpui_kit::MouseButton::Left,
-                cx.listener(|view, _, window, cx| {
-                    view.finish_sidebar_drag(window, cx);
+                cx.listener(|view, event, window, cx| {
+                    view.finish_sidebar_drag(event, window, cx);
                     view.cover_press.take();
                 }),
             )
@@ -2004,9 +2048,7 @@ impl Render for MainView {
                 }
             }))
             .on_action(cx.listener(|view, _: &NewWindow, _, cx| view.open_window(cx)))
-            .on_action(
-                cx.listener(|view, _: &ToggleSidebar, window, cx| view.toggle_sidebar(window, cx)),
-            )
+            .on_action(cx.listener(|view, _: &ToggleSidebar, _, cx| view.toggle_sidebar(cx)))
             .on_action(cx.listener(|view, _: &RefreshRecommendations, _, cx| {
                 if matches!(
                     view.history.current(),
@@ -2026,23 +2068,28 @@ impl Render for MainView {
             .on_action(cx.listener(|view, action: &OpenSpace, window, cx| {
                 view.open_space(action.0, window, cx)
             }))
-            .on_action(cx.listener(|view, action: &OpenGallery, window, cx| {
-                if action.photos.get(action.index).is_none() {
-                    return;
-                }
-                view.close_gallery(Some(window), cx);
-                view.gallery =
-                    Some(cx.new(|cx| {
-                        Gallery::new(action.clone(), view.settings.live_photo, window, cx)
-                    }));
-                cx.notify();
-            }))
             .on_action(cx.listener(|view, action: &OpenLightbox, window, cx| {
                 if action.pictures.get(action.index).is_none() {
                     return;
                 }
                 view.close_gallery(Some(window), cx);
-                view.lightbox = Some(cx.new(|cx| Lightbox::new(action.clone(), window, cx)));
+                match action.presentation {
+                    PicturePresentation::Overlay => {
+                        view.lightbox = Some(cx.new(|cx| {
+                            Lightbox::new(action.clone(), view.settings.live_photo, window, cx)
+                        }));
+                    }
+                    PicturePresentation::Window => {
+                        if let Err(error) = Lightbox::open_native(
+                            action.clone(),
+                            view.settings.live_photo,
+                            window,
+                            cx,
+                        ) {
+                            window.push_notification(format!("无法打开看图器。{error}"), cx);
+                        }
+                    }
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|view, _: &CloseGallery, window, cx| {
@@ -2122,15 +2169,25 @@ fn register_local_font(
     local: &dyn LocalData<Settings>,
     cx: &mut gpui_kit::App,
 ) -> Result<(), String> {
-    if let Some(font) = local.load_font()? {
-        cx.text_system()
-            .add_fonts(vec![Cow::Owned(font.bytes)])
-            .map_err(|_| "无法加载自定义字体。".to_owned())?;
-        cx.set_global(InterfaceFonts::new(font.family, cx));
-    } else {
-        cx.set_global(InterfaceFonts::new(ui::theme::font_family(cx), cx));
-    }
-    Ok(())
+    let mut default = ui::theme::font_family(cx);
+    let mut stored = None;
+    let result = local.load_font().and_then(|font| {
+        if let Some(CustomFont {
+            file,
+            bytes,
+            family,
+        }) = font
+        {
+            stored = Some(file);
+            cx.text_system()
+                .add_fonts(vec![Cow::Owned(bytes)])
+                .map_err(|_| "无法加载自定义字体。".to_owned())?;
+            default = family;
+        }
+        Ok(())
+    });
+    cx.set_global(InterfaceFonts::new(default, stored, cx));
+    result
 }
 
 pub fn run(
@@ -2188,9 +2245,8 @@ pub fn run(
     };
     #[cfg(target_os = "linux")]
     let (app, prepare) = {
-        let (platform, prepare) = gpui_linux::current_platform_with_startup(false, || {
-            std::thread::spawn(prepare)
-        });
+        let (platform, prepare) =
+            gpui_linux::current_platform_with_startup(false, || std::thread::spawn(prepare));
         (gpui_kit::Application::with_platform(platform), prepare)
     };
     #[cfg(not(target_os = "linux"))]
@@ -2231,7 +2287,6 @@ pub fn run(
         if let Err(error) = register_local_font(local.as_ref(), cx) {
             local.record_error("自定义字体加载失败", &error);
             settings_error.get_or_insert(error);
-            cx.set_global(InterfaceFonts::new(ui::theme::font_family(cx), cx));
         }
         cx.set_global(history);
         cx.set_global(Services {

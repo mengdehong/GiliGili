@@ -220,6 +220,8 @@ pub struct DynamicsPrefs {
     pub check_after_publish: bool,
     pub keywords: Vec<String>,
     pub hide_commercial: bool,
+    pub(crate) feed_width: Option<BrowseWidth>,
+    pub(crate) detail_width: Option<BrowseWidth>,
 }
 
 impl Default for DynamicsPrefs {
@@ -229,6 +231,8 @@ impl Default for DynamicsPrefs {
             check_after_publish: false,
             keywords: Vec::new(),
             hide_commercial: false,
+            feed_width: None,
+            detail_width: None,
         }
     }
 }
@@ -272,6 +276,10 @@ impl BrowseWidth {
 
     pub(crate) fn from_fraction(fraction: f32) -> Self {
         Self(((fraction * f32::from(Self::FULL)).round() as u16).clamp(1, Self::FULL - 1))
+    }
+
+    fn normalize(&mut self) {
+        self.0 = self.0.clamp(1, Self::FULL);
     }
 
     pub(crate) fn fraction(self) -> f32 {
@@ -330,7 +338,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             font_family: None,
             reduce_motion: false,
-            scale: 100,
+            scale: Self::DEFAULT_SCALE,
             wide_layout: true,
             browse_width: BrowseWidth::default(),
             home_card_width: 232,
@@ -358,12 +366,23 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub(crate) const DEFAULT_SCALE: u16 = 100;
+    pub(crate) const SCALE_RANGE: std::ops::RangeInclusive<u16> = 50..=200;
+
     pub(crate) fn normalize(&mut self) {
         self.navigation.normalize();
         self.shortcuts.normalize();
         Placement::normalize(&mut self.library, &Library::ALL);
-        self.scale = self.scale.clamp(50, 200);
-        self.browse_width.0 = self.browse_width.0.clamp(1, BrowseWidth::FULL);
+        self.scale = self
+            .scale
+            .clamp(*Self::SCALE_RANGE.start(), *Self::SCALE_RANGE.end());
+        self.browse_width.normalize();
+        for width in [&mut self.dynamics.feed_width, &mut self.dynamics.detail_width]
+            .into_iter()
+            .flatten()
+        {
+            width.normalize();
+        }
         self.home_card_width = self.home_card_width.clamp(160, 520);
         self.list_card_width = self.list_card_width.clamp(160, 520);
         self.comments.fold_lines = self.comments.fold_lines.min(30);
@@ -385,6 +404,10 @@ impl Settings {
 
     pub fn scale(&self) -> f32 {
         f32::from(self.scale) / 100.
+    }
+
+    pub fn network(&self) -> &NetworkPrefs {
+        &self.network
     }
 }
 

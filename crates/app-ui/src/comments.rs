@@ -19,8 +19,8 @@ use app_core::{
     links::CommentAnchor,
 };
 use gpui_kit::{
-    App, Context, EventEmitter, FocusHandle, Pixels, Point, ScrollAnchor, ScrollHandle, Task,
-    Window,
+    AnyElement, App, Context, EventEmitter, FocusHandle, Pixels, Point, ScrollAnchor, ScrollHandle,
+    Task, Window, component::WindowExt,
 };
 use http::HeaderValue;
 use url::Url;
@@ -105,6 +105,8 @@ struct ThreadButtons {
     back: FocusHandle,
 }
 
+type SectionHeading = Box<dyn Fn(&App) -> Option<AnyElement>>;
+
 pub struct CommentsView {
     api: Application,
     source: Option<Source>,
@@ -112,6 +114,7 @@ pub struct CommentsView {
     content: Load<Content>,
     page: Load<Page>,
     panel: Panel,
+    section_heading: Option<SectionHeading>,
     reader: Result<Reader, RequestError>,
     blocked: Vec<BlockedAuthor>,
     sort: Sort,
@@ -142,7 +145,7 @@ pub struct CommentsView {
 impl EventEmitter<CommentCountChanged> for CommentsView {}
 
 impl CommentsView {
-    pub fn video(
+    pub fn inline(
         content: Content,
         url: Url,
         anchor: Option<CommentAnchor>,
@@ -200,6 +203,7 @@ impl CommentsView {
             content,
             page: Load::Loading,
             panel: Panel::Comments,
+            section_heading: None,
             reader: Reader::selected(&crate::application(cx)),
             blocked: Vec::new(),
             sort: Sort::Hot,
@@ -233,6 +237,13 @@ impl CommentsView {
         view.load_blocked(cx);
         view.start(cx);
         view
+    }
+
+    pub(crate) fn set_section_heading(
+        &mut self,
+        heading: impl Fn(&App) -> Option<AnyElement> + 'static,
+    ) {
+        self.section_heading = Some(Box::new(heading));
     }
 
     pub fn set_layout(
@@ -529,8 +540,12 @@ impl CommentsView {
         }
     }
 
+    pub(crate) fn has_panel(&self) -> bool {
+        !matches!(self.panel, Panel::Comments)
+    }
+
     pub(crate) fn dismiss_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if matches!(self.panel, Panel::Comments) {
+        if !self.has_panel() {
             return false;
         }
         self.close_panel(window, cx);
@@ -541,6 +556,9 @@ impl CommentsView {
         self.selected = Some(id);
         self.scroll_to_selected = true;
         self.expanded.insert(id);
+        if let Some(thread) = self.inline_thread() {
+            thread.reveal.set(Some(id));
+        }
     }
 
     fn load_blocked(&mut self, cx: &Context<Self>) {
@@ -555,6 +573,7 @@ impl CommentsView {
     }
 
     fn change_block(&mut self, uid: Id, name: Option<&str>, cx: &mut Context<Self>) -> bool {
+        self.notice = None;
         let result = cx.global::<LocalHistory>().store().and_then(|store| {
             match name {
                 Some(name) => store.block_author(uid, name),
@@ -569,14 +588,6 @@ impl CommentsView {
                 if name.is_some() {
                     self.selected = None;
                 }
-                self.notice = Some(
-                    if name.is_some() {
-                        "已屏蔽作者"
-                    } else {
-                        "已解除屏蔽"
-                    }
-                    .into(),
-                );
             }
             Err(error) => self.notice = Some(format!("无法保存屏蔽设置。{error}")),
         }
@@ -648,7 +659,7 @@ impl CommentsView {
         cx.notify();
     }
 
-    fn action(&mut self, id: Id, action: Action, cx: &mut Context<Self>) {
+    fn action(&mut self, id: Id, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let Some(account) = self.writer(cx) else {
             if let Some(message) = self.notice.take() {
                 self.row_notice = Some((id, message));
@@ -661,7 +672,7 @@ impl CommentsView {
         let api = self.api.clone();
         self.row_notice = None;
         let uid = self.uid();
-        self.work = Some(cx.spawn(async move |view, cx| {
+        self.work = Some(cx.spawn_in(window, async move |view, cx| {
             let (action, result) = cx
                 .background_executor()
                 .spawn(async move {
@@ -671,10 +682,12 @@ impl CommentsView {
                     (action, result)
                 })
                 .await;
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 view.work.take();
                 match result {
-                    Ok(()) if view.uid() == uid => view.apply_action(subject, id, action, cx),
+                    Ok(()) if view.uid() == uid => {
+                        view.apply_action(subject, id, action, window, cx)
+                    }
                     Ok(()) => {}
                     Err(error) if matches!(action, Action::Report { .. }) => {
                         view.notice = Some(error.to_string());
@@ -687,7 +700,14 @@ impl CommentsView {
         cx.notify();
     }
 
-    fn apply_action(&mut self, subject: Subject, id: Id, action: Action, cx: &mut Context<Self>) {
+    fn apply_action(
+        &mut self,
+        subject: Subject,
+        id: Id,
+        action: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match action {
             Action::Vote { next, .. } => {
                 self.edit_comment(id, |row| {
@@ -734,7 +754,6 @@ impl CommentsView {
                 if matches!(self.page, Load::Loading) && matches!(self.panel, Panel::Comments) {
                     self.load_page(true, cx);
                 }
-                self.notice = Some("已删除评论。".into());
             }
             Action::Pin(pin) => {
                 if let Load::Ready(page) = &mut self.page {
@@ -762,19 +781,11 @@ impl CommentsView {
                         None => 2,
                     });
                 }
-                self.row_notice = Some((
-                    id,
-                    if pin {
-                        "已置顶评论。"
-                    } else {
-                        "已取消置顶。"
-                    }
-                    .into(),
-                ));
             }
             Action::Report { .. } => {
                 self.composer.report = None;
-                self.notice = Some("已提交举报。".into());
+                self.notice = None;
+                window.push_notification("已提交举报", cx);
             }
         }
         cx.notify();

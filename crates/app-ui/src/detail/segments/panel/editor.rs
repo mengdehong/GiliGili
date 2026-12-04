@@ -316,9 +316,9 @@ impl DetailView {
             Fill::End => status.duration,
             Fill::Current => {
                 if !matches!(progress, Progress::Following) || status.confirmed_position.is_none() {
-                    self.segments.panel.feedback = Some(Err(RequestError::Unavailable(
+                    self.segments.panel.feedback = Some(RequestError::Unavailable(
                         "请等待播放位置确认后再填入当前位置。".into(),
-                    )));
+                    ));
                     cx.notify();
                     return;
                 }
@@ -358,7 +358,7 @@ impl DetailView {
         let spec = match self.segments.panel.drafts[index].spec(index, duration, cx) {
             Ok(spec) => spec,
             Err(error) => {
-                self.segments.panel.feedback = Some(Err(error));
+                self.segments.panel.feedback = Some(error);
                 cx.notify();
                 return;
             }
@@ -393,11 +393,9 @@ impl DetailView {
                 panel.confirmation = Some(Write::Submit(segments));
             }
             Ok(_) => {
-                panel.feedback = Some(Err(RequestError::Unavailable(
-                    "请先添加要提交的片段。".into(),
-                )))
+                panel.feedback = Some(RequestError::Unavailable("请先添加要提交的片段。".into()))
             }
-            Err(error) => panel.feedback = Some(Err(error)),
+            Err(error) => panel.feedback = Some(error),
         }
         cx.notify();
     }

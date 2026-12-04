@@ -1,4 +1,4 @@
-use gpui_kit::{Context, ScrollEvent, Window};
+use gpui_kit::{Context, ScrollEvent, Window, component::WindowExt};
 
 use crate::{
     detail::{
@@ -34,7 +34,7 @@ impl LiveView {
         } else {
             window.focused(cx)
         };
-        self.panel = None;
+        self.close_control_panel();
         self.controls_locked = false;
         self.controls_hovered = false;
         self.controls_timer.take();
@@ -106,7 +106,7 @@ impl LiveView {
     pub(super) fn toggle_control_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.controls_locked = !self.controls_locked;
         if self.controls_locked {
-            self.panel = None;
+            self.close_control_panel();
             self.controls_timer.take();
         } else {
             self.show_controls(window, cx);
@@ -116,7 +116,7 @@ impl LiveView {
     }
 
     pub(crate) fn dismiss_player(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.panel.take().is_some() {
+        if self.close_control_panel() {
             window.focus(&self.focus, cx);
             self.show_controls(window, cx);
             cx.notify();
@@ -164,7 +164,7 @@ impl LiveView {
                 self.player_window.enter(window, cx)
             }
             Shortcut::Lock if fullscreen => self.toggle_control_lock(window, cx),
-            Shortcut::Screenshot if fullscreen => self.take_screenshot(cx),
+            Shortcut::Screenshot if fullscreen => self.take_screenshot(window, cx),
             Shortcut::SkipOrCompose => {
                 if fullscreen {
                     self.toggle_fullscreen(window, cx);
@@ -215,25 +215,26 @@ impl LiveView {
         false
     }
 
-    fn take_screenshot(&mut self, cx: &mut Context<Self>) {
+    fn take_screenshot(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.screenshot.is_some() {
             return;
         }
         let Some(frame) = self.frame.read(cx).current.clone() else {
-            self.feedback = Some("截图失败，当前画面尚未就绪。".into());
-            cx.notify();
+            self.player_hint("截图失败，当前画面尚未就绪。", window, cx);
             return;
         };
         let player = self.active().map(|active| active.player.as_ref());
         let saving = save_png(frame, player, cx.background_executor());
-        self.screenshot = Some(cx.spawn(async move |view, cx| {
+        self.screenshot = Some(cx.spawn_in(window, async move |view, cx| {
             let result = saving.await;
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 view.screenshot = None;
-                view.feedback = Some(match result {
-                    Ok(path) => format!("截图已保存到 {}", path.display()),
-                    Err(error) => format!("截图失败。{error}"),
-                });
+                match result {
+                    Ok(path) => {
+                        window.push_notification(format!("截图已保存到 {}", path.display()), cx);
+                    }
+                    Err(error) => window.push_notification(format!("截图失败。{error}"), cx),
+                }
                 cx.notify();
             });
         }));

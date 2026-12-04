@@ -4,14 +4,14 @@ use std::{
 };
 
 use app_core::{Application, image_url};
-use gpui_kit::{Context, PathPromptOptions};
+use gpui_kit::{Context, Image, PathPromptOptions, Window, component::WindowExt};
+use std::sync::Arc;
 use tempfile::NamedTempFile;
 use url::Url;
 
-use super::Gallery;
-
 pub(super) enum Save {
     Image(String),
+    Original { name: String, image: Arc<Image> },
     Video(Url),
     All(Vec<String>),
 }
@@ -21,7 +21,7 @@ pub(super) enum SaveStatus {
     #[default]
     Ready,
     Pending,
-    Finished(String),
+    Incomplete(String),
 }
 
 impl SaveStatus {
@@ -33,61 +33,75 @@ impl SaveStatus {
         match self {
             Self::Ready => None,
             Self::Pending => Some("正在保存…"),
-            Self::Finished(message) => Some(message),
+            Self::Incomplete(message) => Some(message),
         }
     }
 }
 
-impl Gallery {
-    pub(super) fn save(&mut self, save: Save, cx: &mut Context<Self>) {
-        if self.saving.pending() {
-            return;
-        }
+impl Save {
+    pub(super) fn start<T: 'static>(
+        self,
+        window: &Window,
+        cx: &mut Context<T>,
+        finish: impl FnOnce(&mut T, SaveStatus) + 'static,
+    ) {
+        let save = self;
         let api = crate::application(cx);
-        self.saving = SaveStatus::Pending;
-        cx.notify();
-        cx.spawn(async move |gallery, cx| {
+        cx.spawn_in(window, async move |gallery, cx| {
             let path = if let Save::All(_) = &save {
-                cx.update(|cx| {
+                let Ok(prompt) = cx.update(|_, cx| {
                     cx.prompt_for_paths(PathPromptOptions {
                         files: false,
                         directories: true,
                         multiple: false,
                         prompt: Some("选择保存图片的目录".into()),
                     })
+                }) else {
+                    return;
+                };
+                prompt.await.map(|result| {
+                    result.map(|paths| paths.and_then(|paths| paths.into_iter().next()))
                 })
-                .await
-                .map(|result| result.map(|paths| paths.and_then(|paths| paths.into_iter().next())))
             } else {
                 let directory = dirs::picture_dir()
                     .or_else(dirs::download_dir)
                     .unwrap_or_else(std::env::temp_dir);
                 let name = match &save {
                     Save::Image(url) => filename(url, "bilibili-image.jpg"),
+                    Save::Original { name, .. } => name.clone(),
                     Save::Video(url) => filename(url.as_str(), "live-photo.mp4"),
                     Save::All(_) => unreachable!(),
                 };
-                cx.update(|cx| cx.prompt_for_new_path(&directory, Some(&name)))
-                    .await
+                let Ok(prompt) = cx.update(|_, cx| cx.prompt_for_new_path(&directory, Some(&name)))
+                else {
+                    return;
+                };
+                prompt.await
             };
-            let status = match path {
-                Ok(Ok(Some(path))) => {
-                    let message = cx
-                        .background_executor()
+            let result = match path {
+                Ok(Ok(Some(path))) => Some(
+                    cx.background_executor()
                         .spawn(async move {
-                            match save.write(&api, &path) {
-                                Ok(message) => message,
-                                Err(error) => format!("保存失败。{error}"),
-                            }
+                            save.write(&api, &path)
+                                .map_err(|error| format!("保存失败。{error}"))
                         })
-                        .await;
-                    SaveStatus::Finished(message)
-                }
-                Ok(Err(error)) => SaveStatus::Finished(format!("无法打开保存对话框。{error}")),
-                _ => SaveStatus::Ready,
+                        .await,
+                ),
+                Ok(Err(error)) => Some(Err(format!("无法打开保存对话框。{error}"))),
+                _ => None,
             };
-            let _ = gallery.update(cx, |gallery, cx| {
-                gallery.saving = status;
+            let _ = gallery.update_in(cx, |gallery, window, cx| {
+                let status = match result {
+                    Some(Ok(SaveOutcome::Complete(message))) => {
+                        window.push_notification(message, cx);
+                        SaveStatus::Ready
+                    }
+                    Some(Ok(SaveOutcome::Partial(message)) | Err(message)) => {
+                        SaveStatus::Incomplete(message)
+                    }
+                    None => SaveStatus::Ready,
+                };
+                finish(gallery, status);
                 cx.notify();
             });
         })
@@ -95,21 +109,43 @@ impl Gallery {
     }
 }
 
+enum SaveOutcome {
+    Complete(String),
+    Partial(String),
+}
+
 impl Save {
-    fn write(self, api: &Application, path: &Path) -> Result<String, String> {
+    fn write(self, api: &Application, path: &Path) -> Result<SaveOutcome, String> {
         match self {
             Self::Image(url) => {
                 let mut temp = temporary_file(path)?;
                 write_image(api, &url, &mut temp)?;
                 temp.persist(path).map_err(|error| error.to_string())?;
-                Ok("已保存图片。".into())
+                Ok(SaveOutcome::Complete(format!(
+                    "图片已保存到 {}",
+                    path.display()
+                )))
+            }
+            Self::Original { image, .. } => {
+                let mut temp = temporary_file(path)?;
+                temp.write_all(image.bytes())
+                    .map_err(|error| error.to_string())?;
+                temp.persist(path).map_err(|error| error.to_string())?;
+                Ok(SaveOutcome::Complete(format!(
+                    "原图已保存到 {}",
+                    path.display()
+                )))
             }
             Self::Video(url) => {
                 let mut temp = temporary_file(path)?;
-                api.catalog().write_live_photo(&url, &mut temp)
+                api.catalog()
+                    .write_live_photo(&url, &mut temp)
                     .map_err(|error| error.to_string())?;
                 temp.persist(path).map_err(|error| error.to_string())?;
-                Ok("已保存 Live Photo 视频。".into())
+                Ok(SaveOutcome::Complete(format!(
+                    "Live Photo 视频已保存到 {}",
+                    path.display()
+                )))
             }
             Self::All(urls) => {
                 let total = urls.len();
@@ -124,8 +160,12 @@ impl Save {
                     }
                 }
                 Ok(match failure {
-                    None => format!("已保存 {saved} 张图片。"),
-                    Some(error) => format!("已保存 {saved}/{total} 张图片。{error}"),
+                    None => {
+                        SaveOutcome::Complete(format!("已保存 {saved} 张图片到 {}", path.display()))
+                    }
+                    Some(error) => {
+                        SaveOutcome::Partial(format!("已保存 {saved}/{total} 张图片。{error}"))
+                    }
                 })
             }
         }
@@ -138,7 +178,10 @@ pub(super) fn temporary_file(path: &Path) -> Result<NamedTempFile, String> {
 }
 
 fn write_image(api: &Application, url: &str, file: &mut NamedTempFile) -> Result<(), String> {
-    let bytes = api.catalog().original_cover(url).map_err(|error| error.to_string())?;
+    let bytes = api
+        .catalog()
+        .original_cover(url)
+        .map_err(|error| error.to_string())?;
     image::guess_format(&bytes).map_err(|error| error.to_string())?;
     file.write_all(&bytes).map_err(|error| error.to_string())
 }

@@ -8,28 +8,32 @@ use std::{collections::HashSet, num::NonZeroU64, time::Duration};
 use app_core::{
     Application, RequestError,
     accounts::{Purpose, Session},
-    comments::Content as CommentContent,
     dynamics::{
-        DetailTarget, DynamicId, FeedItem, FeedPage, Page, Person, Post, Source, Topic,
+        DetailTarget, DynamicId, FeedItem, FeedPage, Page, Person, Post, Reaction, Source, Topic,
         TopicDetail, TopicSort,
     },
     messages::ShareCard,
 };
 use gpui_kit::{
-    AppContext, Context, Entity, EventEmitter, Global, ScrollHandle, Subscription, Task, Window,
+    AppContext, Context, Entity, EventEmitter, Global, ScrollAnchor, ScrollHandle, Subscription,
+    Task, Window,
     base::input::{InputEvent, InputState},
+    component::WindowExt,
 };
 use http::HeaderValue;
 use url::Url;
 
 use crate::{
     account_view::{AccountChanges, login_and_resume},
-    content::local_blocks,
-    preferences::{DynamicsPrefs, contains_keyword},
+    comments::CommentsView,
+    content::{ReadingPage, local_blocks},
+    preferences::{CommentPrefs, DynamicsPrefs, Settings, contains_keyword},
     ui::{Load, Palette},
 };
 
-use self::actions::{Panel, plain_text};
+const TOPIC_SEARCH_DELAY: Duration = Duration::from_millis(260);
+
+use self::actions::{Panel, ReactionKind, plain_text};
 use self::compose::{ComposeMode, ComposerEvent, ComposerView};
 
 #[derive(Clone)]
@@ -48,7 +52,6 @@ pub enum DynamicsEvent {
     User(NonZeroU64),
     Search(String),
     Link(Url),
-    Comments(CommentContent, Url),
     Share(ShareCard),
 }
 
@@ -79,7 +82,10 @@ impl Reader {
     pub(crate) fn selected(api: &Application) -> Result<Self, RequestError> {
         let error = |reason| RequestError::Retryable(format!("无法读取动态账号。{reason}"));
         let (session, buvid) = api
-            .read_account(Purpose::Main, app_core::accounts::AccountScope::IncludeGuest)
+            .read_account(
+                Purpose::Main,
+                app_core::accounts::AccountScope::IncludeGuest,
+            )
             .and_then(|account| account.require_saved("请重新登录主账号。"))
             .map_err(error)?;
         Ok(match session {
@@ -208,6 +214,37 @@ impl Listing {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum DiscussionTab {
+    #[default]
+    Comments,
+    Reactions(ReactionKind),
+}
+
+#[derive(Default)]
+struct Discussion {
+    post: Option<DynamicId>,
+    active: DiscussionTab,
+    reposts: Pages<Reaction>,
+    likes: Pages<Reaction>,
+}
+
+impl Discussion {
+    fn reactions(&self, kind: ReactionKind) -> &Pages<Reaction> {
+        match kind {
+            ReactionKind::Reposts => &self.reposts,
+            ReactionKind::Likes => &self.likes,
+        }
+    }
+
+    fn reactions_mut(&mut self, kind: ReactionKind) -> &mut Pages<Reaction> {
+        match kind {
+            ReactionKind::Reposts => &mut self.reposts,
+            ReactionKind::Likes => &mut self.likes,
+        }
+    }
+}
+
 enum Body {
     Feed {
         listing: Listing,
@@ -222,9 +259,10 @@ enum Body {
         listing: Listing,
     },
     Folded(Topic, Listing),
-    Post(DetailTarget, Load<Box<Post>>),
+    Post(DetailTarget, Load<Box<Post>>, Discussion),
     Topics {
         query: Entity<InputState>,
+        keyword: String,
         results: Load<Vec<Topic>>,
     },
 }
@@ -245,7 +283,7 @@ impl Body {
                     update(post);
                 }
             }
-        } else if let Self::Post(_, Load::Ready(post)) = self {
+        } else if let Self::Post(_, Load::Ready(post), _) = self {
             update(post);
         }
     }
@@ -263,6 +301,7 @@ pub struct DynamicsView {
     account_revision: u64,
     content_revision: u64,
     composer: Option<(Entity<ComposerView>, Subscription)>,
+    comments: Option<InlineComments>,
     panel: Option<Panel>,
     request: Option<Task<()>>,
     panel_request: Option<Task<()>>,
@@ -273,11 +312,19 @@ pub struct DynamicsView {
     notice: Option<String>,
     scroll: ScrollHandle,
     panel_scroll: ScrollHandle,
+    discussion_anchor: ScrollAnchor,
     palette: Palette,
     width: f32,
+    column_width: Option<f32>,
     prefs: DynamicsPrefs,
     blocked_authors: HashSet<NonZeroU64>,
-    emote_hints: bool,
+    comment_prefs: CommentPrefs,
+}
+
+struct InlineComments {
+    post: DynamicId,
+    view: Entity<CommentsView>,
+    _count: Subscription,
 }
 
 fn allows_post(prefs: &DynamicsPrefs, blocked_authors: &HashSet<NonZeroU64>, post: &Post) -> bool {
@@ -322,17 +369,18 @@ impl DynamicsView {
                 let id = person.id;
                 Body::User(person, Listing::new(Source::User(id)))
             }
-            Screen::Post(target) => Body::Post(target, Load::Loading),
+            Screen::Post(target) => Body::Post(target, Load::Loading, Discussion::default()),
             Screen::Topics => {
-                let query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索动态话题"));
-                cx.subscribe(&query, |view, _, event, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        view.search_topics(cx);
-                    }
+                let query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索动态话题…"));
+                cx.subscribe(&query, |view, _, event, cx| match event {
+                    InputEvent::Change => view.search_topics(TOPIC_SEARCH_DELAY, cx),
+                    InputEvent::PressEnter { .. } => view.search_topics(Duration::ZERO, cx),
+                    _ => {}
                 })
                 .detach();
                 Body::Topics {
                     query,
+                    keyword: String::new(),
                     results: Load::Loading,
                 }
             }
@@ -349,6 +397,7 @@ impl DynamicsView {
                 Body::Folded(topic, listing)
             }
         };
+        let scroll = ScrollHandle::new();
         Self {
             body,
             api: crate::application(cx),
@@ -356,6 +405,7 @@ impl DynamicsView {
             account_revision: AccountChanges::revision(cx, Purpose::Main),
             content_revision: Self::revision(cx),
             composer: None,
+            comments: None,
             panel: None,
             request: None,
             panel_request: None,
@@ -364,20 +414,22 @@ impl DynamicsView {
             expanded: HashSet::new(),
             menu: None,
             notice: None,
-            scroll: ScrollHandle::new(),
+            discussion_anchor: ScrollAnchor::for_handle(scroll.clone()),
+            scroll,
             panel_scroll: ScrollHandle::new(),
             palette: Palette::LIGHT,
             width: 800.,
+            column_width: None,
             prefs: DynamicsPrefs::default(),
             blocked_authors: HashSet::new(),
-            emote_hints: true,
+            comment_prefs: CommentPrefs::default(),
         }
     }
 
     pub fn is_screen(&self, screen: &Screen) -> bool {
         match (&self.body, screen) {
             (Body::Feed { .. }, Screen::Feed) | (Body::Topics { .. }, Screen::Topics) => true,
-            (Body::Post(target, _), Screen::Post(next)) => target == next,
+            (Body::Post(target, ..), Screen::Post(next)) => target == next,
             (Body::User(person, _), Screen::User(next)) => person.id == next.id,
             (Body::Topic { topic, .. }, Screen::Topic(next)) => topic.id == next.id,
             (Body::Folded(_, listing), Screen::FoldedTopic { topic, sort }) => {
@@ -394,26 +446,45 @@ impl DynamicsView {
     pub fn set_layout(
         &mut self,
         width: f32,
+        column_width: Option<f32>,
         palette: Palette,
-        prefs: &DynamicsPrefs,
-        emote_hints: bool,
+        settings: &Settings,
         cx: &mut Context<Self>,
     ) {
         if self.width == width
+            && self.column_width == column_width
             && self.palette == palette
-            && self.prefs == *prefs
-            && self.emote_hints == emote_hints
+            && self.prefs == settings.dynamics
+            && self.comment_prefs == settings.comments
         {
             return;
         }
         self.width = width;
+        self.column_width = column_width;
         self.palette = palette;
-        self.prefs = prefs.clone();
-        self.emote_hints = emote_hints;
+        self.prefs = settings.dynamics.clone();
+        self.comment_prefs = settings.comments.clone();
         if let Some((editor, _)) = &self.composer {
             editor.update(cx, |editor, cx| editor.set_palette(palette, cx));
         }
+        if let Some(comments) = &self.comments {
+            comments.view.update(cx, |comments, cx| {
+                comments.set_layout(self.comments_width(), palette, &self.comment_prefs, cx);
+            });
+        }
         cx.notify();
+    }
+
+    pub(crate) fn reading_scroll(&self) -> Option<(ReadingPage, ScrollHandle)> {
+        if self.composer.is_some() || self.panel.is_some() {
+            return None;
+        }
+        let page = match self.body {
+            Body::Feed { .. } => ReadingPage::DynamicsFeed,
+            Body::Post(..) => ReadingPage::DynamicDetail,
+            _ => return None,
+        };
+        Some((page, self.scroll.clone()))
     }
 
     fn revision(cx: &gpui_kit::App) -> u64 {
@@ -440,6 +511,11 @@ impl DynamicsView {
         let previous = self.signed_in().map(Writer::uid);
         self.reader = Reader::selected(&crate::application(cx));
         let current = self.signed_in().map(Writer::uid);
+        if let Some(comments) = &self.comments {
+            comments
+                .view
+                .update(cx, |comments, cx| comments.activate(cx));
+        }
         if current.is_some() && previous == current {
             cx.notify();
             return;
@@ -448,15 +524,15 @@ impl DynamicsView {
         self.visibility_check.take();
         self.notice = None;
         self.menu = None;
+        self.comments = None;
+        if let Body::Post(_, _, discussion) = &mut self.body {
+            *discussion = Discussion::default();
+        }
         self.close_panel();
-        if self
-            .composer
-            .as_ref()
-            .is_some_and(|(editor, _)| {
-                let editor = editor.read(cx);
-                Some(editor.owner()) != current && !editor.is_submitting()
-            })
-        {
+        if self.composer.as_ref().is_some_and(|(editor, _)| {
+            let editor = editor.read(cx);
+            Some(editor.owner()) != current && !editor.is_submitting()
+        }) {
             self.composer.take();
         }
         if let Body::Feed {
@@ -491,7 +567,7 @@ impl DynamicsView {
             return;
         }
         let initial = match &mut self.body {
-            Body::Post(_, post) => matches!(post, Load::Loading) && self.request.is_none(),
+            Body::Post(_, post, _) => matches!(post, Load::Loading) && self.request.is_none(),
             Body::Topics { results, .. } => {
                 matches!(results, Load::Loading) && self.request.is_none()
             }
@@ -506,11 +582,28 @@ impl DynamicsView {
         }
     }
 
-    pub(crate) fn has_overlay(&self) -> bool {
-        self.composer.is_some() || self.panel.is_some() || self.menu.is_some()
+    fn visible_comments(&self) -> Option<&InlineComments> {
+        match &self.body {
+            Body::Post(_, Load::Ready(_), discussion)
+                if discussion.active == DiscussionTab::Comments =>
+            {
+                self.comments.as_ref()
+            }
+            Body::Post(..) => None,
+            _ => self.comments.as_ref(),
+        }
     }
 
-    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn has_overlay(&self, cx: &gpui_kit::App) -> bool {
+        self.composer.is_some()
+            || self.panel.is_some()
+            || self.menu.is_some()
+            || self.visible_comments().is_some_and(|comments| {
+                !matches!(self.body, Body::Post(..)) || comments.view.read(cx).has_panel()
+            })
+    }
+
+    pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some((editor, _)) = &self.composer {
             if !editor.read(cx).is_submitting() {
                 self.composer.take();
@@ -528,6 +621,20 @@ impl DynamicsView {
         if self.menu.take().is_some() {
             cx.notify();
             return true;
+        }
+        if let Some(comments) = self.visible_comments() {
+            if comments
+                .view
+                .update(cx, |view, cx| view.dismiss_panel(window, cx))
+            {
+                cx.notify();
+                return true;
+            }
+            if !matches!(self.body, Body::Post(..)) {
+                self.comments = None;
+                cx.notify();
+                return true;
+            }
         }
         false
     }
@@ -554,9 +661,11 @@ impl DynamicsView {
         self.expanded.clear();
         self.request.take();
         match &mut self.body {
-            Body::Post(target, state) => {
+            Body::Post(target, state, discussion) => {
                 let target = *target;
                 *state = Load::Loading;
+                discussion.likes = Pages::default();
+                discussion.reposts = Pages::default();
                 self.request = Some(cx.spawn(async move |view, cx| {
                     let result = cx
                         .background_executor()
@@ -568,7 +677,19 @@ impl DynamicsView {
                         .await;
                     let _ = view.update(cx, |view, cx| {
                         view.request.take();
-                        view.body = Body::Post(target, result.into());
+                        if let Body::Post(_, state, discussion) = &mut view.body {
+                            if let Ok(post) = &result
+                                && discussion.post != Some(post.id)
+                            {
+                                *discussion = Discussion {
+                                    post: Some(post.id),
+                                    ..Discussion::default()
+                                };
+                            }
+                            *state = result.into();
+                            let active = discussion.active;
+                            view.select_discussion(active, cx);
+                        }
                         cx.notify();
                     });
                 }));
@@ -590,7 +711,7 @@ impl DynamicsView {
                 }));
                 self.load_feed(false, cx);
             }
-            Body::Topics { .. } => self.search_topics(cx),
+            Body::Topics { .. } => self.search_topics(Duration::ZERO, cx),
             _ => self.load_feed(false, cx),
         }
         cx.notify();
@@ -613,7 +734,10 @@ impl DynamicsView {
         listing.posts.request = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { api.dynamic_feed().dynamic_feed(source, cursor.as_deref(), cookie.as_ref()) })
+                .spawn(async move {
+                    api.dynamic_feed()
+                        .dynamic_feed(source, cursor.as_deref(), cookie.as_ref())
+                })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 if let Some(listing) = view.body.listing_mut() {
@@ -641,6 +765,7 @@ impl DynamicsView {
                 *listing = Listing::new(source);
                 *person = author;
                 self.expanded.clear();
+                self.comments = None;
                 self.load_feed(false, cx);
             }
             cx.notify();
@@ -687,7 +812,10 @@ impl DynamicsView {
             followed.request = Some(cx.spawn(async move |view, cx| {
                 let result = cx
                     .background_executor()
-                    .spawn(async move { api.dynamic_feed().dynamic_followed(cursor.as_deref(), cookie.as_ref()) })
+                    .spawn(async move {
+                        api.dynamic_feed()
+                            .dynamic_followed(cursor.as_deref(), cookie.as_ref())
+                    })
                     .await;
                 let _ = view.update(cx, |view, cx| {
                     if let Body::Feed { followed, .. } = &mut view.body {
@@ -700,20 +828,33 @@ impl DynamicsView {
         }
     }
 
-    fn search_topics(&mut self, cx: &mut Context<Self>) {
-        let Body::Topics { query, results } = &mut self.body else {
+    fn search_topics(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        let Body::Topics {
+            query,
+            keyword,
+            results,
+        } = &mut self.body
+        else {
             return;
         };
-        let keyword = query.read(cx).value().trim().to_owned();
+        let phrase = query.read(cx).value().trim().to_owned();
+        if !delay.is_zero() && phrase == *keyword {
+            return;
+        }
+        *keyword = phrase.clone();
         *results = Load::Loading;
+        self.scroll.set_offset(Default::default());
         let api = self.api.clone();
         let cookie = self.cookie();
         self.request = Some(cx.spawn(async move |view, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     api.dynamic_feed().dynamic_topics(
-                        (!keyword.is_empty()).then_some(keyword.as_str()),
+                        (!phrase.is_empty()).then_some(phrase.as_str()),
                         cookie.as_ref(),
                     )
                 })
@@ -796,6 +937,7 @@ impl DynamicsView {
             }
             return;
         };
+        let repost = matches!(mode, ComposeMode::Repost(_));
         let editor = cx.new(|cx| {
             ComposerView::new(
                 mode,
@@ -808,38 +950,51 @@ impl DynamicsView {
             )
         });
         editor.update(cx, |editor, cx| editor.set_palette(self.palette, cx));
-        let events = cx.subscribe(&editor, |view, _, event: &ComposerEvent, cx| {
-            view.composer.take();
-            match event {
-                ComposerEvent::Cancel => {}
-                ComposerEvent::Published {
-                    id,
-                    check_public,
-                    warning,
-                } => {
-                    view.notice = Some(warning.clone().unwrap_or_else(|| {
-                        if id.is_none() && *check_public {
-                            "动态已提交。哔哩哔哩未返回编号，暂时无法自动检查可见性。".into()
-                        } else {
-                            "已提交动态。".into()
+        let events = cx.subscribe_in(
+            &editor,
+            window,
+            move |view, _, event: &ComposerEvent, window, cx| {
+                view.composer.take();
+                match event {
+                    ComposerEvent::Cancel => {}
+                    ComposerEvent::Published {
+                        id,
+                        check_public,
+                        warning,
+                    } => {
+                        view.notice = warning.clone().or_else(|| {
+                            (id.is_none() && *check_public).then(|| {
+                                "动态已提交。哔哩哔哩未返回编号，暂时无法自动检查可见性。".into()
+                            })
+                        });
+                        if view.notice.is_none() {
+                            window.push_notification(
+                                if repost {
+                                    "已转发到动态"
+                                } else {
+                                    "已提交动态"
+                                },
+                                cx,
+                            );
                         }
-                    }));
-                    view.mark_changed(cx);
-                    view.refresh(cx);
-                    if let Some(id) = id
-                        && *check_public
-                    {
-                        view.check_visibility(*id, Duration::from_secs(5), cx);
+                        view.mark_changed(cx);
+                        view.refresh(cx);
+                        if let Some(id) = id
+                            && *check_public
+                        {
+                            view.check_visibility(*id, Duration::from_secs(5), cx);
+                        }
+                    }
+                    ComposerEvent::Edited => {
+                        view.notice = None;
+                        window.push_notification("已更新动态", cx);
+                        view.mark_changed(cx);
+                        view.refresh(cx);
                     }
                 }
-                ComposerEvent::Edited => {
-                    view.notice = Some("已更新动态。".into());
-                    view.mark_changed(cx);
-                    view.refresh(cx);
-                }
-            }
-            cx.notify();
-        });
+                cx.notify();
+            },
+        );
         self.menu = None;
         self.composer = Some((editor, events));
         cx.notify();

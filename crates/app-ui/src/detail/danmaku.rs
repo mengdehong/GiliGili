@@ -198,7 +198,6 @@ impl QuickSettings {
 pub(super) struct DanmakuState {
     prefs: Prefs,
     quick: Option<QuickSettings>,
-    pending_keyword: Option<String>,
     prefs_error: Option<String>,
     filter: Filter,
     video: Option<Video>,
@@ -218,6 +217,7 @@ pub(super) struct DanmakuState {
     overlay: Entity<Overlay>,
     mask: Mask,
     write: Option<Task<()>>,
+    send_confirmation: Option<Task<()>>,
     notice: Option<String>,
 }
 
@@ -227,7 +227,6 @@ impl DanmakuState {
             filter: Filter::new(&prefs.rules),
             prefs,
             quick: None,
-            pending_keyword: None,
             prefs_error: None,
             video: None,
             account: Ok(Account {
@@ -249,6 +248,7 @@ impl DanmakuState {
             overlay: cx.new(|_| Overlay::default()),
             mask: Mask::default(),
             write: None,
+            send_confirmation: None,
             notice: None,
         }
     }
@@ -319,11 +319,6 @@ impl DanmakuState {
         self.prefs_error = error;
         if !self.avoid_subjects() {
             self.mask = Mask::default();
-        }
-        if let Some(keyword) = self.pending_keyword.take()
-            && self.prefs.has_keyword(&keyword)
-        {
-            self.notice = Some("已加入全局屏蔽词，将屏蔽包含该词的弹幕。".into());
         }
         if rebuild {
             self.rebuild_cues();

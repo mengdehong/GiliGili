@@ -1,9 +1,9 @@
 use std::num::NonZeroU64;
 
 use app_core::live_interaction::{MedalDisplayOption, RankPeriod, ShieldEdit, ShieldUser};
-use gpui_kit::{Context, Window};
+use gpui_kit::{Context, Window, component::WindowExt};
 
-use super::{LiveView, Load, MedalList, Pane, Selection, feedback};
+use super::{LiveView, Load, MedalList, Pane, Selection};
 
 impl LiveView {
     pub(super) fn toggle_chat_pane(
@@ -85,7 +85,7 @@ impl LiveView {
         }
         let edit = if user {
             let Ok(uid) = value.parse() else {
-                self.chat.session.feedback = Some("请输入有效的用户 UID。".into());
+                self.chat.session.shield_input_error = Some("请输入有效的用户 UID。");
                 cx.notify();
                 return;
             };
@@ -120,15 +120,23 @@ impl LiveView {
             ShieldEdit::AddUser(user) => rules.users.iter().any(|rule| rule.uid == user.uid),
             _ => false,
         };
+        let from_menu = input.is_none() && matches!(&edit, ShieldEdit::AddUser(_));
         if duplicate {
-            self.chat.session.feedback = Some("已存在相同的屏蔽规则。".into());
-            cx.notify();
+            let message = "已存在相同的屏蔽规则。";
+            if from_menu {
+                window.push_notification(message, cx);
+            } else {
+                self.chat.session.shield_input_error = Some(message);
+                cx.notify();
+            }
             return;
         }
         let Some((client, room)) = self.main_client(true) else {
             return;
         };
         let submitted = edit.clone();
+        self.chat.session.feedback = None;
+        self.chat.session.shield_input_error = None;
         self.chat.session.shield_write = Some(Self::chat_request(
             window,
             cx,
@@ -167,7 +175,9 @@ impl LiveView {
                                 .shield_input
                                 .update(cx, |state, cx| state.set_value("", window, cx));
                         }
-                        view.chat.session.feedback = Some("屏蔽规则已更新".into());
+                        if from_menu {
+                            window.push_notification("已屏蔽发送者", cx);
+                        }
                     }
                     Err(error) => view.chat.session.feedback = Some(error.to_string()),
                 }
@@ -294,21 +304,17 @@ impl LiveView {
             return;
         };
         self.chat.session.auto_wear_attempted = true;
+        self.chat.session.feedback = None;
         self.chat.session.medals.write = Some(Self::chat_request(
             window,
             cx,
             move || client.wear(room, medal),
             move |view, result, window, cx| {
                 view.chat.session.medals.write.take();
-                if result.is_ok() {
-                    view.finish_wear(medal, window, cx);
+                match result {
+                    Ok(()) => view.finish_wear(medal, window, cx),
+                    Err(error) => view.chat.session.feedback = Some(error.to_string()),
                 }
-                let status = if medal.is_some() {
-                    "粉丝勋章已佩戴"
-                } else {
-                    "粉丝勋章已取下"
-                };
-                view.chat.session.feedback = Some(feedback(result, status));
             },
         ));
         cx.notify();
@@ -398,10 +404,7 @@ impl LiveView {
             let _ = view.update_in(cx, |view, window, cx| {
                 view.chat.session.medals.write.take();
                 match result {
-                    Ok(Some(id)) => {
-                        view.finish_wear(Some(id), window, cx);
-                        view.chat.session.feedback = Some("已自动佩戴本直播间的粉丝勋章".into());
-                    }
+                    Ok(Some(id)) => view.finish_wear(Some(id), window, cx),
                     Ok(None) => {}
                     Err(error) => view.chat.session.feedback = Some(error.to_string()),
                 }
@@ -423,6 +426,7 @@ impl LiveView {
         let Some((client, room)) = self.main_client(true) else {
             return;
         };
+        self.chat.session.feedback = None;
         self.chat.session.medals.write = Some(Self::chat_request(
             window,
             cx,
@@ -430,15 +434,21 @@ impl LiveView {
             move |view, result, _, _| {
                 let panel = &mut view.chat.session.medals;
                 panel.write.take();
-                if result.is_ok() {
-                    if let Load::Ready(display) = &mut panel.display {
-                        match option {
-                            MedalDisplayOption::HideProfile => display.hide_profile = Some(value),
-                            MedalDisplayOption::OnlyWearing => display.only_wearing = Some(value),
+                match result {
+                    Ok(()) => {
+                        if let Load::Ready(display) = &mut panel.display {
+                            match option {
+                                MedalDisplayOption::HideProfile => {
+                                    display.hide_profile = Some(value)
+                                }
+                                MedalDisplayOption::OnlyWearing => {
+                                    display.only_wearing = Some(value)
+                                }
+                            }
                         }
                     }
+                    Err(error) => view.chat.session.feedback = Some(error.to_string()),
                 }
-                view.chat.session.feedback = Some(feedback(result, "勋章展示设置已保存"));
             },
         ));
         cx.notify();

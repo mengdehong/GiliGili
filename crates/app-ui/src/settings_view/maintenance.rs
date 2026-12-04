@@ -175,8 +175,8 @@ impl MainView {
                         .on_click(cx.listener(|view, _, window, cx| {
                             crate::application(cx).catalog().clear_cache();
                             ui::clear_cover_assets(window, cx);
-                            view.maintenance.cache_notice =
-                                Some("已清除图片与网络请求缓存。".into());
+                            view.maintenance.cache_notice = None;
+                            window.push_notification("已清除图片与网络请求缓存。", cx);
                             cx.notify();
                         })),
                     Button::new("save-request-cache-limit")
@@ -400,7 +400,7 @@ impl MainView {
                     settings.network.retry_count = retry_count;
                     settings.network.retry_delay_ms = retry_delay_ms;
                 });
-                self.settings_error.is_none().then(|| {
+                if self.settings_error.is_none() {
                     let network = &self.settings.network;
                     let drafts = &self.maintenance;
                     for (input, value) in [
@@ -410,8 +410,8 @@ impl MainView {
                     ] {
                         set_draft(input, value, window, cx);
                     }
-                    "已保存网络配置。".into()
-                })
+                }
+                None
             }
             Err(error) => Some(error),
         };
@@ -426,15 +426,15 @@ impl MainView {
                 self.edit_settings(window, cx, |settings| {
                     settings.network.cache_max_bytes = limit * MIB
                 });
-                self.settings_error.is_none().then(|| {
+                if self.settings_error.is_none() {
                     set_draft(
                         &self.maintenance.cache_limit,
                         (self.settings.network.cache_max_bytes / MIB).to_string(),
                         window,
                         cx,
                     );
-                    "已设置缓存上限。".into()
-                })
+                }
+                None
             }
             _ => Some(format!("缓存上限应在 0 至 {max} MiB 之间。")),
         };
@@ -465,7 +465,7 @@ impl MainView {
                 cx,
             );
             self.maintenance.release = None;
-            self.maintenance.update_notice = Some("已保存发布地址。".into());
+            self.maintenance.update_notice = None;
         }
         cx.notify();
     }

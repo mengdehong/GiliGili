@@ -4,7 +4,6 @@ use std::{
     sync::Arc,
 };
 
-use chrono::{Local, TimeDelta};
 use app_core::{
     Application, RequestError,
     accounts::Session,
@@ -15,6 +14,7 @@ use app_core::{
         VOTE_TITLE_LIMIT, VoteDraft, VoteOptionDraft,
     },
 };
+use chrono::{Local, TimeDelta};
 use gpui_kit::{
     AppContext, ClipboardEntry, Context, Div, Entity, ExternalPaths, FontWeight, Image,
     ImageFormat, ObjectFit, PathPromptOptions, Window,
@@ -29,8 +29,8 @@ use gpui_kit::{
     prelude::*,
     px, rgb,
 };
-use tempfile::NamedTempFile;
 use http::HeaderValue;
+use tempfile::NamedTempFile;
 use url::Url;
 
 use super::{ComposerView, caption, date_input, date_value, field, flow, new_date};
@@ -117,9 +117,14 @@ impl PictureDraft {
             Self::Uploaded { picture, .. } => Ok(picture.clone()),
             Self::Local(source) => {
                 let picture = if vote {
-                    api.dynamic_attachments().upload_dynamic_vote_picture(session, cookie, source.path())?
+                    api.dynamic_attachments().upload_dynamic_vote_picture(
+                        session,
+                        cookie,
+                        source.path(),
+                    )?
                 } else {
-                    api.dynamic_write().upload_dynamic_picture(session, cookie, source.path())?
+                    api.dynamic_write()
+                        .upload_dynamic_picture(session, cookie, source.path())?
                 };
                 *self = Self::Uploaded {
                     picture: picture.clone(),
@@ -180,7 +185,9 @@ impl Card {
                 id,
                 title: post.vote_title.clone().unwrap_or_else(|| "投票".into()),
             }),
-            post.reservation.map(Attachment::Reservation),
+            post.reservation
+                .as_ref()
+                .map(|reservation| Attachment::Reservation(reservation.id)),
         ]
         .into_iter()
         .flatten()
@@ -231,23 +238,30 @@ impl CardSubmission {
         session: &Session,
         cookie: &HeaderValue,
     ) -> Result<Attachment, RequestError> {
-        let attachment =
-            match self {
-                Self::Vote { draft, pictures } => {
-                    for (option, picture) in draft.options.iter_mut().zip(pictures.iter_mut()) {
-                        if let Some(picture) = picture {
-                            option.picture = Some(picture.upload(api, session, cookie, true)?);
-                        }
+        let attachment = match self {
+            Self::Vote { draft, pictures } => {
+                for (option, picture) in draft.options.iter_mut().zip(pictures.iter_mut()) {
+                    if let Some(picture) = picture {
+                        option.picture = Some(picture.upload(api, session, cookie, true)?);
                     }
-                    let title = draft.title.clone();
-                    let id = api.dynamic_attachments().create_dynamic_vote(session, cookie, draft.clone())?;
-                    Attachment::Vote { id, title }
                 }
-                Self::Reservation(draft) => Attachment::Reservation(
-                    api.dynamic_attachments().create_dynamic_reservation(session, cookie, draft.clone())?,
-                ),
-                Self::Attached(attachment) => return Ok(attachment.clone()),
-            };
+                let title = draft.title.clone();
+                let id = api.dynamic_attachments().create_dynamic_vote(
+                    session,
+                    cookie,
+                    draft.clone(),
+                )?;
+                Attachment::Vote { id, title }
+            }
+            Self::Reservation(draft) => {
+                Attachment::Reservation(api.dynamic_attachments().create_dynamic_reservation(
+                    session,
+                    cookie,
+                    draft.clone(),
+                )?)
+            }
+            Self::Attached(attachment) => return Ok(attachment.clone()),
+        };
         *self = Self::Attached(attachment.clone());
         Ok(attachment)
     }

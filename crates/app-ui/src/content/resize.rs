@@ -1,38 +1,83 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    Context, CursorStyle, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PathBuilder, Pixels, Point, ScrollHandle, Task, Window,
-    base::motion::{Presence, Transition},
+    Axis, Context, CursorStyle, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, ScrollHandle, Window,
+    base::{
+        ResizeHandleState,
+        motion::{Presence, Transition},
+    },
     canvas,
-    component::{WindowExt, scroll::Scrollbar},
-    div, linear_color_stop, linear_gradient, point,
+    component::scroll::Scrollbar,
+    div,
     prelude::*,
-    px, relative, rgb,
+    px, rgb,
 };
 
 use crate::{
     MainView,
     navigation::chrome::INSET,
     preferences::{BrowseWidth, Settings},
-    ui::Palette,
+    ui::{
+        Palette,
+        split::{resize_rail, resize_rail_available},
+    },
 };
 
 use super::CardGrid;
 
 const HIT_WIDTH: f32 = 12.;
+const READING_MIN_WIDTH: f32 = 440.;
 const RAIL_GAP: f32 = 20.;
 const MIN_RAIL_GAP: f32 = 2.;
-const GUIDE_HEIGHT: f32 = 0.8;
-const GRIP_WIDTH: f32 = 3.;
-const TIP_TAPER: f32 = 0.3;
 const SNAP_DISTANCE: f32 = 16.;
 const DRAG_THRESHOLD: f32 = 3.;
-const HOVER_DELAY: Duration = Duration::from_millis(135);
 const HUD_FADE: Duration = Duration::from_millis(180);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadingPage {
+    DynamicsFeed,
+    DynamicDetail,
+}
+
+impl ReadingPage {
+    pub(crate) fn default_width(self) -> f32 {
+        match self {
+            Self::DynamicsFeed => 644.,
+            Self::DynamicDetail => 720.,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResizeTarget {
+    Browse,
+    Reading(ReadingPage),
+}
+
+impl ResizeTarget {
+    fn preference(self, settings: &Settings) -> Option<BrowseWidth> {
+        match self {
+            Self::Browse => Some(settings.browse_width),
+            Self::Reading(ReadingPage::DynamicsFeed) => settings.dynamics.feed_width,
+            Self::Reading(ReadingPage::DynamicDetail) => settings.dynamics.detail_width,
+        }
+    }
+
+    fn save(self, settings: &mut Settings, preference: Option<BrowseWidth>) {
+        match self {
+            Self::Browse => settings.browse_width = preference.unwrap_or_default(),
+            Self::Reading(ReadingPage::DynamicsFeed) => settings.dynamics.feed_width = preference,
+            Self::Reading(ReadingPage::DynamicDetail) => {
+                settings.dynamics.detail_width = preference
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct BrowsePane {
+    target: ResizeTarget,
     pane: f32,
     minimum: f32,
     maximum: f32,
@@ -43,14 +88,34 @@ impl BrowsePane {
         let scale = settings.scale();
         let maximum = (pane - 2. * INSET * scale.max(1.)).max(1.);
         Self {
+            target: ResizeTarget::Browse,
             pane,
             minimum: (f32::from(settings.home_card_width) * scale).min(maximum),
             maximum,
         }
     }
 
-    pub(super) fn width(self, preference: BrowseWidth) -> f32 {
-        (self.pane * preference.fraction()).clamp(self.minimum, self.maximum)
+    fn reading(page: ReadingPage, pane: f32) -> Self {
+        let maximum = (pane - 2. * INSET).max(1.);
+        Self {
+            target: ResizeTarget::Reading(page),
+            pane,
+            minimum: READING_MIN_WIDTH.min(maximum),
+            maximum,
+        }
+    }
+
+    fn width(self, settings: &Settings) -> f32 {
+        self.target
+            .preference(settings)
+            .map_or_else(
+                || match self.target {
+                    ResizeTarget::Browse => self.pane * BrowseWidth::default().fraction(),
+                    ResizeTarget::Reading(page) => page.default_width(),
+                },
+                |width| self.pane * width.fraction(),
+            )
+            .clamp(self.minimum, self.maximum)
     }
 
     pub(super) fn can_resize(self) -> bool {
@@ -94,35 +159,18 @@ impl Side {
         }
     }
 
-    fn id(self) -> &'static str {
-        match self {
-            Self::Left => "browse-width-left",
-            Self::Right => "browse-width-right",
-        }
-    }
-}
-
-#[derive(Default)]
-enum Hover {
-    #[default]
-    Idle,
-    Pending {
-        side: Side,
-        _task: Task<()>,
-    },
-    Visible(Side),
-}
-
-impl Hover {
-    fn side(&self) -> Option<Side> {
-        match *self {
-            Self::Idle => None,
-            Self::Pending { side, .. } | Self::Visible(side) => Some(side),
+    fn id(self, target: ResizeTarget) -> &'static str {
+        match (target, self) {
+            (ResizeTarget::Browse, Self::Left) => "browse-width-left",
+            (ResizeTarget::Browse, Self::Right) => "browse-width-right",
+            (ResizeTarget::Reading(_), Self::Left) => "reading-width-left",
+            (ResizeTarget::Reading(_), Self::Right) => "reading-width-right",
         }
     }
 }
 
 struct Press {
+    target: ResizeTarget,
     side: Side,
     position: Point<Pixels>,
     width: f32,
@@ -133,7 +181,7 @@ struct Press {
 
 #[derive(Default)]
 pub(crate) struct BrowseResize {
-    hover: Hover,
+    hover: Option<(ResizeTarget, Side)>,
     press: Option<Press>,
     released: bool,
 }
@@ -143,20 +191,39 @@ impl BrowseResize {
         self.press.is_some()
     }
 
-    pub(super) fn width(&self, pane: BrowsePane, preference: BrowseWidth) -> f32 {
+    pub(super) fn width(&self, pane: BrowsePane, settings: &Settings) -> f32 {
         self.preview(pane)
-            .map_or_else(|| pane.width(preference), |(width, _)| width)
+            .map_or_else(|| pane.width(settings), |(width, _)| width)
+    }
+
+    fn rail_state(&self, target: ResizeTarget, side: Side) -> ResizeHandleState {
+        if let Some(press) = self.press.as_ref().filter(|press| press.target == target) {
+            if press.pointer.is_some() {
+                return ResizeHandleState::Dragging;
+            }
+            if press.side == side {
+                return ResizeHandleState::Pressed;
+            }
+        }
+        if self.hover == Some((target, side)) {
+            ResizeHandleState::Hovered
+        } else {
+            ResizeHandleState::Idle
+        }
     }
 
     fn preview(&self, pane: BrowsePane) -> Option<(f32, bool)> {
-        let press = self.press.as_ref()?;
+        let press = self
+            .press
+            .as_ref()
+            .filter(|press| press.target == pane.target)?;
         Some(pane.preview(press, press.pointer?))
     }
 }
 
 impl MainView {
     pub(crate) fn cancel_browse_resize(&mut self) -> bool {
-        let active = self.browse_resize.hover.side().is_some()
+        let active = self.browse_resize.hover.is_some()
             || self.browse_resize.press.is_some()
             || self.browse_resize.released;
         if let Some(press) = self.browse_resize.press.take()
@@ -173,11 +240,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        window.is_window_active()
-            && self.gallery.is_none()
-            && !window.has_active_prompt()
-            && !window.has_active_dialog(cx)
-            && !window.has_active_sheet(cx)
+        self.gallery.is_none() && resize_rail_available(window, cx)
     }
 
     pub(super) fn browse_resize_overlay(
@@ -185,42 +248,18 @@ impl MainView {
         pane: BrowsePane,
         width: f32,
         grid: CardGrid,
+        available: bool,
+        scroll: &ScrollHandle,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let gutter = pane.gutter(width);
         let scrollbar_width = f32::from(Scrollbar::width());
-        let hit_width = HIT_WIDTH.min(gutter - scrollbar_width - MIN_RAIL_GAP);
+        let hit_width = HIT_WIDTH.min((gutter - scrollbar_width - MIN_RAIL_GAP).max(0.));
         let rail_offset = (gutter - hit_width - RAIL_GAP).max(scrollbar_width);
         let preview = self.browse_resize.preview(pane);
         let dragging = preview.is_some();
-        let resize_events = canvas(|_, _, _| {}, {
-            let view = cx.weak_entity();
-            move |_, (), window, _| {
-                if dragging {
-                    window.set_window_cursor_style(CursorStyle::ResizeLeftRight);
-                }
-                let move_view = view.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture {
-                        let _ = move_view.update(cx, |view, cx| {
-                            view.move_browse_resize(event, window, cx);
-                        });
-                    }
-                });
-                let view = view.clone();
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                        let _ = view.update(cx, |view, cx| {
-                            view.finish_browse_resize(pane, event, window, cx);
-                        });
-                    }
-                });
-            }
-        })
-        .absolute()
-        .inset_0();
 
         let fade = if self.browse_resize.released {
             HUD_FADE
@@ -265,94 +304,171 @@ impl MainView {
         let mut overlay = div()
             .absolute()
             .inset_0()
-            .child(resize_events)
+            .children(available.then(|| Self::resize_events(pane, dragging, cx)))
             .children(hud);
         for side in [Side::Left, Side::Right] {
-            let visible =
-                matches!(self.browse_resize.hover, Hover::Visible(current) if current == side);
-            let rail = side
-                .position(
-                    div().absolute().top_0().bottom_0().w(px(hit_width)),
-                    rail_offset,
-                )
-                .id(side.id())
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor(CursorStyle::ResizeLeftRight)
-                .on_hover(cx.listener(move |view, &hovered, window, cx| {
-                    view.hover_browse_rail(side, hovered, window, cx);
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |view, event, window, cx| {
-                        view.press_browse_rail(side, width, event, window, cx);
-                    }),
-                )
-                .children((dragging || visible).then(|| browse_guide(dragging, palette)));
-            overlay = overlay.child(rail);
+            let rail = side.position(
+                div().absolute().top_0().bottom_0().w(px(hit_width)),
+                rail_offset,
+            );
+            overlay = overlay.child(self.width_rail(
+                rail,
+                pane.target,
+                side,
+                width,
+                scroll,
+                palette,
+                available,
+                cx,
+            ));
         }
         overlay
     }
 
-    fn hover_browse_rail(
+    pub(crate) fn reading_width_and_rails(
         &mut self,
+        page: ReadingPage,
+        available: f32,
+        scroll: &ScrollHandle,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<MainView>,
+    ) -> (f32, Div) {
+        let pane = BrowsePane::reading(page, available);
+        let available = pane.can_resize() && self.browse_resize_available(window, cx);
+        if !available
+            || self
+                .browse_resize
+                .press
+                .as_ref()
+                .is_some_and(|press| press.target != pane.target)
+        {
+            self.cancel_browse_resize();
+        }
+        let width = self.browse_resize.width(pane, &self.settings);
+        let dragging = self.browse_resize.preview(pane).is_some();
+        let gutter = pane.gutter(width);
+        let mut overlay = div()
+            .absolute()
+            .inset_0()
+            .children(available.then(|| Self::resize_events(pane, dragging, cx)));
+        for side in [Side::Left, Side::Right] {
+            let rail = side.position(
+                div().absolute().top_0().bottom_0().w(px(HIT_WIDTH)),
+                gutter - HIT_WIDTH / 2.,
+            );
+            overlay = overlay.child(self.width_rail(
+                rail,
+                pane.target,
+                side,
+                width,
+                scroll,
+                palette,
+                available,
+                cx,
+            ));
+        }
+        (width, overlay)
+    }
+
+    fn resize_events(
+        pane: BrowsePane,
+        dragging: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        canvas(|_, _, _| {}, {
+            let view = cx.weak_entity();
+            move |_, (), window, _| {
+                if dragging {
+                    window.set_window_cursor_style(CursorStyle::ResizeLeftRight);
+                }
+                let move_view = view.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = move_view.update(cx, |view, cx| {
+                            view.move_browse_resize(event, window, cx);
+                        });
+                    }
+                });
+                let view = view.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        let _ = view.update(cx, |view, cx| {
+                            view.finish_browse_resize(pane, event, window, cx);
+                        });
+                    }
+                });
+            }
+        })
+        .absolute()
+        .inset_0()
+    }
+
+    fn width_rail(
+        &self,
+        rail: Div,
+        target: ResizeTarget,
+        side: Side,
+        width: f32,
+        scroll: &ScrollHandle,
+        palette: Palette,
+        available: bool,
+        cx: &Context<Self>,
+    ) -> gpui_kit::Stateful<Div> {
+        let state = if available {
+            self.browse_resize.rail_state(target, side)
+        } else {
+            ResizeHandleState::Idle
+        };
+        let rail =
+            rail.id(side.id(target))
+                .children(resize_rail(Axis::Horizontal, None, palette, state));
+        if !available {
+            return rail;
+        }
+        let scroll = scroll.clone();
+        rail.cursor(CursorStyle::ResizeLeftRight)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    if cx.has_active_drag() || !view.browse_resize_available(window, cx) {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    view.browse_resize.press = Some(Press {
+                        target,
+                        side,
+                        position: event.position,
+                        width,
+                        pointer: None,
+                        scroll_offset: scroll.offset(),
+                        scroll: scroll.clone(),
+                    });
+                    cx.notify();
+                }),
+            )
+            .on_hover(cx.listener(move |view, &hovered, window, cx| {
+                view.hover_width_rail(target, side, hovered, window, cx);
+            }))
+    }
+
+    fn hover_width_rail(
+        &mut self,
+        target: ResizeTarget,
         side: Side,
         hovered: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !hovered {
-            if self.browse_resize.hover.side() == Some(side) {
-                self.browse_resize.hover = Hover::Idle;
-                cx.notify();
-            }
+        let rail = Some((target, side));
+        if hovered && self.browse_resize_available(window, cx) {
+            self.browse_resize.hover = rail;
+        } else if self.browse_resize.hover == rail {
+            self.browse_resize.hover = None;
+        } else {
             return;
         }
-        if self.browse_resize.press.is_some() || !self.browse_resize_available(window, cx) {
-            return;
-        }
-        self.browse_resize.hover = Hover::Pending {
-            side,
-            _task: cx.spawn_in(window, async move |view, cx| {
-                cx.background_executor().timer(HOVER_DELAY).await;
-                let _ = view.update_in(cx, |view, window, cx| {
-                    if view.browse_resize_available(window, cx)
-                        && matches!(view.browse_resize.hover, Hover::Pending { side: current, .. } if current == side)
-                    {
-                        view.browse_resize.hover = Hover::Visible(side);
-                        cx.notify();
-                    }
-                });
-            }),
-        };
         cx.notify();
-    }
-
-    fn press_browse_rail(
-        &mut self,
-        side: Side,
-        width: f32,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if cx.has_active_drag() || !self.browse_resize_available(window, cx) {
-            return;
-        }
-        let Some(page) = self.current_page() else {
-            return;
-        };
-        let scroll = page.scroll.clone();
-        cx.stop_propagation();
-        self.browse_resize.press = Some(Press {
-            side,
-            position: event.position,
-            width,
-            pointer: None,
-            scroll_offset: scroll.offset(),
-            scroll,
-        });
     }
 
     fn move_browse_resize(
@@ -374,14 +490,17 @@ impl MainView {
             return;
         }
         press.pointer = Some(event.position.x);
+        let target = press.target;
         if !self.browse_resize_available(window, cx) {
             self.cancel_browse_resize();
             cx.notify();
             return;
         }
         if starting {
-            self.stop_feed_preview(window, cx);
-            self.browse_resize.hover = Hover::Idle;
+            if target == ResizeTarget::Browse {
+                self.stop_feed_preview(window, cx);
+            }
+            self.browse_resize.hover = None;
             self.browse_resize.released = false;
         }
         cx.stop_propagation();
@@ -398,23 +517,29 @@ impl MainView {
         let Some(press) = self.browse_resize.press.take() else {
             return;
         };
-        if !self.browse_resize_available(window, cx) {
+        if press.target != pane.target || !self.browse_resize_available(window, cx) {
             if press.pointer.is_some() {
                 press.scroll.set_offset(press.scroll_offset);
-                cx.notify();
             }
+            self.browse_resize.hover = None;
+            cx.notify();
             return;
         }
         cx.stop_propagation();
+        let current = pane.target.preference(&self.settings);
         if press.pointer.is_none() {
+            let reset = match pane.target {
+                ResizeTarget::Browse => Some(BrowseWidth::default()),
+                ResizeTarget::Reading(_) => None,
+            };
             if event.click_count == 2
                 && (event.position - press.position).magnitude() < f64::from(DRAG_THRESHOLD)
-                && self.settings.browse_width != BrowseWidth::default()
+                && current != reset
             {
                 self.browse_resize.released = false;
-                self.edit_settings(window, cx, |settings| {
-                    settings.browse_width = BrowseWidth::default()
-                });
+                self.edit_settings(window, cx, |settings| pane.target.save(settings, reset));
+            } else {
+                cx.notify();
             }
             return;
         }
@@ -424,63 +549,13 @@ impl MainView {
         } else {
             BrowseWidth::from_fraction(width / pane.pane)
         };
-        self.browse_resize.released = true;
-        if preference != self.settings.browse_width {
-            self.edit_settings(window, cx, |settings| settings.browse_width = preference);
+        self.browse_resize.released = pane.target == ResizeTarget::Browse;
+        if Some(preference) != current {
+            self.edit_settings(window, cx, |settings| {
+                pane.target.save(settings, Some(preference))
+            });
         } else {
             cx.notify();
         }
     }
-}
-
-fn browse_guide(dragging: bool, palette: Palette) -> Div {
-    let color = rgb(if dragging {
-        palette.accent
-    } else {
-        palette.ink
-    });
-    let line = color.opacity(if dragging { 0.9 } else { 0.10 });
-    let grip = color.opacity(if dragging { 0.9 } else { 0.35 });
-    let half_width = px(if dragging { 1. } else { 0.5 });
-    let taper = if dragging { TIP_TAPER } else { 0. };
-    let rail = canvas(
-        |_, _, _| {},
-        move |bounds, (), window, _| {
-            let center = bounds.center();
-            let left = center.x - half_width;
-            let right = center.x + half_width;
-            for (tip, angle) in [(bounds.top(), 180.), (bounds.bottom(), 0.)] {
-                let shoulder = tip + (center.y - tip) * taper;
-                let mut path = PathBuilder::fill();
-                path.move_to(point(center.x, tip));
-                path.line_to(point(right, shoulder));
-                path.line_to(point(right, center.y));
-                path.line_to(point(left, center.y));
-                path.line_to(point(left, shoulder));
-                path.close();
-                if let Ok(path) = path.build() {
-                    window.paint_path(
-                        path,
-                        linear_gradient(
-                            angle,
-                            linear_color_stop(line.opacity(0.), 0.),
-                            linear_color_stop(line, 0.65),
-                        ),
-                    );
-                }
-            }
-        },
-    )
-    .absolute()
-    .inset_0();
-    div()
-        .relative()
-        .h(relative(GUIDE_HEIGHT))
-        .w(px(GRIP_WIDTH))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .child(rail)
-        .child(div().w(px(GRIP_WIDTH)).h(px(36.)).rounded_full().bg(grip))
 }

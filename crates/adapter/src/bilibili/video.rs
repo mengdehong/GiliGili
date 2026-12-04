@@ -10,6 +10,7 @@ use app_core::{
 };
 use http::header;
 use serde::{Deserialize, de::DeserializeOwned};
+use serde_json::value::RawValue;
 
 use super::{
     API, Api, Envelope, Flag, RequestError, SITE, http_error,
@@ -119,6 +120,48 @@ impl From<WireTripleOutcome> for TripleOutcome {
     }
 }
 
+#[derive(Deserialize)]
+struct VideoRejection {
+    ga_data: Option<VerificationDecision>,
+}
+
+#[derive(Deserialize)]
+struct VerificationDecision {
+    #[serde(default)]
+    decisions: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum VerificationSignal {
+    CaptchaLevel2,
+    OtherDecision,
+    Absent,
+    Malformed,
+}
+
+impl VerificationSignal {
+    fn from_data(data: Option<&RawValue>) -> Self {
+        let Some(data) = data else {
+            return Self::Absent;
+        };
+        match serde_json::from_str::<VideoRejection>(data.get()) {
+            Ok(rejection) => match rejection.ga_data {
+                Some(decision)
+                    if decision
+                        .decisions
+                        .iter()
+                        .any(|item| item == "verify_captcha_level2") =>
+                {
+                    Self::CaptchaLevel2
+                }
+                Some(decision) if !decision.decisions.is_empty() => Self::OtherDecision,
+                _ => Self::Absent,
+            },
+            Err(_) => Self::Malformed,
+        }
+    }
+}
+
 impl Api {
     fn post_video<T: DeserializeOwned>(
         &self,
@@ -136,8 +179,24 @@ impl Api {
             .header(header::REFERER, format!("{SITE}video/{}/", target.bvid))
             .header(header::ACCEPT, "application/json")
             .send_form(fields)
-            .map_err(http_error)?;
-        Envelope::read(response)
+            .map_err(|error| {
+                eprintln!("视频互动请求失败（{endpoint}）：{error}");
+                http_error(error)
+            })?;
+        let envelope = Envelope::read_raw(response)?;
+        if envelope.code == -401 {
+            let signal = VerificationSignal::from_data(envelope.data.as_deref());
+            eprintln!(
+                "视频互动请求被拒绝（{endpoint}，错误码 {}，验证标记 {signal:?}）。",
+                envelope.code
+            );
+        } else if envelope.code != 0 {
+            eprintln!(
+                "视频互动请求被拒绝（{endpoint}，错误码 {}）。",
+                envelope.code
+            );
+        }
+        Envelope::decode(envelope)
     }
 }
 
@@ -259,19 +318,16 @@ impl VideoActions for Api {
         target: &VideoTarget,
         account: &VideoAccount<'_>,
         amount: CoinAmount,
+        also_like: bool,
     ) -> Result<(), RequestError> {
-        let amount = match amount {
-            CoinAmount::One => "1",
-            CoinAmount::Two => "2",
-        };
         self.post_video::<serde::de::IgnoredAny>(
             "/x/web-interface/coin/add",
             target,
             account,
             [
                 ("aid", target.aid.to_string()),
-                ("multiply", amount.into()),
-                ("select_like", "0".into()),
+                ("multiply", amount.count().to_string()),
+                ("select_like", u8::from(also_like).to_string()),
             ],
         )?
         .checked()?;
@@ -325,5 +381,36 @@ impl VideoActions for Api {
         account: &VideoAccount<'_>,
     ) -> Result<(), RequestError> {
         self.watch_later(account.cookie, account.csrf()?, &VideoId::Av(target.aid))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Envelope, VerificationSignal};
+    use serde_json::value::RawValue;
+
+    #[test]
+    fn projects_only_verification_from_video_rejections() {
+        for (payload, expected) in [
+            (
+                r#"{"code":-401,"data":{"ga_data":{"decisions":["verify_captcha_level2"],"v_voucher":"private"}}}"#,
+                VerificationSignal::CaptchaLevel2,
+            ),
+            (
+                r#"{"code":-401,"data":{"ga_data":{"decisions":["private"]}}}"#,
+                VerificationSignal::OtherDecision,
+            ),
+            (
+                r#"{"code":-401,"data":{"ga_data":{"decisions":5}}}"#,
+                VerificationSignal::Malformed,
+            ),
+            (r#"{"code":-401,"data":null}"#, VerificationSignal::Absent),
+        ] {
+            let wire: Envelope<Box<RawValue>> = serde_json::from_str(payload).unwrap();
+            assert_eq!(
+                VerificationSignal::from_data(wire.data.as_deref()),
+                expected
+            );
+        }
     }
 }

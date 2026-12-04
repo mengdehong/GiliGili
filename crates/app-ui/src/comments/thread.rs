@@ -1,11 +1,12 @@
 use std::{
+    cell::{Cell, RefCell},
     cmp::Reverse,
     collections::{HashMap, HashSet},
     num::NonZeroU32,
 };
 
 use app_core::comments::{Comment, Replies, Sort};
-use gpui_kit::Context;
+use gpui_kit::{Context, ListAlignment, ListOffset, ListState, px};
 
 use super::{CommentsView, Id, Panel, ReturnToComments, append_unique};
 use crate::ui::Load;
@@ -36,6 +37,9 @@ pub(super) struct Thread {
     pub mode: ThreadMode,
     pub open_branches: HashSet<Id>,
     target: Option<ThreadTarget>,
+    pub(super) list: ListState,
+    list_order: RefCell<Vec<Id>>,
+    pub(super) reveal: Cell<Option<Id>>,
 }
 
 pub(super) struct Row<'a> {
@@ -54,6 +58,9 @@ impl Thread {
             mode: ThreadMode::List,
             open_branches: HashSet::new(),
             target,
+            list: ListState::new(0, ListAlignment::Top, px(160.)),
+            list_order: RefCell::new(Vec::new()),
+            reveal: Cell::new(None),
         }
     }
 
@@ -93,7 +100,32 @@ impl Thread {
             None => Selection::None,
         };
         let scan = self.target.is_some() || self.sort == Sort::Hot || self.mode != ThreadMode::List;
+        data.items
+            .sort_by_key(|item| Reverse((item.posted_at, item.id)));
         (data.next.filter(|_| scan), selection)
+    }
+
+    pub(super) fn layout_rows(&self, rows: &[Row<'_>]) {
+        let mut order = self.list_order.borrow_mut();
+        let unchanged = order
+            .iter()
+            .zip(rows)
+            .take_while(|(id, row)| **id == row.comment.id)
+            .count();
+        if unchanged != order.len() || unchanged != rows.len() {
+            self.list
+                .splice(unchanged..order.len(), rows.len() - unchanged);
+            order.truncate(unchanged);
+            order.extend(rows[unchanged..].iter().map(|row| row.comment.id));
+        }
+        if let Some(id) = self.reveal.take()
+            && let Some(item_ix) = order.iter().position(|row| *row == id)
+        {
+            self.list.scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(0.),
+            });
+        }
     }
 
     pub fn rows(&self, fold_depth: usize, visible: impl Fn(&Comment) -> bool) -> Vec<Row<'_>> {
@@ -106,14 +138,9 @@ impl Thread {
             .iter()
             .filter(|row| context || visible(row))
             .collect();
-        items.sort_by_key(|item| {
-            let heat = if self.sort == Sort::Hot {
-                item.likes
-            } else {
-                0
-            };
-            Reverse((heat, item.posted_at, item.id))
-        });
+        if self.sort == Sort::Hot {
+            items.sort_by_key(|item| Reverse((item.likes, item.posted_at, item.id)));
+        }
         match self.mode {
             ThreadMode::List => items
                 .into_iter()

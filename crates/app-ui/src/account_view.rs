@@ -300,13 +300,6 @@ impl AccountView {
         run(crate::application(cx).accounts()?.as_ref())
     }
 
-    fn report(&mut self, result: Result<(), String>, success: impl Into<String>) {
-        self.notice = Some(match result {
-            Ok(()) => success.into(),
-            Err(error) => error,
-        });
-    }
-
     fn request<R: Send + 'static, E: Send + 'static>(
         &mut self,
         label: &'static str,
@@ -339,7 +332,7 @@ impl AccountView {
         let result = crate::application(cx)
             .accounts()
             .and_then(|store| AccountChanges::switch(store.as_ref(), Some(purpose), identity, cx));
-        self.report(result, "已保存账号用途");
+        self.notice = result.err();
         cx.notify();
     }
 
@@ -428,8 +421,7 @@ impl AccountView {
                 window,
                 cx,
                 move |api| api.logout(&session, buvid.as_ref()),
-                move |this, result, _, cx| {
-                    let failed = result.is_err();
+                move |this, result, window, cx| {
                     let message = match result {
                         Ok(true) => {
                             AccountChanges::notify(cx, None);
@@ -439,12 +431,14 @@ impl AccountView {
                             format!("已退出并移除 {}", account.name)
                         }
                         Ok(false) => format!("{} 的之前会话已退出", account.name),
-                        Err(error) => format!("{}：{error}", account.name),
+                        Err(error) => {
+                            this.row_notice =
+                                Some((account.mid, format!("{}：{error}", account.name), true));
+                            return;
+                        }
                     };
-                    this.row_notice = Some((account.mid, message, failed));
-                    if !failed {
-                        this.notice = this.row_notice.take().map(|(_, text, _)| text);
-                    }
+                    this.row_notice = None;
+                    window.push_notification(message, cx);
                 },
             );
         } else {
@@ -527,7 +521,7 @@ impl AccountView {
                                         if logout {
                                             view.check_or_logout(account.clone(), true, window, cx);
                                         } else {
-                                            view.forget(&account, "已在本机移除", cx);
+                                            view.forget(&account, window, cx);
                                         }
                                         cx.notify();
                                     });
@@ -538,17 +532,18 @@ impl AccountView {
         window.defer(cx, move |window, cx| window.focus(&initial_focus, cx));
     }
 
-    fn forget(&mut self, account: &Account, action: &str, cx: &mut Context<Self>) {
+    fn forget(&mut self, account: &Account, window: &mut Window, cx: &mut Context<Self>) {
         let result = Self::with_accounts(cx, |store| store.forget(account.mid).map(|_| ()))
             .map_err(|error| format!("{}：{error}", account.name));
-        if result.is_ok() {
-            AccountChanges::notify(cx, None);
-            if self.device == Some(Identity::Saved(account.mid)) {
-                self.device = None;
-            }
-        }
         match result {
-            Ok(()) => self.notice = Some(format!("{action} {}", account.name)),
+            Ok(()) => {
+                AccountChanges::notify(cx, None);
+                if self.device == Some(Identity::Saved(account.mid)) {
+                    self.device = None;
+                }
+                self.notice = None;
+                window.push_notification(format!("已在本机移除 {}", account.name), cx);
+            }
             Err(error) => self.row_notice = Some((account.mid, error, true)),
         }
     }
@@ -576,7 +571,10 @@ impl AccountView {
                     Self::with_accounts(cx, |store| store.set_buvid(identity, Some(&buvid)))
                 }),
         };
-        self.report(result, "已保存设备标识");
+        self.notice = result.err();
+        if self.notice.is_none() {
+            self.device = None;
+        }
         cx.notify();
     }
 
@@ -816,7 +814,18 @@ impl AccountView {
 impl Render for AccountView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let narrow = self.width < 568.;
+        let padding = 16.;
+        let narrow = self.width - 2. * padding < 568.;
+        let card = || {
+            div()
+                .flex()
+                .flex_col()
+                .p(px(padding))
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(palette.border))
+                .bg(rgb(palette.popover).alpha(0.3))
+        };
         let root = div()
             .w_full()
             .flex()
@@ -846,12 +855,7 @@ impl Render for AccountView {
                 };
                 root.gap(px(24.))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .pb(px(24.))
-                            .border_b_1()
-                            .border_color(rgb(palette.border))
+                        card()
                             .child(
                                 div()
                                     .flex()
@@ -896,12 +900,17 @@ impl Render for AccountView {
                                         row.border_b_1().border_color(rgb(palette.border))
                                     })
                                     .child(self.account_row(Some(account), main, palette, cx))
-                            })),
+                            }))
+                            .child(
+                                div()
+                                    .id("guest-account")
+                                    .border_t_1()
+                                    .border_color(rgb(palette.border))
+                                    .child(self.account_row(None, main, palette, cx)),
+                            ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                        card()
                             .child(div().pb_2().child(heading("账号用途")))
                             .children(snapshot.assignments.iter().copied().enumerate().map(
                                 |(index, (purpose, current))| {
@@ -936,13 +945,6 @@ impl Render for AccountView {
                                         )
                                 },
                             )),
-                    )
-                    .child(
-                        div()
-                            .id("guest-account")
-                            .border_t_1()
-                            .border_color(rgb(palette.border))
-                            .child(self.account_row(None, main, palette, cx)),
                     )
             }
             Err(error) => root.child(ui::status(

@@ -257,7 +257,7 @@ impl MainView {
                 }
                 Route::Live { view, .. } => !view.read(cx).is_player_fullscreen(window),
                 Route::Article { view, .. } => !view.read(cx).is_editing(),
-                Route::Dynamics { view, .. } => !view.read(cx).has_overlay(),
+                Route::Dynamics { view, .. } => !view.read(cx).has_overlay(cx),
                 _ => true,
             }
     }

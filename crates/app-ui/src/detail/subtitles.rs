@@ -15,7 +15,7 @@ use app_core::{
     links::Bvid,
     subtitles::{OnlineTrack, SubtitleFormat},
 };
-use gpui_kit::{Context, PathPromptOptions, Pixels, Task};
+use gpui_kit::{Context, PathPromptOptions, Pixels, Task, Window, component::WindowExt};
 
 use media_core::playback::{Backend, Command, Player, Status, SubtitleFile};
 
@@ -297,7 +297,7 @@ impl DetailView {
         }));
     }
 
-    fn export_subtitle(&mut self, format: SubtitleFormat, cx: &mut Context<Self>) {
+    fn export_subtitle(&mut self, format: SubtitleFormat, window: &Window, cx: &mut Context<Self>) {
         let Some(index) = self.subtitles.export else {
             return;
         };
@@ -331,8 +331,8 @@ impl DetailView {
         let prompt = cx.prompt_for_new_path(&directory, Some(&name));
         let track = track.clone();
         let api = self.api.clone();
-        self.subtitles.dialog = Some(cx.spawn(async move |view, cx| {
-            let notice = match prompt.await {
+        self.subtitles.dialog = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = match prompt.await {
                 Ok(Ok(Some(mut path))) => Some(
                     cx.background_executor()
                         .spawn(async move {
@@ -344,18 +344,25 @@ impl DetailView {
                                 .subtitle_text(&bvid, &track, format)
                                 .map_err(|error| error.to_string())?;
                             save_export(&path, &data).map_err(|error| error.to_string())?;
-                            Ok::<_, String>(format!("字幕已导出到 {}", path.display()))
+                            Ok::<_, String>(path)
                         })
                         .await
-                        .unwrap_or_else(|error| format!("字幕导出失败。{error}")),
+                        .map_err(|error| format!("字幕导出失败。{error}")),
                 ),
                 Ok(Ok(None)) => None,
-                Ok(Err(error)) => Some(format!("无法打开字幕保存对话框。{error}")),
-                Err(_) => Some("字幕保存对话框已关闭。".into()),
+                Ok(Err(error)) => Some(Err(format!("无法打开字幕保存对话框。{error}"))),
+                Err(_) => Some(Err("字幕保存对话框已关闭。".into())),
             };
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 view.subtitles.dialog = None;
-                view.subtitles.notice = notice;
+                view.subtitles.notice = match result {
+                    Some(Ok(path)) => {
+                        window.push_notification(format!("字幕已导出到 {}", path.display()), cx);
+                        None
+                    }
+                    Some(Err(error)) => Some(error),
+                    None => None,
+                };
                 cx.notify();
             });
         }));

@@ -16,7 +16,7 @@ use gpui_kit::{
         input::{InputEvent, TextareaState},
     },
     component::{
-        Disableable, Selectable,
+        Disableable, Selectable, WindowExt,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::Textarea,
@@ -303,7 +303,7 @@ impl PgcReviews {
         cx.notify();
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.activate(cx);
         if self.write.is_some() {
             return;
@@ -338,7 +338,7 @@ impl PgcReviews {
         let media_id = self.media_id;
         let edited = matches!(action, ShortReviewAction::Edit(_));
         self.notice = None;
-        self.write = Some(cx.spawn(async move |view, cx| {
+        self.write = Some(cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -353,7 +353,7 @@ impl PgcReviews {
                     )
                 })
                 .await;
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 view.write.take();
                 view.activate(cx);
                 if view.viewer_id() == Some(owner) {
@@ -366,13 +366,13 @@ impl PgcReviews {
                             } else {
                                 view.load_own(cx);
                             }
-                            view.notice = Some(
+                            window.push_notification(
                                 if edited {
-                                    "短评已更新。"
+                                    "短评已更新"
                                 } else {
-                                    "短评已发布。"
-                                }
-                                .into(),
+                                    "短评已发布"
+                                },
+                                cx,
                             );
                             view.load_list(false, cx);
                         }
@@ -583,7 +583,7 @@ impl PgcReviews {
                 .child(Button::new("pgc-short-submit").primary()
                     .label(if busy { "正在提交…" } else if draft.is_edit() { "保存修改" } else { "发布短评" })
                     .disabled(busy || count > SHORT_REVIEW_LIMIT || draft.score.is_none())
-                    .on_click(cx.listener(|view, _, _, cx| view.save(cx)))))
+                    .on_click(cx.listener(|view, _, window, cx| view.save(window, cx)))))
     }
 
     fn review_list(&self, own: Option<&OwnShortReview>, cx: &Context<Self>) -> AnyElement {

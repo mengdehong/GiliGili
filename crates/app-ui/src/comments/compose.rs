@@ -13,6 +13,7 @@ use gpui_kit::{
     AppContext, Context, Entity, FocusHandle, PathPromptOptions, PromptLevel, ScrollAnchor,
     ScrollHandle, Subscription, Task, Window,
     base::input::{InlineToken, InputContent, InputEvent, InputState, TextareaState},
+    component::WindowExt,
 };
 
 use super::{CommentCountChange, CommentsView, Id, Panel, ThreadTarget, format, scroll_to};
@@ -490,7 +491,7 @@ impl CommentsView {
                         };
                         let id = row.id;
                         let anchor = CommentAnchor { id, root: row.root };
-                        view.notice = Some("已发送评论。".into());
+                        view.notice = None;
                         if record {
                             let entry = SentComment {
                                 id,
@@ -508,8 +509,11 @@ impl CommentsView {
                                 view.notice = Some(format!("已发送评论。无法保存记录。{error}"));
                             }
                         }
-                        if view.uid() == Some(uid) {
-                            view.show_sent_comment(row, cx);
+                        if view.uid() == Some(uid)
+                            && !view.show_sent_comment(row, cx)
+                            && view.notice.is_none()
+                        {
+                            window.push_notification("已发送评论", cx);
                         }
                         if check {
                             view.check_visibility(anchor, true, cx);
@@ -530,7 +534,7 @@ impl CommentsView {
         cx.notify();
     }
 
-    fn show_sent_comment(&mut self, row: Comment, cx: &mut Context<Self>) {
+    fn show_sent_comment(&mut self, row: Comment, cx: &mut Context<Self>) -> bool {
         let id = row.id;
         if let Some(root) = row.root {
             self.edit_comment(root, |row| {
@@ -550,6 +554,7 @@ impl CommentsView {
                     super::Thread::new(root, Some(ThreadTarget::Posted(Box::new(row)))),
                     cx,
                 );
+                return false;
             }
         } else if (matches!(self.panel, Panel::Comments) || self.inline_thread().is_some())
             && let Load::Ready(page) = &mut self.page
@@ -565,7 +570,9 @@ impl CommentsView {
             self.select(id);
         } else {
             self.open_anchor(app_core::links::CommentAnchor { id, root: None }, cx);
+            return false;
         }
+        true
     }
 
     pub(super) fn confirm_delete(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
@@ -579,12 +586,12 @@ impl CommentsView {
             &["删除", "取消"],
             cx,
         );
-        self.work = Some(cx.spawn(async move |view, cx| {
+        self.work = Some(cx.spawn_in(window, async move |view, cx| {
             let confirmed = prompt.await == Ok(0);
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 view.work.take();
                 if confirmed {
-                    view.action(id, Action::Delete, cx);
+                    view.action(id, Action::Delete, window, cx);
                 }
                 cx.notify();
             });
@@ -614,7 +621,7 @@ impl CommentsView {
         cx.notify();
     }
 
-    pub(super) fn report(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(&Report {
             id,
             reason: Some(reason),
@@ -637,10 +644,15 @@ impl CommentsView {
             cx.notify();
             return;
         }
-        self.action(id, Action::Report { reason, detail }, cx);
+        self.action(id, Action::Report { reason, detail }, window, cx);
     }
 
-    pub(super) fn export(&mut self, rows: Vec<(Comment, usize)>, cx: &mut Context<Self>) {
+    pub(super) fn export(
+        &mut self,
+        rows: Vec<(Comment, usize)>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.work.is_some() {
             return;
         }
@@ -661,7 +673,8 @@ impl CommentsView {
             .unwrap_or_else(std::env::temp_dir);
         let prompt = cx.prompt_for_new_path(&directory, Some(&name));
         let api = self.api.clone();
-        self.work = Some(cx.spawn(async move |view, cx| {
+        self.notice = None;
+        self.work = Some(cx.spawn_in(window, async move |view, cx| {
             let result = match prompt.await {
                 Ok(Ok(Some(path))) => {
                     cx.background_executor()
@@ -703,10 +716,12 @@ impl CommentsView {
                 Ok(Err(error)) => Err(error.to_string()),
                 _ => Ok(None),
             };
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 view.work.take();
                 match result {
-                    Ok(Some(path)) => view.notice = Some(format!("已保存到 {}", path.display())),
+                    Ok(Some(path)) => {
+                        window.push_notification(format!("评论已保存到 {}", path.display()), cx);
+                    }
                     Err(error) => view.notice = Some(format!("无法保存 PNG。{error}")),
                     Ok(None) => {}
                 }

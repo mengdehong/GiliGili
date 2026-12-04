@@ -295,12 +295,7 @@ impl DetailView {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(
-                    div()
-                        .text_xl()
-                        .font_weight(FontWeight::BOLD)
-                        .child(work.title.clone()),
-                )
+                .child(ui::player::title(work.title.clone()))
                 .child(
                     div()
                         .flex()

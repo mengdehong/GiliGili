@@ -6,10 +6,10 @@ use crate::LocalHistory;
 
 use super::{DetailView, Playback, input::Direction};
 
-const DOUBLE_CLICK_SEEK_DELAY: Duration = Duration::from_millis(500);
+const DOUBLE_CLICK_DELAY: Duration = Duration::from_millis(500);
 
 pub(super) struct PendingStageClick {
-    direction: Direction,
+    direction: Option<Direction>,
     _task: Task<()>,
 }
 
@@ -52,42 +52,44 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.controls_locked(window) || self.speed_hold.applied() {
+        if !event.standard_click() || self.controls_locked(window) || self.speed_hold.applied() {
             return;
         }
-        let seek_direction = direction.filter(|_| {
-            self.settings.double_click_seek
-                && matches!(self.playback, Playback::Active { .. })
-                && matches!(event, ClickEvent::Mouse(_))
-        });
         if let Some(pending) = self.pending_stage_click.take() {
-            if seek_direction == Some(pending.direction)
-                && matches!(event, ClickEvent::Mouse(mouse) if mouse.up.click_count == 2)
-            {
-                let seconds = match pending.direction {
-                    Direction::Backward => -self.settings.seek_seconds,
-                    Direction::Forward => self.settings.seek_seconds,
-                };
-                self.seek(seconds, cx);
+            if matches!(event, ClickEvent::Mouse(mouse) if mouse.up.click_count == 2) {
+                let seek_direction = direction.filter(|direction| {
+                    Some(*direction) == pending.direction
+                        && self.settings.double_click_seek
+                        && matches!(self.playback, Playback::Active { .. })
+                });
+                if let Some(direction) = seek_direction {
+                    let seconds = match direction {
+                        Direction::Backward => -self.settings.seek_seconds,
+                        Direction::Forward => self.settings.seek_seconds,
+                    };
+                    self.seek(seconds, cx);
+                } else {
+                    self.toggle_fullscreen(window, cx);
+                }
                 return;
             }
             self.toggle(window, cx);
         }
-        if let Some(direction) = seek_direction {
-            self.pending_stage_click = Some(PendingStageClick {
-                direction,
-                _task: cx.spawn_in(window, async move |view, cx| {
-                    cx.background_executor()
-                        .timer(DOUBLE_CLICK_SEEK_DELAY)
-                        .await;
-                    let _ = view.update_in(cx, |view, window, cx| {
-                        view.pending_stage_click.take();
-                        view.toggle(window, cx);
-                    });
-                }),
-            });
-        } else {
+        if self.media.audio_only || !matches!(event, ClickEvent::Mouse(_)) {
             self.toggle(window, cx);
+            return;
         }
+        self.pending_stage_click = Some(PendingStageClick {
+            direction,
+            _task: cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(DOUBLE_CLICK_DELAY).await;
+                let _ = view.update_in(cx, |view, window, cx| {
+                    view.pending_stage_click.take();
+                    if !view.controls_locked(window) && !view.speed_hold.applied() {
+                        view.toggle(window, cx);
+                    }
+                });
+            }),
+        });
     }
 }

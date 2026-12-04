@@ -17,6 +17,7 @@ use gpui_kit::{
     rems,
 };
 
+use super::typography::{CONTROL_HEIGHT, CONTROL_RADIUS};
 use crate::{MainView, preferences::Settings};
 
 pub(super) const SELECT_WIDTH: Rems = rems(11.);
@@ -173,11 +174,14 @@ impl<T: Clone + Eq + 'static> RenderOnce for SettingsSelect<T> {
                     .accessibility_label(self.title)
                     .placeholder(self.current.label)
                     .when(self.searchable, |select| {
-                        select.search_placeholder("搜索字体")
+                        select
+                            .search_placeholder("搜索字体")
+                            .h(CONTROL_HEIGHT)
+                            .rounded(CONTROL_RADIUS)
                     })
                     .bg(cx.theme().background)
                     .border_color(control_border(cx))
-                    .rounded(rems(0.45))
+                    .when(!self.searchable, |select| select.rounded(rems(0.45)))
                     .w_full(),
             )
     }

@@ -10,19 +10,22 @@ use std::{
 use app_core::{
     Application, RequestError, VideoCard, VideoDetail,
     article::ArticleSource,
-    favorites::Folder,
+    favorites::{Folder, FolderDraft},
     links::{VideoId, VideoLink},
     messages::{ShareCard, ShareSource},
-    video::{AiSummary, CoinAmount, NotePage},
+    video::{AiSummary, CoinAmount, NotePage, Vote},
 };
 use gpui_kit::{
-    Anchor, AnyElement, Context, Div, FocusHandle, FontWeight, ObjectFit, Pixels, RenderImage,
-    Stateful, Window,
+    Anchor, AnyElement, Context, Div, Entity, FocusHandle, Focusable, FontWeight, ObjectFit,
+    Pixels, RenderImage, Stateful, Subscription, Window,
     assets::IconName,
+    base::Button as SurfaceButton,
     canvas,
     component::{
-        ActiveTheme,
+        ActiveTheme, Disableable, Icon, Sizable, WindowExt,
         button::{Button, ButtonVariants},
+        checkbox::Checkbox,
+        input::{Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
         popover::Popover,
     },
@@ -34,21 +37,22 @@ use qrcode::QrCode;
 
 use crate::{
     LocalHistory, ShareMessage,
+    account_view::AccountChanges,
     article_view::OpenArticleLink,
     gallery::{VideoCardMenu, VideoCreator},
     ui::{self, Load},
 };
 
 use super::{
-    ActionSite, Change, DetailView, OpenRelated, Playback, VideoIdentity, button_row, fade_in,
+    ActionSite, Change, DetailView, OpenRelated, VideoIdentity, button_row, fade_in, video_icon,
 };
 use crate::detail::timestamp;
 
 pub(super) enum Panel {
     Details,
     Report,
-    Coins,
-    Folders(Load<FolderSelection>),
+    Coins { also_like: bool },
+    Folders(FolderPicker),
     Share(Share),
     Notes(Notes),
     Summary(Load<AiSummary>),
@@ -89,10 +93,40 @@ impl Share {
     }
 }
 
-pub(super) struct FolderSelection {
+pub(super) struct FolderPicker {
+    selection: Load<FolderSelection>,
+    query: Entity<InputState>,
+    _events: Subscription,
+    editor: Option<FolderEditor>,
+    error: Option<String>,
+}
+
+struct FolderEditor {
+    title: Entity<InputState>,
+    _events: Subscription,
+    public: bool,
+}
+
+struct FolderSelection {
     mid: NonZeroU64,
     folders: Vec<Folder>,
     selected: BTreeSet<NonZeroU64>,
+}
+
+impl FolderSelection {
+    fn changed_count(&self) -> usize {
+        self.folders
+            .iter()
+            .filter(|folder| folder.contains_video != self.selected.contains(&folder.id))
+            .count()
+    }
+
+    fn matching(&self, query: &str) -> impl Iterator<Item = &Folder> {
+        let query = query.trim().to_lowercase();
+        self.folders
+            .iter()
+            .filter(move |folder| query.is_empty() || folder.title.to_lowercase().contains(&query))
+    }
 }
 
 pub(super) struct Notes {
@@ -137,11 +171,17 @@ impl DetailView {
         if matches!(panel, Panel::Details) && self.tools.tags.is_none() {
             self.load_video_tags(cx);
         }
+        let has_close_button = !matches!(
+            panel,
+            Panel::Details | Panel::Coins { .. } | Panel::Folders(_)
+        );
         self.tools.panel = Some(panel);
         self.tools.panel_origin = Some(origin);
-        self.tools.notice = None;
-        let focus = self.tools.panel_close.get_or_init(|| cx.focus_handle());
-        window.focus(focus, cx);
+        self.tools.error = None;
+        if has_close_button {
+            let focus = self.tools.panel_close.get_or_init(|| cx.focus_handle());
+            window.focus(focus, cx);
+        }
         cx.notify();
     }
 
@@ -178,6 +218,13 @@ impl DetailView {
     pub(super) fn video_panel_at(&self, site: ActionSite) -> Option<&Panel> {
         let origin = self.tools.panel_origin.as_ref()?;
         self.tools.panel.as_ref().filter(|_| origin.site == site)
+    }
+
+    pub(in crate::detail) fn reaction_popover_open(&self, site: ActionSite) -> bool {
+        matches!(
+            self.video_panel_at(site),
+            Some(Panel::Coins { .. } | Panel::Folders(_))
+        )
     }
 
     pub(in crate::detail) fn video_panel_region(
@@ -264,19 +311,12 @@ impl DetailView {
         let video = self.video()?;
         let panel = self.video_panel_at(site)?;
         let (title, body) = match panel {
-            Panel::Details => ("视频详情", self.video_details(video, cx)),
-            Panel::Report => ("举报视频", self.video_report(video, cx)),
-            Panel::Coins => ("投币", self.coin_options(cx)),
-            Panel::Folders(data) => (
-                "选择收藏夹",
-                self.panel_load(data, "正在加载收藏夹…", |selection| {
-                    self.folder_options(selection, cx)
-                }),
-            ),
-            Panel::Share(_) => return None,
-            Panel::Notes(notes) => ("视频笔记", self.video_notes(notes, cx)),
+            Panel::Details => (None, self.video_details(video, cx)),
+            Panel::Report => (Some("举报视频"), self.video_report(video, cx)),
+            Panel::Coins { .. } | Panel::Folders(_) | Panel::Share(_) => return None,
+            Panel::Notes(notes) => (Some("视频笔记"), self.video_notes(notes, cx)),
             Panel::Summary(summary) if self.video_prefs.ai_summary => (
-                "AI 总结",
+                Some("AI 总结"),
                 self.panel_load(summary, "正在获取 AI 总结…", |summary| {
                     self.video_summary(summary, cx)
                 }),
@@ -285,7 +325,7 @@ impl DetailView {
         };
         let panel = self
             .panel_box()
-            .child(
+            .children(title.map(|title| {
                 button_row()
                     .child(div().font_weight(FontWeight::BOLD).child(title))
                     .child(
@@ -295,8 +335,8 @@ impl DetailView {
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.dismiss_video_panel(window, cx);
                             })),
-                    ),
-            )
+                    )
+            }))
             .child(body);
         let focus = self.tools.panel_focus.get_or_init(|| cx.focus_handle());
         let duration = cx.theme().motion_tokens().duration_fast;
@@ -385,7 +425,7 @@ impl DetailView {
                                 "保存封面"
                             },
                             IconName::ImageDown,
-                            |view, _, cx| view.save_video_cover(cx),
+                            |view, window, cx| view.save_video_cover(window, cx),
                         )
                         .disabled(saving),
                     );
@@ -416,10 +456,13 @@ impl DetailView {
                                 .block_author(uid, &name)
                                 .map_err(|error| error.to_string())
                         });
-                        if result.is_ok() {
-                            view.dismiss_video_panel(window, cx);
+                        match result {
+                            Ok(()) => {
+                                view.dismiss_video_panel(window, cx);
+                                window.push_notification("已在本地屏蔽该 UP 主。", cx);
+                            }
+                            Err(error) => view.tools.error = Some(error),
                         }
-                        view.tools.notice = Some(result.map(|()| "已在本地屏蔽该 UP 主。".into()));
                         cx.notify();
                     }))
             }))
@@ -659,22 +702,181 @@ impl DetailView {
             }))
     }
 
-    fn coin_options(&self, cx: &Context<Self>) -> Div {
-        let submitted = self.relation().map_or(0, |relation| relation.coins);
-        button_row()
-            .child(self.video_caption(&format!("已投 {submitted} 枚")))
-            .children(
-                [(CoinAmount::One, "投 1 枚"), (CoinAmount::Two, "投 2 枚")]
-                    .into_iter()
-                    .take(usize::from(2_u8.saturating_sub(submitted)))
-                    .map(|(amount, label)| {
-                        self.video_button(label, label, true).on_click(cx.listener(
-                            move |view, _, window, cx| {
-                                view.run_video_change(Change::Coin(amount), window, cx)
-                            },
-                        ))
-                    }),
+    fn reaction_popover(
+        &self,
+        id: &'static str,
+        site: ActionSite,
+        open: bool,
+        trigger: Button,
+        cx: &Context<Self>,
+    ) -> Popover {
+        let room_below = self.tools.action_layout.get().is_some_and(|layout| {
+            let bottom = layout.buttons_bottom + self.scroll.offset().y;
+            self.scroll.bounds().bottom() - bottom >= px(344.)
+        });
+        let anchor = match (site, room_below) {
+            (ActionSite::Video, true) => Anchor::TopLeft,
+            _ => Anchor::BottomLeft,
+        };
+        Popover::new(id)
+            .anchor(anchor)
+            .offset(SHARE_MENU_GAP)
+            .open(open)
+            .track_focus(self.tools.panel_focus.get_or_init(|| cx.focus_handle()))
+            .trigger(trigger.aria_expanded(open))
+    }
+
+    pub(super) fn coin_popover(
+        &self,
+        site: ActionSite,
+        trigger: Button,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let also_like = match self.video_panel_at(site) {
+            Some(Panel::Coins { also_like }) => Some(*also_like),
+            _ => None,
+        };
+        let open = also_like.is_some();
+        if !open
+            && (self.video_busy()
+                || self
+                    .relation()
+                    .is_some_and(|relation| !CoinAmount::One.fits(relation.coins)))
+        {
+            return trigger.into_any_element();
+        }
+        let focus = self.action_buttons(site, cx).coin.clone();
+        let change = cx.listener(move |view, open: &bool, window, cx| {
+            if *open {
+                view.open_coins(PanelOrigin::new(site, &focus), window, cx);
+            } else if matches!(view.video_panel_at(site), Some(Panel::Coins { .. })) {
+                view.dismiss_video_panel(window, cx);
+            }
+        });
+        self.reaction_popover("video-coin-popover", site, open, trigger, cx)
+            .on_open_change(change)
+            .children(also_like.map(|also_like| self.coin_options(also_like, cx)))
+            .into_any_element()
+    }
+
+    fn coin_options(&self, also_like: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let relation = self.relation();
+        let submitted = relation.map(|relation| relation.coins);
+        let liked = relation.is_some_and(|relation| relation.vote == Vote::Like);
+        let accent: gpui_kit::Hsla = rgb(self.palette.accent).into();
+        let options = [CoinAmount::One, CoinAmount::Two].map(|amount| {
+            let count = amount.count();
+            let label = if submitted == Some(1) && matches!(amount, CoinAmount::One) {
+                "再投 1 枚".into()
+            } else {
+                format!("投 {count} 枚")
+            };
+            let enabled = submitted.is_some_and(|submitted| amount.fits(submitted));
+            SurfaceButton::new(("coin-amount", count as usize))
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .h(px(70.))
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(self.palette.border))
+                .bg(rgb(self.palette.surface))
+                .hover(move |style| {
+                    style
+                        .border_color(accent)
+                        .bg(accent.opacity(0.1))
+                        .text_color(accent)
+                })
+                .disabled(!enabled)
+                .when(!enabled, |card| card.opacity(0.4))
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .children((0..count).map(|_| video_icon("coins", 18.))),
+                )
+                .child(label)
+                .on_click(
+                    cx.listener(move |view, _, window, cx| view.submit_coins(amount, window, cx)),
+                )
+        });
+        div()
+            .id("video-coin-options")
+            .track_focus(self.tools.panel_focus.get_or_init(|| cx.focus_handle()))
+            .w(px(224.))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .text_sm()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("投币支持"))
+            .child(div().flex().gap_2().children(options))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .border_t_1()
+                    .border_color(rgb(self.palette.border))
+                    .pt_2()
+                    .when(liked, |row| row.child(self.video_caption("✓ 已点赞")))
+                    .when(!liked, |row| {
+                        row.child(
+                            Checkbox::new("coin-also-like")
+                                .label("同时点赞")
+                                .checked(also_like)
+                                .on_change(cx.listener(|view, checked: &bool, _, cx| {
+                                    if let Some(Panel::Coins { also_like }) = &mut view.tools.panel
+                                    {
+                                        *also_like = *checked;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    })
+                    .child(self.video_caption(&submitted.map_or_else(
+                        || "正在确认投币额度…".into(),
+                        |submitted| format!("已投 {submitted}/{}", CoinAmount::LIMIT),
+                    ))),
             )
+            .on_key_down(
+                cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    if event.keystroke.modifiers.modified() || event.is_held {
+                        return;
+                    }
+                    let amount = match event.keystroke.key.as_str() {
+                        "1" => CoinAmount::One,
+                        "2" => CoinAmount::Two,
+                        _ => return,
+                    };
+                    view.submit_coins(amount, window, cx);
+                    cx.stop_propagation();
+                }),
+            )
+    }
+
+    fn submit_coins(&mut self, amount: CoinAmount, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(Panel::Coins { also_like }), Some(relation)) =
+            (&self.tools.panel, self.relation())
+        else {
+            return;
+        };
+        if self.video_busy() || !amount.fits(relation.coins) {
+            return;
+        }
+        self.run_video_change(
+            Change::Coin {
+                amount,
+                also_like: *also_like && relation.vote != Vote::Like,
+            },
+            window,
+            cx,
+        );
+        if self.video_busy() {
+            self.dismiss_video_panel(window, cx);
+        }
     }
 
     pub(super) fn open_video_folders(
@@ -693,7 +895,35 @@ impl DetailView {
             Ok(identity) => identity,
             Err(error) => return self.show_video_error(error, cx),
         };
-        self.show_video_panel(Panel::Folders(Load::Loading), Some(origin), window, cx);
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("筛选收藏夹…"));
+        let events = cx.subscribe_in(&query, window, |view, _, event, window, cx| match event {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => view.apply_video_folders(true, window, cx),
+            _ => {}
+        });
+        self.show_video_panel(
+            Panel::Folders(FolderPicker {
+                selection: Load::Loading,
+                query: query.clone(),
+                _events: events,
+                editor: None,
+                error: None,
+            }),
+            Some(origin),
+            window,
+            cx,
+        );
+        let focus = query.read(cx).focus_handle(cx);
+        let owner = cx.weak_entity();
+        let revision = self.tools.panel_revision;
+        window.on_next_frame(move |window, cx| {
+            if owner
+                .upgrade()
+                .is_some_and(|view| view.read(cx).tools.panel_revision == revision)
+            {
+                window.focus(&focus, cx);
+            }
+        });
         self.request_panel(
             cx,
             move |api| {
@@ -711,92 +941,420 @@ impl DetailView {
                     selected,
                 })
             },
-            |panel, data| *panel = Panel::Folders(data),
+            |panel, data| {
+                if let Panel::Folders(picker) = panel {
+                    picker.selection = data;
+                }
+            },
         );
     }
 
-    fn folder_options(&self, selection: &FolderSelection, cx: &Context<Self>) -> Div {
-        if selection.folders.is_empty() {
-            return self.video_caption("暂无收藏夹");
-        }
-        let options = selection.folders.iter().enumerate().map(|(index, folder)| {
-            let id = folder.id;
-            let selected = selection.selected.contains(&id);
-            let full = folder.is_full();
-            let locked = full && !folder.contains_video;
-            let label = format!(
-                "{}{} · {}/{}{}",
-                if selected { "✓ " } else { "" },
-                folder.title,
-                folder.media_count,
-                folder.capacity(),
-                if full { "（已满）" } else { "" },
-            );
-            let button = self.video_button(("video-folder", index), &label, selected);
-            if locked {
-                return button.opacity(0.45).tab_stop(false).cursor_default();
-            }
-            button.on_click(cx.listener(move |view, _, _, cx| {
-                if !view.video_busy()
-                    && let Some(Panel::Folders(Load::Ready(selection))) = &mut view.tools.panel
-                {
-                    if !selection.selected.remove(&id) {
-                        selection.selected.insert(id);
-                    }
-                    cx.notify();
+    pub(super) fn folders_popover(
+        &self,
+        site: ActionSite,
+        trigger: Button,
+        cx: &Context<Self>,
+    ) -> Popover {
+        let picker = match self.video_panel_at(site) {
+            Some(Panel::Folders(picker)) => Some(picker),
+            _ => None,
+        };
+        let focus = self.action_buttons(site, cx).folders.clone();
+        self.reaction_popover("video-folders-popover", site, picker.is_some(), trigger, cx)
+            .on_open_change(cx.listener(move |view, open: &bool, window, cx| {
+                if *open {
+                    view.open_video_folders(PanelOrigin::new(site, &focus), window, cx);
+                } else if matches!(view.video_panel_at(site), Some(Panel::Folders(_))) {
+                    view.dismiss_video_panel(window, cx);
                 }
             }))
-        });
+            .children(picker.map(|picker| self.folder_options(picker, cx)))
+    }
+
+    fn folder_options(&self, picker: &FolderPicker, cx: &Context<Self>) -> Stateful<Div> {
+        let busy = self.video_busy();
+        let (rows, changes, ready) = match &picker.selection {
+            Load::Loading => (self.video_caption("正在加载收藏夹…"), 0, false),
+            Load::Failed(error) => (self.video_caption(&error.to_string()), 0, false),
+            Load::Ready(selection) => (
+                self.folder_rows(selection, &picker.query.read(cx).value(), cx),
+                selection.changed_count(),
+                true,
+            ),
+        };
         div()
+            .id("video-folder-picker")
+            .track_focus(self.tools.panel_focus.get_or_init(|| cx.focus_handle()))
+            .w(px(246.))
             .flex()
             .flex_col()
             .gap_2()
+            .child(
+                Input::new(&picker.query)
+                    .small()
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false)
+                    .prefix(video_icon("search", 14.)),
+            )
             .child(ui::nested_vertical_scroll(
                 div()
                     .id("video-folder-list")
-                    .max_h(px(180.))
-                    .child(button_row().children(options)),
+                    .max_h(px(238.))
+                    .border_t_1()
+                    .border_color(rgb(self.palette.border))
+                    .child(rows),
             ))
+            .children(picker.error.as_ref().map(|error| {
+                self.video_caption(error)
+                    .text_color(rgb(self.palette.danger.ink))
+            }))
             .child(
-                button_row().child(
-                    self.video_button("apply-video-folders", "保存收藏", true)
-                        .on_click(
-                            cx.listener(|view, _, window, cx| view.apply_video_folders(window, cx)),
-                        ),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(self.palette.border))
+                    .map(|footer| match &picker.editor {
+                        Some(editor) => footer
+                            .child(
+                                Input::new(&editor.title)
+                                    .small()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .disabled(busy),
+                            )
+                            .child(
+                                self.tool_button(
+                                    "new-folder-privacy",
+                                    "folder",
+                                    if editor.public {
+                                        "公开 · 点击设为私密"
+                                    } else {
+                                        "私密 · 点击设为公开"
+                                    },
+                                    !editor.public,
+                                )
+                                .icon(if editor.public {
+                                    IconName::LockOpen
+                                } else {
+                                    IconName::Lock
+                                })
+                                .disabled(busy)
+                                .on_click(cx.listener(
+                                    |view, _, _, cx| {
+                                        if let Some(Panel::Folders(picker)) = &mut view.tools.panel
+                                            && let Some(editor) = &mut picker.editor
+                                        {
+                                            editor.public = !editor.public;
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            )
+                            .child(
+                                self.tool_button(
+                                    "create-video-folder",
+                                    "check",
+                                    "创建并勾选",
+                                    true,
+                                )
+                                .disabled(busy || editor.title.read(cx).value().trim().is_empty())
+                                .on_click(cx.listener(
+                                    |view, _, window, cx| view.create_video_folder(window, cx),
+                                )),
+                            ),
+                        None => footer
+                            .child(
+                                Button::new("new-video-folder")
+                                    .ghost()
+                                    .small()
+                                    .label("新建")
+                                    .icon(IconName::Plus)
+                                    .disabled(!ready || busy)
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.edit_video_folder(window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("apply-video-folders")
+                                    .when(changes == 0, |button| button.ghost())
+                                    .when(changes > 0, |button| button.primary())
+                                    .small()
+                                    .label(if changes == 0 {
+                                        "保存".into()
+                                    } else {
+                                        format!("保存 {changes}")
+                                    })
+                                    .child(div().text_xs().opacity(0.65).child("↵"))
+                                    .disabled(changes == 0 || busy)
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.apply_video_folders(false, window, cx)
+                                    })),
+                            ),
+                    }),
+            )
+            .on_key_down(
+                cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    if event.is_held
+                        || event.keystroke.modifiers.modified()
+                        || event.keystroke.key != "enter"
+                    {
+                        return;
+                    }
+                    if let Some(Panel::Folders(picker)) = &view.tools.panel
+                        && picker.editor.is_none()
+                        && !picker.query.read(cx).focus_handle(cx).is_focused(window)
+                    {
+                        view.apply_video_folders(false, window, cx);
+                    }
+                }),
             )
     }
 
-    fn apply_video_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Panel::Folders(Load::Ready(selection))) = &self.tools.panel else {
+    fn folder_rows(&self, selection: &FolderSelection, query: &str, cx: &Context<Self>) -> Div {
+        let mut folders = selection.matching(query).peekable();
+        if folders.peek().is_none() {
+            return self
+                .video_caption(if selection.folders.is_empty() {
+                    "暂无收藏夹"
+                } else {
+                    "没有匹配的收藏夹"
+                })
+                .py_2();
+        }
+        let hover = self.palette.hover;
+        div().flex().flex_col().children(folders.map(|folder| {
+            let id = folder.id;
+            Checkbox::new(("video-folder", id.get() as usize))
+                .accessibility_label(folder.title.clone())
+                .checked(selection.selected.contains(&id))
+                .disabled(self.video_busy() || folder.is_full() && !folder.contains_video)
+                .h(px(34.))
+                .px_1()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .hover(move |row| row.bg(rgb(hover)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .w_full()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(folder.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .flex_none()
+                                .when(!folder.public, |row| {
+                                    row.text_color(rgb(self.palette.muted))
+                                        .child(Icon::new(IconName::Lock).size(px(12.)))
+                                })
+                                .child(self.video_caption(&format!(
+                                    "{} · {}",
+                                    if folder.public { "公开" } else { "私密" },
+                                    if folder.is_full() {
+                                        "已满".into()
+                                    } else {
+                                        ui::reaction_count(folder.media_count)
+                                    },
+                                ))),
+                        ),
+                )
+                .on_change(cx.listener(move |view, checked: &bool, _, cx| {
+                    if !view.video_busy()
+                        && let Some(Panel::Folders(picker)) = &mut view.tools.panel
+                        && let Load::Ready(selection) = &mut picker.selection
+                    {
+                        if *checked {
+                            selection.selected.insert(id);
+                        } else {
+                            selection.selected.remove(&id);
+                        }
+                        cx.notify();
+                    }
+                }))
+        }))
+    }
+
+    fn edit_video_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Panel::Folders(picker)) = &mut self.tools.panel else {
             return;
         };
+        let title = cx.new(|cx| InputState::new(window, cx).placeholder("新建收藏夹名称…"));
+        let events = cx.subscribe_in(&title, window, |view, _, event, window, cx| match event {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => view.create_video_folder(window, cx),
+            _ => {}
+        });
+        picker.editor = Some(FolderEditor {
+            title: title.clone(),
+            _events: events,
+            public: true,
+        });
+        picker.error = None;
+        title.update(cx, |title, cx| title.focus(window, cx));
+        cx.notify();
+    }
+
+    fn create_video_folder(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.video_busy() {
+            return;
+        }
+        let Some(Panel::Folders(picker)) = &mut self.tools.panel else {
+            return;
+        };
+        let (Load::Ready(selection), Some(editor)) = (&picker.selection, &picker.editor) else {
+            return;
+        };
+        let title = editor.title.read(cx).value().trim().to_owned();
+        if title.is_empty() || title.chars().count() > 20 {
+            picker.error = Some("名称须为 1–20 个字符。".into());
+            cx.notify();
+            return;
+        }
+        let identity = match VideoIdentity::required(&self.api) {
+            Ok(identity) if identity.mid() == selection.mid => identity,
+            _ => return self.show_video_error("主账号已切换，请重新选择。", cx),
+        };
+        picker.error = None;
+        let draft = FolderDraft {
+            title,
+            public: editor.public,
+            intro: String::new(),
+            cover: None,
+        };
+        let api = self.api.clone();
+        let revision = self.tools.panel_revision;
+        let account = AccountChanges::revision(cx, app_core::accounts::Purpose::Main);
+        self.tools.folder_create_request = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    api.favorites()
+                        .save_favorite_folder(&identity.account(), None, draft)
+                })
+                .await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.tools.folder_create_request = None;
+                if account == AccountChanges::revision(cx, app_core::accounts::Purpose::Main) {
+                    if view.tools.panel_revision == revision
+                        && let Some(Panel::Folders(picker)) = &mut view.tools.panel
+                        && let Load::Ready(selection) = &mut picker.selection
+                    {
+                        match result {
+                            Ok(folder) => {
+                                selection.selected.insert(folder.id);
+                                selection.folders.insert(0, folder);
+                                picker.editor = None;
+                                picker.query.update(cx, |query, cx| {
+                                    query.set_value("", window, cx);
+                                    query.focus(window, cx);
+                                });
+                            }
+                            Err(error) => picker.error = Some(error.to_string()),
+                        }
+                    } else {
+                        match result {
+                            Ok(folder) => {
+                                window.push_notification(format!("已新建 {}", folder.title), cx)
+                            }
+                            Err(error) => view.tools.error = Some(error.to_string()),
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn apply_video_folders(
+        &mut self,
+        from_filter: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.video_busy() {
+            return;
+        }
+        let Some(Panel::Folders(picker)) = &mut self.tools.panel else {
+            return;
+        };
+        let Load::Ready(selection) = &mut picker.selection else {
+            return;
+        };
+        if picker.editor.is_some() {
+            return;
+        }
+        if from_filter && selection.changed_count() == 0 {
+            let query = picker.query.read(cx).value();
+            if !query.trim().is_empty() {
+                let only_match = {
+                    let mut matches = selection.matching(&query);
+                    match (matches.next(), matches.next()) {
+                        (Some(folder), None) if !folder.is_full() => Some(folder.id),
+                        _ => None,
+                    }
+                };
+                if let Some(id) = only_match {
+                    selection.selected.insert(id);
+                }
+            }
+        }
         let mut add = Vec::new();
         let mut remove = Vec::new();
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
         for folder in &selection.folders {
             match (
                 folder.contains_video,
                 selection.selected.contains(&folder.id),
             ) {
-                (false, true) if !folder.is_full() => add.push(folder.id),
-                (true, false) => remove.push(folder.id),
+                (false, true) if !folder.is_full() => {
+                    add.push(folder.id);
+                    added.push(folder.title.as_str());
+                }
+                (true, false) => {
+                    remove.push(folder.id);
+                    removed.push(folder.title.as_str());
+                }
                 _ => (),
             }
         }
         if add.is_empty() && remove.is_empty() {
-            self.dismiss_video_panel(window, cx);
             return;
         }
-        self.run_video_change(
-            Change::Folders {
-                mid: selection.mid,
-                add,
-                remove,
-                favorited: !selection.selected.is_empty(),
-            },
-            window,
-            cx,
-        );
+        let summary = match (added.is_empty(), removed.is_empty()) {
+            (false, true) => format!("已收藏到 {}", added.join("、")),
+            (true, false) => format!("已从 {} 取消收藏", removed.join("、")),
+            _ => format!(
+                "已收藏到 {}，已从 {} 取消收藏",
+                added.join("、"),
+                removed.join("、")
+            ),
+        };
+        let change = Change::Folders {
+            mid: selection.mid,
+            add,
+            remove,
+            favorited: !selection.selected.is_empty(),
+            summary,
+        };
+        self.run_video_change(change, window, cx);
     }
 
     pub(super) fn video_share_button(&self, video: &VideoDetail, cx: &Context<Self>) -> Popover {
@@ -1172,16 +1730,7 @@ impl DetailView {
     ) -> gpui_kit::component::button::Button {
         self.video_button(id, &timestamp(seconds as f64), false)
             .on_click(cx.listener(move |view, _, window, cx| {
-                if matches!(&view.playback, Playback::Active { status, .. } if status.duration > 0.)
-                {
-                    view.seek_to(seconds as f64);
-                } else if let Some(link) =
-                    view.share_link(view.selected_part(), Some(Duration::from_secs(seconds)))
-                {
-                    view.open_episode(link, window, cx);
-                }
-                view.scroll.set_offset(Default::default());
-                cx.notify();
+                view.seek_to_timestamp(seconds, window, cx);
             }))
     }
 }

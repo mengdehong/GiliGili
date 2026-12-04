@@ -4,8 +4,8 @@ use gpui_kit::component::button::Button;
 use std::{fs, path::PathBuf, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    BackgroundExecutor, Context, Div, KeyDownEvent, ObjectFit, Task, Window, div, img, prelude::*,
-    px, rgb, rgba,
+    BackgroundExecutor, Context, Div, KeyDownEvent, ObjectFit, Task, Window, component::WindowExt,
+    div, img, prelude::*, px, rgb, rgba,
 };
 use media_core::playback::{BgraImage, Player};
 
@@ -57,6 +57,7 @@ impl DetailView {
         &mut self,
         shortcut: Shortcut,
         event: &KeyDownEvent,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if !matches!(self.screenshot, Screenshot::Preview(_))
@@ -65,12 +66,12 @@ impl DetailView {
             return false;
         }
         if !event.is_held {
-            self.save_screenshot(cx);
+            self.save_screenshot(window, cx);
         }
         true
     }
 
-    fn save_screenshot(&mut self, cx: &mut Context<Self>) {
+    fn save_screenshot(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Screenshot::Preview(frame) = &self.screenshot else {
             return;
         };
@@ -81,12 +82,16 @@ impl DetailView {
         let saving = save_png(frame.clone(), player, cx.background_executor());
         self.clear_screenshot(cx);
         self.screenshot = Screenshot::Saving {
-            _task: cx.spawn(async move |view, cx| {
-                let message = match saving.await {
-                    Ok(path) => format!("截图已保存到 {}", path.display()),
-                    Err(error) => format!("保存截图失败。{error}"),
-                };
-                let _ = view.update(cx, |view, cx| view.screenshot_notice(message, cx));
+            _task: cx.spawn_in(window, async move |view, cx| {
+                let result = saving.await;
+                let _ = view.update_in(cx, |view, window, cx| match result {
+                    Ok(path) => {
+                        view.screenshot = Screenshot::Idle;
+                        window.push_notification(format!("截图已保存到 {}", path.display()), cx);
+                        cx.notify();
+                    }
+                    Err(error) => view.screenshot_notice(format!("保存截图失败。{error}"), cx),
+                });
             }),
         };
         cx.notify();
@@ -156,7 +161,9 @@ impl DetailView {
                                         .size_full()
                                         .object_fit(ObjectFit::Contain),
                                 )
-                                .on_click(cx.listener(|view, _, _, cx| view.save_screenshot(cx))),
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.save_screenshot(window, cx)
+                                })),
                         )
                         .child(
                             div()

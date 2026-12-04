@@ -5,7 +5,6 @@ use gpui_kit::{
     Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowDecorations,
     WindowHandle, WindowOptions, assets::IconName, div, point, prelude::*, px, rgb, rgba, size,
 };
-use media_core::playback::{PictureFit, Player};
 
 use platform::desktop::set_topmost;
 
@@ -14,9 +13,9 @@ use crate::{
     ui::{self, Palette},
 };
 
-use crate::playback::VideoFrame;
+use crate::playback::render_frame;
 
-use super::{DetailView, Phase, Playback, input::PressedKeys, video_layout};
+use super::{DetailView, Phase, Playback, input::PressedKeys};
 
 const MIN_SIZE: Size<Pixels> = size(px(250.), px(140.));
 const MARGIN: Pixels = px(24.);
@@ -428,27 +427,6 @@ impl PipSource for DetailView {
     ) -> bool {
         self.player_scroll(event, size, window, cx)
     }
-}
-
-pub(crate) fn render_frame(
-    player: &dyn Player,
-    fit: PictureFit,
-    display_size: Option<[u32; 2]>,
-    frame: &Entity<VideoFrame>,
-    available: [f32; 2],
-    scale: f32,
-) -> (Div, Size<Pixels>) {
-    let (width, height) = video_layout(fit, available, display_size, scale);
-    player.resize(width.min(available[0]), height.min(available[1]), scale);
-    let picture = size(px(width), px(height));
-    (
-        div()
-            .flex_none()
-            .w(picture.width)
-            .h(picture.height)
-            .child(frame.clone()),
-        picture,
-    )
 }
 
 impl<T: PipSource> MiniPlayer<T> {

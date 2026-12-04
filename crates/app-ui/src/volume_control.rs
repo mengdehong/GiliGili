@@ -1,16 +1,12 @@
 use gpui_kit::{
-    Anchor, AppContext, Context, Entity, Subscription, Window,
-    component::{
-        popover::Popover,
-        slider::{Slider, SliderEvent, SliderState, SliderValue},
-    },
+    AppContext, Context, Div, Entity, Subscription, Window,
+    component::slider::{Slider, SliderEvent, SliderState, SliderValue},
     div,
     prelude::*,
-    px,
 };
-
-use crate::ui::player;
 use media_core::playback::Volume;
+
+use crate::ui::{self, Palette};
 
 pub const STEP: f32 = 10.;
 
@@ -62,52 +58,32 @@ impl VolumeInput {
     }
 }
 
-pub(crate) fn popover<T: 'static>(
-    volume: Volume,
-    slider: &Entity<SliderState>,
-    toggle: fn(&mut T, &mut Window, &mut Context<T>),
-    cx: &Context<T>,
-) -> Popover {
-    let label = format!("音量 {}%", volume.level);
-    let icon = if volume.level == 0 {
-        "sound-off"
-    } else {
-        "sound-high"
-    };
-    let slider = slider.clone();
-    let weak = cx.weak_entity();
-    Popover::new("player-volume")
-        .anchor(Anchor::BottomRight)
-        .trigger(player::icon_button(
-            "player-volume-button",
-            icon,
-            label.clone(),
-            cx,
-        ))
-        .content(move |_, _, _| {
-            let weak = weak.clone();
-            div()
-                .w(px(176.))
-                .p_2()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(div().text_size(px(13.)).child(label.clone()))
-                .child(
-                    Slider::new(&slider)
-                        .horizontal()
-                        .accessibility_label("音量"),
-                )
-                .child(ui_mute(volume.level == 0).on_click(move |_, window, cx| {
-                    let _ = weak.update(cx, |view, cx| toggle(view, window, cx));
-                }))
-        })
+pub(crate) fn label(volume: Volume) -> String {
+    format!("音量 {}%", volume.level)
 }
 
-fn ui_mute(muted: bool) -> gpui_kit::component::button::Button {
-    crate::ui::button(
-        "player-mute",
-        if muted { "取消静音" } else { "静音" },
-        false,
-    )
+pub(crate) fn menu<T: 'static>(
+    volume: Volume,
+    slider: &Entity<SliderState>,
+    palette: Palette,
+    toggle: fn(&mut T, &mut Window, &mut Context<T>),
+    cx: &Context<T>,
+) -> Div {
+    let muted = volume.level == 0;
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .font_features(ui::tabular_numbers())
+        .child(label(volume))
+        .child(Slider::new(slider).horizontal().accessibility_label("音量"))
+        .child(
+            ui::chip(
+                "player-mute",
+                if muted { "取消静音" } else { "静音" },
+                muted,
+                palette,
+            )
+            .on_click(cx.listener(move |view, _, window, cx| toggle(view, window, cx))),
+        )
 }

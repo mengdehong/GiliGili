@@ -9,7 +9,8 @@ use std::{
 };
 
 use app_core::backup::{
-    ApplyReport, BackupInput, BackupSettings, CustomFont, Format, LocalData, PreparedImport,
+    ApplyReport, BackupInput, BackupSettings, CustomFont, FontFile, Format, LocalData,
+    PreparedImport,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::value::RawValue;
@@ -77,17 +78,12 @@ impl<S: BackupSettings + Send + 'static> LocalData<S> for LocalFiles {
     }
 
     fn load_font(&self) -> Result<Option<CustomFont>, String> {
-        let Some(bytes) = font::load_font(&data_dir()?)? else {
-            return Ok(None);
-        };
-        let family = font::inspect_font(&bytes)?
-            .into_iter()
-            .next()
-            .ok_or_else(|| "字体文件没有可用的字体。".to_owned())?;
-        Ok(Some(CustomFont { bytes, family }))
+        font::load_record(&data_dir()?)?
+            .map(font::decode_record)
+            .transpose()
     }
 
-    fn install_font(&self, path: &Path) -> Result<Vec<String>, String> {
+    fn install_font(&self, path: &Path) -> Result<FontFile, String> {
         font::install_font(&data_dir()?, path)
     }
 

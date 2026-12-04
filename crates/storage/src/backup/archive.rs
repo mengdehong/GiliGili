@@ -3,6 +3,8 @@ use std::{
     path::Path,
 };
 
+use app_core::backup::{FontChange, FontFile};
+
 use crate::{
     accounts::AccountBackup,
     history::{LocalBlacklist, SearchHistory, SentCommentHistory},
@@ -52,7 +54,7 @@ pub(super) struct Archive<S> {
     comments: Result<SentCommentHistory, String>,
     search: Result<SearchHistory, String>,
     blacklist: Result<LocalBlacklist, String>,
-    font: Result<Option<Vec<u8>>, String>,
+    font: Result<Option<(Vec<u8>, FontFile)>, String>,
 }
 
 impl<S: BackupSettings> Archive<S> {
@@ -85,9 +87,9 @@ impl<S: BackupSettings> Archive<S> {
         let manifest: Manifest = json_entry(&mut zip, MANIFEST)?;
         manifest.header.check(Kind::Archive)?;
         let font = if manifest.custom_font {
-            entry(&mut zip, font::FILENAME).and_then(|bytes| {
-                font::inspect_font(&bytes)?;
-                Ok(Some(bytes))
+            entry(&mut zip, font::FILENAME).and_then(|record| {
+                let validated = font::decode_record(record.clone())?;
+                Ok(Some((record, validated.file)))
             })
         } else if zip
             .file_names_raw()
@@ -166,20 +168,29 @@ impl<S: BackupSettings> Archive<S> {
                 update_history(&history, |store| store.restore_blacklist(&blacklist))
             }),
         );
-        report.font_changed = report.record(
-            "自定义字体",
-            self.font.and_then(|bytes| match bytes {
-                Some(bytes) => font::save_font(data_dir, &bytes),
-                None => font::reset_font(data_dir),
-            }),
-        );
+        let change = self.font.and_then(|font| match font {
+            Some((record, file)) => {
+                font::save_record(data_dir, &record).map(|()| FontChange::Installed(file))
+            }
+            None => font::reset_font(data_dir).map(|()| FontChange::Removed),
+        });
+        report.font_change = match change {
+            Ok(change) => {
+                report.record("自定义字体", Ok(()));
+                Some(change)
+            }
+            Err(error) => {
+                report.record("自定义字体", Err(error));
+                None
+            }
+        };
     }
 }
 
 fn entry_limit(name: &str) -> usize {
     match name {
         MANIFEST => MAX_MANIFEST_BYTES,
-        font::FILENAME => font::MAX_BYTES,
+        font::FILENAME => font::MAX_RECORD_BYTES,
         _ => MAX_JSON_BYTES,
     }
 }
@@ -202,7 +213,7 @@ fn json_entry<T: DeserializeOwned>(zip: &mut Reader<'_>, name: &str) -> Result<T
 
 pub(super) fn encode(settings: &impl BackupSettings, data_dir: &Path) -> Result<Vec<u8>, String> {
     let history = history_store(data_dir)?;
-    let font = font::load_font(data_dir)?;
+    let font = font::load_record(data_dir)?;
     let manifest = Manifest {
         header: Header::new(Kind::Archive),
         custom_font: font.is_some(),

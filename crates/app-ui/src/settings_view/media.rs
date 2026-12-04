@@ -61,7 +61,7 @@ impl MainView {
             (
                 Card::PlaybackQuality,
                 "番剧默认超分辨率",
-                "超分辨率需要硬件解码。普通视频默认关闭，可在播放时单独开启。",
+                "硬件解码设为自动或自动（复制回内存）时可用。普通视频默认关闭，可在播放时单独开启。",
                 segmented(
                     "default-super-resolution",
                     SuperResolution::ALL.map(|mode| (mode, mode.label())),

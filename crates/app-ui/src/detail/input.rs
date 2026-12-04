@@ -321,7 +321,7 @@ impl DetailView {
             return;
         };
         if !self.pressed_keys.accept(event, shortcut, cx)
-            || self.screenshot_key(shortcut, event, cx)
+            || self.screenshot_key(shortcut, event, window, cx)
             || self.playback_key(shortcut, event, window, cx)
         {
             cx.stop_propagation();
@@ -416,7 +416,7 @@ impl DetailView {
                 self.favorite_video(origin, window, cx);
             }
             Shortcut::WatchLater => self.add_to_watch_later(window, cx),
-            Shortcut::Follow => self.toggle_owner_follow(cx),
+            Shortcut::Follow => self.toggle_owner_follow(window, cx),
             Shortcut::PreviousEpisode => self.step_episode(Direction::Backward, window, cx),
             Shortcut::NextEpisode => self.step_episode(Direction::Forward, window, cx),
             Shortcut::TripleOrRefresh => self.triple_video(window, cx),

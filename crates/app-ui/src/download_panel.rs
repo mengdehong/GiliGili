@@ -8,7 +8,7 @@ use app_core::{
 use gpui_kit::{
     Context, Div, FontWeight, Window,
     component::{
-        Disableable, Selectable,
+        Disableable, Selectable, WindowExt,
         button::{Button, ButtonVariants},
     },
     div,
@@ -201,7 +201,7 @@ impl DownloadPanel {
         cx.notify();
     }
 
-    fn enqueue(&mut self, cx: &mut Context<Self>) {
+    fn enqueue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Read::Ready(selection) = &mut self.selection else {
             return;
         };
@@ -212,17 +212,15 @@ impl DownloadPanel {
             .filter_map(|&index| selection.catalog.episodes.get(index))
             .cloned()
             .collect();
-        self.notice = Some(
-            match downloads::global(cx).update(cx, |queue, cx| queue.enqueue(episodes, options, cx))
-            {
-                Ok(0) => "所选分集已在离线缓存中。".into(),
-                Ok(count) => {
-                    selection.episodes.clear();
-                    format!("已将 {count} 集加入下载队列。")
-                }
-                Err(error) => format!("无法加入下载队列。{error}"),
-            },
-        );
+        self.notice = None;
+        match downloads::global(cx).update(cx, |queue, cx| queue.enqueue(episodes, options, cx)) {
+            Ok(0) => window.push_notification("所选分集已在离线缓存中。", cx),
+            Ok(count) => {
+                selection.episodes.clear();
+                window.push_notification(format!("已将 {count} 集加入下载队列。"), cx);
+            }
+            Err(error) => self.notice = Some(format!("无法加入下载队列。{error}")),
+        }
         cx.notify();
     }
 
@@ -404,7 +402,9 @@ impl DownloadPanel {
                                 Kind::Video => format!("缓存所选 · {count} 集"),
                                 Kind::Audio => format!("下载音频 · {count} 集"),
                             })
-                            .on_click(cx.listener(|panel, _, _, cx| panel.enqueue(cx))),
+                            .on_click(
+                                cx.listener(|panel, _, window, cx| panel.enqueue(window, cx)),
+                            ),
                     )
                     .child(
                         Button::new("view-offline-cache")

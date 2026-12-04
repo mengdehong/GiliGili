@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
-use gpui_kit::{Context, ObjectFit, RenderImage, Window, div, img, prelude::*};
-use media_core::playback::{BgraImage, Frame, Player, SharedFrame};
+use gpui_kit::{
+    Context, Div, Entity, ObjectFit, Pixels, RenderImage, Size, Window, div, img, prelude::*, px,
+    size,
+};
+use media_core::playback::{BgraImage, Frame, PictureFit, Player, SharedFrame};
 use smallvec::smallvec;
 
 #[derive(Clone)]
@@ -86,5 +89,63 @@ impl Render for VideoFrame {
                 };
                 img(frame.image.clone()).size_full().object_fit(fit)
             }))
+    }
+}
+
+pub(crate) fn render_frame(
+    player: &dyn Player,
+    fit: PictureFit,
+    display_size: Option<[u32; 2]>,
+    frame: &Entity<VideoFrame>,
+    available: [f32; 2],
+    scale: f32,
+) -> (Div, Size<Pixels>) {
+    let (width, height) = video_layout(fit, available, display_size, scale);
+    player.resize(width.min(available[0]), height.min(available[1]), scale);
+    let picture = size(px(width), px(height));
+    (
+        div()
+            .flex_none()
+            .w(picture.width)
+            .h(picture.height)
+            .child(frame.clone()),
+        picture,
+    )
+}
+
+fn video_layout(
+    mode: PictureFit,
+    stage: [f32; 2],
+    display: Option<[u32; 2]>,
+    scale: f32,
+) -> (f32, f32) {
+    let [width, height] = stage;
+    let [source_width, source_height] = display.unwrap_or([640, 360]);
+    let source_width = (source_width as f32 / scale).max(1.);
+    let source_height = (source_height as f32 / scale).max(1.);
+    match mode {
+        PictureFit::Stretch => (width, height),
+        PictureFit::Width => (width, width * source_height / source_width),
+        PictureFit::Height => (height * source_width / source_height, height),
+        PictureFit::Original => (source_width, source_height),
+        PictureFit::Auto | PictureFit::Crop | PictureFit::ScaleDown => {
+            let x = width / source_width;
+            let y = height / source_height;
+            let scale = match mode {
+                PictureFit::Crop => x.max(y),
+                PictureFit::ScaleDown => x.min(y).min(1.),
+                _ => x.min(y),
+            };
+            (source_width * scale, source_height * scale)
+        }
+        PictureFit::FourThree | PictureFit::SixteenNine => {
+            let ratio = if mode == PictureFit::FourThree {
+                4. / 3.
+            } else {
+                crate::ui::player::ASPECT_RATIO
+            };
+            let height = height.min(width / ratio);
+            (height * ratio, height)
+        }
     }
 }

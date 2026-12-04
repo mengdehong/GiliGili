@@ -4,7 +4,6 @@ use gpui_kit::{
         Disableable, Icon, Selectable,
         kbd::Kbd,
         menu::{ContextMenuExt, PopupMenuItem},
-        popover::Popover,
     },
     div,
     prelude::*,
@@ -85,7 +84,7 @@ impl DetailView {
         theater_available: bool,
         width: f32,
         cx: &Context<Self>,
-    ) -> Popover {
+    ) -> impl IntoElement {
         let tools_width = 252. * cx.global::<CurrentSettings>().0.scale().max(1.);
         let (panel_width, content) = match self.control_panel {
             Some(ControlPanel::Tools) => (
@@ -232,9 +231,6 @@ impl DetailView {
                 "chart-pie",
                 Some(Shortcut::Stats),
             ))
-            .when(self.has_cdn_choices(), |panel| {
-                panel.child(row(self.cdn_button(cx), "network", None))
-            })
             .child(
                 row(
                     button("other-player-actions", "其他播放操作").on_click(cx.listener(
@@ -325,13 +321,10 @@ impl DetailView {
                         self.manual_segment_button(cx)
                             .map(|button| row(button, "skip-next", Some(Shortcut::SkipOrCompose))),
                     )
-                    .when(can_list, |group| {
-                        group.child(row(
-                            self.danmaku_list_button(fullscreen, cx),
-                            "chat-lines",
-                            None,
-                        ))
-                    })
+                    .when(
+                        can_list && (fullscreen || (theater_available && self.theater)),
+                        |group| group.child(row(self.danmaku_list_button(cx), "chat-lines", None)),
+                    )
                     .children(
                         self.translation_button(cx)
                             .map(|button| row(button, "sound-high", None)),
@@ -356,9 +349,6 @@ impl DetailView {
                             "media-video",
                             Some(Shortcut::Theater),
                         ))
-                    })
-                    .when(has_video, |group| {
-                        group.child(self.super_resolution_options(cx))
                     })
                     .when(fullscreen, |group| {
                         group.child(row(

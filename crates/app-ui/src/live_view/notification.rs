@@ -1,4 +1,4 @@
-use gpui_kit::{Context, Window};
+use gpui_kit::{Context, Window, component::WindowExt};
 use platform::notification::{LiveMediaAction, live_media_action};
 
 use super::LiveView;
@@ -32,7 +32,7 @@ impl LiveView {
                         }
                         Err(error) => {
                             view.media_notification.take();
-                            view.feedback = Some(format!("无法显示媒体通知。{error}"));
+                            window.push_notification(format!("无法显示媒体通知。{error}"), cx);
                             cx.notify();
                             return false;
                         }

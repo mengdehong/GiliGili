@@ -4,7 +4,6 @@ use gpui_kit::{
         Disableable, Sizable,
         button::Button,
         menu::{DropdownMenu, PopupMenuItem},
-        popover::Popover,
     },
     div,
     prelude::*,
@@ -19,7 +18,11 @@ use super::super::{chrome::ControlPanel, options::row};
 use super::{DetailView, Playback, Selection, TrackSource};
 
 impl DetailView {
-    pub(in crate::detail) fn subtitle_menu(&self, width: f32, cx: &Context<Self>) -> Popover {
+    pub(in crate::detail) fn subtitle_menu(
+        &self,
+        width: f32,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let trigger = ui::player::text_button("subtitles", "CC", cx)
             .w(px(34.))
             .px_0()
@@ -183,9 +186,9 @@ impl DetailView {
                             ("JSON", SubtitleFormat::Json),
                         ]
                         .map(|(label, format)| {
-                            ui::button(label, label, false).on_click(
-                                cx.listener(move |view, _, _, cx| view.export_subtitle(format, cx)),
-                            )
+                            ui::button(label, label, false).on_click(cx.listener(
+                                move |view, _, window, cx| view.export_subtitle(format, window, cx),
+                            ))
                         }),
                     )
                 }),

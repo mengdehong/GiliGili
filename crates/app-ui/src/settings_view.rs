@@ -9,6 +9,7 @@ mod playback;
 mod sections;
 mod segments;
 mod shortcuts;
+mod typography;
 
 pub(crate) use danmaku::RuleEditor;
 pub(crate) use data::{DataRestored, DataSettings};
@@ -24,17 +25,17 @@ use std::num::NonZeroU64;
 
 use app_core::{accounts::Purpose, favorites::Folder};
 use gpui_kit::{
-    AnyElement, Context, Div, Entity, FontWeight, Stateful, Window,
+    AnyElement, BoxShadow, Context, Div, Entity, FontWeight, Stateful, Window,
     assets::IconName,
-    base::input::InputState,
+    base::{Tab, Tabs, input::InputState},
     component::{
         ActiveTheme, Disableable, Icon, ThemeMode,
         button::{Button, ButtonVariants},
         switch::Switch,
     },
-    div,
+    div, point,
     prelude::*,
-    px, rems, rgb, white,
+    px, relative, rems, rgb, white,
 };
 
 pub(crate) use controls::segmented;
@@ -52,13 +53,13 @@ use crate::{
     },
     ui::{
         self, Palette, Read,
-        secondary_sidebar::{DETAIL_GAP as SIDEBAR_GAP, SCROLL_INSET},
         split::{HandleEdge, horizontal_split_handle},
     },
 };
 
 const RESTART: &str = "下次启动生效";
 const READING_WIDTH: f32 = 800.;
+const READING_PADDING: f32 = 40.;
 const CARD_PADDING: f32 = 16.;
 
 pub(super) type FavoritePicker = Read<(NonZeroU64, Vec<Folder>)>;
@@ -242,10 +243,18 @@ impl MainView {
         let scale = settings.scale();
         let available = content_width(width, scale);
         let sidebar = sections.sidebar_width(available);
-        let reading_width = (sidebar.map_or(available, |width| available - width - SIDEBAR_GAP)
-            - SCROLL_INSET)
-            .clamp(0., READING_WIDTH);
-        let row_width = (reading_width - 2. * CARD_PADDING).max(0.);
+        let sidebar_inset = sidebar.map_or(0., |_| INSET);
+        let viewport_width = width / scale - sidebar.unwrap_or_default() - sidebar_inset;
+        let column_width = viewport_width.clamp(0., READING_WIDTH);
+        let usable_width = (column_width - 2. * READING_PADDING).max(0.);
+        let row_width = (usable_width - 2. * CARD_PADDING).max(0.);
+        let reading_column = || {
+            div()
+                .w_full()
+                .max_w(px(READING_WIDTH * scale))
+                .mx_auto()
+                .px(px(READING_PADDING * scale))
+        };
         let query = input.read(cx).value().trim().to_lowercase();
         let filtering = !query.is_empty();
         let selected = sections.selected();
@@ -283,7 +292,7 @@ impl MainView {
         };
         let row = |card: Card,
                    title: &'static str,
-                   description: &str,
+                   description: Option<AnyElement>,
                    controls: AnyElement,
                    group: bool| {
             matches(card, title).then(|| {
@@ -309,15 +318,13 @@ impl MainView {
                                     .line_height(px(22. * scale))
                                     .child(title),
                             )
-                            .when(!description.is_empty(), |label| {
-                                label.child(
-                                    div()
-                                        .text_size(px(12. * scale))
-                                        .line_height(px(18. * scale))
-                                        .text_color(muted)
-                                        .child(description.to_owned()),
-                                )
-                            }),
+                            .children(description.map(|description| {
+                                div()
+                                    .text_size(px(12. * scale))
+                                    .line_height(px(18. * scale))
+                                    .text_color(muted)
+                                    .child(description)
+                            })),
                     )
                     .child(
                         div()
@@ -331,27 +338,140 @@ impl MainView {
                 (card, row)
             })
         };
-        let group = |card, title, timing, controls| row(card, title, timing, controls, true);
-        let row = |card, title, timing, controls| row(card, title, timing, controls, false);
+        let describe = |text: &str| (!text.is_empty()).then(|| text.to_owned().into_any_element());
+        let group = |card, title, description, controls| {
+            row(card, title, describe(description), controls, true)
+        };
+        let custom_row =
+            |card, title, description, controls| row(card, title, description, controls, false);
+        let row = |card, title, description, controls| {
+            custom_row(card, title, describe(description), controls)
+        };
         let fonts = cx.global::<InterfaceFonts>();
         let system_font = format!("默认 · {}", fonts.default);
         let selected_font = fonts.selected(settings).map(str::to_owned);
         let shown_font = selected_font.clone().unwrap_or_else(|| system_font.clone());
+        let focus_ring = cx.theme().ring;
         let options = [
-            row(
+            group(
                 Card::Theme,
                 "界面主题",
                 "",
-                segmented(
-                    "appearance-theme",
-                    Appearance::ALL,
-                    settings.appearance,
-                    |view, theme, window, cx| {
-                        view.edit_settings(window, cx, |settings| settings.appearance = theme)
-                    },
-                    cx,
-                )
-                .into_any_element(),
+                Tabs::new("appearance-theme")
+                    .grid()
+                    .grid_cols(if column_width > 700. { 3 } else { 2 })
+                    .gap(px(8. * scale))
+                    .aria_label("界面主题")
+                    .children(Appearance::ALL.into_iter().enumerate().map(
+                        |(index, (appearance, label))| {
+                            let preview = Palette::for_appearance(appearance, window);
+                            let selected = appearance == settings.appearance;
+                            Tab::new(label)
+                                .w_full()
+                                .min_w_0()
+                                .h(px(88. * scale))
+                                .p(px(8. * scale))
+                                .rounded(px(8. * scale))
+                                .text_size(px(13. * scale))
+                                .line_height(px(18. * scale))
+                                .border_1()
+                                .border_color(rgb(palette.border))
+                                .bg(rgb(palette.surface))
+                                .selected(selected)
+                                .set_position(index + 1, Appearance::ALL.len())
+                                .accessibility_label(label)
+                                .styles(|styles| {
+                                    styles.selected(|tab| {
+                                        tab.bg(rgb(palette.selection))
+                                            .border_color(rgb(palette.accent))
+                                    })
+                                })
+                                .hover(move |tab| {
+                                    tab.bg(rgb(if selected {
+                                        palette.selection
+                                    } else {
+                                        palette.hover
+                                    }))
+                                })
+                                .focus_visible(move |tab| {
+                                    tab.shadow(vec![BoxShadow {
+                                        color: focus_ring,
+                                        offset: point(px(0.), px(0.)),
+                                        blur_radius: px(0.),
+                                        spread_radius: px(2.),
+                                        inset: true,
+                                    }])
+                                })
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(6. * scale))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .h(px(44. * scale))
+                                                .rounded_md()
+                                                .overflow_hidden()
+                                                .border_1()
+                                                .border_color(rgb(preview.border))
+                                                .bg(rgb(preview.background))
+                                                .child(
+                                                    div()
+                                                        .w(px(24. * scale))
+                                                        .flex_none()
+                                                        .border_r_1()
+                                                        .border_color(rgb(preview.border))
+                                                        .bg(rgb(preview.chrome)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .justify_center()
+                                                        .gap_1()
+                                                        .px_2()
+                                                        .child(
+                                                            div()
+                                                                .w(relative(0.33))
+                                                                .h_1()
+                                                                .rounded_sm()
+                                                                .bg(rgb(preview.accent)),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .w(relative(0.75))
+                                                                .h_2()
+                                                                .rounded_sm()
+                                                                .bg(rgb(preview.popover)),
+                                                        ),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .child(div().truncate().child(label))
+                                                .when(selected, |label| {
+                                                    label.child(
+                                                        Icon::new(IconName::Check)
+                                                            .size(px(14. * scale)),
+                                                    )
+                                                }),
+                                        ),
+                                )
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.edit_settings(window, cx, |settings| {
+                                        settings.appearance = appearance
+                                    })
+                                }))
+                        },
+                    ))
+                    .into_any_element(),
             ),
             row(
                 Card::Theme,
@@ -366,64 +486,45 @@ impl MainView {
                 )
                 .into_any_element(),
             ),
-            row(
+            custom_row(
                 Card::Typography,
                 "界面缩放",
-                "",
-                Self::stepper(
-                    "scale",
-                    "界面缩放",
-                    |settings| &mut settings.scale,
-                    settings.scale,
-                    (50, 200, 10),
-                    "%",
-                    cx,
-                )
-                .into_any_element(),
+                describe("点击百分比恢复默认"),
+                self.scale_controls(palette, window, cx).into_any_element(),
             ),
-            row(
+            custom_row(
                 Card::Typography,
                 "界面字体",
-                "",
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .gap_1()
-                    .child(
-                        dropdown(
-                            "interface-font",
-                            "界面字体",
-                            std::iter::once((None, system_font)).chain(
-                                fonts
-                                    .installed
-                                    .iter()
-                                    .map(|family| (Some(family.clone()), family.clone())),
-                            ),
-                            (selected_font, shown_font),
-                            |view, font, window, cx| {
-                                view.edit_settings(window, cx, |settings| {
-                                    settings.font_family = font
-                                });
-                            },
-                            cx,
-                        )
-                        .searchable(),
-                    )
-                    .child(
-                        div()
-                            .font_family(fonts.resolve(settings).to_owned())
-                            .text_sm()
-                            .text_color(rgb(palette.muted))
-                            .child("哔哩哔哩 · Aa 123"),
-                    )
-                    .into_any_element(),
+                Some(
+                    div()
+                        .font_family(fonts.resolve(settings).to_owned())
+                        .child("哔哩哔哩 · Aa 123")
+                        .into_any_element(),
+                ),
+                dropdown(
+                    "interface-font",
+                    "界面字体",
+                    std::iter::once((None, system_font)).chain(
+                        fonts
+                            .installed
+                            .iter()
+                            .map(|family| (Some(family.clone()), family.clone())),
+                    ),
+                    (selected_font, shown_font),
+                    |view, font, window, cx| {
+                        view.edit_settings(window, cx, |settings| settings.font_family = font);
+                    },
+                    cx,
+                )
+                .searchable()
+                .into_any_element(),
             ),
-            row(
+            custom_row(
                 Card::Typography,
-                "自定义字体文件",
-                RESTART,
-                self.font_file_controls(cx).into_any_element(),
+                "自定义字体",
+                Some(self.font_file_description(palette, cx).into_any_element()),
+                self.font_file_controls(palette, window, cx)
+                    .into_any_element(),
             ),
             row(
                 Card::Display,
@@ -1260,10 +1361,7 @@ impl MainView {
         let (sidebar_search, compact_controls) = if let Some(width) = sidebar {
             (Some((width, search)), None)
         } else {
-            let controls = div()
-                .w_full()
-                .max_w(px(READING_WIDTH * scale))
-                .pr(px(SCROLL_INSET * scale))
+            let controls = reading_column()
                 .flex()
                 .flex_col()
                 .flex_none()
@@ -1282,121 +1380,114 @@ impl MainView {
             .children(compact_controls)
             .child(ui::scroll_area(
                 &page.scroll,
-                div()
-                    .id("settings-options")
-                    .min_w_0()
-                    .pr(px(SCROLL_INSET * scale))
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(READING_WIDTH * scale))
-                            .flex()
-                            .flex_col()
-                            .gap(px(20. * scale))
-                            .pb(px(INSET * scale))
-                            .child(
-                                div()
-                                    .text_size(px(26. * scale))
-                                    .line_height(px(34. * scale))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(if filtering {
-                                        "搜索结果"
-                                    } else {
-                                        selected.label()
-                                    }),
-                            )
-                            .children(self.settings_error.as_ref().map(|error| {
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(palette.danger.ink))
-                                    .child(error.clone())
+                div().id("settings-options").min_w_0().w_full().child(
+                    reading_column()
+                        .flex()
+                        .flex_col()
+                        .gap(px(20. * scale))
+                        .pb(px(INSET * scale))
+                        .child(
+                            div()
+                                .text_size(px(26. * scale))
+                                .line_height(px(34. * scale))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(if filtering {
+                                    "搜索结果"
+                                } else {
+                                    selected.label()
+                                }),
+                        )
+                        .children(self.settings_error.as_ref().map(|error| {
+                            div()
+                                .text_sm()
+                                .text_color(rgb(palette.danger.ink))
+                                .child(error.clone())
+                        }))
+                        .when(show_data_notice, |content| {
+                            content.children(self.data_settings.notice().map(|message| {
+                                div().text_sm().text_color(muted).child(message.to_owned())
                             }))
-                            .when(show_data_notice, |content| {
-                                content.children(self.data_settings.notice().map(|message| {
-                                    div().text_sm().text_color(muted).child(message.to_owned())
-                                }))
-                            })
-                            .when(show_accounts, |content| {
-                                self.account_view.update(cx, |accounts, cx| {
-                                    accounts.set_layout(reading_width * scale, palette, cx)
-                                });
-                                content.child(self.account_view.clone())
-                            })
-                            .when(show_messages, |content| {
-                                self.message_settings
-                                    .update(cx, |settings, cx| settings.set_palette(palette, cx));
-                                content.child(self.message_settings.clone())
-                            })
-                            .when(
-                                cards.is_empty() && !show_accounts && !show_messages,
-                                |rows| {
-                                    rows.child(ui::notice(
-                                        palette,
-                                        "没有匹配的设置",
-                                        Some("试试其他关键词。"),
-                                    ))
-                                },
-                            )
-                            .children(cards.into_iter().map(|(card, rows)| {
-                                let detail = match card {
-                                    Card::Segments
-                                        if settings.segments.enabled
-                                            && matches(card, sponsor_block_title) =>
-                                    {
-                                        Some(
-                                            self.segment_settings(row_width, palette, cx)
-                                                .into_any_element(),
-                                        )
-                                    }
-                                    Card::Shortcuts => self
-                                        .shortcut_settings(palette, cx)
-                                        .map(IntoElement::into_any_element),
-                                    _ => None,
-                                };
-                                let body = div()
-                                    .id(("settings-card", card as usize))
-                                    .bg(card_background)
-                                    .border_1()
-                                    .border_color(control_border(cx))
-                                    .rounded(px(10. * scale))
-                                    .px(px(CARD_PADDING * scale))
-                                    .flex()
-                                    .flex_col()
-                                    .children(rows.into_iter().enumerate().map(|(index, row)| {
-                                        row.when(index != 0, |row| {
-                                            row.border_t_1()
-                                                .border_color(cx.theme().foreground.alpha(0.05))
-                                        })
-                                    }))
-                                    .children(
-                                        detail
-                                            .map(|detail| div().pb(px(14. * scale)).child(detail)),
-                                    );
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(8. * scale))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_x_3()
-                                            .px_1()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(card.heading()),
-                                            )
-                                            .children(card.timing().map(|timing| {
-                                                div().text_xs().text_color(muted).child(timing)
-                                            })),
+                        })
+                        .when(show_accounts, |content| {
+                            self.account_view.update(cx, |accounts, cx| {
+                                accounts.set_layout(usable_width * scale, palette, cx)
+                            });
+                            content.child(self.account_view.clone())
+                        })
+                        .when(show_messages, |content| {
+                            self.message_settings
+                                .update(cx, |settings, cx| settings.set_palette(palette, cx));
+                            content.child(self.message_settings.clone())
+                        })
+                        .when(
+                            cards.is_empty() && !show_accounts && !show_messages,
+                            |rows| {
+                                rows.child(ui::notice(
+                                    palette,
+                                    "没有匹配的设置",
+                                    Some("试试其他关键词。"),
+                                ))
+                            },
+                        )
+                        .children(cards.into_iter().map(|(card, rows)| {
+                            let detail = match card {
+                                Card::Segments
+                                    if settings.segments.enabled
+                                        && matches(card, sponsor_block_title) =>
+                                {
+                                    Some(
+                                        self.segment_settings(row_width, palette, cx)
+                                            .into_any_element(),
                                     )
-                                    .child(body)
-                            })),
-                    ),
+                                }
+                                Card::Shortcuts => self
+                                    .shortcut_settings(palette, cx)
+                                    .map(IntoElement::into_any_element),
+                                _ => None,
+                            };
+                            let body = div()
+                                .id(("settings-card", card as usize))
+                                .bg(card_background)
+                                .border_1()
+                                .border_color(control_border(cx))
+                                .rounded(px(10. * scale))
+                                .px(px(CARD_PADDING * scale))
+                                .flex()
+                                .flex_col()
+                                .children(rows.into_iter().enumerate().map(|(index, row)| {
+                                    row.when(index != 0, |row| {
+                                        row.border_t_1()
+                                            .border_color(cx.theme().foreground.alpha(0.05))
+                                    })
+                                }))
+                                .children(
+                                    detail.map(|detail| div().pb(px(14. * scale)).child(detail)),
+                                );
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(8. * scale))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_x_3()
+                                        .px_1()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(card.heading()),
+                                        )
+                                        .children(card.timing().map(|timing| {
+                                            div().text_xs().text_color(muted).child(timing)
+                                        })),
+                                )
+                                .child(body)
+                        })),
+                ),
             ));
         div()
             .id("settings")
@@ -1404,15 +1495,15 @@ impl MainView {
             .min_h_0()
             .flex_1()
             .flex()
-            .px(px(INSET * scale))
+            .pl(px(sidebar_inset * scale))
             .pt(px(INSET * scale))
-            .gap(px(SIDEBAR_GAP * scale))
             .when_some(sidebar_search, |layout, (width, search)| {
                 layout.child(sections.sidebar(width, search, palette, scale, cx).child(
                     horizontal_split_handle(
                         "settings-split",
                         px(width * scale),
                         HandleEdge::Trailing,
+                        palette,
                         window,
                         cx,
                         move |view, width, _, cx| {

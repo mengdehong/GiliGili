@@ -24,20 +24,22 @@ mod video;
 use std::{
     num::{NonZeroU32, NonZeroU64},
     path::{Path, PathBuf},
+    sync::LazyLock,
     time::{Duration, Instant},
 };
 
 use gpui_kit::{
-    ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, MouseButton,
-    ObjectFit, ScrollEvent, ScrollHandle, Stateful, Subscription, Task, Window, WindowVisibility,
+    ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, MouseButton, ObjectFit,
+    ScrollEvent, ScrollHandle, Subscription, Task, Window, WindowVisibility,
     base::{SelectableText, TextSelection},
     component::{
         menu::{ContextMenuExt, PopupMenuItem},
         slider::{SliderEvent, SliderState, SliderValue},
+        text::TextView,
     },
     div,
     prelude::*,
-    px, rems, rgb,
+    px, relative, rgb,
 };
 
 use app_core::{
@@ -50,7 +52,7 @@ use app_core::{
     streams::StreamOptions,
 };
 
-use crate::playback::VideoFrame;
+use crate::playback::{VideoFrame, render_frame};
 
 use crate::{
     Incognito, LocalHistory,
@@ -66,7 +68,7 @@ use crate::{
     shutdown,
     ui::{
         self, Load, Palette,
-        player::MediaLayout,
+        player::{self, MediaLayout},
         split::{HandleEdge, horizontal_split_handle},
         theme::player as player_color,
     },
@@ -75,7 +77,6 @@ use crate::{
 pub use danmaku::DanmakuPreferences;
 use danmaku::DanmakuState;
 use episodes::{EpisodeQueue, SidebarTab};
-pub(crate) use fullscreen::video_layout;
 use fullscreen::{Fullscreen, HoldTrigger, SpeedHold};
 use gestures::PendingStageClick;
 use input::{FullscreenMode, HeldKey, PlaybackScroll, PressedKeys, SeekJump};
@@ -374,6 +375,7 @@ pub struct DetailView {
     cast: cast::Cast,
     paused_while_hidden: bool,
     control_panel: Option<chrome::ControlPanel>,
+    control_menu_hover: Option<player::MenuHover>,
     settings_error: Option<String>,
     frame: Entity<VideoFrame>,
     slider: Entity<SliderState>,
@@ -582,6 +584,7 @@ impl DetailView {
             cast: cast::Cast::default(),
             paused_while_hidden: false,
             control_panel: None,
+            control_menu_hover: None,
             settings_error: None,
             frame: cx.new(|_| VideoFrame::default()),
             slider,
@@ -1639,23 +1642,19 @@ impl Render for DetailView {
         let player_height = if theater {
             (self.content_height - self.controls_height(player_width)).max(1.)
         } else if self.media.audio_only {
-            154.
+            player::AUDIO_HEIGHT
         } else {
-            (player_width * 9. / 16.).min(self.content_height * 0.75)
+            (player_width / player::ASPECT_RATIO).min(self.content_height * 0.75)
         };
         let stage_width = if theater || self.media.audio_only {
             player_width
         } else {
-            player_height * 16. / 9.
+            player_height * player::ASPECT_RATIO
         };
         let root = root.when(!theater, |root| root.px(px(inset)).py(px(inset)));
         if let DetailSource::File(path) = &self.source {
-            let title = div()
-                .text_size(px(20.))
-                .line_height(px(30.))
-                .font_weight(FontWeight::MEDIUM)
+            let title = player::title(local_title(path))
                 .when(theater, |title| title.px(px(inset)).pb(px(inset)))
-                .child(local_title(path))
                 .into_any_element();
             let player = self
                 .player(None, [stage_width, player_height], None, window, cx)
@@ -1688,13 +1687,14 @@ impl Render for DetailView {
             .into_any_element();
         let cover = self.player_cover();
         let body = match &self.detail {
-            Load::Loading => div()
+            Load::Loading => player::frame(self.palette)
                 .child(
-                    player_stage(player_height)
+                    player::stage(player_height, true)
+                        .id("player-stage")
                         .child(self.player_poster(cover))
-                        .child(ui::player::Waiting("正在加载详情…")),
+                        .child(player::Waiting("正在加载详情…")),
                 )
-                .child(ui::player::strip(ui::player::VOD_STRIP, false))
+                .child(player::strip(player::VOD_STRIP, false))
                 .into_any_element(),
             Load::Failed(
                 RequestError::Retryable(message) | RequestError::InvalidResponse(message),
@@ -1766,18 +1766,14 @@ impl Render for DetailView {
             rail
         });
         let (below_player, beside_player) = if let Some(width) = sidebar_width {
-            let rail = div()
-                .relative()
-                .w(px(width))
-                .flex_none()
-                .min_w_0()
+            let rail = player::sidebar(width)
                 .min_h(px(self.content_height - 2. * inset))
-                .pl_3()
                 .children(library)
                 .child(horizontal_split_handle(
                     "video-sidebar-split",
                     px(width),
                     HandleEdge::Leading,
+                    self.palette,
                     window,
                     cx,
                     move |view: &mut Self, width, _, cx| {
@@ -1825,6 +1821,7 @@ impl Render for DetailView {
             div()
                 .flex()
                 .items_start()
+                .justify_between()
                 .gap(px(inset))
                 .w_full()
                 .child(main)
@@ -1885,7 +1882,7 @@ impl DetailView {
             }
             .to_url();
             let view = cx.new(|cx| {
-                CommentsView::video(content, url, anchor, self.scroll.clone(), window, cx)
+                CommentsView::inline(content, url, anchor, self.scroll.clone(), window, cx)
             });
             if anchor.is_some() {
                 let view = view.downgrade();
@@ -1905,18 +1902,38 @@ impl DetailView {
     fn description(&self, description: &str, cx: &Context<Self>) -> impl IntoElement {
         let text = div()
             .text_sm()
-            .line_height(rems(1.45))
-            .text_color(rgb(self.palette.muted));
+            .line_height(relative(1.6))
+            .max_w(px(720.))
+            .text_color(rgb(self.palette.ink));
         if description.is_empty() {
             return text.child("暂无简介").into_any_element();
         }
 
         let view = cx.weak_entity();
+        let open_link = view.clone();
+        let body = if let Some(markup) = description_markup(description) {
+            TextView::html("description-text", markup)
+                .selectable(true)
+                .on_link_click(move |link, _, window, cx| {
+                    if let Some(seconds) = link
+                        .strip_prefix("#time-")
+                        .and_then(|value| value.parse().ok())
+                    {
+                        let _ = open_link
+                            .update(cx, |view, cx| view.seek_to_timestamp(seconds, window, cx));
+                    } else if let Ok(url) = url::Url::parse(link) {
+                        window.dispatch_action(
+                            Box::new(crate::article_view::OpenArticleLink(url)),
+                            cx,
+                        );
+                    }
+                })
+                .into_any_element()
+        } else {
+            SelectableText::new("description-text", description.to_owned()).into_any_element()
+        };
         text.id("video-description")
-            .child(SelectableText::new(
-                "description-text",
-                description.to_owned(),
-            ))
+            .child(body)
             .context_menu(move |menu, window, cx| {
                 let selected = TextSelection::selected_text(window, cx);
                 let query = selected.trim();
@@ -1936,6 +1953,18 @@ impl DetailView {
             .into_any_element()
     }
 
+    fn seek_to_timestamp(&mut self, seconds: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(&self.playback, Playback::Active { status, .. } if status.duration > 0.) {
+            self.seek_to(seconds as f64);
+        } else if let Some(link) =
+            self.share_link(self.selected_part(), Some(Duration::from_secs(seconds)))
+        {
+            self.open_episode(link, window, cx);
+        }
+        self.scroll.set_offset(Default::default());
+        cx.notify();
+    }
+
     fn player_cover(&self) -> Option<&String> {
         let detail = match &self.detail {
             Load::Ready(video) => Some(&video.detail),
@@ -1949,19 +1978,14 @@ impl DetailView {
     }
 
     fn player_poster(&self, cover: Option<&String>) -> Div {
-        div()
-            .absolute()
-            .inset_0()
-            .child(match &self.cached {
-                Some(cached) => cache_cover(cached.cover.clone(), ObjectFit::Cover),
-                None => ui::cover(cover, ObjectFit::Cover),
-            })
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .bg(rgb(player_color::CANVAS).opacity(0.36)),
-            )
+        player::poster(self.player_cover_image(cover))
+    }
+
+    fn player_cover_image(&self, cover: Option<&String>) -> Div {
+        match &self.cached {
+            Some(cached) => cache_cover(cached.cover.clone(), ObjectFit::Cover),
+            None => ui::cover(cover, ObjectFit::Cover),
+        }
     }
 
     fn player(
@@ -1974,19 +1998,17 @@ impl DetailView {
     ) -> impl IntoElement {
         let fullscreen = self.is_player_fullscreen(window);
         let theater = self.is_theater(window);
-        let card = div()
-            .relative()
-            .when(!fullscreen && !theater, |card| {
-                card.w(px(size[0]))
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(rgb(self.palette.ink).opacity(0.08))
-            })
-            .bg(rgb(if fullscreen {
+        let embedded = !fullscreen && !theater;
+        let card = if embedded {
+            player::frame(self.palette).w(px(size[0]))
+        } else {
+            div().relative().bg(rgb(if fullscreen {
                 player_color::CANVAS
             } else {
                 self.palette.background
             }))
+        };
+        let card = card
             .on_mouse_move(
                 cx.listener(|view, event, window, cx| view.move_subtitle(event, window, cx)),
             )
@@ -2001,8 +2023,8 @@ impl DetailView {
         if self.player_window.in_pip() {
             return card.child(self.pip_placeholder(cx));
         }
-        let stage = player_stage(size[1])
-            .when(!fullscreen && !theater, |stage| stage.rounded_t(px(5.)))
+        let stage = player::stage(size[1], embedded)
+            .id("player-stage")
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, _, window, cx| window.focus(&view.focus, cx)),
@@ -2074,49 +2096,15 @@ impl DetailView {
                     _ => "音频播放",
                 };
                 stage
-                    .bg(rgb(self.palette.surface))
-                    .child(
-                        div()
-                            .size_full()
-                            .flex()
-                            .items_center()
-                            .gap_4()
-                            .px_5()
-                            .child(
-                                div()
-                                    .w(px(112.))
-                                    .h(px(112.))
-                                    .flex_none()
-                                    .rounded_md()
-                                    .overflow_hidden()
-                                    .child(match &self.cached {
-                                        Some(cached) => {
-                                            cache_cover(cached.cover.clone(), ObjectFit::Cover)
-                                        }
-                                        None => ui::cover(cover, ObjectFit::Cover),
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(rgb(self.palette.muted))
-                                            .child(label),
-                                    )
-                                    .children(match &self.detail {
-                                        Load::Ready(video) => Some(
-                                            div()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(video.detail.title.clone()),
-                                        ),
-                                        _ => None,
-                                    }),
-                            ),
-                    )
+                    .child(player::audio_card(
+                        self.palette,
+                        self.player_cover_image(cover),
+                        label,
+                        match &self.detail {
+                            Load::Ready(video) => Some(video.detail.title.clone()),
+                            _ => None,
+                        },
+                    ))
                     .into_any_element()
             }
             Playback::Active {
@@ -2130,12 +2118,12 @@ impl DetailView {
                     Phase::Buffering => Some("正在缓冲…"),
                     _ => None,
                 };
-                let fit = self.video_options().fit;
-                let (width, height) =
-                    video_layout(fit, size, status.display_size, window.scale_factor());
-                player.resize(
-                    width.min(size[0]),
-                    height.min(size[1]),
+                let (frame, picture) = render_frame(
+                    player.as_ref(),
+                    self.video_options().fit,
+                    status.display_size,
+                    &self.frame,
+                    size,
                     window.scale_factor(),
                 );
                 let video = div()
@@ -2144,19 +2132,13 @@ impl DetailView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(width))
-                            .h(px(height))
-                            .child(self.frame.clone()),
-                    );
+                    .child(frame);
                 let danmaku = self
                     .danmaku_overlay(
                         status,
                         progress,
                         fullscreen,
-                        gpui_kit::size(px(width), px(height)),
+                        picture,
                         Some(cx.weak_entity()),
                         cx,
                     )
@@ -2170,8 +2152,8 @@ impl DetailView {
                             .child(
                                 div()
                                     .flex_none()
-                                    .w(px(width.min(size[0])))
-                                    .h(px(height.min(size[1])))
+                                    .w(picture.width.min(px(size[0])))
+                                    .h(picture.height.min(px(size[1])))
                                     .child(overlay),
                             )
                     });
@@ -2347,21 +2329,73 @@ impl DetailView {
     }
 }
 
-fn player_stage(height: f32) -> Stateful<Div> {
-    div()
-        .id("player-stage")
-        .relative()
-        .w_full()
-        .h(px(height))
-        .bg(rgb(player_color::CANVAS))
-        .overflow_hidden()
-}
-
 fn local_title(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
         .into_owned()
+}
+
+fn description_markup(description: &str) -> Option<String> {
+    static LINKS: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i:https?://)[^\s<>"'，。！？；：、）】》]+|[0-9]{1,3}:(?:[0-5][0-9]:)?[0-5][0-9]"#,
+        )
+        .expect("valid description link pattern")
+    });
+    let escaped = |text: &str| {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let mut html = String::from("<p>");
+    let mut end = 0;
+    for part in LINKS.find_iter(description) {
+        let text = part.as_str();
+        let (label, href) = if text.contains("://") {
+            let label = text.trim_end_matches(['.', ',', '!', '?', ';', ')', ']', '}']);
+            let Ok(url) = url::Url::parse(label) else {
+                continue;
+            };
+            if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+                continue;
+            }
+            (label, String::from(url))
+        } else {
+            let in_number = |character: char| character.is_ascii_digit() || character == ':';
+            if description[..part.start()]
+                .chars()
+                .next_back()
+                .is_some_and(in_number)
+                || description[part.end()..]
+                    .chars()
+                    .next()
+                    .is_some_and(in_number)
+            {
+                continue;
+            }
+            let Some(seconds) = text.split(':').try_fold(0_u64, |seconds, value| {
+                Some(seconds * 60 + value.parse::<u64>().ok()?)
+            }) else {
+                continue;
+            };
+            (text, format!("#time-{seconds}"))
+        };
+        html.push_str(&escaped(&description[end..part.start()]).replace('\n', "<br>"));
+        html.push_str(&format!(
+            "<a href=\"{}\">{}</a>",
+            escaped(&href),
+            escaped(label)
+        ));
+        end = part.start() + label.len();
+    }
+    if end == 0 {
+        return None;
+    }
+    html.push_str(&escaped(&description[end..]).replace('\n', "<br>"));
+    html.push_str("</p>");
+    Some(html)
 }
 
 fn timestamp(seconds: f64) -> String {

@@ -1,4 +1,8 @@
-use std::{io, path::Path};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    io,
+    path::Path,
+};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -47,8 +51,31 @@ pub enum BackupInput<'a> {
 }
 
 pub struct CustomFont {
+    pub file: FontFile,
     pub bytes: Vec<u8>,
     pub family: String,
+}
+
+#[derive(Clone)]
+pub struct FontFile {
+    pub name: String,
+    pub content_id: u64,
+}
+
+impl FontFile {
+    pub fn new(name: String, bytes: &[u8]) -> Self {
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        Self {
+            name,
+            content_id: hasher.finish(),
+        }
+    }
+}
+
+pub enum FontChange {
+    Installed(FontFile),
+    Removed,
 }
 
 pub trait LocalData<S>: Send + Sync {
@@ -70,7 +97,7 @@ pub trait LocalData<S>: Send + Sync {
 
     fn load_font(&self) -> Result<Option<CustomFont>, String>;
 
-    fn install_font(&self, path: &Path) -> Result<Vec<String>, String>;
+    fn install_font(&self, path: &Path) -> Result<FontFile, String>;
 
     fn remove_font(&self) -> Result<(), String>;
 
@@ -95,7 +122,7 @@ pub trait PreparedImport<S>: Send {
 pub struct ApplyReport<S> {
     pub settings: Option<S>,
     pub accounts_changed: bool,
-    pub font_changed: bool,
+    pub font_change: Option<FontChange>,
     succeeded: Vec<&'static str>,
     failed: Vec<(&'static str, String)>,
 }

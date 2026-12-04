@@ -85,6 +85,19 @@ impl Api {
         fields: impl IntoIterator<Item = (&'static str, String)>,
         params: impl IntoIterator<Item = (&'static str, &'static str)>,
     ) -> Result<(), RequestError> {
+        self.web_post_envelope::<serde::de::IgnoredAny>(endpoint, cookie, csrf, fields, params)?
+            .checked()
+            .map(|_| ())
+    }
+
+    fn web_post_envelope<T: serde::de::DeserializeOwned>(
+        &self,
+        endpoint: &str,
+        cookie: &HeaderValue,
+        csrf: &str,
+        fields: impl IntoIterator<Item = (&'static str, String)>,
+        params: impl IntoIterator<Item = (&'static str, &'static str)>,
+    ) -> Result<Envelope<T>, RequestError> {
         if csrf.is_empty() {
             return Err(RequestError::SignIn(
                 "当前登录缺少 CSRF 凭据，请重新登录。".into(),
@@ -99,9 +112,7 @@ impl Api {
             .header(header::REFERER, SITE)
             .query_pairs(params)
             .send_form(fields.into_iter().chain([("csrf", csrf.to_owned())]));
-        self.read_envelope::<serde::de::IgnoredAny>(response.map_err(http_error)?)?
-            .checked()
-            .map(|_| ())
+        self.read_envelope(response.map_err(http_error)?)
     }
 
     pub(crate) fn with_network(
@@ -393,14 +404,20 @@ impl<T> Envelope<T> {
     }
 }
 
-impl<T: DeserializeOwned> Envelope<T> {
-    fn read(mut response: Response) -> Result<Self, RequestError> {
+impl Envelope<Box<RawValue>> {
+    fn read_raw(mut response: Response) -> Result<Self, RequestError> {
         if !response.status().is_success() {
             return Err(http_error(HttpError::StatusCode(
                 response.status().as_u16(),
             )));
         }
-        Self::decode(response.read_json().map_err(http_error)?)
+        response.read_json().map_err(http_error)
+    }
+}
+
+impl<T: DeserializeOwned> Envelope<T> {
+    fn read(response: Response) -> Result<Self, RequestError> {
+        Self::decode(Envelope::read_raw(response)?)
     }
 
     fn decode(
@@ -760,8 +777,10 @@ fn http_error(error: HttpError) -> RequestError {
 }
 
 fn api_error(code: i32, message: Option<String>) -> RequestError {
-    if matches!(code, -101 | -401 | -111) {
-        return RequestError::SignIn("请登录或重新登录哔哩哔哩。".into());
+    match code {
+        -101 | -401 => return RequestError::SignIn("请登录或重新登录哔哩哔哩。".into()),
+        -111 => return RequestError::Unavailable("操作未完成。".into()),
+        _ => {}
     }
     let (retryable, explanation) = match code {
         -403 => (false, "哔哩哔哩限制了此内容的访问"),
@@ -834,6 +853,19 @@ mod tests {
             .unwrap_err();
         assert!(denied.needs_sign_in());
         assert!(!denied.can_retry());
+    }
+
+    #[test]
+    fn request_validation_rejection_does_not_require_sign_in() {
+        let error = Envelope::<u64>::decode(
+            serde_json::from_str(r#"{"code":-111,"message":"csrf check failed"}"#).unwrap(),
+        )
+        .unwrap()
+        .checked()
+        .unwrap_err();
+        assert!(!error.needs_sign_in(), "{error:?}");
+        assert!(!error.can_retry(), "{error:?}");
+        assert_eq!(error.to_string(), "操作未完成。");
     }
 
     #[test]

@@ -19,7 +19,7 @@ use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, ClipboardItem, Context, Div, FocusHandle, FontWeight,
     Task, Window,
     assets::IconName,
-    component::{Disableable, Icon, WindowExt, button::ButtonVariants},
+    component::{ActiveTheme, Disableable, Icon, WindowExt, button::ButtonVariants},
     div,
     prelude::*,
     px, rgb,
@@ -57,9 +57,12 @@ pub(super) struct VideoTools {
     fullscreen_buttons: OnceCell<ActionButtons>,
     action_layout: Rc<Cell<Option<PanelLayout>>>,
     panel_request: Option<Task<()>>,
+    folder_create_request: Option<Task<()>>,
     panel_revision: usize,
     cover_request: Option<Task<()>>,
-    notice: Option<Result<String, String>>,
+    copied_id: Option<&'static str>,
+    copy_feedback: Option<Task<()>>,
+    error: Option<String>,
     related: Option<Load<Vec<crate::VideoCard>>>,
     related_request: Option<Task<()>>,
     actions: ActionState,
@@ -148,13 +151,11 @@ impl DetailView {
             (_, None, Some(VideoId::Av(aid))) => format!("av{aid}"),
             (_, None, None) => return div(),
         };
-        let header = div().flex().flex_col().gap_2().child(
-            div()
-                .text_size(px(20.))
-                .line_height(px(30.))
-                .font_weight(FontWeight::MEDIUM)
-                .child(title),
-        );
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(ui::player::title(title));
         if let Some(video) = self.video() {
             return header.child(self.video_byline(video, cx));
         }
@@ -217,11 +218,11 @@ impl DetailView {
                                 .rounded(px(16.))
                                 .px_2()
                                 .text_sm()
-                                .label("简介与标签")
+                                .label("详情")
                                 .accessibility_label(if details_open {
-                                    "收起简介"
+                                    "收起详情"
                                 } else {
-                                    "简介与标签"
+                                    "详情"
                                 })
                                 .aria_expanded(details_open)
                                 .child(
@@ -258,12 +259,10 @@ impl DetailView {
     }
 
     pub(super) fn video_feedback(&self) -> Option<Div> {
-        Some(match self.tools.notice.as_ref()? {
-            Ok(notice) => self.video_caption(notice),
-            Err(error) => self
-                .video_caption(error)
+        Some(
+            self.video_caption(self.tools.error.as_deref()?)
                 .text_color(rgb(self.palette.danger.ink)),
-        })
+        )
     }
 
     fn video_byline(&self, video: &VideoDetail, cx: &Context<Self>) -> Div {
@@ -351,11 +350,9 @@ impl DetailView {
                         } else {
                             ui::submit_button("follow-owner", "关注", busy).h(px(32.))
                         };
-                        button
-                            .rounded(px(16.))
-                            .px_3()
-                            .toggled(following)
-                            .on_click(cx.listener(|view, _, _, cx| view.toggle_owner_follow(cx)))
+                        button.rounded(px(16.)).px_3().toggled(following).on_click(
+                            cx.listener(|view, _, window, cx| view.toggle_owner_follow(window, cx)),
+                        )
                     }),
             )
             .children(published.map(|date| self.video_caption(&date)))
@@ -373,37 +370,32 @@ impl DetailView {
     }
 
     fn video_details(&self, video: &VideoDetail, cx: &Context<Self>) -> Div {
-        let mut ids = button_row();
+        let mut ids = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .ml_auto()
+            .child(self.copy_video_button("copy-bv", video.bvid.as_str(), video.bvid.as_str(), cx));
         if let Some(aid) = video.aid() {
-            ids = ids.child(self.copy_video_button("copy-av", &format!("av{aid}"), cx));
+            ids = ids.child(self.copy_video_button("copy-av", "av", &format!("av{aid}"), cx));
         }
-        ids = ids.child(self.copy_video_button("copy-bv", video.bvid.as_str(), cx));
-        let stats = video.stats.as_ref();
-        let labels = [
-            ("点赞", stats.and_then(|s| s.likes)),
-            ("投币", stats.and_then(|s| s.coins)),
-            ("收藏", stats.and_then(|s| s.favorites)),
-            ("评论", stats.and_then(|s| s.replies)),
-            ("分享", stats.and_then(|s| s.shares)),
-        ];
+        let viewers = self
+            .tools
+            .online_viewers
+            .as_ref()
+            .and_then(|viewers| viewers.total.as_ref());
+        let shares = video.stats.as_ref().and_then(|stats| stats.shares);
+        let meta = viewers
+            .map(|total| format!("{total} 人在看"))
+            .into_iter()
+            .chain(shares.map(|count| format!("分享 {}", ui::grouped_count(count))))
+            .collect::<Vec<_>>()
+            .join(" · ");
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(ids)
-            .child(
-                button_row()
-                    .children(labels.into_iter().filter_map(|(label, value)| {
-                        Some(self.video_caption(&format!("{label} {}", value?)))
-                    }))
-                    .children(
-                        self.tools
-                            .online_viewers
-                            .as_ref()
-                            .and_then(|viewers| viewers.total.as_ref())
-                            .map(|total| self.video_caption(&format!("{total}人正在看"))),
-                    ),
-            )
+            .gap_3()
+            .child(self.description(video.description.trim(), cx))
             .when(!video.staff.is_empty(), |panel| {
                 panel
                     .child(
@@ -422,8 +414,6 @@ impl DetailView {
                         },
                     )))
             })
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("视频简介"))
-            .child(self.description(video.description.trim(), cx))
             .children(self.tools.tags.as_ref().map(|tags| {
                 match tags {
                     Load::Loading => self.video_caption("正在读取标签…"),
@@ -435,13 +425,23 @@ impl DetailView {
                         ),
                     Load::Ready(tags) => button_row().children(tags.iter().map(|tag| {
                         let name = tag.name.clone();
-                        self.video_button(("video-tag", tag.id.get() as usize), &name, false)
-                            .on_click(
-                                cx.listener(move |_, _, _, cx| cx.emit(SearchText(name.clone()))),
-                            )
+                        ui::soft_pill(
+                            ("video-tag", tag.id.get() as usize),
+                            format!("# {name}"),
+                            self.palette,
+                        )
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(SearchText(name.clone()))))
                     })),
                 }
             }))
+            .child(
+                button_row()
+                    .border_t_1()
+                    .border_color(rgb(self.palette.border))
+                    .pt_2()
+                    .children((!meta.is_empty()).then(|| self.video_caption(&meta)))
+                    .child(ids),
+            )
     }
 
     pub(super) fn sync_online_viewers(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -554,20 +554,58 @@ impl DetailView {
         }
     }
 
-    fn copy_video_button(&self, id: &'static str, value: &str, cx: &Context<Self>) -> Button {
+    fn copy_video_button(
+        &self,
+        id: &'static str,
+        label: &str,
+        value: &str,
+        cx: &Context<Self>,
+    ) -> Button {
+        let copied = self.tools.copied_id == Some(id);
         let value = value.to_owned();
-        self.video_button(id, &format!("复制 {value}"), false)
-            .on_click(cx.listener(move |view, _, window, cx| {
-                view.copy_video_text(value.clone(), window, cx);
+        Button::new(id)
+            .ghost()
+            .h(px(26.))
+            .px_1p5()
+            .text_xs()
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_color(rgb(if copied {
+                self.palette.accent
+            } else {
+                self.palette.meta
+            }))
+            .tooltip(format!("复制 {value}"))
+            .accessibility_label(format!("复制 {value}"))
+            .child(label.to_owned())
+            .child(video_icon(if copied { "check" } else { "copy" }, 13.))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                view.tools.copied_id = Some(id);
+                view.tools.copy_feedback = Some(cx.spawn(async move |view, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(950))
+                        .await;
+                    let _ = view.update(cx, |view, cx| {
+                        view.tools.copied_id = None;
+                        view.tools.copy_feedback = None;
+                        cx.notify();
+                    });
+                }));
+                cx.notify();
             }))
     }
 
-    fn copy_video_text(&self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn copy_video_text(
+        &self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         window.push_notification("已复制", cx);
     }
 
-    fn save_video_cover(&mut self, cx: &mut Context<Self>) {
+    fn save_video_cover(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.tools.cover_request.is_some() {
             return;
         }
@@ -581,7 +619,8 @@ impl DetailView {
             .unwrap_or_else(std::env::temp_dir);
         let prompt = cx.prompt_for_new_path(&directory, Some(&name));
         let api = self.api.clone();
-        self.tools.cover_request = Some(cx.spawn(async move |view, cx| {
+        self.tools.error = None;
+        self.tools.cover_request = Some(cx.spawn_in(window, async move |view, cx| {
             let result = match prompt.await {
                 Ok(Ok(Some(path))) => Some(
                     cx.background_executor()
@@ -613,17 +652,24 @@ impl DetailView {
                 Ok(Ok(None)) => None,
                 _ => Some(Err("无法打开保存封面对话框。".into())),
             };
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 view.tools.cover_request = None;
-                view.tools.notice =
-                    result.map(|result| result.map_err(|error| format!("保存封面失败。{error}")));
+                match result {
+                    Some(Ok(message)) => window.push_notification(message, cx),
+                    Some(Err(error)) => view.tools.error = Some(format!("保存封面失败。{error}")),
+                    None => {}
+                }
                 cx.notify();
             });
         }));
         cx.notify();
     }
 
-    fn share_link(&self, part: Option<NonZeroU32>, start: Option<Duration>) -> Option<VideoLink> {
+    pub(super) fn share_link(
+        &self,
+        part: Option<NonZeroU32>,
+        start: Option<Duration>,
+    ) -> Option<VideoLink> {
         Some(VideoLink {
             id: VideoId::Bv(self.video()?.bvid.clone()),
             part,

@@ -5,9 +5,9 @@ use app_core::{
     segments::{Behavior, Category, Policy, SegmentSpec, Vote},
 };
 use gpui_kit::{
-    Context, Div, Task,
+    Context, Div, Task, Window,
     component::{
-        Disableable, Selectable,
+        Disableable, Selectable, WindowExt,
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenuItem},
     },
@@ -30,7 +30,7 @@ pub(super) struct Panel {
     next_draft: usize,
     confirmation: Option<Write>,
     pending: Option<Task<()>>,
-    feedback: Option<Result<&'static str, RequestError>>,
+    feedback: Option<RequestError>,
 }
 
 impl Panel {}
@@ -171,14 +171,13 @@ impl DetailView {
         if panel.pending.is_some() {
             layout = layout.child(div().text_sm().child("正在发送…"));
         }
-        if let Some(result) = &panel.feedback {
-            layout = layout.child(match result {
-                Ok(message) => div().text_sm().child(*message),
-                Err(error) => div()
+        if let Some(error) = &panel.feedback {
+            layout = layout.child(
+                div()
                     .text_sm()
                     .text_color(rgb(self.palette.accent))
                     .child(error.to_string()),
-            });
+            );
         }
         if let Some(confirmation) = &panel.confirmation {
             layout = layout.child(self.segment_confirmation(confirmation, status.duration, cx));
@@ -439,8 +438,8 @@ impl DetailView {
                         Button::new("confirm-segment-write")
                             .primary()
                             .label(write.label())
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.send_segment_write(duration, cx)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.send_segment_write(duration, window, cx)
                             })),
                     )
                     .child(
@@ -455,7 +454,7 @@ impl DetailView {
             )
     }
 
-    fn send_segment_write(&mut self, duration: f64, cx: &mut Context<Self>) {
+    fn send_segment_write(&mut self, duration: f64, window: &Window, cx: &mut Context<Self>) {
         if self.segments.panel.pending.is_some() || !self.segments.community_enabled() {
             return;
         }
@@ -473,7 +472,7 @@ impl DetailView {
         let api = self.api.clone();
         let target = video.clone();
         let submission = matches!(write, Write::Submit(_));
-        panel.pending = Some(cx.spawn(async move |view, cx| {
+        panel.pending = Some(cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -496,19 +495,22 @@ impl DetailView {
                     }
                 })
                 .await;
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 if view.segments.video.as_ref() != Some(&target) {
                     return;
                 }
                 view.segments.panel.pending = None;
-                let succeeded = result.is_ok();
-                view.segments.panel.feedback = Some(result);
-                if succeeded {
-                    if submission {
-                        view.segments.panel.drafts.clear();
-                        view.segments.panel.editor = false;
+                match result {
+                    Ok(message) => {
+                        view.segments.panel.feedback = None;
+                        if submission {
+                            view.segments.panel.drafts.clear();
+                            view.segments.panel.editor = false;
+                        }
+                        view.fetch_segments(true, cx);
+                        window.push_notification(message, cx);
                     }
-                    view.fetch_segments(true, cx);
+                    Err(error) => view.segments.panel.feedback = Some(error),
                 }
                 cx.notify();
             });
