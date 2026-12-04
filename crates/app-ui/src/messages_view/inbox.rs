@@ -17,6 +17,7 @@ use app_core::{
 use gpui_kit::{
     AppContext, Context, Entity, PathPromptOptions, ScrollHandle, Subscription, Task, Window,
     base::input::{InputEvent, InputState, TextareaState},
+    component::WindowExt,
 };
 
 use super::{Load, MessagesView, Paged, input};
@@ -660,13 +661,13 @@ impl MessagesView {
             window,
             cx,
             move |client| client.report(id, message.as_ref(), reason, &details),
-            move |view, _, cx| {
+            move |view, window, cx| {
                 if view.inbox.chat.as_ref().is_some_and(|chat| {
                     chat.peer.id == id && matches!(chat.pane, ChatPane::Report { .. })
                 }) {
                     view.close_chat_pane(cx);
                 }
-                view.feedback = Some("已提交举报。".into());
+                window.push_notification("已提交举报", cx);
             },
         );
     }

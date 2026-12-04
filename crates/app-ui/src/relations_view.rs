@@ -5,6 +5,7 @@ use std::{collections::BTreeSet, num::NonZeroU64};
 use gpui_kit::{
     AppContext, Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
     base::input::{InputEvent, InputState},
+    component::WindowExt,
 };
 
 use app_core::{
@@ -14,7 +15,7 @@ use app_core::{
         SpaceClient,
         relations::{
             FollowGroup, FollowOrder, GroupId, RelationEdit, RelationList, RelationPage,
-            Relationship, ReportContent, ReportReason,
+            Relationship, RelationshipChange, ReportContent, ReportReason,
         },
     },
 };
@@ -139,9 +140,9 @@ impl RelationsView {
             }
             _ => {}
         });
-        let name = cx.subscribe(&name_input, |view, _, event, cx| {
+        let name = cx.subscribe_in(&name_input, window, |view, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
-                view.save_group_name(cx);
+                view.save_group_name(window, cx);
             }
         });
         Self {
@@ -264,7 +265,14 @@ impl RelationsView {
             .is_ok_and(|users| users.iter().any(|user| user.uid == uid))
     }
 
-    fn set_hidden(&mut self, uid: NonZeroU64, name: &str, hidden: bool, cx: &mut Context<Self>) {
+    fn set_hidden(
+        &mut self,
+        uid: NonZeroU64,
+        name: &str,
+        hidden: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let result = cx.global::<LocalHistory>().store().and_then(|store| {
             let result = if hidden {
                 store.block_author(uid, name)
@@ -276,14 +284,10 @@ impl RelationsView {
         self.notice = match result {
             Ok(()) => {
                 self.hidden = Self::read_hidden(cx);
-                Some(
-                    if hidden {
-                        "已本地屏蔽。"
-                    } else {
-                        "已解除本地屏蔽。"
-                    }
-                    .into(),
-                )
+                if hidden {
+                    window.push_notification(format!("已在本地屏蔽 {name}"), cx);
+                }
+                None
             }
             Err(error) => Some(error),
         };
@@ -472,14 +476,14 @@ impl RelationsView {
         });
     }
 
-    fn save_group_name(&mut self, cx: &mut Context<Self>) {
+    fn save_group_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Editor::GroupName(group)) = &self.editor {
             let name = self.name_input.read(cx).value().to_string();
             let edit = match group {
                 Some(id) => RelationEdit::RenameGroup(*id, name),
                 None => RelationEdit::CreateGroup(name),
             };
-            self.run_edit(edit, cx);
+            self.run_edit(edit, window, cx);
         }
     }
 
@@ -530,7 +534,7 @@ impl RelationsView {
         cx.notify();
     }
 
-    fn run_edit(&mut self, edit: RelationEdit, cx: &mut Context<Self>) {
+    fn run_edit(&mut self, edit: RelationEdit, window: &mut Window, cx: &mut Context<Self>) {
         let Some(owner) = self.viewer else { return };
         if self.pending.is_some() {
             return;
@@ -541,6 +545,15 @@ impl RelationsView {
         );
         let report = matches!(edit, RelationEdit::Report { .. });
         let refresh_counts = matches!(edit, RelationEdit::Relationship(..));
+        let blocked = matches!(
+            edit,
+            RelationEdit::Relationship(_, RelationshipChange::Block)
+        )
+        .then(|| match &self.editor {
+            Some(Editor::Confirm { subject, .. }) => subject.clone(),
+            _ => self.name.clone(),
+        });
+        let window = window.window_handle();
         self.notice = None;
         self.pending = Some(self.request(
             cx,
@@ -550,14 +563,16 @@ impl RelationsView {
                 match result {
                     Ok(()) => {
                         view.close_editor(cx);
-                        view.notice = Some(
-                            if report {
-                                "举报已提交。"
-                            } else {
-                                "已保存。"
-                            }
-                            .into(),
-                        );
+                        let receipt = if report {
+                            Some("已提交举报".into())
+                        } else {
+                            blocked.map(|name| format!("已在哔哩哔哩拉黑 {name}"))
+                        };
+                        if let Some(receipt) = receipt {
+                            let _ = window.update(cx, |_, window, cx| {
+                                window.push_notification(receipt, cx);
+                            });
+                        }
                         if !report {
                             if matches!(view.presentation, Presentation::Profile) {
                                 view.load_status(cx);

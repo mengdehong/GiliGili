@@ -129,55 +129,37 @@ impl Render for SearchView {
 }
 
 impl SearchView {
-    pub(crate) fn toolbar_input(
-        &self,
-        view: &Entity<Self>,
-        scale: f32,
-        window: &Window,
-        cx: &App,
-    ) -> Input {
-        let default = BrowseHints::entity(cx)
-            .read(cx)
-            .default
-            .as_ref()
-            .filter(|_| self.input.read(cx).value().is_empty());
-        let icon_size = Size::Size(px(24. * scale));
-        Styled::h(Input::new(&self.input), px(36. * scale))
-            .text_size(px(14. * scale))
-            .line_height(px(20. * scale))
-            .cleanable(true)
-            .prefix(
-                Button::new("submit-search")
-                    .ghost()
-                    .with_size(icon_size)
-                    .icon(IconName::Search)
-                    .accessibility_label("搜索")
-                    .tooltip("搜索")
-                    .on_click(
-                        window.listener_for(view, |view, _, window, cx| view.submit(window, cx)),
-                    ),
-            )
-            .when_some(default, |input, hint| {
-                let label = if matches!(hint, BrowseHint::Failed(_)) {
-                    "换词失败，重试"
-                } else {
-                    "换一个搜索推荐"
-                };
-                input.suffix(
-                    Button::new("next-default-search")
-                        .ghost()
-                        .with_size(icon_size)
-                        .icon(IconName::RefreshCw)
-                        .accessibility_label(label)
-                        .tooltip(label)
-                        .disabled(hint.is_loading())
-                        .on_click(|_, _, cx| {
-                            BrowseHints::entity(cx)
-                                .clone()
-                                .update(cx, BrowseHints::reload_default);
-                        }),
-                )
-            })
+    pub(crate) fn toolbar_input(&self, view: &Entity<Self>, scale: f32, window: &Window) -> Input {
+        ui::page::titlebar_search_input(&self.input, scale).prefix(
+            Button::new("submit-search")
+                .ghost()
+                .with_size(Size::Size(px(24. * scale)))
+                .icon(IconName::Search)
+                .accessibility_label("搜索")
+                .tooltip("搜索")
+                .on_click(window.listener_for(view, |view, _, window, cx| view.submit(window, cx))),
+        )
+    }
+
+    pub(crate) fn toolbar_refresh(&self, cx: &App) -> Option<ToolbarButton> {
+        if !self.input.read(cx).value().is_empty() {
+            return None;
+        }
+        let hint = BrowseHints::entity(cx).read(cx).default.as_ref()?;
+        let label = if matches!(hint, BrowseHint::Failed(_)) {
+            "换词失败，重试"
+        } else {
+            "换一个搜索推荐"
+        };
+        Some(ToolbarButton::icon(
+            ui::page::icon_button("next-default-search", IconName::RefreshCw, label)
+                .disabled(hint.is_loading())
+                .on_click(|_, _, cx| {
+                    BrowseHints::entity(cx)
+                        .clone()
+                        .update(cx, BrowseHints::reload_default);
+                }),
+        ))
     }
 
     pub(crate) fn toolbar_action(&self, view: &Entity<Self>, window: &Window) -> ToolbarButton {
@@ -214,8 +196,10 @@ impl SearchView {
                             .gap_2()
                             .child(title("搜索历史"))
                             .child(
-                                ui::button("clear-search-history", "清空", false)
-                                    .min_h_8()
+                                Button::new("clear-search-history")
+                                    .ghost()
+                                    .small()
+                                    .label("清空")
                                     .on_click(cx.listener(|view, _, _, cx| {
                                         view.change_history(
                                             |store| store.clear_search_history(),
@@ -231,23 +215,28 @@ impl SearchView {
                             div()
                                 .flex()
                                 .items_center()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(rgb(self.palette.border))
+                                .rounded_full()
+                                .bg(rgb(self.palette.hover))
                                 .child(
-                                    ui::button(("history-word", index), term, false)
-                                        .min_h_8()
-                                        .max_w(px(220.))
-                                        .border_0()
-                                        .overflow_hidden()
-                                        .on_click(cx.listener(move |view, _, window, cx| {
+                                    ui::soft_pill(
+                                        ("history-word", index),
+                                        term.clone(),
+                                        self.palette,
+                                    )
+                                    .max_w(px(220.))
+                                    .overflow_hidden()
+                                    .on_click(cx.listener(
+                                        move |view, _, window, cx| {
                                             view.search_term(keyword.clone(), window, cx);
-                                        })),
+                                        },
+                                    )),
                                 )
                                 .child(
-                                    ui::button(("remove-history", index), "×", false)
-                                        .min_h_8()
-                                        .border_0()
+                                    Button::new(("remove-history", index))
+                                        .ghost()
+                                        .rounded_full()
+                                        .h(px(26.))
+                                        .label("×")
                                         .px_2()
                                         .accessibility_label(format!("删除搜索历史 {term}"))
                                         .on_click(cx.listener(move |view, _, _, cx| {
@@ -271,13 +260,7 @@ impl SearchView {
         let hot = hints.hot.as_ref();
         let discovery = hints.discovery.as_ref();
         let side_by_side = width >= 880. && hot.is_some() && discovery.is_some();
-        let hot_columns = if discovery.is_none() && width >= 880. {
-            3
-        } else if width >= 560. {
-            2
-        } else {
-            1
-        };
+        let hot_columns = if width >= 560. { 2 } else { 1 };
 
         div().flex().flex_col().gap_4().children(history).child(
             div()
@@ -293,12 +276,9 @@ impl SearchView {
                         .when(side_by_side, |panel| panel.col_span(2))
                 }))
                 .children(discovery.map(|hint| {
-                    self.panel()
-                        .min_w_0()
-                        .child(title("搜索发现"))
-                        .child(self.hint_body(hint, |words| {
-                            self.word_buttons("搜索发现", words, cx)
-                        }))
+                    self.panel().min_w_0().child(title("搜索发现")).child(
+                        self.hint_body(hint, |words| self.word_buttons("搜索发现", words, cx)),
+                    )
                 })),
         )
     }
@@ -310,8 +290,15 @@ impl SearchView {
     ) -> Div {
         match hint {
             BrowseHint::Ready(words)
-            | BrowseHint::Loading { snapshot: Some(words), .. }
-            | BrowseHint::Failed(Some(words)) if !words.is_empty() => content(words),
+            | BrowseHint::Loading {
+                snapshot: Some(words),
+                ..
+            }
+            | BrowseHint::Failed(Some(words))
+                if !words.is_empty() =>
+            {
+                content(words)
+            }
             BrowseHint::Ready(_) => self.note("暂无内容"),
             BrowseHint::Loading { .. } => self.note("正在加载…"),
             BrowseHint::Failed(_) => self.note("加载失败"),
@@ -319,48 +306,13 @@ impl SearchView {
     }
 
     fn hot_words(&self, words: &[String], columns: u16, cx: &Context<Self>) -> Div {
-        div()
-            .grid()
-            .grid_cols(columns)
-            .gap_x_4()
-            .gap_y_1()
-            .children(words.iter().enumerate().map(|(index, word)| {
-                let rank = index + 1;
-                let color = if rank <= 3 {
-                    self.palette.accent
-                } else {
-                    self.palette.muted
-                };
-                let word = word.clone();
-                Button::new(("hot-search", index))
-                    .ghost()
-                    .w_full()
-                    .min_w_0()
-                    .px_2()
-                    .accessibility_label(format!("第 {rank} 名，{word}"))
-                    .tooltip(word.clone())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .w_full()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w_6()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(color))
-                                    .child(rank.to_string()),
-                            )
-                            .child(div().min_w_0().truncate().child(word.clone())),
-                    )
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.search_text(&word, window, cx);
-                    }))
-            }))
+        ui::page::ranked_columns(words, columns, |index, word| {
+            let word = word.clone();
+            ui::page::ranked_row(("hot-search", index), index + 1, word.clone(), self.palette)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.search_text(&word, window, cx);
+                }))
+        })
     }
 
     fn word_buttons(&self, id: &'static str, words: &[String], cx: &Context<Self>) -> Div {
@@ -370,8 +322,7 @@ impl SearchView {
             .gap_2()
             .children(words.iter().enumerate().map(|(index, word)| {
                 let word = word.clone();
-                ui::button((id, index), &word, false)
-                    .min_h_8()
+                ui::soft_pill((id, index), word.clone(), self.palette)
                     .max_w(px(260.))
                     .overflow_hidden()
                     .on_click(

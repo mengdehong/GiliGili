@@ -474,7 +474,7 @@ impl Favorites for Api {
         account: &VideoAccount<'_>,
         folder: Option<&Folder>,
         draft: FolderDraft,
-    ) -> Result<(), RequestError> {
+    ) -> Result<Folder, RequestError> {
         let mut fields = Vec::new();
         let (title, intro, cover) =
             if let Some(folder) = folder.filter(|folder| folder.is_default()) {
@@ -492,19 +492,32 @@ impl Favorites for Api {
             ));
         }
         fields.extend([
-            ("title", title),
-            ("intro", intro),
+            ("title", title.clone()),
+            ("intro", intro.clone()),
             ("privacy", u8::from(!draft.public).to_string()),
-            ("cover", cover.unwrap_or_default()),
+            ("cover", cover.clone().unwrap_or_default()),
         ]);
-        let endpoint = match folder {
-            Some(folder) => {
-                fields.push(("media_id", folder.id.to_string()));
-                "/x/v3/fav/folder/edit"
-            }
-            None => "/x/v3/fav/folder/add",
+        let csrf = account.csrf()?;
+        let mut saved = if let Some(folder) = folder {
+            fields.push(("media_id", folder.id.to_string()));
+            self.web_post("/x/v3/fav/folder/edit", account.cookie, csrf, fields, [])?;
+            folder.clone()
+        } else {
+            let created: WireFolder = self
+                .web_post_envelope("/x/v3/fav/folder/add", account.cookie, csrf, fields, [])?
+                .into_data()?;
+            let mut saved = created.folder().ok_or_else(|| {
+                RequestError::InvalidResponse("新建收藏夹未返回有效编号。".into())
+            })?;
+            saved.owner = Some(account.mid);
+            saved.default_folder = false;
+            saved
         };
-        self.web_post(endpoint, account.cookie, account.csrf()?, fields, [])
+        saved.title = title;
+        saved.intro = intro;
+        saved.cover = cover;
+        saved.public = draft.public;
+        Ok(saved)
     }
 
     fn upload_favorite_cover(

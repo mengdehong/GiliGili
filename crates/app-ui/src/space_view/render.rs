@@ -8,7 +8,7 @@ use gpui_kit::{
     AnyElement, ClipboardItem, Context, Div, FontWeight, ObjectFit, Window,
     assets::IconName,
     component::{
-        ActiveTheme, Disableable, Icon, Selectable, Sizable,
+        ActiveTheme, Disableable, Icon, Selectable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         input::Input,
         menu::{DropdownMenu, PopupMenuItem},
@@ -20,7 +20,7 @@ use gpui_kit::{
 
 use crate::{
     ShareMessage,
-    gallery::{OpenGallery, Photo, VideoCardMenu, VideoCreator},
+    gallery::{OpenLightbox, PicturePresentation, VideoCardMenu, VideoCreator},
     relations_view::OwnRelationsTab,
     ui::{
         self, Load, Read,
@@ -28,7 +28,7 @@ use crate::{
     },
 };
 
-use super::{Content, Copied, Mode, Panel, SpaceEvent, SpaceView, search_label};
+use super::{Content, Mode, Panel, SpaceEvent, SpaceView, search_label};
 
 impl Render for SpaceView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -206,13 +206,12 @@ impl SpaceView {
                     .ghost()
                     .icon(IconName::Copy)
                     .label("分享主页")
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                    .on_click(move |_, window, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(
                             LinkTarget::user_home(uid).into(),
                         ));
-                        view.copied = Some(Copied::HomeLink);
-                        cx.notify();
-                    })),
+                        window.push_notification("已复制主页链接", cx);
+                    }),
             )
             .children(profile.medals_visible.then(|| {
                 Button::new("space-medals")
@@ -221,9 +220,6 @@ impl SpaceView {
                     .selected(matches!(self.panel, Panel::Medals(_)))
                     .on_click(cx.listener(|view, _, _, cx| view.open_medals(cx)))
             }))
-            .when(self.copied == Some(Copied::HomeLink), |row| {
-                row.child(self.muted("已复制主页链接"))
-            })
     }
 
     fn identity(&self, profile: &Profile, cx: &Context<Self>) -> Div {
@@ -283,42 +279,36 @@ impl SpaceView {
                             })),
                     )
                     .child(
-                        self.flow()
-                            .gap_y_0()
-                            .child(
-                                Button::new("copy-space-uid")
-                                    .ghost()
-                                    .small()
-                                    .px_0()
-                                    .max_w_full()
-                                    .group("space-uid")
-                                    .cursor_pointer()
-                                    .accessibility_label(format!("复制 UID {uid}"))
-                                    .child(
-                                        self.muted(format!("UID {uid}"))
-                                            .min_w_0()
-                                            .truncate()
-                                            .font_family(cx.theme().mono_font_family.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("space-uid-icon")
-                                            .flex_none()
-                                            .opacity(0.)
-                                            .group_hover("space-uid", |icon| icon.opacity(1.))
-                                            .child(Icon::new(IconName::Copy).size(px(13. * scale))),
-                                    )
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            uid.to_string(),
-                                        ));
-                                        view.copied = Some(Copied::Uid);
-                                        cx.notify();
-                                    })),
-                            )
-                            .when(self.copied == Some(Copied::Uid), |row| {
-                                row.child(self.muted("已复制 UID"))
-                            }),
+                        self.flow().gap_y_0().child(
+                            Button::new("copy-space-uid")
+                                .ghost()
+                                .small()
+                                .px_0()
+                                .max_w_full()
+                                .group("space-uid")
+                                .cursor_pointer()
+                                .accessibility_label(format!("复制 UID {uid}"))
+                                .child(
+                                    self.muted(format!("UID {uid}"))
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family(cx.theme().mono_font_family.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .id("space-uid-icon")
+                                        .flex_none()
+                                        .opacity(0.)
+                                        .group_hover("space-uid", |icon| icon.opacity(1.))
+                                        .child(Icon::new(IconName::Copy).size(px(13. * scale))),
+                                )
+                                .on_click(move |_, window, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        uid.to_string(),
+                                    ));
+                                    window.push_notification("已复制 UID", cx);
+                                }),
+                        ),
                     ),
             )
     }
@@ -656,7 +646,7 @@ impl SpaceView {
                         })
                         .child(VideoCardMenu::bind(content, video))
                         .when(!item.pictures.is_empty(), |card| {
-                            let photos = item.pictures.iter().map(Photo::from).collect::<Vec<_>>();
+                            let photos: std::sync::Arc<[_]> = item.pictures.clone().into();
                             let label = if photos.iter().any(|photo| photo.motion.is_some()) {
                                 "查看图片 · Live Photo"
                             } else {
@@ -668,9 +658,10 @@ impl SpaceView {
                                         .ghost()
                                         .label(label)
                                         .on_click(move |_, window, cx| {
-                                            OpenGallery {
-                                                photos: photos.clone(),
+                                            OpenLightbox {
+                                                pictures: photos.clone(),
                                                 index: 0,
+                                                presentation: PicturePresentation::Window,
                                             }
                                             .open(window, cx);
                                         }),

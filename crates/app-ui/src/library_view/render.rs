@@ -261,8 +261,8 @@ impl LibraryView {
                                 .ghost()
                                 .label(label)
                                 .disabled(busy || empty)
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.choose_transfer(operation, cx)
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.choose_transfer(operation, window, cx)
                                 }))
                         }),
                     )
@@ -695,7 +695,7 @@ impl Render for LibraryView {
                         .primary()
                         .label("播放全部")
                         .disabled(busy || !has_items)
-                        .on_click(cx.listener(|view, _, _, cx| view.play_all(cx))),
+                        .on_click(cx.listener(|view, _, window, cx| view.play_all(window, cx))),
                 );
             }
             header = header

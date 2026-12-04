@@ -20,6 +20,7 @@ use app_core::{
 use gpui_kit::{
     Context, Entity, EventEmitter, PathPromptOptions, ScrollHandle, Subscription, Task, Window,
     base::input::{InputEvent, InputState, TextareaState},
+    component::WindowExt,
     prelude::*,
 };
 use http::HeaderValue;
@@ -627,11 +628,12 @@ impl FavoritesView {
 
     fn run<T: Send + 'static>(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
         request: impl FnOnce(&Application, Option<&VideoAccount<'_>>) -> Result<T, RequestError>
         + Send
         + 'static,
-        finish: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        finish: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) {
         if self.busy() || self.refresh_account(cx) {
             return;
@@ -640,7 +642,7 @@ impl FavoritesView {
         let uid = self.uid;
         let revision = self.revision;
         self.notice = None;
-        self.work = Some(cx.spawn(async move |view, cx| {
+        self.work = Some(cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -651,14 +653,14 @@ impl FavoritesView {
                     request(&api, identity.as_ref().map(VideoIdentity::account).as_ref())
                 })
                 .await;
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 if revision != AccountChanges::revision(cx, Purpose::Main) {
                     view.refresh_account(cx);
                     return;
                 }
                 view.work = None;
                 match result {
-                    Ok(value) => finish(view, value, cx),
+                    Ok(value) => finish(view, value, window, cx),
                     Err(error) => view.notice = Some(error.to_string()),
                 }
                 cx.notify();
@@ -669,8 +671,9 @@ impl FavoritesView {
 
     fn change(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
-        notice: &'static str,
+        receipt: Option<String>,
         request: impl FnOnce(&Application, &VideoAccount<'_>) -> Result<(), RequestError>
         + Send
         + 'static,
@@ -680,14 +683,17 @@ impl FavoritesView {
             return;
         }
         self.run(
+            window,
             cx,
             move |api, account| {
                 let account =
                     account.ok_or_else(|| RequestError::Unavailable("请先登录主账号。".into()))?;
                 request(api, account)
             },
-            move |view, (), cx| {
-                view.notice = Some(notice.into());
+            move |view, (), window, cx| {
+                if let Some(receipt) = receipt {
+                    window.push_notification(receipt, cx);
+                }
                 view.panel = None;
                 if matches!(view.tab, Tab::Anime | Tab::Films) {
                     cx.emit(Event::FollowChanged);
@@ -697,12 +703,13 @@ impl FavoritesView {
         );
     }
 
-    fn play_all(&mut self, cx: &mut Context<Self>) {
+    fn play_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(source) = self.source() else {
             return;
         };
         let reverse = self.reverse;
         self.run(
+            window,
             cx,
             move |api, account| {
                 let mut episodes: Vec<_> = source
@@ -716,7 +723,7 @@ impl FavoritesView {
                 Playlist::new(episodes, 0, Order::Forward)
                     .ok_or_else(|| RequestError::Unavailable("暂无可连续播放的视频。".into()))
             },
-            |_, playlist, cx| cx.emit(Event::Playlist(playlist)),
+            |_, playlist, _, cx| cx.emit(Event::Playlist(playlist)),
         );
     }
 
@@ -758,16 +765,22 @@ impl FavoritesView {
     fn transfer(
         &mut self,
         from: NonZeroU64,
-        to: NonZeroU64,
+        target: &Folder,
         operation: Transfer,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let resources = self.selected_resources();
-        let notice = match operation {
-            Transfer::Copy => "已复制到收藏夹。",
-            Transfer::Move => "已移动到收藏夹。",
+        if resources.is_empty() || from == target.id {
+            return;
+        }
+        let action = match operation {
+            Transfer::Copy => "复制",
+            Transfer::Move => "移动",
         };
-        self.change(cx, notice, move |api, account| {
+        let receipt = format!("已{action} {} 项到「{}」", resources.len(), target.title);
+        let to = target.id;
+        self.change(window, cx, Some(receipt), move |api, account| {
             api.favorites()
                 .transfer_favorite_resources(account, operation, from, to, &resources)
         });
@@ -827,7 +840,7 @@ impl FavoritesView {
         cx.notify();
     }
 
-    fn save_folder(&mut self, cx: &mut Context<Self>) {
+    fn save_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Panel::Editor(editor)) = &self.panel else {
             return;
         };
@@ -847,22 +860,29 @@ impl FavoritesView {
             cx.notify();
             return;
         }
-        self.change(cx, "已保存收藏夹。", move |api, account| {
+        self.change(window, cx, None, move |api, account| {
             if let Some(path) = local {
                 draft.cover = Some(api.favorites().upload_favorite_cover(account, &path)?);
             }
             api.favorites()
                 .save_favorite_folder(account, folder.as_ref(), draft)
+                .map(|_| ())
         });
     }
 
-    fn start_resource_order(&mut self, folder: NonZeroU64, cx: &mut Context<Self>) {
+    fn start_resource_order(
+        &mut self,
+        folder: NonZeroU64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let source = Source::Favorites(
             FavoriteScope::Folder(folder),
             String::new(),
             FavoriteOrder::Added,
         );
         self.run(
+            window,
             cx,
             move |api, account| {
                 source.all(
@@ -871,7 +891,7 @@ impl FavoritesView {
                     Some(MANUAL_SORT_LIMIT),
                 )
             },
-            move |view, items, cx| {
+            move |view, items, _, cx| {
                 let order = OrderList::new(
                     items
                         .into_iter()
@@ -889,55 +909,61 @@ impl FavoritesView {
         );
     }
 
-    fn save_resource_order(&mut self, cx: &mut Context<Self>) {
+    fn save_resource_order(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Panel::ResourceOrder { folder, order }) = &self.panel else {
             return;
         };
         let folder = *folder;
         let desired: Vec<_> = order.items.iter().map(|(id, _)| *id).collect();
-        self.change(cx, "已保存视频顺序。", move |api, account| {
+        self.change(window, cx, None, move |api, account| {
             api.favorites()
                 .sort_favorite_resources(account, folder, &desired)
         });
     }
 
-    fn save_folder_order(&mut self, cx: &mut Context<Self>) {
+    fn save_folder_order(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Panel::FolderOrder(order)) = &self.panel else {
             return;
         };
         let ids: Vec<_> = order.items.iter().map(|folder| folder.id).collect();
-        self.change(cx, "已保存收藏夹顺序。", move |api, account| {
+        self.change(window, cx, None, move |api, account| {
             api.favorites().sort_favorite_folders(account, &ids)
         });
     }
 
-    fn confirm(&mut self, cx: &mut Context<Self>) {
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Panel::Confirm(confirm)) = &self.panel else {
             return;
         };
         let confirm = confirm.clone();
         if let Confirmation::Delete(id) = confirm {
             self.run(
+                window,
                 cx,
                 move |api, account| {
                     let account = account
                         .ok_or_else(|| RequestError::Unavailable("请先登录主账号。".into()))?;
                     api.favorites().delete_favorite_folder(account, id)
                 },
-                |view, (), cx| {
-                    view.notice = Some("已删除收藏夹。".into());
+                |view, (), window, cx| {
+                    window.push_notification("已删除收藏夹", cx);
                     view.panel = None;
                     cx.emit(Event::CloseFolder);
                 },
             );
             return;
         }
-        let notice = if matches!(&confirm, Confirmation::DeleteNotes { .. }) {
-            "已删除笔记。"
-        } else {
-            "已更新收藏夹。"
+        let receipt = match &confirm {
+            Confirmation::Clean(_) => Some("已清除收藏夹中的失效内容".into()),
+            Confirmation::Remove { resources, .. } if resources.len() > 1 => {
+                Some(format!("已移除 {} 项收藏", resources.len()))
+            }
+            Confirmation::DeleteNotes { ids, .. } if ids.len() > 1 => {
+                Some(format!("已删除 {} 条笔记", ids.len()))
+            }
+            _ => None,
         };
-        self.change(cx, notice, move |api, account| match confirm {
+        self.change(window, cx, receipt, move |api, account| match confirm {
             Confirmation::Clean(id) => api.favorites().clean_favorite_folder(account, id),
             Confirmation::Remove { folder, resources } => {
                 api.favorites()

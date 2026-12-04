@@ -286,9 +286,9 @@ impl RelationsView {
             },
             false,
             cx,
-            move |view, _, cx| {
+            move |view, window, cx| {
                 let name = view.name.clone();
-                view.set_hidden(view.uid, &name, !hidden, cx);
+                view.set_hidden(view.uid, &name, !hidden, window, cx);
             },
         );
         if self.viewer.is_none() {
@@ -362,8 +362,12 @@ impl RelationsView {
                                 },
                                 false,
                                 cx,
-                                move |view, _, cx| {
-                                    view.run_edit(RelationEdit::Special(view.uid, !special), cx)
+                                move |view, window, cx| {
+                                    view.run_edit(
+                                        RelationEdit::Special(view.uid, !special),
+                                        window,
+                                        cx,
+                                    )
                                 },
                             ))
                             .child(self.action(
@@ -435,7 +439,7 @@ impl RelationsView {
         primary: bool,
         cx: &Context<Self>,
     ) -> Button {
-        self.action(id, label, primary, cx, move |view, _, cx| {
+        self.action(id, label, primary, cx, move |view, window, cx| {
             let change_edit = RelationEdit::Relationship(view.uid, change);
             match change {
                 RelationshipChange::Block | RelationshipChange::RemoveFan => view.open_editor(
@@ -446,7 +450,7 @@ impl RelationsView {
                     },
                     cx,
                 ),
-                _ => view.run_edit(change_edit, cx),
+                _ => view.run_edit(change_edit, window, cx),
             }
         })
     }
@@ -579,8 +583,8 @@ impl RelationsView {
                     }
                     icon_button((label, index), icon, label)
                         .disabled(destination.is_none() || busy)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.run_edit(RelationEdit::SortGroups(order.clone()), cx);
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.run_edit(RelationEdit::SortGroups(order.clone()), window, cx);
                         }))
                 }))
                 .child(
@@ -804,7 +808,7 @@ impl RelationsView {
                         "解除本地屏蔽",
                         false,
                         cx,
-                        move |view, _, cx| view.set_hidden(uid, "", false, cx),
+                        move |view, window, cx| view.set_hidden(uid, "", false, window, cx),
                     ))
             })),
             Err(error) => self.muted(error),
@@ -894,7 +898,7 @@ impl RelationsView {
                             "保存",
                             true,
                             cx,
-                            |view, _, cx| view.save_group_name(cx),
+                            |view, window, cx| view.save_group_name(window, cx),
                         ))
                         .child(cancel),
                 ),
@@ -936,7 +940,7 @@ impl RelationsView {
                                         true,
                                         enabled,
                                         cx,
-                                        move |view, _, cx| {
+                                        move |view, window, cx| {
                                             if let Some(Editor::Assign {
                                                 choices: Read::Ready(choices),
                                                 ..
@@ -947,6 +951,7 @@ impl RelationsView {
                                                         uid,
                                                         choices.clone(),
                                                     ),
+                                                    window,
                                                     cx,
                                                 );
                                             }
@@ -1008,9 +1013,9 @@ impl RelationsView {
                                 "本地屏蔽",
                                 false,
                                 cx,
-                                |view, _, cx| {
+                                |view, window, cx| {
                                     let name = view.name.clone();
-                                    view.set_hidden(view.uid, &name, true, cx);
+                                    view.set_hidden(view.uid, &name, true, window, cx);
                                     if view.has_hidden(view.uid) {
                                         view.close_editor(cx);
                                     }
@@ -1023,7 +1028,7 @@ impl RelationsView {
                             true,
                             !content.is_empty(),
                             cx,
-                            |view, _, cx| {
+                            |view, window, cx| {
                                 if let Some(Editor::Report { content, reason }) = &view.editor {
                                     view.run_edit(
                                         RelationEdit::Report {
@@ -1031,6 +1036,7 @@ impl RelationsView {
                                             content: content.clone(),
                                             reason: *reason,
                                         },
+                                        window,
                                         cx,
                                     );
                                 }
@@ -1050,9 +1056,9 @@ impl RelationsView {
                             "确认",
                             true,
                             cx,
-                            |view, _, cx| {
+                            |view, window, cx| {
                                 if let Some(Editor::Confirm { change, .. }) = &view.editor {
-                                    view.run_edit(change.clone(), cx);
+                                    view.run_edit(change.clone(), window, cx);
                                 }
                             },
                         ))

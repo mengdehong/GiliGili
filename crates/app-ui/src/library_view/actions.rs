@@ -6,7 +6,7 @@ use app_core::{
     favorites::Folder,
     list::{HistoryKey, List, ListItem, ListKey, Progress, WatchLaterCleanup, WatchLaterTransfer},
 };
-use gpui_kit::{Context, PromptLevel, Task, Window};
+use gpui_kit::{Context, PromptLevel, Task, Window, component::WindowExt};
 
 use crate::{account_view::AccountChanges, ui::Load};
 
@@ -88,17 +88,30 @@ impl Change {
         }
     }
 
-    fn success(&self) -> &'static str {
-        match self {
-            Self::RemoveLater(_) => "已从稍后再看删除",
-            Self::ClearLater(_) => "已清空稍后再看中的所选内容",
-            Self::TransferLater(_, _, WatchLaterTransfer::Copy) => "已复制到收藏夹",
-            Self::TransferLater(_, _, WatchLaterTransfer::Move) => "已移动到收藏夹",
-            Self::RemoveHistory(_) => "已删除观看记录",
-            Self::ClearHistory => "已清空观看记录",
-            Self::PauseHistory(true) => "已暂停平台观看记录",
-            Self::PauseHistory(false) => "已恢复平台观看记录",
-        }
+    fn receipt(&self) -> Option<String> {
+        let receipt = match self {
+            Self::RemoveLater(aids) if aids.len() > 1 => {
+                format!("已从稍后再看删除 {} 项", aids.len())
+            }
+            Self::ClearLater(cleanup) => match cleanup {
+                WatchLaterCleanup::Invalid => "已清空稍后再看中的失效视频".into(),
+                WatchLaterCleanup::Completed => "已清空稍后再看中已看完的视频".into(),
+                WatchLaterCleanup::All => "已清空稍后再看".into(),
+            },
+            Self::TransferLater(aids, folder, operation) => {
+                let action = match operation {
+                    WatchLaterTransfer::Copy => "复制",
+                    WatchLaterTransfer::Move => "移动",
+                };
+                format!("已{action} {} 项到「{}」", aids.len(), folder.title)
+            }
+            Self::RemoveHistory(keys) if keys.len() > 1 => {
+                format!("已删除 {} 条观看记录", keys.len())
+            }
+            Self::ClearHistory => "已清空观看记录".into(),
+            _ => return None,
+        };
+        Some(receipt)
     }
 }
 
@@ -116,25 +129,27 @@ impl LibraryView {
 
     fn run_action<T: Send + 'static>(
         &mut self,
+        window: &mut Window,
         cx: &mut Context<Self>,
         request: impl FnOnce(Application) -> Result<T, RequestError> + Send + 'static,
-        complete: impl FnOnce(&mut Self, Result<T, RequestError>, &mut Context<Self>) + 'static,
+        complete: impl FnOnce(&mut Self, Result<T, RequestError>, &mut Window, &mut Context<Self>)
+        + 'static,
     ) {
         let api = crate::application(cx);
         let revision = self.account_revision;
         self.actions.notice = None;
-        self.actions.work = Some(cx.spawn(async move |view, cx| {
+        self.actions.work = Some(cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { request(api) })
                 .await;
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 if revision != AccountChanges::revision(cx, view.list.purpose()) {
                     view.refresh_account(cx);
                     return;
                 }
                 view.actions.work = None;
-                complete(view, result, cx);
+                complete(view, result, window, cx);
                 cx.notify();
             });
         }));
@@ -272,6 +287,7 @@ impl LibraryView {
     pub(super) fn choose_transfer(
         &mut self,
         operation: WatchLaterTransfer,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(account) = self.action_account(cx) else {
@@ -282,12 +298,13 @@ impl LibraryView {
         }
         self.actions.transfer = None;
         self.run_action(
+            window,
             cx,
             move |api| {
                 api.favorites()
                     .favorite_folders(account.uid, &account.cookie)
             },
-            move |view, result, _| match result {
+            move |view, result, _, _| match result {
                 Ok(folders) if folders.is_empty() => {
                     view.actions.notice = Some("当前账号没有收藏夹".into())
                 }
@@ -323,21 +340,21 @@ impl LibraryView {
             _ => {}
         }
         let Some((title, action)) = change.confirm() else {
-            self.submit_change(change, account, cx);
+            self.submit_change(change, account, window, cx);
             return;
         };
         let revision = self.account_revision;
         let answer = window.prompt(PromptLevel::Warning, &title, None, &[action, "取消"], cx);
-        self.actions.work = Some(cx.spawn(async move |view, cx| {
+        self.actions.work = Some(cx.spawn_in(window, async move |view, cx| {
             let confirmed = answer.await.ok() == Some(0);
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 if revision != AccountChanges::revision(cx, view.list.purpose()) {
                     view.refresh_account(cx);
                     return;
                 }
                 view.actions.work = None;
                 if confirmed {
-                    view.submit_change(change, account, cx);
+                    view.submit_change(change, account, window, cx);
                 } else {
                     cx.notify();
                 }
@@ -346,18 +363,27 @@ impl LibraryView {
         cx.notify();
     }
 
-    fn submit_change(&mut self, change: Change, account: LibraryAccount, cx: &mut Context<Self>) {
+    fn submit_change(
+        &mut self,
+        change: Change,
+        account: LibraryAccount,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let update_status = matches!(change, Change::PauseHistory(_));
         self.run_action(
+            window,
             cx,
             move |api| {
                 change.submit(&api, &account)?;
                 Ok(change)
             },
-            move |view, result, cx| {
+            move |view, result, window, cx| {
                 match result {
                     Ok(change) => {
-                        view.actions.notice = Some(change.success().into());
+                        if let Some(receipt) = change.receipt() {
+                            window.push_notification(receipt, cx);
+                        }
                         match change {
                             Change::TransferLater(_, _, WatchLaterTransfer::Copy) => {
                                 if let Some(selection) = &mut view.selection {
@@ -382,13 +408,14 @@ impl LibraryView {
         );
     }
 
-    pub(super) fn play_all(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn play_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(account) = self.action_account(cx) else {
             return;
         };
         let query = self.watch_later;
         let keyword = self.keyword.clone();
         self.run_action(
+            window,
             cx,
             move |api| {
                 let mut episodes = Vec::new();
@@ -414,7 +441,7 @@ impl LibraryView {
                     RequestError::Unavailable("当前列表没有可加入播放队列的普通视频。".into())
                 })
             },
-            |view, result, cx| match result {
+            |view, result, _, cx| match result {
                 Ok(playlist) => cx.emit(LibraryEvent::Playlist(playlist)),
                 Err(error) => view.actions.notice = Some(error.to_string()),
             },

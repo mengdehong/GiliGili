@@ -13,7 +13,7 @@ use gpui_kit::{
     assets::IconName,
     base::{Tabs, input::InputState},
     component::{
-        Disableable, Icon, Sizable,
+        Disableable, Icon, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::{Input, Textarea},
@@ -220,8 +220,8 @@ impl FavoritesView {
                     .item(
                         PopupMenuItem::new("播放全部")
                             .disabled(result_count == 0)
-                            .on_click(move |_, _, cx| {
-                                let _ = play_view.update(cx, |view, cx| view.play_all(cx));
+                            .on_click(move |_, window, cx| {
+                                let _ = play_view.update(cx, |view, cx| view.play_all(window, cx));
                             }),
                     )
                     .item(PopupMenuItem::new("页码倒序").checked(reverse).on_click(
@@ -335,7 +335,7 @@ impl FavoritesView {
                     .primary()
                     .label("播放全部")
                     .disabled(busy || resources.items.is_empty())
-                    .on_click(cx.listener(|view, _, _, cx| view.play_all(cx))),
+                    .on_click(cx.listener(|view, _, window, cx| view.play_all(window, cx))),
             )
             .child(
                 choice(
@@ -377,11 +377,10 @@ impl FavoritesView {
                     .child(
                         Button::new("copy-favorite-folder-link")
                             .label("复制收藏夹链接")
-                            .on_click(cx.listener(move |view, _, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(link.to_string()));
-                                view.notice = Some("已复制链接。".into());
-                                cx.notify();
-                            })),
+                                window.push_notification("已复制收藏夹链接", cx);
+                            }),
                     )
                     .child(
                         Button::new("share-favorite-folder")
@@ -421,8 +420,8 @@ impl FavoritesView {
                                 busy || info.media_count < 2
                                     || info.media_count > MANUAL_SORT_LIMIT,
                             )
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.start_resource_order(folder, cx)
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.start_resource_order(folder, window, cx)
                             })),
                     )
                     .child(
@@ -466,19 +465,11 @@ impl FavoritesView {
         Button::new(element)
             .label(label)
             .disabled(self.busy())
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.change(
-                    cx,
-                    if subscribed {
-                        "已取消订阅。"
-                    } else {
-                        "已订阅。"
-                    },
-                    move |api, account| {
-                        api.favorites()
-                            .set_favorite_subscription(account, id, !subscribed)
-                    },
-                );
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.change(window, cx, None, move |api, account| {
+                    api.favorites()
+                        .set_favorite_subscription(account, id, !subscribed)
+                });
             }))
     }
 
@@ -577,12 +568,12 @@ impl FavoritesView {
             .disabled(self.busy() || self.selected.is_empty() || folders.is_empty())
             .dropdown_menu(move |mut menu, _, _| {
                 for folder in &folders {
-                    let target = folder.id;
+                    let target = folder.clone();
                     let view = view.clone();
                     menu = menu.item(PopupMenuItem::new(folder.title.clone()).on_click(
-                        move |_, _, cx| {
+                        move |_, window, cx| {
                             let _ = view.update(cx, |view, cx| {
-                                view.transfer(source, target, operation, cx)
+                                view.transfer(source, &target, operation, window, cx)
                             });
                         },
                     ));
@@ -914,11 +905,12 @@ impl FavoritesView {
                                     let view = view.clone();
                                     menu =
                                         menu.item(PopupMenuItem::new(follow_label(next)).on_click(
-                                            move |_, _, cx| {
+                                            move |_, window, cx| {
                                                 let _ = view.update(cx, |this, cx| {
                                                     this.change(
+                                                        window,
                                                         cx,
-                                                        "已更新追番状态。",
+                                                        None,
                                                         move |api, account| {
                                                             api.seasons().set_season_follow(
                                                                 season, status, next, account,
@@ -944,8 +936,8 @@ impl FavoritesView {
                                 _ => "取消收藏",
                             })
                             .disabled(self.busy())
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.change(cx, "已取消收藏。", move |api, account| {
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.change(window, cx, None, move |api, account| {
                                     api.favorite_categories()
                                         .remove_favorite_entry(account, action)
                                 });
@@ -1218,7 +1210,7 @@ impl FavoritesView {
                     .primary()
                     .label("保存收藏夹")
                     .disabled(busy)
-                    .on_click(cx.listener(|view, _, _, cx| view.save_folder(cx))),
+                    .on_click(cx.listener(|view, _, window, cx| view.save_folder(window, cx))),
             )
     }
 
@@ -1231,21 +1223,25 @@ impl FavoritesView {
                     .primary()
                     .label("保存收藏夹顺序")
                     .disabled(busy)
-                    .on_click(cx.listener(|view, _, _, cx| view.save_folder_order(cx))),
+                    .on_click(
+                        cx.listener(|view, _, window, cx| view.save_folder_order(window, cx)),
+                    ),
             ),
             Panel::ResourceOrder { .. } => bar().child(
                 Button::new("save-favorite-resource-order")
                     .primary()
                     .label("保存视频顺序")
                     .disabled(busy)
-                    .on_click(cx.listener(|view, _, _, cx| view.save_resource_order(cx))),
+                    .on_click(
+                        cx.listener(|view, _, window, cx| view.save_resource_order(window, cx)),
+                    ),
             ),
             Panel::Confirm(confirm) => bar().child(self.caption(confirm.title())).child(
                 Button::new("confirm-favorite-change")
                     .primary()
                     .label("确认")
                     .disabled(busy)
-                    .on_click(cx.listener(|view, _, _, cx| view.confirm(cx))),
+                    .on_click(cx.listener(|view, _, window, cx| view.confirm(window, cx))),
             ),
             Panel::Share { folder, text } => {
                 let folder = *folder;
@@ -1257,12 +1253,17 @@ impl FavoritesView {
                             .primary()
                             .label("发布动态")
                             .disabled(busy)
-                            .on_click(cx.listener(move |view, _, _, cx| {
+                            .on_click(cx.listener(move |view, _, window, cx| {
                                 let text = text.read(cx).value().to_string();
-                                view.change(cx, "已分享到动态。", move |api, account| {
-                                    api.favorites()
-                                        .share_favorite_folder(account, folder, &text)
-                                });
+                                view.change(
+                                    window,
+                                    cx,
+                                    Some("已分享到动态".into()),
+                                    move |api, account| {
+                                        api.favorites()
+                                            .share_favorite_folder(account, folder, &text)
+                                    },
+                                );
                             })),
                     )
             }

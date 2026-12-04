@@ -10,7 +10,7 @@ use gpui_kit::{
     assets::IconName,
     base::input::{InputEvent, InputState},
     component::{
-        Selectable,
+        Selectable, WindowExt,
         button::{Button, ButtonVariants},
         input::Input,
     },
@@ -188,8 +188,8 @@ impl MessagesView {
                     && contacts.share_card() == Some(&original)
                 {
                     view.open_chat(recipient, window, cx);
-                    view.feedback = Some("已分享到私信。".into());
                 }
+                window.push_notification("已分享到私信", cx);
                 view.load_inbox(true, cx);
             },
         );

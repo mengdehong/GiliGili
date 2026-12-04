@@ -272,7 +272,7 @@ pub trait Favorites {
         account: &VideoAccount<'_>,
         folder: Option<&Folder>,
         draft: FolderDraft,
-    ) -> Result<(), RequestError>;
+    ) -> Result<Folder, RequestError>;
 
     fn upload_favorite_cover(
         &self,

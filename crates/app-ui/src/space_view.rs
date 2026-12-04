@@ -73,12 +73,6 @@ enum Mode {
     Mine,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Copied {
-    Uid,
-    HomeLink,
-}
-
 #[derive(PartialEq)]
 struct Layout {
     inset: f32,
@@ -119,7 +113,6 @@ pub struct SpaceView {
     account: Option<(Entity<SpaceAccountView>, Subscription)>,
     input: Entity<InputState>,
     scroll: ScrollHandle,
-    copied: Option<Copied>,
     profile_notice: Option<RequestError>,
     later_notice: Option<String>,
     later_request: Option<Task<()>>,
@@ -158,7 +151,6 @@ impl SpaceView {
             account: None,
             input,
             scroll: ScrollHandle::new(),
-            copied: None,
             profile_notice: None,
             later_notice: None,
             later_request: None,
@@ -184,7 +176,6 @@ impl SpaceView {
             self.account = None;
             self.profile_request = None;
             self.profile = Load::Loading;
-            self.copied = None;
             self.profile_notice = None;
             self.later_notice = None;
             self.later_request = None;

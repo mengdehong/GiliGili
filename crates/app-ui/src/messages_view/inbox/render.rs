@@ -113,6 +113,7 @@ impl MessagesView {
                                 "inbox-divider",
                                 width,
                                 HandleEdge::Trailing,
+                                self.palette,
                                 window,
                                 cx,
                                 |view, width, _, cx| {

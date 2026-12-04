@@ -8,7 +8,7 @@ use gpui_kit::{
     assets::IconName,
     base::input::{InputEvent, InputState},
     component::{
-        Sizable,
+        Sizable, WindowExt,
         button::{Button, ButtonVariants},
         input::Input,
         menu::{DropdownMenu, PopupMenuItem},
@@ -230,34 +230,37 @@ impl MainView {
                 let copy = weak.clone();
                 let export = weak.clone();
                 menu.item(
-                    PopupMenuItem::new("从剪贴板导入").on_click(move |_, _, cx| {
+                    PopupMenuItem::new("从剪贴板导入").on_click(move |_, window, cx| {
                         let parsed = cx
                             .read_from_clipboard()
                             .and_then(|item| item.text())
                             .ok_or_else(|| "剪贴板中没有文本。".to_owned())
                             .and_then(|text| parse_uids(&text));
-                        let _ = paste.update(cx, |view, cx| view.import_blacklist(parsed, cx));
+                        let _ =
+                            paste.update(cx, |view, cx| view.import_blacklist(parsed, window, cx));
+                    }),
+                )
+                .item(PopupMenuItem::new("从文件导入").disabled(busy).on_click(
+                    move |_, window, cx| {
+                        let _ =
+                            import.update(cx, |view, cx| view.import_blacklist_file(window, cx));
+                    },
+                ))
+                .separator()
+                .item(
+                    PopupMenuItem::new("复制 JSON").on_click(move |_, window, cx| {
+                        let _ = copy.update(cx, |view, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(view.blacklist_json()));
+                            window.push_notification("已复制本地黑名单", cx);
+                        });
                     }),
                 )
                 .item(
-                    PopupMenuItem::new("从文件导入")
-                        .disabled(busy)
-                        .on_click(move |_, _, cx| {
-                            let _ = import.update(cx, |view, cx| view.import_blacklist_file(cx));
-                        }),
-                )
-                .separator()
-                .item(PopupMenuItem::new("复制 JSON").on_click(move |_, _, cx| {
-                    let _ = copy.update(cx, |view, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(view.blacklist_json()));
-                        view.blacklist_notice("已复制本地黑名单。".into(), cx);
-                    });
-                }))
-                .item(
                     PopupMenuItem::new("导出 JSON 文件")
                         .disabled(busy)
-                        .on_click(move |_, _, cx| {
-                            let _ = export.update(cx, |view, cx| view.export_blacklist_file(cx));
+                        .on_click(move |_, window, cx| {
+                            let _ = export
+                                .update(cx, |view, cx| view.export_blacklist_file(window, cx));
                         }),
                 )
             })
@@ -340,14 +343,14 @@ impl MainView {
             .global::<LocalHistory>()
             .store()
             .and_then(|store| store.unblock_author(uid).map_err(|error| error.to_string()));
-        let notice = match result {
+        self.blacklist.notice = match result {
             Ok(()) => {
                 self.refresh_local_blocks(cx);
-                format!("已解除对 UID {uid} 的本地屏蔽。")
+                None
             }
-            Err(error) => format!("无法解除本地屏蔽。{error}"),
+            Err(error) => Some(format!("无法解除本地屏蔽。{error}")),
         };
-        self.blacklist_notice(notice, cx);
+        cx.notify();
     }
 
     fn blacklist_notice(&mut self, notice: String, cx: &mut Context<Self>) {
@@ -357,7 +360,7 @@ impl MainView {
 
     fn import_blacklist_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let parsed = parse_uids(self.blacklist.input.read(cx).value().as_str());
-        if self.import_blacklist(parsed, cx) {
+        if self.import_blacklist(parsed, window, cx) {
             self.blacklist
                 .input
                 .update(cx, |input, cx| input.set_value("", window, cx));
@@ -367,6 +370,7 @@ impl MainView {
     fn import_blacklist(
         &mut self,
         parsed: Result<BTreeSet<NonZeroU64>, String>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let result = parsed.and_then(|uids| {
@@ -378,7 +382,9 @@ impl MainView {
         match result {
             Ok(added) => {
                 self.refresh_local_blocks(cx);
-                self.blacklist_notice(format!("已添加 {added} 个 UID。"), cx);
+                self.blacklist.notice = None;
+                window.push_notification(format!("本地黑名单已添加 {added} 个 UID"), cx);
+                cx.notify();
                 true
             }
             Err(error) => {
@@ -388,14 +394,14 @@ impl MainView {
         }
     }
 
-    fn import_blacklist_file(&mut self, cx: &mut Context<Self>) {
+    fn import_blacklist_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some("选择黑名单文件".into()),
         });
-        self.blacklist.dialog = Some(cx.spawn(async move |view, cx| {
+        self.blacklist.dialog = Some(cx.spawn_in(window, async move |view, cx| {
             let result = match prompt.await {
                 Ok(Ok(Some(paths))) => match paths.into_iter().next() {
                     Some(path) => Some(
@@ -413,10 +419,10 @@ impl MainView {
                 Ok(Err(error)) => Some(Err(format!("无法打开文件选择窗口。{error}"))),
                 Err(_) => Some(Err("文件选择窗口已关闭。".into())),
             };
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 view.blacklist.dialog = None;
                 if let Some(result) = result {
-                    view.import_blacklist(result, cx);
+                    view.import_blacklist(result, window, cx);
                 }
                 cx.notify();
             });
@@ -429,14 +435,14 @@ impl MainView {
         serde_json::to_string(&uids).expect("UIDs are JSON numbers")
     }
 
-    fn export_blacklist_file(&mut self, cx: &mut Context<Self>) {
+    fn export_blacklist_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let directory = dirs::download_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_else(std::env::temp_dir);
         let prompt = cx.prompt_for_new_path(&directory, Some("blackMids.json"));
         let json = self.blacklist_json();
-        self.blacklist.dialog = Some(cx.spawn(async move |view, cx| {
-            let notice = match prompt.await {
+        self.blacklist.dialog = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = match prompt.await {
                 Ok(Ok(Some(path))) => Some(
                     cx.background_executor()
                         .spawn(async move {
@@ -447,21 +453,23 @@ impl MainView {
                                 file.persist(path).map_err(|error| error.error)?;
                                 Ok(())
                             };
-                            match write() {
-                                Ok(()) => "已导出本地黑名单。".into(),
-                                Err(error) => format!("无法导出黑名单文件。{error}"),
-                            }
+                            write().map_err(|error| format!("无法导出黑名单文件。{error}"))
                         })
                         .await,
                 ),
                 Ok(Ok(None)) => None,
-                Ok(Err(error)) => Some(format!("无法打开文件保存窗口。{error}")),
-                Err(_) => Some("文件保存窗口已关闭。".into()),
+                Ok(Err(error)) => Some(Err(format!("无法打开文件保存窗口。{error}"))),
+                Err(_) => Some(Err("文件保存窗口已关闭。".into())),
             };
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 view.blacklist.dialog = None;
-                if let Some(notice) = notice {
-                    view.blacklist.notice = Some(notice);
+                match result {
+                    Some(Ok(())) => {
+                        view.blacklist.notice = None;
+                        window.push_notification("已导出本地黑名单", cx);
+                    }
+                    Some(Err(error)) => view.blacklist.notice = Some(error),
+                    None => {}
                 }
                 cx.notify();
             });

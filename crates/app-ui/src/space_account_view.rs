@@ -9,7 +9,7 @@ use gpui_kit::{
     PathPromptOptions, Subscription, Task, Window,
     base::input::{InputState, TextareaState},
     component::{
-        Disableable,
+        Disableable, WindowExt,
         input::{Input, Textarea},
         switch::Switch,
     },
@@ -295,7 +295,6 @@ impl SpaceAccountView {
                     if let Load::Ready(SectionData::Profile(profile)) = &mut this.data {
                         profile.fields = fields;
                     }
-                    this.status = Some("已保存账号资料。".into());
                     cx.emit(SpaceAccountEvent::ProfileChanged);
                 }
                 Err(error) => this.status = Some(error.to_string()),
@@ -328,7 +327,7 @@ impl SpaceAccountView {
                                     client.upload_avatar(&path)?;
                                     Ok(client.profile().ok().and_then(|profile| profile.face))
                                 },
-                                |this, result, _, cx| match result {
+                                |this, result, window, cx| match result {
                                     Ok(face) => {
                                         if let (
                                             Some(face),
@@ -336,8 +335,9 @@ impl SpaceAccountView {
                                         ) = (face, &mut this.data)
                                         {
                                             profile.face = Some(face);
+                                        } else {
+                                            window.push_notification("已更换头像。", cx);
                                         }
-                                        this.status = Some("已更换头像。".into());
                                         cx.emit(SpaceAccountEvent::ProfileChanged);
                                     }
                                     Err(error) => this.status = Some(error.to_string()),
@@ -378,7 +378,6 @@ impl SpaceAccountView {
                     if let Load::Ready(SectionData::Privacy { saved, .. }) = &mut this.data {
                         *saved = settings;
                     }
-                    this.status = Some("已保存空间隐私。".into());
                     cx.emit(SpaceAccountEvent::ProfileChanged);
                 }
                 Err(error) => this.status = Some(error.to_string()),
@@ -596,12 +595,11 @@ impl Render for SpaceAccountView {
                     )
                     .child(
                         ui::button("space-copy-uid", "复制 UID", false).on_click(cx.listener(
-                            |this, _, _, cx| {
+                            |this, _, window, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                     this.uid.to_string(),
                                 ));
-                                this.status = Some("已复制 UID。".into());
-                                cx.notify();
+                                window.push_notification("已复制 UID。", cx);
                             },
                         )),
                     )
