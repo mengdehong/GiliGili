@@ -1,6 +1,8 @@
 use std::{fs, io, path::PathBuf};
 
-use gpui_kit::{App, Bounds, DisplayId, Pixels, Size, Window, WindowBounds, point, px, size};
+#[cfg(target_os = "linux")]
+use gpui_kit::size;
+use gpui_kit::{App, Bounds, DisplayId, Pixels, Size, Window, WindowBounds, point, px};
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_SIZE: Size<Pixels> = Size {

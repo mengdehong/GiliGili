@@ -7,7 +7,7 @@ use async_channel::Sender;
 use gpui_kit::{App, Task};
 
 use super::{Desktop, DesktopView};
-use crate::{APP_ID, APP_NAME};
+use crate::APP_NAME;
 
 #[cfg(target_os = "linux")]
 const TRAY_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
@@ -79,7 +79,7 @@ struct Tray {
 #[cfg(target_os = "linux")]
 impl ksni::Tray for Tray {
     fn id(&self) -> String {
-        APP_ID.into()
+        crate::APP_ID.into()
     }
 
     fn title(&self) -> String {
@@ -156,23 +156,26 @@ async fn create(
         menu::{Menu, MenuEvent, MenuItem},
     };
 
+    let builder = TrayIconBuilder::new();
     #[cfg(target_os = "macos")]
-    let icon = Icon::from_rgba_with_scale(icon_rgba(32), 32, 32, 2.)?;
+    let builder =
+        builder.with_icon_templated(Icon::from_rgba_with_scale(icon_rgba(32), 32, 32, 2.)?);
     #[cfg(target_os = "windows")]
-    let icon = {
+    let builder = {
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
-        let size = if unsafe { GetSystemMetrics(SM_CXSMICON) } > 16 { 32 } else { 16 };
-        Icon::from_rgba(icon_rgba(size), size, size)?
+        let size = if unsafe { GetSystemMetrics(SM_CXSMICON) } > 16 {
+            32
+        } else {
+            16
+        };
+        builder.with_icon(Icon::from_rgba(icon_rgba(size), size, size)?)
     };
     let menu = Menu::new();
     let show = MenuItem::new("显示窗口", true, None);
     let quit = MenuItem::new("退出 GiliGili", true, None);
     menu.append_items(&[&show, &quit])?;
 
-    let builder = TrayIconBuilder::new();
-    #[cfg(target_os = "macos")]
-    let builder = builder.with_icon_as_template(true);
-    let tray = builder.with_icon(icon)
+    let tray = builder
         .with_tooltip(APP_NAME)
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
