@@ -7,7 +7,7 @@ use std::{
 use glow::HasContext;
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
-use media_core::playback::{Frame, SharedFrame};
+use media_core::playback::{Frame, SharedFrame, SuperResolution};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFType};
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetIOSurface, CVPixelBufferPool, kCVPixelBufferHeightKey,
@@ -19,7 +19,9 @@ use objc2_core_video::{
 use objc2_io_surface::IOSurfaceRef;
 use video_frame::ImportFeedback;
 
-use super::{RenderContext, end_param, fit, param, render_image};
+use super::{
+    RenderContext, end_param, fit, param, render_image, super_resolution::SuperResolutionState,
+};
 
 const CGL_COLOR_SIZE: u32 = 8;
 const CGL_ALPHA_SIZE: u32 = 11;
@@ -56,7 +58,8 @@ pub(super) struct CglRenderer<'mpv> {
     context: RenderContext<'mpv>,
     framebuffer: Framebuffer,
     shared: Option<SharedOutput>,
-    layout: Option<([u32; 2], i64)>,
+    super_resolution: SuperResolutionState<'mpv>,
+    layout: Option<([u32; 2], i64, bool)>,
     redraw: bool,
     max_size: u32,
     cgl: Cgl,
@@ -79,6 +82,11 @@ impl<'mpv> CglRenderer<'mpv> {
             .ok()
             .filter(|max_size| *max_size > 0)
             .ok_or("CGL 纹理尺寸无效")?;
+        let max_texture_size =
+            u32::try_from(unsafe { gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) })
+                .ok()
+                .filter(|size| *size > 0)
+                .ok_or("CGL 纹理尺寸无效")?;
         let framebuffer = Framebuffer::new(gl)?;
         let mut init = sys::mpv_opengl_init_params {
             get_proc_address: Some(get_proc_address),
@@ -96,6 +104,7 @@ impl<'mpv> CglRenderer<'mpv> {
             context,
             framebuffer,
             shared: shared.then(SharedOutput::default),
+            super_resolution: SuperResolutionState::new(mpv, max_texture_size),
             layout: None,
             redraw: false,
             max_size,
@@ -103,10 +112,20 @@ impl<'mpv> CglRenderer<'mpv> {
         })
     }
 
+    pub(super) fn set_super_resolution(&mut self, mode: SuperResolution) -> Result<(), String> {
+        self.redraw |= self.super_resolution.request(mode)?;
+        Ok(())
+    }
+
+    pub(super) fn super_resolution(&self) -> SuperResolution {
+        self.super_resolution.effective()
+    }
+
     pub(super) fn frame(
         &mut self,
         mut size: [u32; 2],
         rotation: i64,
+        mirrored: bool,
     ) -> Result<Option<Frame>, String> {
         if let Some(error) = self
             .shared
@@ -119,11 +138,16 @@ impl<'mpv> CglRenderer<'mpv> {
         if size[0].max(size[1]) > self.max_size {
             size = fit(size, [self.max_size; 2]);
         }
-        let layout = (size, rotation);
+        let layout = (size, rotation, mirrored);
         let updated = self.context.has_frame();
-        if !updated && !self.redraw && self.layout.is_none_or(|previous| previous == layout) {
+        if !updated
+            && self
+                .layout
+                .is_none_or(|previous| previous == layout && !self.redraw)
+        {
             return Ok(None);
         }
+        self.super_resolution.update(size, rotation)?;
         if let Some(shared) = &mut self.shared {
             let frame = shared.acquire(size).and_then(|buffer| {
                 buffer

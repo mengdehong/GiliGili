@@ -274,7 +274,10 @@ fn run(
         segment: false,
         applied: false,
     };
-    let mut viewport = [0, 0];
+    let mut geometry = VideoGeometry {
+        viewport: [0, 0],
+        mirrored: video.mirrored,
+    };
     let mut candidates = candidates.into_iter().peekable();
     'candidates: while let Some(candidate) = candidates.next() {
         if reporter.is_closed() {
@@ -293,7 +296,7 @@ fn run(
                 &candidate,
                 &mut subtitle,
                 position,
-                &mut viewport,
+                &mut geometry,
                 &mut stream,
                 &mut mute,
             ) {
@@ -381,6 +384,11 @@ fn local_video(parts: &[(PathBuf, u64)]) -> Result<String, String> {
     }
 }
 
+struct VideoGeometry {
+    viewport: [u32; 2],
+    mirrored: bool,
+}
+
 fn play_url(
     mpv: &Mpv,
     renderer: &mut Option<Renderer<'_>>,
@@ -389,7 +397,7 @@ fn play_url(
     candidate: &MediaCandidate,
     subtitle: &mut SubtitlePlayback,
     start: Option<Duration>,
-    viewport: &mut [u32; 2],
+    geometry: &mut VideoGeometry,
     stream: &mut StreamState,
     mute: &mut PlayerMute,
 ) -> Result<(), PlayFailure> {
@@ -421,7 +429,11 @@ fn play_url(
             Ok(command) => {
                 match command {
                     Command::Resize(size) => {
-                        *viewport = size;
+                        geometry.viewport = size;
+                        continue;
+                    }
+                    Command::SetMirror(mirrored) => {
+                        geometry.mirrored = mirrored;
                         continue;
                     }
                     Command::CaptureFrame { frame, reply } => {
@@ -510,7 +522,7 @@ fn play_url(
         }
         let mut frame = if let Some(renderer) = renderer {
             renderer
-                .frame(display_size, rotation, *viewport)
+                .frame(display_size, rotation, geometry.viewport, geometry.mirrored)
                 .map_err(PlayFailure::Render)?
         } else {
             None
@@ -711,6 +723,7 @@ fn control(
         Command::SetSuperResolution(_) | Command::Resize(_) | Command::SetSubtitle { .. } => Ok(()),
         Command::CaptureFrame { .. } => Ok(()),
         Command::Rotate(degrees) => mpv.set_property("video-rotate", i64::from(degrees)),
+        Command::SetMirror(_) => Ok(()),
         Command::SeekTo { position, .. } => {
             mpv.command("seek", &[&position.to_string(), "absolute+exact"])
         }

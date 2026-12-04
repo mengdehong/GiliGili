@@ -10,7 +10,7 @@ const ALIGNMENT: usize = 64;
 
 pub struct SoftwareRenderer<'mpv> {
     context: RenderContext<'mpv>,
-    layout: Option<([u32; 2], i64)>,
+    layout: Option<([u32; 2], i64, bool)>,
 }
 
 impl<'mpv> SoftwareRenderer<'mpv> {
@@ -21,8 +21,13 @@ impl<'mpv> SoftwareRenderer<'mpv> {
         })
     }
 
-    pub fn frame(&mut self, size: [u32; 2], rotation: i64) -> Result<Option<BgraImage>, String> {
-        let layout = (size, rotation);
+    pub fn frame(
+        &mut self,
+        size: [u32; 2],
+        rotation: i64,
+        mirrored: bool,
+    ) -> Result<Option<BgraImage>, String> {
+        let layout = (size, rotation, mirrored);
         if !self.context.has_frame() && self.layout.is_none_or(|previous| previous == layout) {
             return Ok(None);
         }

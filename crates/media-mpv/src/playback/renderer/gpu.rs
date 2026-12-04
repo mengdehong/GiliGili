@@ -2,7 +2,7 @@ mod shared;
 
 use std::{
     collections::{BTreeMap, btree_map::Entry},
-    ffi::{CStr, CString, c_char, c_void},
+    ffi::{CStr, c_char, c_void},
     fs::{self, File, OpenOptions},
     os::{
         fd::AsRawFd,
@@ -21,11 +21,12 @@ use glow::HasContext;
 use khronos_egl as egl;
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
-use tempfile::TempDir;
 
 use media_core::playback::{BgraImage, Frame, HardwareDecode, SharedFrame, SuperResolution};
 
-use super::{RenderContext, check, end_param, fit, orient, param, render_image};
+use super::{
+    RenderContext, end_param, fit, param, render_image, super_resolution::SuperResolutionState,
+};
 use shared::{SharedPool, Slot};
 
 type Egl = egl::DynamicInstance<egl::EGL1_5>;
@@ -35,8 +36,6 @@ const PLATFORM_SURFACELESS_MESA: egl::Enum = 0x31dd;
 const PLATFORM_DEVICE_EXT: egl::Enum = 0x313f;
 const DEVICE_EXT: egl::Int = 0x322c;
 const DRM_RENDER_NODE_FILE_EXT: egl::Int = 0x3377;
-const EFFICIENCY_SHADER: &str = "Anime4K_Upscale_CNN_x2_S.glsl";
-const QUALITY_SHADER: &str = "Anime4K_Upscale_CNN_x2_M.glsl";
 
 static EGL: OnceLock<Result<Egl, String>> = OnceLock::new();
 static DISPLAY_USERS: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
@@ -46,11 +45,8 @@ pub(super) struct GpuRenderer<'mpv> {
     context: RenderContext<'mpv>,
     output: Output,
     max_size: u32,
-    mpv: &'mpv Mpv,
-    shaders: Option<TempDir>,
-    requested: SuperResolution,
-    effective: SuperResolution,
-    layout: Option<([u32; 2], i64)>,
+    super_resolution: SuperResolutionState<'mpv>,
+    layout: Option<([u32; 2], i64, bool)>,
     redraw: bool,
     _render_node: Option<File>,
     _egl: EglContext,
@@ -189,10 +185,7 @@ impl<'mpv> GpuRenderer<'mpv> {
             context,
             output,
             max_size,
-            mpv,
-            shaders: None,
-            requested: SuperResolution::Off,
-            effective: SuperResolution::Off,
+            super_resolution: SuperResolutionState::new(mpv, max_size),
             layout: None,
             redraw: false,
             _render_node: render_node,
@@ -221,33 +214,20 @@ impl<'mpv> GpuRenderer<'mpv> {
     }
 
     pub(super) fn set_super_resolution(&mut self, mode: SuperResolution) -> Result<(), String> {
-        if mode != SuperResolution::Off && self.shaders.is_none() {
-            let shaders = tempfile::tempdir().map_err(|error| error.to_string())?;
-            fs::write(
-                shaders.path().join(EFFICIENCY_SHADER),
-                include_bytes!("shaders/Anime4K_Upscale_CNN_x2_S.glsl"),
-            )
-            .and_then(|()| {
-                fs::write(
-                    shaders.path().join(QUALITY_SHADER),
-                    include_bytes!("shaders/Anime4K_Upscale_CNN_x2_M.glsl"),
-                )
-            })
-            .map_err(|error| error.to_string())?;
-            self.shaders = Some(shaders);
-        }
-        if self.requested != mode {
-            self.redraw = true;
-            self.requested = mode;
-        }
+        self.redraw |= self.super_resolution.request(mode)?;
         Ok(())
     }
 
     pub(super) fn super_resolution(&self) -> SuperResolution {
-        self.effective
+        self.super_resolution.effective()
     }
 
-    pub(super) fn frame(&mut self, size: [u32; 2], rotation: i64) -> Result<Option<Frame>, String> {
+    pub(super) fn frame(
+        &mut self,
+        size: [u32; 2],
+        rotation: i64,
+        mirrored: bool,
+    ) -> Result<Option<Frame>, String> {
         if let Output::Pixels { retired, .. } = &mut self.output {
             retired.retain(Slot::is_leased);
         }
@@ -258,7 +238,7 @@ impl<'mpv> GpuRenderer<'mpv> {
             self.redraw = true;
         }
         let size = fit_within(size, self.max_size);
-        let layout = (size, rotation);
+        let layout = (size, rotation, mirrored);
         let has_frame = self.context.has_frame();
         if !has_frame
             && self
@@ -267,7 +247,7 @@ impl<'mpv> GpuRenderer<'mpv> {
         {
             return Ok(None);
         }
-        self.update_shaders(size, rotation)?;
+        self.super_resolution.update(size, rotation)?;
         let frame = match &mut self.output {
             Output::Pixels { framebuffer, .. } => framebuffer.render(&self.context, size)?,
             Output::Shared(pool) => {
@@ -307,85 +287,6 @@ impl<'mpv> GpuRenderer<'mpv> {
         };
         Slot::capture(slots, frame)
     }
-
-    fn update_shaders(&mut self, size: [u32; 2], rotation: i64) -> Result<(), String> {
-        let mode = if self.requested != SuperResolution::Off
-            && self.needs_upscaling(size, rotation)
-            && self
-                .mpv
-                .get_property::<String>("hwdec-current")
-                .is_ok_and(|mode| mode != "no" && !mode.is_empty())
-        {
-            self.requested
-        } else {
-            SuperResolution::Off
-        };
-        if mode == self.effective {
-            return Ok(());
-        }
-        let shader = match mode {
-            SuperResolution::Off => None,
-            SuperResolution::Efficiency => Some(EFFICIENCY_SHADER),
-            SuperResolution::Quality => Some(QUALITY_SHADER),
-        };
-        let path = self
-            .shaders
-            .as_ref()
-            .zip(shader)
-            .map(|(dir, name)| dir.path().join(name));
-        set_shader(self.mpv, path.as_deref())?;
-        self.effective = mode;
-        Ok(())
-    }
-
-    fn needs_upscaling(&self, size: [u32; 2], rotation: i64) -> bool {
-        let [width, height] = orient(size, rotation).map(i64::from);
-        let dimension = |key| {
-            self.mpv
-                .get_property::<i64>(key)
-                .ok()
-                .filter(|value| *value > 0)
-        };
-        let Some((video_width, video_height)) =
-            dimension("video-out-params/w").zip(dimension("video-out-params/h"))
-        else {
-            return false;
-        };
-        width * 5 > video_width * 6
-            && height * 5 > video_height * 6
-            && video_width * 2 <= i64::from(self.max_size)
-            && video_height * 2 <= i64::from(self.max_size)
-    }
-}
-
-fn set_shader(mpv: &Mpv, path: Option<&Path>) -> Result<(), String> {
-    let path = path
-        .map(|path| CString::new(path.as_os_str().as_bytes()))
-        .transpose()
-        .map_err(|error| error.to_string())?;
-    let mut value = path.as_ref().map(|path| sys::mpv_node {
-        u: sys::mpv_node__bindgen_ty_1 {
-            string: path.as_ptr().cast_mut(),
-        },
-        format: sys::mpv_format_MPV_FORMAT_STRING,
-    });
-    let mut list = sys::mpv_node_list {
-        num: i32::from(path.is_some()),
-        values: value.as_mut().map_or(ptr::null_mut(), ptr::from_mut),
-        keys: ptr::null_mut(),
-    };
-    let mut node = sys::mpv_node {
-        u: sys::mpv_node__bindgen_ty_1 { list: &mut list },
-        format: sys::mpv_format_MPV_FORMAT_NODE_ARRAY,
-    };
-    check(unsafe {
-        sys::mpv_set_property(
-            mpv.ctx.as_ptr(),
-            c"glsl-shaders".as_ptr(),
-            sys::mpv_format_MPV_FORMAT_NODE,
-            ptr::from_mut(&mut node).cast(),
-        )
-    })
 }
 
 fn fit_within(size: [u32; 2], max: u32) -> [u32; 2] {

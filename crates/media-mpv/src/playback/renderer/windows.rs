@@ -45,7 +45,7 @@ pub(super) struct D3d11Renderer<'mpv> {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     output: Output,
-    layout: Option<([u32; 2], i64)>,
+    layout: Option<([u32; 2], i64, bool)>,
     max_size: u32,
     redraw: bool,
 }
@@ -118,13 +118,18 @@ impl<'mpv> D3d11Renderer<'mpv> {
         })
     }
 
-    pub(super) fn frame(&mut self, size: [u32; 2], rotation: i64) -> Result<Option<Frame>, String> {
+    pub(super) fn frame(
+        &mut self,
+        size: [u32; 2],
+        rotation: i64,
+        mirrored: bool,
+    ) -> Result<Option<Frame>, String> {
         let size = if size.into_iter().any(|axis| axis > self.max_size) {
             fit(size, [self.max_size; 2])
         } else {
             size
         };
-        let layout = (size, rotation);
+        let layout = (size, rotation, mirrored);
         if let Output::Shared(shared) = &self.output
             && let Some(reason) = shared.feedback.failure()
         {

@@ -22,7 +22,8 @@ use crate::{playlist::EndBehavior, source::Source};
 const START_WATCHDOG: Duration = stream::START_TIMEOUT.saturating_add(Duration::from_secs(3));
 
 pub const SEEK_SECONDS: i32 = 10;
-pub const DEFAULT_RATES: &[u16] = &[50, 75, 100, 125, 150, 175, 200, 250, 300];
+pub const NORMAL_RATE: u16 = 100;
+pub const DEFAULT_RATES: &[u16] = &[50, 75, NORMAL_RATE, 125, 150, 175, 200, 250, 300];
 
 pub trait Backend: Send + Sync {
     fn start(
@@ -234,6 +235,7 @@ pub enum Command {
         reply: async_channel::Sender<Result<BgraImage, String>>,
     },
     Rotate(u16),
+    SetMirror(bool),
     SetSubtitle {
         file: Option<SubtitleFile>,
         revision: u64,
@@ -474,16 +476,21 @@ pub enum HoldRate {
 #[serde(default)]
 pub struct VideoOptions {
     pub rate: u16,
+    #[serde(skip)]
     pub fit: PictureFit,
+    #[serde(skip)]
     pub rotation: u16,
+    #[serde(skip)]
+    pub mirrored: bool,
 }
 
 impl Default for VideoOptions {
     fn default() -> Self {
         Self {
-            rate: 100,
+            rate: NORMAL_RATE,
             fit: PictureFit::Auto,
             rotation: 0,
+            mirrored: false,
         }
     }
 }
@@ -532,18 +539,17 @@ impl PlayerOptions {
     pub fn normalize(&mut self) {
         self.subtitles.normalize();
         self.rates.retain(|rate| (25..=400).contains(rate));
-        self.rates.push(100);
+        self.rates.push(NORMAL_RATE);
         self.rates.sort_unstable();
         self.rates.dedup();
         if !self.rates.contains(&self.video.rate) {
-            self.video.rate = 100;
+            self.video.rate = NORMAL_RATE;
         }
         if let HoldRate::Fixed(rate) = self.hold_rate
             && !self.rates.contains(&rate)
         {
             self.hold_rate = HoldRate::Fixed(self.video.rate);
         }
-        self.video.rotation = self.video.rotation / 90 % 4 * 90;
     }
 }
 
@@ -615,13 +621,24 @@ impl Default for SubtitleOptions {
 
 impl SubtitleOptions {
     pub const MAX_MARGIN: u16 = 200;
+    pub const WINDOW_SIZE_RANGE: (u16, u16) = (10, 64);
+    pub const FULLSCREEN_SIZE_RANGE: (u16, u16) = (10, 96);
+    pub const WEIGHT_RANGE: (u16, u16) = (100, 900);
+    pub const MAX_OUTLINE: u16 = 4;
+    pub const MAX_OPACITY: u16 = 100;
 
     fn normalize(&mut self) {
-        self.window_size = self.window_size.clamp(10, 64);
-        self.fullscreen_size = self.fullscreen_size.clamp(10, 96);
-        self.weight = self.weight.clamp(100, 900);
-        self.outline = self.outline.min(4);
-        self.opacity = self.opacity.min(100);
+        self.window_size = self
+            .window_size
+            .clamp(Self::WINDOW_SIZE_RANGE.0, Self::WINDOW_SIZE_RANGE.1);
+        self.fullscreen_size = self
+            .fullscreen_size
+            .clamp(Self::FULLSCREEN_SIZE_RANGE.0, Self::FULLSCREEN_SIZE_RANGE.1);
+        self.weight = self
+            .weight
+            .clamp(Self::WEIGHT_RANGE.0, Self::WEIGHT_RANGE.1);
+        self.outline = self.outline.min(Self::MAX_OUTLINE);
+        self.opacity = self.opacity.min(Self::MAX_OPACITY);
         self.side_margin = self.side_margin.min(Self::MAX_MARGIN);
         self.bottom_margin = self.bottom_margin.min(Self::MAX_MARGIN);
     }

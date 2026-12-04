@@ -2,6 +2,8 @@
 mod gpu;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod super_resolution;
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -96,7 +98,7 @@ impl<'mpv> Renderer<'mpv> {
     }
 
     pub fn set_super_resolution(&mut self, _mode: SuperResolution) -> Result<(), String> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Output::Gpu(renderer) = &mut self.output {
             return renderer.set_super_resolution(_mode);
         }
@@ -104,11 +106,11 @@ impl<'mpv> Renderer<'mpv> {
     }
 
     pub fn supports_super_resolution(&self) -> bool {
-        cfg!(target_os = "linux") && self.has_gpu_output()
+        cfg!(any(target_os = "linux", target_os = "macos")) && self.has_gpu_output()
     }
 
     pub fn super_resolution(&self) -> SuperResolution {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Output::Gpu(renderer) = &self.output {
             return renderer.super_resolution();
         }
@@ -120,16 +122,30 @@ impl<'mpv> Renderer<'mpv> {
         display_size: Option<[u32; 2]>,
         rotation: i64,
         viewport: [u32; 2],
+        mirrored: bool,
     ) -> Result<Option<Frame>, String> {
         let video_size = display_size.unwrap_or(DEFAULT_SIZE);
         let size = fit(video_size, orient(viewport, rotation));
-        match &mut self.output {
+        let frame = match &mut self.output {
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-            Output::Gpu(renderer) => renderer.frame(orient(size, rotation), rotation),
+            Output::Gpu(renderer) => renderer.frame(orient(size, rotation), rotation, mirrored),
             Output::Software(renderer) => renderer
-                .frame(size, rotation)
+                .frame(size, rotation, mirrored)
                 .map(|frame| frame.map(Frame::Pixels)),
+        }?;
+        if !mirrored {
+            return Ok(frame);
         }
+        let Some(frame) = frame else {
+            return Ok(None);
+        };
+        let mut image = match frame {
+            Frame::Pixels(image) => image,
+            Frame::Shared(frame) => self.capture(&frame)?,
+        }
+        .into_bgra();
+        image::imageops::flip_horizontal_in_place(&mut image);
+        Ok(Some(Frame::Pixels(BgraImage::from_bgra(image))))
     }
 
     pub fn capture(&self, _frame: &SharedFrame) -> Result<BgraImage, String> {
