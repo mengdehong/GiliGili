@@ -15,6 +15,7 @@ use app_core::{
 use gpui_kit::{
     AppContext, Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
     base::input::{InputEvent, InputState},
+    component::WindowExt,
 };
 
 use crate::{
@@ -197,7 +198,7 @@ impl SpaceView {
         }
     }
 
-    fn add_watch_later(&mut self, video: VideoId, cx: &mut Context<Self>) {
+    fn add_watch_later(&mut self, video: VideoId, window: &mut Window, cx: &mut Context<Self>) {
         if self.later_request.is_some() {
             return;
         }
@@ -215,18 +216,20 @@ impl SpaceView {
         };
         let revision = AccountChanges::revision(cx, Purpose::Main);
         self.later_notice = None;
-        self.later_request = Some(cx.spawn(async move |view, cx| {
+        self.later_request = Some(cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { client.add_watch_later(&video) })
                 .await;
-            let _ = view.update(cx, |view, cx| {
+            let _ = view.update_in(cx, |view, window, cx| {
                 view.later_request = None;
                 if revision == AccountChanges::revision(cx, Purpose::Main) {
-                    view.later_notice = Some(match result {
-                        Ok(()) => "已加入稍后再看".into(),
-                        Err(error) => format!("无法加入稍后再看。{error}"),
-                    });
+                    match result {
+                        Ok(()) => window.push_notification("已加入稍后再看", cx),
+                        Err(error) => {
+                            view.later_notice = Some(format!("无法加入稍后再看。{error}"));
+                        }
+                    }
                 }
                 cx.notify();
             });

@@ -5,16 +5,15 @@ use app_core::{
     space::content::{ContentItem, ContentKind, ItemTarget, Medal, Profile, SpaceTab},
 };
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Div, ElementId, FontWeight, ObjectFit, Window,
+    AnyElement, ClipboardItem, Context, Div, FontWeight, ObjectFit, Window,
     assets::IconName,
-    base::{Tab, Tabs},
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
         input::Input,
         menu::{DropdownMenu, PopupMenuItem},
     },
-    div,
+    div, linear_color_stop, linear_gradient,
     prelude::*,
     px, rgb, transparent_black,
 };
@@ -23,7 +22,10 @@ use crate::{
     ShareMessage,
     gallery::{OpenGallery, Photo, VideoCardMenu, VideoCreator},
     relations_view::OwnRelationsTab,
-    ui::{self, Load, Read},
+    ui::{
+        self, Load, Read,
+        page::{underline_tab, underline_tabs},
+    },
 };
 
 use super::{Content, Copied, Mode, Panel, SpaceEvent, SpaceView, search_label};
@@ -83,18 +85,16 @@ impl SpaceView {
             .child(self.header(profile, cx))
             .children(self.relations.as_ref().map(|(view, _)| view.clone()))
             .child(
-                Tabs::new("space-tabs")
-                    .flex()
-                    .flex_wrap()
-                    .gap_x_1()
+                underline_tabs("space-tabs")
                     .border_b_1()
                     .border_color(rgb(self.palette.border))
                     .children(profile.tabs.iter().map(|tab| {
                         let kind = tab.kind;
-                        self.profile_tab(
+                        underline_tab(
                             ("space-tab", kind as usize),
                             kind.label(),
                             selected == Some(kind),
+                            self.palette,
                         )
                         .on_click(
                             cx.listener(move |view, _, window, cx| view.open_tab(kind, window, cx)),
@@ -102,10 +102,11 @@ impl SpaceView {
                     }))
                     .when(own, |row| {
                         row.child(
-                            self.profile_tab(
+                            underline_tab(
                                 "own-space-account",
                                 "空间管理",
                                 matches!(self.panel, Panel::Account),
+                                self.palette,
                             )
                             .on_click(
                                 cx.listener(|view, _, window, cx| view.open_account(window, cx)),
@@ -130,27 +131,6 @@ impl SpaceView {
             .child(about)
     }
 
-    fn profile_tab(&self, id: impl Into<ElementId>, label: &'static str, selected: bool) -> Tab {
-        let accent = rgb(self.palette.accent);
-        let hover = rgb(self.palette.hover);
-        Tab::new(id)
-            .accessibility_label(label)
-            .selected(selected)
-            .h_9()
-            .px_3()
-            .flex_none()
-            .cursor_pointer()
-            .whitespace_nowrap()
-            .border_b_2()
-            .border_color(transparent_black())
-            .text_sm()
-            .text_color(rgb(self.palette.muted))
-            .styles(|styles| styles.selected(|tab| tab.border_color(accent).text_color(accent)))
-            .hover(move |tab| tab.text_color(accent))
-            .focus_visible(move |tab| tab.bg(hover).text_color(accent))
-            .child(label)
-    }
-
     fn header(&self, profile: &Profile, cx: &Context<Self>) -> Div {
         let scale = self.layout.scale;
         let narrow = self.layout.width / scale < 580.;
@@ -159,9 +139,23 @@ impl SpaceView {
             .when_some(profile.banner.as_ref(), |card, banner| {
                 card.child(
                     div()
+                        .relative()
                         .w_full()
                         .h(px(144. * scale))
-                        .child(ui::original_image(banner, ObjectFit::Cover)),
+                        .child(ui::original_image(banner, ObjectFit::Cover))
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(px(36. * scale))
+                                .bg(linear_gradient(
+                                    0.,
+                                    linear_color_stop(rgb(self.palette.surface).opacity(0.85), 0.),
+                                    linear_color_stop(transparent_black(), 1.),
+                                )),
+                        ),
                 )
             })
             .child(
@@ -723,8 +717,10 @@ impl SpaceView {
                 let view = view.clone();
                 let video = video.clone();
                 menu.item(
-                    PopupMenuItem::new("加入稍后再看").on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |view, cx| view.add_watch_later(video.clone(), cx));
+                    PopupMenuItem::new("加入稍后再看").on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |view, cx| {
+                            view.add_watch_later(video.clone(), window, cx);
+                        });
                     }),
                 )
             })

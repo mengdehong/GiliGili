@@ -1,11 +1,20 @@
-use gpui_kit::component::Disableable;
-use gpui_kit::component::button::Button;
 use std::num::NonZeroU64;
 
 use chrono::{DateTime, Local};
 use gpui_kit::{
-    Context, Div, ElementId, FontWeight, ObjectFit, Stateful, Window, component::input::Input, div,
-    prelude::*, px, rgb,
+    Context, Div, ElementId, FontWeight, ObjectFit, ScrollHandle, Stateful, Window,
+    accesskit::Role,
+    assets::IconName,
+    component::{
+        Disableable, Sizable,
+        button::{Button, ButtonVariants},
+        input::Input,
+        menu::{DropdownMenu, PopupMenuItem},
+        tab::Tab,
+    },
+    div,
+    prelude::*,
+    px, rgb,
 };
 
 use app_core::space::relations::{
@@ -13,7 +22,16 @@ use app_core::space::relations::{
     ReportContent, ReportReason,
 };
 
-use crate::ui::{self, Read};
+use crate::{
+    navigation::MineTab,
+    ui::{
+        self, Read,
+        page::{
+            PageHeader, RowActions, empty_state, icon_button, interactive_row, search_input,
+            segmented_filter, underline_tab, underline_tabs,
+        },
+    },
+};
 
 use super::{
     Editor, Following, OwnRelationsTab, Panel, Presentation, RelationsEvent, RelationsView,
@@ -29,29 +47,14 @@ enum EditorLocation {
 
 impl Render for RelationsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match self.presentation {
+        match &self.presentation {
             Presentation::Blacklist => {
                 return column()
                     .when(self.editor.is_none(), |body| body.children(self.feedback()))
-                    .child(self.render_panel(Panel::Blacklist, cx));
+                    .child(self.render_list(Panel::Blacklist, cx));
             }
-            Presentation::Connections => {
-                let tabs = [
-                    (OwnRelationsTab::Following, "my-following", "关注"),
-                    (OwnRelationsTab::Fans, "my-fans", "粉丝"),
-                ];
-                return column()
-                    .child(row().children(tabs.map(|(tab, id, label)| {
-                        self.action(
-                            id,
-                            label,
-                            self.panel == Some(tab.into()),
-                            cx,
-                            move |view, _, cx| view.select_own_tab(tab, cx),
-                        )
-                    })))
-                    .when(self.editor.is_none(), |body| body.children(self.feedback()))
-                    .children(self.panel.map(|panel| self.render_panel(panel, cx)));
+            Presentation::Connections(scroll) => {
+                return self.connections_page(scroll, cx);
             }
             Presentation::Profile => {}
         }
@@ -99,6 +102,144 @@ impl Render for RelationsView {
 }
 
 impl RelationsView {
+    fn connections_page(&self, scroll: &ScrollHandle, cx: &Context<Self>) -> Div {
+        let tabs = [
+            (OwnRelationsTab::Following, "my-following", "关注"),
+            (OwnRelationsTab::Fans, "my-fans", "粉丝"),
+        ];
+        let tabs = underline_tabs("my-relation-tabs").children(tabs.map(|(tab, id, label)| {
+            underline_tab(id, label, self.panel == Some(tab.into()), self.palette)
+                .disabled(self.pending.is_some())
+                .on_click(cx.listener(move |view, _, _, cx| view.select_own_tab(tab, cx)))
+        }));
+        let mut header = PageHeader::new(MineTab::Connections.label(), self.palette).filter(tabs);
+        let following = self.panel == Some(Panel::Following);
+        if following {
+            header = header
+                .tool(
+                    search_input(&self.search_input, cx)
+                        .accessibility_id("my-following-search")
+                        .disabled(self.pending.is_some()),
+                )
+                .filter(self.following_group_menu(cx));
+            if !matches!(self.following, Following::Search(_)) {
+                header = header.action(self.following_order(cx));
+            }
+        }
+
+        let body = column()
+            .id("my-relation-scroll")
+            .when(self.editor.is_none(), |body| body.children(self.feedback()))
+            .when(following, |body| {
+                body.children(self.group_load_error(cx))
+                    .when(self.managing_groups, |body| {
+                        body.child(self.group_management(cx))
+                    })
+                    .children(match &self.following {
+                        Following::Search(name) => Some(self.muted(&format!("“{name}”的搜索结果"))),
+                        _ => None,
+                    })
+            })
+            .children(self.panel.map(|panel| self.render_list(panel, cx)));
+        header.layout(scroll, body)
+    }
+
+    fn following_group_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+        let groups: Vec<_> = match &self.groups {
+            Read::Ready(groups) => groups
+                .iter()
+                .map(|group| (group.id, count_label(&group.name, Some(group.count))))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let selected = match &self.following {
+            Following::Group(id) => Some(*id),
+            _ => None,
+        };
+        let all = matches!(self.following, Following::All);
+        let managing = self.managing_groups;
+        let label = groups
+            .iter()
+            .find(|(id, _)| Some(*id) == selected)
+            .map(|(_, label)| label.as_str())
+            .unwrap_or("全部关注");
+        let weak = cx.weak_entity();
+        Button::new("my-following-groups")
+            .secondary()
+            .outline()
+            .small()
+            .icon(IconName::ChevronDown)
+            .label(label.to_owned())
+            .accessibility_label(format!("关注分组：{label}"))
+            .disabled(self.pending.is_some())
+            .dropdown_menu(move |menu, _, _| {
+                let options = std::iter::once((None, "全部关注"))
+                    .chain(groups.iter().map(|(id, label)| (Some(*id), label.as_str())));
+                let menu = options.fold(menu, |menu, (id, label)| {
+                    let weak = weak.clone();
+                    let checked = id.map_or(all, |id| selected == Some(id));
+                    menu.item(
+                        PopupMenuItem::new(label.to_owned())
+                            .checked(checked)
+                            .on_click(move |_, window, cx| {
+                                let _ = weak.update(cx, |view, cx| {
+                                    if view.pending.is_none() {
+                                        view.set_following(
+                                            id.map_or(Following::All, Following::Group),
+                                            cx,
+                                        );
+                                        view.search_input.update(cx, |input, cx| {
+                                            input.set_value("", window, cx);
+                                        });
+                                    }
+                                });
+                            }),
+                    )
+                });
+                let weak = weak.clone();
+                menu.separator()
+                    .item(PopupMenuItem::new("管理分组").checked(managing).on_click(
+                        move |_, _, cx| {
+                            let _ = weak.update(cx, |view, cx| view.toggle_group_management(cx));
+                        },
+                    ))
+            })
+    }
+
+    fn following_order(&self, cx: &Context<Self>) -> impl IntoElement {
+        let orders = [
+            (FollowOrder::Recent, "最近关注"),
+            (FollowOrder::Frequent, "最常访问"),
+        ];
+        segmented_filter("my-following-order", cx)
+            .children(
+                orders.map(|(_, label)| Tab::new().label(label).disabled(self.pending.is_some())),
+            )
+            .selected_index(usize::from(self.order == FollowOrder::Frequent))
+            .on_click(cx.listener(move |view, &index: &usize, _, cx| {
+                view.change_order(orders[index].0, cx)
+            }))
+    }
+
+    fn group_load_error(&self, cx: &Context<Self>) -> Option<Div> {
+        let Read::Failed(error) = &self.groups else {
+            return None;
+        };
+        Some(
+            row()
+                .child(self.muted(&error.to_string()))
+                .child(self.action(
+                    "retry-following-groups",
+                    "重试分组",
+                    false,
+                    cx,
+                    |view, _, cx| {
+                        view.load_groups(cx);
+                    },
+                )),
+        )
+    }
+
     fn action(
         &self,
         id: impl Into<ElementId>,
@@ -344,10 +485,7 @@ impl RelationsView {
                 "管理分组",
                 self.managing_groups,
                 cx,
-                |view, _, cx| {
-                    view.close_editor(cx);
-                    view.managing_groups = !view.managing_groups;
-                },
+                |view, _, cx| view.toggle_group_management(cx),
             ));
         let filters = row().child(self.action(
             "space-following-all",
@@ -424,64 +562,66 @@ impl RelationsView {
             let id = group.id;
             let name = group.name.clone();
             let remove_name = name.clone();
-            let actions = row()
+            let busy = self.pending.is_some();
+            let moves = [
+                ("上移", IconName::ArrowUp, index.checked_sub(1)),
+                (
+                    "下移",
+                    IconName::ArrowDown,
+                    (index + 1 < groups.len()).then_some(index + 1),
+                ),
+            ];
+            let actions = RowActions::default()
+                .children(moves.map(|(label, icon, destination)| {
+                    let mut order: Vec<_> = groups.iter().map(|group| group.id).collect();
+                    if let Some(destination) = destination {
+                        order.swap(index, destination);
+                    }
+                    icon_button((label, index), icon, label)
+                        .disabled(destination.is_none() || busy)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.run_edit(RelationEdit::SortGroups(order.clone()), cx);
+                        }))
+                }))
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(name.clone()),
+                    icon_button(("space-rename-group", index), IconName::Pencil, "重命名")
+                        .disabled(busy)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.edit_name(Some(id), &name, window, cx);
+                        })),
                 )
-                .children(
-                    [
-                        ("上移", index.checked_sub(1)),
-                        ("下移", (index + 1 < groups.len()).then_some(index + 1)),
-                    ]
-                    .into_iter()
-                    .map(|(label, destination)| {
-                        let mut order: Vec<_> = groups.iter().map(|group| group.id).collect();
-                        if let Some(destination) = destination {
-                            order.swap(index, destination);
-                        }
-                        self.control(
-                            (label, index),
-                            label,
-                            false,
-                            destination.is_some(),
-                            cx,
-                            move |view, _, cx| {
-                                view.run_edit(RelationEdit::SortGroups(order.clone()), cx);
-                            },
-                        )
-                    }),
-                )
-                .child(self.action(
-                    ("space-rename-group", index),
-                    "重命名",
-                    false,
-                    cx,
-                    move |view, window, cx| {
-                        view.edit_name(Some(id), &name, window, cx);
-                    },
-                ))
-                .child(self.action(
-                    ("space-delete-group", index),
-                    "删除",
-                    false,
-                    cx,
-                    move |view, _, cx| {
-                        view.open_editor(
-                            Editor::Confirm {
-                                action: "删除分组",
-                                subject: remove_name.clone(),
-                                change: RelationEdit::DeleteGroup(id),
-                            },
-                            cx,
-                        );
-                    },
-                ));
+                .child(
+                    icon_button(("space-delete-group", index), IconName::Trash, "删除分组")
+                        .disabled(busy)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.open_editor(
+                                Editor::Confirm {
+                                    action: "删除分组",
+                                    subject: remove_name.clone(),
+                                    change: RelationEdit::DeleteGroup(id),
+                                },
+                                cx,
+                            );
+                        })),
+                );
             column()
-                .child(actions)
+                .child(
+                    interactive_row(("space-group", index), self.palette)
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .p_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_ellipsis()
+                                .overflow_hidden()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(group.name.clone()),
+                        )
+                        .child(actions),
+                )
                 .children(self.editor_at(EditorLocation::Group(id), cx))
         }))
     }
@@ -504,13 +644,12 @@ impl RelationsView {
             ),
             Read::Ready(list) => column()
                 .when(list.users.is_empty(), |body| {
-                    body.child(self.muted("此列表暂无用户。"))
+                    body.child(self.empty_list(panel))
                 })
                 .children(
                     list.users
                         .iter()
-                        .enumerate()
-                        .map(|(index, user)| self.list_user(panel, index, user, cx)),
+                        .map(|user| self.list_user(panel, user, cx)),
                 )
                 .when(page > 1 || list.has_more, |body| {
                     body.child(
@@ -527,25 +666,48 @@ impl RelationsView {
         }
     }
 
+    fn empty_list(&self, panel: Panel) -> Div {
+        match self.presentation {
+            Presentation::Profile => self.muted("此列表暂无用户。"),
+            Presentation::Blacklist => {
+                empty_state(IconName::Shield, "平台黑名单为空", None, self.palette)
+            }
+            Presentation::Connections(_) => {
+                let title = match (&self.following, panel) {
+                    (_, Panel::Fans) => "暂无粉丝",
+                    (Following::Search(_), _) => "没有匹配的关注",
+                    (Following::Group(_), _) => "此分组暂无用户",
+                    _ => "暂无关注",
+                };
+                empty_state(IconName::Users, title, None, self.palette)
+            }
+        }
+    }
+
     fn page_button(&self, label: &'static str, page: u64, cx: &Context<Self>) -> Button {
         let page = NonZeroU64::new(page).expect("page number is positive");
         self.action(label, label, false, cx, move |view, _, cx| {
+            view.reset_scroll();
             view.close_editor(cx);
             view.load_page(page, cx);
         })
     }
 
-    fn list_user(
-        &self,
-        panel: Panel,
-        index: usize,
-        user: &RelationUser,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn list_user(&self, panel: Panel, user: &RelationUser, cx: &Context<Self>) -> Div {
         let uid = user.uid;
         let name = user.name.clone();
-        let opens = self.user_link(index, uid, &user.name, cx);
-        let entry = row()
+        let compact = !matches!(self.presentation, Presentation::Profile);
+        let entry = if compact {
+            interactive_row(("relation-user", uid.get()), self.palette)
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_3()
+                .p_2()
+        } else {
+            row().id(("relation-user", uid.get()))
+        };
+        let entry = entry
             .child(
                 div()
                     .size(px(36.))
@@ -560,27 +722,36 @@ impl RelationsView {
                     .min_w_0()
                     .gap_0()
                     .items_start()
-                    .child(opens)
+                    .child(self.user_link(uid, &user.name, cx))
                     .children(
                         user.signature
                             .as_ref()
                             .map(|signature| self.muted(signature).line_clamp(1).text_ellipsis()),
                     ),
             );
-        let entry = match panel {
-            Panel::Following if self.is_own() => entry.child(self.action(
-                ("space-assign-user", index),
-                "设置分组",
-                false,
-                cx,
-                move |view, _, cx| view.open_assignment(uid, name.clone(), cx),
-            )),
-            Panel::Fans if self.is_own() => entry.child(self.action(
-                ("space-remove-fan-user", index),
-                "移除粉丝",
-                false,
-                cx,
-                move |view, _, cx| {
+        let action = |id, icon, label| {
+            let button = if compact {
+                icon_button((id, uid.get()), icon, label)
+            } else {
+                ui::button((id, uid.get()), label, false)
+            };
+            button.disabled(self.pending.is_some())
+        };
+        let actions = match panel {
+            Panel::Following if self.is_own() => Some(
+                action("space-assign-user", IconName::FolderCog, "设置分组").on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        view.open_assignment(uid, name.clone(), cx);
+                    },
+                )),
+            ),
+            Panel::Fans if self.is_own() => Some(
+                action(
+                    "space-remove-fan-user",
+                    IconName::UserRoundMinus,
+                    "移除粉丝",
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
                     view.open_editor(
                         Editor::Confirm {
                             action: "移除粉丝",
@@ -588,41 +759,48 @@ impl RelationsView {
                             change: RelationEdit::Relationship(uid, RelationshipChange::RemoveFan),
                         },
                         cx,
-                    )
-                },
-            )),
-            Panel::Blacklist => entry.child(self.action(
-                ("space-unblock-user", index),
-                "解除拉黑",
-                false,
-                cx,
-                move |view, _, cx| {
-                    view.open_editor(
-                        Editor::Confirm {
-                            action: "解除拉黑",
-                            subject: name.clone(),
-                            change: RelationEdit::Relationship(uid, RelationshipChange::Unblock),
-                        },
-                        cx,
-                    )
-                },
-            )),
-            _ => entry,
+                    );
+                })),
+            ),
+            Panel::Blacklist => Some(
+                action("space-unblock-user", IconName::ShieldOff, "解除拉黑").on_click(
+                    cx.listener(move |view, _, _, cx| {
+                        view.open_editor(
+                            Editor::Confirm {
+                                action: "解除拉黑",
+                                subject: name.clone(),
+                                change: RelationEdit::Relationship(
+                                    uid,
+                                    RelationshipChange::Unblock,
+                                ),
+                            },
+                            cx,
+                        );
+                    }),
+                ),
+            ),
+            _ => None,
         };
         column()
-            .child(entry)
+            .child(entry.when_some(actions, |entry, action| {
+                if compact {
+                    entry.child(RowActions::default().child(action))
+                } else {
+                    entry.child(action)
+                }
+            }))
             .children(self.editor_at(EditorLocation::User(uid), cx))
     }
 
     fn hidden_users(&self, cx: &Context<Self>) -> Div {
         match &self.hidden {
             Ok(users) if users.is_empty() => self.muted("本地屏蔽名单为空。"),
-            Ok(users) => column().children(users.iter().enumerate().map(|(index, user)| {
+            Ok(users) => column().children(users.iter().map(|user| {
                 let uid = user.uid;
                 row()
-                    .child(self.user_link(index, uid, &user.label(), cx))
+                    .child(self.user_link(uid, &user.label(), cx))
                     .child(self.action(
-                        ("space-unhide-user", index),
+                        ("space-unhide-user", uid.get()),
                         "解除本地屏蔽",
                         false,
                         cx,
@@ -633,24 +811,24 @@ impl RelationsView {
         }
     }
 
-    fn user_link(
-        &self,
-        index: usize,
-        uid: NonZeroU64,
-        name: &str,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    fn user_link(&self, uid: NonZeroU64, name: &str, cx: &Context<Self>) -> Stateful<Div> {
         let palette = self.palette;
+        let ink = if matches!(self.presentation, Presentation::Profile) {
+            palette.accent
+        } else {
+            palette.ink
+        };
         div()
-            .id(("space-relation-user", index))
+            .id(("space-relation-user", uid.get()))
+            .role(Role::Link)
             .max_w_full()
             .focusable()
             .tab_stop(true)
             .cursor_pointer()
-            .text_color(rgb(palette.accent))
+            .text_color(rgb(ink))
             .font_weight(FontWeight::SEMIBOLD)
-            .hover(|style| style.underline())
-            .focus(move |style| style.bg(rgb(palette.hover)))
+            .hover(move |style| style.underline().text_color(rgb(palette.accent)))
+            .focus_visible(move |style| style.underline().text_color(rgb(palette.accent)))
             .child(
                 div()
                     .text_ellipsis()

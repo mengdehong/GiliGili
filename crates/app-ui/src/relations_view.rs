@@ -3,7 +3,7 @@ mod render;
 use std::{collections::BTreeSet, num::NonZeroU64};
 
 use gpui_kit::{
-    AppContext, Context, Entity, EventEmitter, Subscription, Task, Window,
+    AppContext, Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
     base::input::{InputEvent, InputState},
 };
 
@@ -45,7 +45,7 @@ impl From<OwnRelationsTab> for Panel {
 
 enum Presentation {
     Profile,
-    Connections,
+    Connections(ScrollHandle),
     Blacklist,
 }
 
@@ -128,10 +128,16 @@ impl RelationsView {
     ) -> Self {
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索我的关注"));
         let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("关注分组名称"));
-        let search = cx.subscribe(&search_input, |view, _, event, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
+        let search = cx.subscribe(&search_input, |view, _, event, cx| match event {
+            InputEvent::PressEnter { .. } => view.search_following(cx),
+            InputEvent::Change
+                if matches!(view.presentation, Presentation::Connections(_))
+                    && matches!(view.following, Following::Search(_))
+                    && view.search_input.read(cx).value().is_empty() =>
+            {
                 view.search_following(cx);
             }
+            _ => {}
         });
         let name = cx.subscribe(&name_input, |view, _, event, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -178,7 +184,7 @@ impl RelationsView {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = Self::new(uid, Some(uid), window, cx);
-        view.presentation = Presentation::Connections;
+        view.presentation = Presentation::Connections(ScrollHandle::new());
         view.panel = Some(tab.into());
         view
     }
@@ -288,6 +294,7 @@ impl RelationsView {
         if self.pending.is_some() {
             return;
         }
+        self.reset_scroll();
         self.close_editor(cx);
         self.listing = None;
         if self.panel == Some(panel) {
@@ -361,6 +368,12 @@ impl RelationsView {
             .map_or(NonZeroU64::MIN, |list| list.page)
     }
 
+    fn reset_scroll(&self) {
+        if let Presentation::Connections(scroll) = &self.presentation {
+            scroll.set_offset(Default::default());
+        }
+    }
+
     fn relation_list(&self) -> Option<RelationList> {
         Some(match self.panel? {
             Panel::Following => match &self.following {
@@ -408,6 +421,7 @@ impl RelationsView {
 
     fn set_following(&mut self, filter: Following, cx: &mut Context<Self>) {
         if self.pending.is_none() {
+            self.reset_scroll();
             self.close_editor(cx);
             self.following = filter;
             self.managing_groups = false;
@@ -429,9 +443,18 @@ impl RelationsView {
 
     fn change_order(&mut self, order: FollowOrder, cx: &mut Context<Self>) {
         if self.pending.is_none() && self.order != order {
+            self.reset_scroll();
             self.close_editor(cx);
             self.order = order;
             self.load_page(NonZeroU64::MIN, cx);
+        }
+    }
+
+    fn toggle_group_management(&mut self, cx: &mut Context<Self>) {
+        self.close_editor(cx);
+        self.managing_groups = !self.managing_groups;
+        if self.managing_groups {
+            self.reset_scroll();
         }
     }
 
@@ -535,20 +558,18 @@ impl RelationsView {
                             }
                             .into(),
                         );
-                        if !report && matches!(view.presentation, Presentation::Profile) {
-                            if deleted_current_group {
-                                view.following = Following::All;
-                            }
-                            view.load_status(cx);
-                            if refresh_counts {
-                                view.load_counts(cx);
+                        if !report {
+                            if matches!(view.presentation, Presentation::Profile) {
+                                view.load_status(cx);
+                                if refresh_counts {
+                                    view.load_counts(cx);
+                                }
                             }
                             if !matches!(view.groups, Read::Idle) {
                                 view.load_groups(cx);
                             }
-                        }
-                        if !report {
                             let page = if deleted_current_group {
+                                view.following = Following::All;
                                 NonZeroU64::MIN
                             } else {
                                 view.current_page()
