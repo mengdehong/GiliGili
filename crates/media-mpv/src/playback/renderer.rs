@@ -2,7 +2,7 @@
 mod gpu;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod super_resolution;
 #[cfg(target_os = "windows")]
 mod windows;
@@ -98,7 +98,7 @@ impl<'mpv> Renderer<'mpv> {
     }
 
     pub fn set_super_resolution(&mut self, _mode: SuperResolution) -> Result<(), String> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if let Output::Gpu(renderer) = &mut self.output {
             return renderer.set_super_resolution(_mode);
         }
@@ -106,11 +106,11 @@ impl<'mpv> Renderer<'mpv> {
     }
 
     pub fn supports_super_resolution(&self) -> bool {
-        cfg!(any(target_os = "linux", target_os = "macos")) && self.has_gpu_output()
+        self.has_gpu_output()
     }
 
     pub fn super_resolution(&self) -> SuperResolution {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if let Output::Gpu(renderer) = &self.output {
             return renderer.super_resolution();
         }

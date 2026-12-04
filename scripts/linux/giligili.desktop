@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=GiliGili
+Exec=giligili
+Icon=giligili
+Categories=AudioVideo;Video;
+StartupWMClass=giligili

@@ -388,9 +388,12 @@ fn write_desktop_entry(
     arguments: &str,
     mime_types: &str,
 ) -> std::io::Result<std::path::PathBuf> {
-    use std::{env, fs, io, io::Write};
+    use std::{env, fs, io, io::Write, path::PathBuf};
 
-    let executable = env::current_exe()?;
+    let executable = env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute() && path.is_file())
+        .map_or_else(env::current_exe, Ok)?;
     let executable = executable
         .to_str()
         .filter(|path| !path.contains(['=', '\n', '\r']))

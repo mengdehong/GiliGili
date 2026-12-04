@@ -20,13 +20,16 @@ jobs:
         include:
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
+            package: linux-x64.AppImage
           - runner: macos-15
             target: aarch64-apple-darwin
+            package: macos-arm64.dmg
           - runner: windows-2025
             target: x86_64-pc-windows-gnu
+            package: windows-x64.exe
     env:
       RUST_TARGET: ${{ matrix.target }}
-      ARTIFACT_NAME: giligili-${{ matrix.target }}
+      ARTIFACT_NAME: giligili-${{ matrix.package }}
       CARGO_BUILD_JOBS: '2'
 
     steps:
@@ -39,12 +42,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libfontconfig-dev libgbm-dev libmpv-dev libssl-dev libwayland-dev \
-            libwebkit2gtk-4.1-dev libx11-xcb-dev libxkbcommon-x11-dev pkg-config
+            desktop-file-utils file libfontconfig-dev libgbm-dev libmpv-dev libssl-dev \
+            libwayland-dev libwebkit2gtk-4.1-dev libx11-xcb-dev libxkbcommon-x11-dev pkg-config
 
-      - name: Install macOS libmpv
+      - name: Install macOS build tools
         if: runner.os == 'macOS'
-        run: brew install mpv
+        run: brew install mpv dylibbundler
 
       - name: Install MinGW and Vulkan loader
         if: runner.os == 'Windows'
@@ -83,38 +86,108 @@ jobs:
           rustup toolchain install --profile minimal --no-self-update --target "$RUST_TARGET"
           cargo build --locked --release --package giligili --bin giligili --target "$RUST_TARGET"
 
-      - name: Archive Linux executable
+      - name: Build Linux AppImage
         if: runner.os == 'Linux'
         shell: bash
         run: |
           mkdir -p dist
-          tar -czf "dist/$ARTIFACT_NAME.tar.gz" -C "target/$RUST_TARGET/release" giligili
+          sh scripts/linux/bundle.sh "target/$RUST_TARGET/release/giligili" "dist/$ARTIFACT_NAME"
 
-      - name: Archive macOS application
+      - name: Build Apple Silicon DMG
         if: runner.os == 'macOS'
         shell: bash
         run: |
           mkdir -p dist
-          sh scripts/macos/bundle.sh "target/$RUST_TARGET/release/giligili" "$RUNNER_TEMP/GiliGili.app"
-          tar -czf "dist/$ARTIFACT_NAME.tar.gz" -C "$RUNNER_TEMP" GiliGili.app
+          sh scripts/macos/bundle.sh "target/$RUST_TARGET/release/giligili" "dist/$ARTIFACT_NAME"
 
-      - name: Archive Windows executable and libraries
+      - name: Build Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $binaryDir = "target/$env:RUST_TARGET/release"
-          $webViewLoader = Resolve-Path "$binaryDir/build/webview2-com-sys/*/out/x64/WebView2Loader.dll"
-          New-Item -ItemType Directory -Path dist -Force | Out-Null
-          $files = @(
-            "$binaryDir/giligili.exe"
-            (Join-Path $env:MPV_DIR 'libmpv-2.dll')
-            (Join-Path $env:MINGW_BIN 'vulkan-1.dll')
-            $webViewLoader.Path
-          )
-          Compress-Archive -LiteralPath $files -DestinationPath "dist/$env:ARTIFACT_NAME.zip"
+          $PSNativeCommandUseErrorActionPreference = $true
+          choco install nsis --yes --no-progress
+          ./scripts/windows/bundle.ps1 -BinaryDir "target/$env:RUST_TARGET/release" -MpvDir $env:MPV_DIR -MingwBin $env:MINGW_BIN -OutputPath "dist/$env:ARTIFACT_NAME"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          path: dist/${{ env.ARTIFACT_NAME }}.*
+          name: ${{ env.ARTIFACT_NAME }}
+          path: dist/${{ env.ARTIFACT_NAME }}
           archive: false
+          overwrite: true
           if-no-files-found: error
+
+  arch:
+    name: Arch Linux x86_64
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: '2'
+      ARCH_PACKAGE_NAME: giligili-arch-x64.pkg.tar.zst
+
+    steps:
+      - name: Prepare Arch build environment
+        shell: bash
+        run: |
+          pacman -Syu --noconfirm --needed git
+          useradd --create-home packager
+          printf 'packager ALL=(root) NOPASSWD: /usr/bin/pacman\n' > /etc/sudoers.d/packager
+          chmod 0440 /etc/sudoers.d/packager
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Build Arch package and AUR recipe
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version=${GITHUB_REF_NAME#v}
+          else
+            version=$(sed -n '/^\[workspace.package\]$/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          fi
+          install -d -o packager dist
+          runuser -u packager -- bash scripts/aur/bundle.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$(git rev-parse HEAD)" "$version" "$PWD/dist"
+          mv -T -- dist/*.pkg.tar.zst "dist/$ARCH_PACKAGE_NAME"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ env.ARCH_PACKAGE_NAME }}
+          path: dist/${{ env.ARCH_PACKAGE_NAME }}
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: giligili-aur.tar.gz
+          path: dist/giligili-aur.tar.gz
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, arch]
+    runs-on: ubuntu-24.04
+    concurrency: release-${{ github.ref }}
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish packages
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber dist/*
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/*
+          fi
