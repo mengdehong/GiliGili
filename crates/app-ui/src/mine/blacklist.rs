@@ -28,8 +28,8 @@ use crate::{
     ui::{
         Palette,
         page::{
-            PageHeader, RowActions, empty_state, icon_button, interactive_row, underline_tab,
-            underline_tabs,
+            PageHeader, PageLayout, RowActions, empty_state, icon_button, interactive_row,
+            underline_tab, underline_tabs,
         },
     },
 };
@@ -212,7 +212,12 @@ impl MainView {
                 }
             },
         };
-        header.layout(scroll, div().id("mine-blacklist-scroll").child(body))
+        PageLayout::new(
+            scroll,
+            header,
+            div().id("mine-blacklist-scroll").child(body),
+        )
+        .render()
     }
 
     fn blacklist_transfer_menu(&self, cx: &Context<Self>) -> impl IntoElement {

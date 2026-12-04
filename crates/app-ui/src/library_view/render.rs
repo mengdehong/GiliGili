@@ -221,18 +221,12 @@ impl LibraryView {
                 .border_color(rgb(self.palette.border))
                 .py_2()
                 .child(
-                    Checkbox::new("select-loaded-library")
-                        .label("全选已加载")
-                        .checked(all)
-                        .indeterminate(!all && !empty)
+                    SelectionMark::from_selection(all, !empty)
+                        .checkbox("select-loaded-library", "全选已加载")
                         .disabled(busy || !has_entries)
                         .on_click(cx.listener(|view, _, _, cx| view.select_loaded(cx))),
                 )
-                .child(
-                    div()
-                        .text_sm()
-                        .child(format!("已选 {} 项", selection.len())),
-                )
+                .child(selection_count(selection.len()))
                 .child(
                     Button::new("delete-selected-library")
                         .ghost()
@@ -753,8 +747,8 @@ impl Render for LibraryView {
             })
             .child(self.body(metrics, cx))
             .children(self.append_status(cx));
-        header
-            .layout(&self.scroll, list)
-            .children(self.selection_bar(cx))
+        PageLayout::new(&self.scroll, header, list)
+            .footer(self.selection_bar(cx))
+            .render()
     }
 }

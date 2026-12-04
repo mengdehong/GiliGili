@@ -10,6 +10,7 @@ use gpui_kit::{
     component::{
         ActiveTheme, Icon, Sizable,
         button::{Button, ButtonVariants},
+        checkbox::Checkbox,
         input::Input,
         tab::TabBar,
     },
@@ -94,7 +95,7 @@ pub(crate) fn ranked_row(
 
 #[derive(IntoElement)]
 pub(crate) struct PageHeader {
-    title: SharedString,
+    title: AnyElement,
     palette: Palette,
     tools: Vec<AnyElement>,
     filters: Vec<AnyElement>,
@@ -102,9 +103,9 @@ pub(crate) struct PageHeader {
 }
 
 impl PageHeader {
-    pub(crate) fn new(title: impl Into<SharedString>, palette: Palette) -> Self {
+    pub(crate) fn new(title: impl IntoElement, palette: Palette) -> Self {
         Self {
-            title: title.into(),
+            title: title.into_any_element(),
             palette,
             tools: Vec::new(),
             filters: Vec::new(),
@@ -126,8 +127,35 @@ impl PageHeader {
         self.actions.push(action.into_any_element());
         self
     }
+}
 
-    pub(crate) fn layout(self, scroll: &ScrollHandle, content: Stateful<Div>) -> Div {
+pub(crate) struct PageLayout {
+    scroll: ScrollHandle,
+    header: AnyElement,
+    body: Stateful<Div>,
+    footer: Option<AnyElement>,
+}
+
+impl PageLayout {
+    pub(crate) fn new(
+        scroll: &ScrollHandle,
+        header: impl IntoElement,
+        body: Stateful<Div>,
+    ) -> Self {
+        Self {
+            scroll: scroll.clone(),
+            header: header.into_any_element(),
+            body,
+            footer: None,
+        }
+    }
+
+    pub(crate) fn footer(mut self, footer: Option<impl IntoElement>) -> Self {
+        self.footer = footer.map(IntoElement::into_any_element);
+        self
+    }
+
+    pub(crate) fn render(self) -> Div {
         div()
             .flex()
             .flex_col()
@@ -137,8 +165,9 @@ impl PageHeader {
             .px_4()
             .pt_4()
             .gap_3()
-            .child(self)
-            .child(scroll_area(scroll, content.pb_4()))
+            .child(self.header)
+            .child(scroll_area(&self.scroll, self.body.pb_4()))
+            .children(self.footer)
     }
 }
 
@@ -285,6 +314,33 @@ pub(crate) fn empty_state(
         title,
         message,
     )
+}
+
+pub(crate) enum SelectionMark {
+    None,
+    Partial,
+    All,
+}
+
+impl SelectionMark {
+    pub(crate) fn from_selection(all: bool, any: bool) -> Self {
+        match (all, any) {
+            (true, _) => Self::All,
+            (false, true) => Self::Partial,
+            (false, false) => Self::None,
+        }
+    }
+
+    pub(crate) fn checkbox(self, id: impl Into<ElementId>, label: &'static str) -> Checkbox {
+        Checkbox::new(id)
+            .label(label)
+            .checked(matches!(self, Self::All))
+            .indeterminate(matches!(self, Self::Partial))
+    }
+}
+
+pub(crate) fn selection_count(count: usize) -> Div {
+    div().text_sm().child(format!("已选 {count} 项"))
 }
 
 const ROW: &str = "page-row";

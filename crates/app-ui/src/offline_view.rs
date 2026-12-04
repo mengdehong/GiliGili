@@ -168,17 +168,18 @@ impl MainView {
                 return ui::notice(palette, message, None).into_any_element();
             }
             Err(error) => {
-                return header
-                    .layout(
-                        scroll,
-                        content.child(page::empty_state(
-                            IconName::TriangleAlert,
-                            "无法打开离线缓存",
-                            Some(error),
-                            palette,
-                        )),
-                    )
-                    .into_any_element();
+                return page::PageLayout::new(
+                    scroll,
+                    header,
+                    content.child(page::empty_state(
+                        IconName::TriangleAlert,
+                        "无法打开离线缓存",
+                        Some(error),
+                        palette,
+                    )),
+                )
+                .render()
+                .into_any_element();
             }
         };
         let tab = cache.tab;
@@ -284,19 +285,20 @@ impl MainView {
                 cx,
             )
         };
-        header
-            .layout(
-                scroll,
-                content
-                    .children(queue.notice.as_ref().map(|notice| {
-                        div()
-                            .text_sm()
-                            .text_color(rgb(palette.muted))
-                            .child(notice.clone())
-                    }))
-                    .child(list),
-            )
-            .into_any_element()
+        page::PageLayout::new(
+            scroll,
+            header,
+            content
+                .children(queue.notice.as_ref().map(|notice| {
+                    div()
+                        .text_sm()
+                        .text_color(rgb(palette.muted))
+                        .child(notice.clone())
+                }))
+                .child(list),
+        )
+        .render()
+        .into_any_element()
     }
 
     fn cached_groups(
@@ -399,11 +401,9 @@ impl MainView {
                 cx,
             ))
             .child(
-                div()
-                    .text_sm()
+                page::selection_count(selection.len())
                     .text_color(rgb(palette.muted))
-                    .whitespace_nowrap()
-                    .child(format!("已选 {} 项", selection.len())),
+                    .whitespace_nowrap(),
             )
             .when(tab == Tab::Cached, |actions| {
                 let keys = selected.clone();
@@ -431,16 +431,16 @@ impl MainView {
         selection: &BTreeSet<Key>,
         cx: &Context<Self>,
     ) -> Checkbox {
-        let checked = !keys.is_empty() && keys.is_subset(selection);
-        Checkbox::new(id)
-            .small()
-            .label(label)
-            .checked(checked)
-            .indeterminate(!checked && !keys.is_disjoint(selection))
-            .disabled(keys.is_empty())
-            .on_click(cx.listener(move |view, checked: &bool, _, cx| {
-                view.select_cache(keys.iter().cloned(), *checked, cx);
-            }))
+        page::SelectionMark::from_selection(
+            !keys.is_empty() && keys.is_subset(selection),
+            !keys.is_disjoint(selection),
+        )
+        .checkbox(id, label)
+        .small()
+        .disabled(keys.is_empty())
+        .on_click(cx.listener(move |view, checked: &bool, _, cx| {
+            view.select_cache(keys.iter().cloned(), *checked, cx);
+        }))
     }
 
     fn select_cache(

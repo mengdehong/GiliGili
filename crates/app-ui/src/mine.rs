@@ -30,7 +30,11 @@ use crate::{
     relations_view::{OwnRelationsTab, RelationsEvent, RelationsView},
     settings_view::Section,
     space_view::SpaceView,
-    ui::{self, Notice, Palette, page::PageHeader, secondary_sidebar},
+    ui::{
+        self, Notice, Palette,
+        page::{PageHeader, PageLayout},
+        secondary_sidebar,
+    },
 };
 
 pub(crate) struct Layout {
@@ -292,9 +296,13 @@ impl MainView {
             }
             _ => unreachable!(),
         };
-        PageHeader::new(tab.label(), palette)
-            .layout(&page.scroll, div().id(tab.label()).child(body))
-            .into_any_element()
+        PageLayout::new(
+            &page.scroll,
+            PageHeader::new(tab.label(), palette),
+            div().id(tab.label()).child(body),
+        )
+        .render()
+        .into_any_element()
     }
 
     pub(crate) fn mine_workspace(

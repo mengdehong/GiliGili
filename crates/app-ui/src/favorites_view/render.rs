@@ -38,8 +38,9 @@ use crate::{
     ui::{
         self, Read,
         page::{
-            PageHeader, RowActions, empty_state, icon_button, interactive_row, more_button,
-            search_input, segmented_filter, underline_tab, underline_tabs,
+            PageHeader, PageLayout, RowActions, empty_state, icon_button, interactive_row,
+            more_button, search_input, segmented_filter, selection_count, underline_tab,
+            underline_tabs,
         },
     },
 };
@@ -490,7 +491,7 @@ impl FavoritesView {
             .filter_map(|(index, item)| item.id.map(|id| (index, id)))
             .collect();
         let mut row = bar()
-            .child(self.caption(format!("已选 {count} 项")))
+            .child(selection_count(count).text_color(rgb(self.palette.muted)))
             .child(
                 Button::new("select-favorite-page")
                     .small()
@@ -1351,7 +1352,7 @@ impl Render for FavoritesView {
                 if self.work.is_some() {
                     header = header.filter(self.caption("正在处理…"));
                 }
-                header.layout(&self.scroll, list)
+                PageLayout::new(&self.scroll, header, list).render()
             }
             Location::Detail { title, .. } => {
                 let mut top = div().px_3().pt_3().flex().flex_col().gap_2();

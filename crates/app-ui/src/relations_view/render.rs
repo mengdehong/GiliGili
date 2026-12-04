@@ -27,8 +27,8 @@ use crate::{
     ui::{
         self, Read,
         page::{
-            PageHeader, RowActions, empty_state, icon_button, interactive_row, search_input,
-            segmented_filter, underline_tab, underline_tabs,
+            PageHeader, PageLayout, RowActions, empty_state, icon_button, interactive_row,
+            search_input, segmented_filter, underline_tab, underline_tabs,
         },
     },
 };
@@ -141,7 +141,7 @@ impl RelationsView {
                     })
             })
             .children(self.panel.map(|panel| self.render_list(panel, cx)));
-        header.layout(scroll, body)
+        PageLayout::new(scroll, header, body).render()
     }
 
     fn following_group_menu(&self, cx: &Context<Self>) -> impl IntoElement {
