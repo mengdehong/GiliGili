@@ -511,6 +511,23 @@ pub(crate) fn account_repository() -> Result<Box<dyn Accounts>, String> {
         .map_err(|error| error.to_string())
 }
 
+pub fn read_saved_session(mid: NonZeroU64) -> Result<Option<(Session, Option<Buvid>)>, String> {
+    let path = crate::paths::data_root()?.join(AccountStore::FILENAME);
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|_| "无法只读打开 GiliGili 账号库。")?;
+    let store = AccountStore { connection };
+    let Some(session) = store.session(mid).map_err(|error| error.to_string())? else {
+        return Ok(None);
+    };
+    let buvid = store
+        .buvid(Identity::Saved(mid))
+        .map_err(|error| error.to_string())?;
+    Ok(Some((session, buvid)))
+}
+
 impl Accounts for AccountStore {
     fn accounts(&self) -> Result<Vec<Account>, String> {
         Self::accounts(self).map_err(|error| error.to_string())

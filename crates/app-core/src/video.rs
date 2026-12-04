@@ -82,6 +82,21 @@ pub enum CoinAmount {
     Two,
 }
 
+impl CoinAmount {
+    pub const LIMIT: u8 = Self::Two.count();
+
+    pub const fn count(self) -> u8 {
+        match self {
+            Self::One => 1,
+            Self::Two => 2,
+        }
+    }
+
+    pub fn fits(self, submitted: u8) -> bool {
+        self.count() <= Self::LIMIT.saturating_sub(submitted)
+    }
+}
+
 pub struct TripleOutcome {
     pub liked: bool,
     pub coined: bool,
@@ -112,6 +127,7 @@ pub trait VideoActions {
         target: &VideoTarget,
         account: &VideoAccount<'_>,
         amount: CoinAmount,
+        also_like: bool,
     ) -> Result<(), RequestError>;
 
     fn triple_video(

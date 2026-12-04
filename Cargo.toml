@@ -103,6 +103,7 @@ media-mpv.workspace = true
 storage.workspace = true
 
 [dev-dependencies]
+serde.workspace = true
 serde_json.workspace = true
 
 [patch.crates-io]

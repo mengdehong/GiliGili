@@ -1,4 +1,5 @@
 /target/
+/.secret
 3rd/
 labs/
 .worktrees
