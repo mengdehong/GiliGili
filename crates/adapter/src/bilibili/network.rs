@@ -302,10 +302,6 @@ impl Transport {
         self.request(Method::GET, url, Route::Verified)
     }
 
-    pub(super) fn verified_post(&self, url: impl IntoUrl) -> Request<'_> {
-        self.request(Method::POST, url, Route::Verified)
-    }
-
     pub(super) fn grpc_post(&self, url: impl IntoUrl) -> Request<'_> {
         self.request(Method::POST, url, Route::Grpc)
             .header(header::CONTENT_TYPE, "application/grpc")

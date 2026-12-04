@@ -1,5 +1,3 @@
-mod password;
-
 use std::{
     num::NonZeroU64,
     sync::Arc,
@@ -7,18 +5,18 @@ use std::{
 };
 
 use app_core::accounts::{
-    Identity, LoginTarget, QrChallenge, Session,
+    Identity, LoginTarget, Purpose, QrChallenge, Session,
     auth::{QrProgress, QrState},
 };
 use gpui_kit::{
     App, ClipboardItem, Context, Div, Entity, RenderImage, Task, Window,
     base::input::InputState,
     component::{
-        WindowExt,
+        Disableable, WindowExt,
         alert::Alert,
-        button::Button,
+        button::{Button, ButtonVariants},
         input::Input,
-        tab::{Tab, TabBar},
+        notification::{Notification, NotificationDelivery},
     },
     div, img,
     prelude::*,
@@ -31,28 +29,14 @@ use smallvec::smallvec;
 use crate::{
     application,
     ui::{self, DialogSize, Palette},
-    web_login,
 };
 
 use super::{AccountChanges, Resume, button, muted};
-use password::PasswordLogin;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum Method {
-    #[default]
     Qr,
-    Sms,
-    Password,
     Cookie,
-}
-
-impl Method {
-    const ALL: [(Self, &'static str); 4] = [
-        (Self::Qr, "扫码"),
-        (Self::Sms, "短信"),
-        (Self::Password, "密码"),
-        (Self::Cookie, "Cookie"),
-    ];
 }
 
 pub(super) enum LoginIntent {
@@ -91,10 +75,9 @@ pub(super) struct Login {
     intent: Option<LoginIntent>,
     method: Method,
     cookie: Entity<InputState>,
-    password: PasswordLogin,
     qr: QrState<QrImage>,
     polling: Option<Task<()>>,
-    pending: Option<(&'static str, Task<()>)>,
+    importing_cookie: Option<Task<()>>,
     saving_qr: Option<Task<()>>,
     notice: Option<String>,
 }
@@ -115,10 +98,9 @@ impl Login {
                     .placeholder("粘贴 B 站 Cookie")
                     .masked(true)
             }),
-            password: PasswordLogin::new(window, cx),
             qr: QrState::Idle,
             polling: None,
-            pending: None,
+            importing_cookie: None,
             saving_qr: None,
             notice: None,
         };
@@ -134,9 +116,8 @@ impl Login {
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.intent = None;
         self.cancel_qr();
-        self.pending = None;
+        self.importing_cookie = None;
         self.saving_qr = None;
-        self.password.reset(window, cx);
         self.cookie
             .update(cx, |input, cx| input.set_value("", window, cx));
     }
@@ -194,7 +175,43 @@ impl Login {
         window.close_dialog(cx);
         match intent {
             Some(LoginIntent::Add) => {
-                window.push_notification(format!("已保存 {}", session.account().name), cx);
+                let account = session.account();
+                let identity = Identity::Saved(account.mid);
+                window.push_notification(
+                    Notification::success(format!("已保存 {}", account.name))
+                        .delivery(NotificationDelivery::InApp)
+                        .action(move |_, _, cx| {
+                            button(
+                                "use-saved-recommendation-account",
+                                "用于推荐与搜索",
+                                false,
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |notification, _, window, cx| {
+                                    let result = application(cx).accounts().and_then(|store| {
+                                        AccountChanges::switch(
+                                            store.as_ref(),
+                                            Some(Purpose::Recommendations),
+                                            identity,
+                                            cx,
+                                        )
+                                    });
+                                    match result {
+                                        Ok(()) => {
+                                            notification.dismiss(window, cx);
+                                            window.push_notification("已切换推荐与搜索账号", cx);
+                                        }
+                                        Err(error) => window.push_notification(
+                                            format!("无法切换推荐与搜索账号。{error}"),
+                                            cx,
+                                        ),
+                                    }
+                                },
+                            ))
+                        }),
+                    cx,
+                );
             }
             Some(LoginIntent::Refresh(_)) => {
                 window.push_notification(format!("已刷新 {} 的会话", session.account().name), cx);
@@ -208,7 +225,7 @@ impl Login {
     }
 
     fn login_with_cookie(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
+        if self.importing_cookie.is_some() {
             return;
         }
         self.notice = None;
@@ -220,7 +237,7 @@ impl Login {
                 .spawn(async move { app.authentication().import_cookie(&cookie) })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
-                view.pending = None;
+                view.importing_cookie = None;
                 match result {
                     Ok(session) => view.store_session(&session, window, cx),
                     Err(error) => view.notice = Some(error.to_string()),
@@ -228,44 +245,11 @@ impl Login {
                 cx.notify();
             });
         });
-        self.pending = Some(("正在验证 Cookie…", task));
-        cx.notify();
-    }
-
-    fn login_with_sms(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
-            return;
-        }
-        self.notice = None;
-        let app = application(cx);
-        let task = cx.spawn_in(window, async move |view, cx| {
-            let result = match web_login::authenticate_sms().await {
-                Ok(Some(cookie)) => cx
-                    .background_executor()
-                    .spawn(async move { app.authentication().import_cookie(&cookie).map(Some) })
-                    .await
-                    .map_err(|error| error.to_string()),
-                Ok(None) => Ok(None),
-                Err(error) => Err(error),
-            };
-            let _ = view.update_in(cx, |this, window, cx| {
-                this.pending = None;
-                match result {
-                    Ok(Some(session)) => this.store_session(&session, window, cx),
-                    Ok(None) => {}
-                    Err(error) => this.notice = Some(error),
-                }
-                cx.notify();
-            });
-        });
-        self.pending = Some(("请在哔哩哔哩登录窗口切换到短信标签并输入手机号。", task));
+        self.importing_cookie = Some(task);
         cx.notify();
     }
 
     fn start_qr(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.pending.is_some() {
-            return;
-        }
         self.cancel_qr();
         self.qr = QrState::Loading;
         self.notice = None;
@@ -380,47 +364,13 @@ impl Login {
 impl Render for Login {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::current(window, cx);
-        let busy = self.pending.is_some();
-        let active = Method::ALL
-            .iter()
-            .position(|(method, _)| *method == self.method)
-            .unwrap();
-        let tab = TabBar::new("login-method")
-            .underline()
-            .w_full()
-            .selected_index(active)
-            .children(
-                Method::ALL
-                    .into_iter()
-                    .map(|(_, label)| Tab::new().label(label)),
-            )
-            .on_click(cx.listener(|view, index: &usize, window, cx| {
-                let Some(&(method, _)) = Method::ALL.get(*index) else {
-                    return;
-                };
-                if method == view.method {
-                    return;
-                }
-                if view.method == Method::Password {
-                    view.password.reset(window, cx);
-                }
-                view.method = method;
-                view.pending = None;
-                view.notice = None;
-                if method == Method::Qr {
-                    view.start_qr(window, cx);
-                } else {
-                    view.cancel_qr();
-                }
-                match method {
-                    Method::Cookie => view.cookie.update(cx, |input, cx| input.focus(window, cx)),
-                    Method::Password if view.pending.is_none() => view.password.focus(window, cx),
-                    _ => {}
-                }
-                cx.notify();
-            }));
+        let busy = self.importing_cookie.is_some();
+        let (other_method, other_label) = match self.method {
+            Method::Qr => (Method::Cookie, "更多登录方式"),
+            Method::Cookie => (Method::Qr, "返回扫码登录"),
+        };
         let content = match self.method {
-            Method::Qr => self.qr_form(palette, busy, cx),
+            Method::Qr => self.qr_form(palette, cx),
             Method::Cookie => div()
                 .flex()
                 .flex_col()
@@ -428,7 +378,7 @@ impl Render for Login {
                 .child(
                     Alert::warning(
                         "cookie-login-warning",
-                        "粘贴浏览器里的 B 站 Cookie 可登录。要对 App 推荐提交「不感兴趣」等反馈，请使用扫码登录。",
+                        "导入 Cookie 后可按账号获取 Web 和桌面端推荐。要使用账号的 App 端推荐，请扫码登录。",
                     )
                     .banner()
                     .bg(rgb(palette.warning.tint))
@@ -452,16 +402,6 @@ impl Render for Login {
                         cx.listener(|view, _, window, cx| view.login_with_cookie(window, cx)),
                     ),
                 )),
-            Method::Sms => div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child("在哔哩哔哩登录窗口输入手机号和验证码。")
-                .child(div().flex().justify_end().child(
-                    button("login-in-browser", "短信登录", true, busy)
-                        .on_click(cx.listener(|view, _, window, cx| view.login_with_sms(window, cx))),
-                )),
-            Method::Password => self.password_form(busy, cx),
         };
         div()
             .flex()
@@ -489,7 +429,6 @@ impl Render for Login {
                     ))
                 }
             }))
-            .child(tab)
             .child(
                 div()
                     .id("login-form")
@@ -497,12 +436,31 @@ impl Render for Login {
                     .overflow_y_scroll()
                     .child(content),
             )
-            .children(
-                self.pending
-                    .as_ref()
-                    .map(|(status, _)| muted(palette, *status)),
+            .child(
+                div().flex().justify_center().child(
+                    Button::new("other-login-method")
+                        .ghost()
+                        .label(other_label)
+                        .disabled(busy)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.method = other_method;
+                            view.notice = None;
+                            match other_method {
+                                Method::Qr => {
+                                    view.cookie
+                                        .update(cx, |input, cx| input.set_value("", window, cx));
+                                    view.start_qr(window, cx);
+                                }
+                                Method::Cookie => {
+                                    view.cancel_qr();
+                                    view.cookie.update(cx, |input, cx| input.focus(window, cx));
+                                }
+                            }
+                            cx.notify();
+                        })),
+                ),
             )
-            .children(self.password.status().map(|status| muted(palette, status)))
+            .when(busy, |form| form.child(muted(palette, "正在验证 Cookie…")))
             .children(
                 self.notice
                     .as_ref()
@@ -512,7 +470,7 @@ impl Render for Login {
 }
 
 impl Login {
-    fn qr_form(&self, palette: Palette, busy: bool, cx: &Context<Self>) -> Div {
+    fn qr_form(&self, palette: Palette, cx: &Context<Self>) -> Div {
         let size = px(204.);
         let placeholder = || {
             div()
@@ -523,7 +481,9 @@ impl Login {
                 .items_center()
                 .justify_center()
         };
-        let mut qr = div().flex().flex_col().items_center().gap(px(8.));
+        let mut qr = div().flex().flex_col().items_center().gap(px(8.)).child(
+            muted(palette, "扫码后可使用账号的 Web 端、桌面端和 App 端推荐。").text_center(),
+        );
         qr = match &self.qr {
             QrState::Idle => qr.child(placeholder().child("二维码不可用")),
             QrState::Loading => qr.child(placeholder().child("正在获取二维码…")),
@@ -579,7 +539,7 @@ impl Login {
                 "refresh-login-code",
                 "刷新二维码",
                 false,
-                busy || matches!(self.qr, QrState::Loading),
+                matches!(self.qr, QrState::Loading),
             )
             .on_click(cx.listener(|view, _, window, cx| view.start_qr(window, cx))),
         )

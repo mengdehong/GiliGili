@@ -1065,9 +1065,7 @@ impl MainView {
                     return;
                 }
                 match event {
-                    Event::Open(target) => {
-                        view.open_link_target(target, view.settings.browser, window, cx)
-                    }
+                    Event::Open(target) => view.open_link_target(target, window, cx),
                     Event::Video {
                         link,
                         card,

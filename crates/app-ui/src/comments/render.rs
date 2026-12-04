@@ -84,7 +84,7 @@ impl Render for CommentsView {
                 Button::new("open-content-source")
                     .secondary()
                     .label("打开原内容")
-                    .on_click(move |_, window, cx| crate::webview::open(url.as_str(), window, cx)),
+                    .on_click(move |_, _, cx| crate::browser::open(url.as_str(), cx)),
             )
             .when_some(self.source.and_then(bangumi_source), |header, source| {
                 header.child(
@@ -1218,7 +1218,7 @@ impl CommentsView {
                 if ArticleSource::from_url(&url).is_some() {
                     window.dispatch_action(Box::new(OpenArticleLink(url.clone())), cx);
                 } else {
-                    crate::webview::open(url.as_str(), window, cx);
+                    crate::browser::open(url.as_str(), cx);
                 }
             })
     }
@@ -1626,7 +1626,7 @@ impl CommentsView {
                                         cx,
                                     );
                                 } else {
-                                    crate::webview::open(url.as_str(), window, cx);
+                                    crate::browser::open(url.as_str(), cx);
                                 }
                             }),
                     )

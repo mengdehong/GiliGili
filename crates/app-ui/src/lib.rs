@@ -1,6 +1,7 @@
 use media_core::playlist::Playlist;
 mod account_view;
 mod article_view;
+mod browser;
 mod comments;
 mod content;
 mod desktop;
@@ -32,7 +33,6 @@ mod shutdown;
 mod space_account_view;
 mod space_view;
 mod ui;
-mod webview;
 
 use std::{
     borrow::Cow,
@@ -98,7 +98,7 @@ use ui::Palette;
 
 use app_core::backup::{CustomFont, FontChange, FontFile, LocalData};
 use media_core::playback::Backend;
-use platform::{APP_NAME, web_login};
+use platform::APP_NAME;
 
 struct Services {
     application: Application,
@@ -830,12 +830,9 @@ impl MainView {
                                     cx,
                                 );
                             }
-                            OpenContent::Page(url) => view.open_link_target(
-                                &LinkTarget::Page(url.clone()),
-                                view.settings.browser,
-                                window,
-                                cx,
-                            ),
+                            OpenContent::Page(url) => {
+                                view.open_link_target(&LinkTarget::Page(url.clone()), window, cx)
+                            }
                             OpenContent::CancelPendingPlayback => {
                                 view.season_request.take();
                                 if view.playback_link_status.take().is_some() {
@@ -865,9 +862,7 @@ impl MainView {
                             }
                         }
                         _ if view.current_messages() != Some(&messages) => {}
-                        MessageEvent::Open(url) => {
-                            view.open_content_url(url, webview::BrowserMode::External, window, cx)
-                        }
+                        MessageEvent::Open(url) => view.open_content_url(url, window, cx),
                     },
                 );
                 PageContent::Messages {
@@ -1014,7 +1009,7 @@ impl MainView {
                     }
                 }
                 DynamicsEvent::Link(url) => {
-                    view.open_content_url(url.as_str(), view.settings.browser, window, cx)
+                    view.open_content_url(url.as_str(), window, cx)
                 }
                 DynamicsEvent::Share(card) => view.share_message(card.clone(), window, cx),
             }
@@ -1037,24 +1032,17 @@ impl MainView {
         }
     }
 
-    fn open_content_url(
-        &mut self,
-        address: &str,
-        browser: webview::BrowserMode,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_content_url(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target) = LinkTarget::parse(address) {
-            self.open_link_target(&target, browser, window, cx);
+            self.open_link_target(&target, window, cx);
         } else {
-            Self::open_web_page(address, browser, window, cx);
+            browser::open(address, cx);
         }
     }
 
     fn open_link_target(
         &mut self,
         target: &LinkTarget,
-        browser: webview::BrowserMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1087,21 +1075,10 @@ impl MainView {
                 } else if let Some(source) = CommentSource::from_url(url) {
                     self.open_comments(source, url.clone(), window, cx);
                 } else {
-                    Self::open_web_page(url.as_str(), browser, window, cx);
+                    browser::open(url.as_str(), cx);
                 }
             }
-            LinkTarget::Short(url) => Self::open_web_page(url.as_str(), browser, window, cx),
-        }
-    }
-
-    fn open_web_page(
-        address: &str,
-        browser: webview::BrowserMode,
-        window: &Window,
-        cx: &gpui_kit::App,
-    ) {
-        if let Some(address) = webview::WebAddress::parse(address) {
-            browser.open(&address, window, cx);
+            LinkTarget::Short(url) => browser::open(url.as_str(), cx),
         }
     }
 
@@ -1148,9 +1125,7 @@ impl MainView {
                         view.open_settings_section(settings_view::Section::Accounts, window, cx)
                     }
                     SpaceEvent::Profile(uid) => view.open_space(SpaceLink::home(*uid), window, cx),
-                    SpaceEvent::Content(target) => {
-                        view.open_link_target(target, view.settings.browser, window, cx)
-                    }
+                    SpaceEvent::Content(target) => view.open_link_target(target, window, cx),
                     SpaceEvent::Favorites(location) => {
                         view.open_favorites(location.clone(), window, cx)
                     }
@@ -2052,13 +2027,8 @@ impl Render for MainView {
                     view.refresh_home_tab(HomeTab::Recommend, cx);
                 }
             }))
-            .on_action(
-                cx.listener(|view, action: &webview::OpenWebPage, window, cx| {
-                    view.settings.browser.open(&action.0, window, cx);
-                }),
-            )
             .on_action(cx.listener(|view, action: &OpenArticleLink, window, cx| {
-                view.open_content_url(action.0.as_str(), view.settings.browser, window, cx);
+                view.open_content_url(action.0.as_str(), window, cx);
             }))
             .on_action(cx.listener(|view, action: &OpenSpace, window, cx| {
                 view.open_space(action.0, window, cx)
@@ -2190,21 +2160,6 @@ pub fn run(
     playback_backend: impl Backend + 'static,
     connect: impl FnOnce(&app_core::NetworkPrefs) -> Result<Application, String> + Send + 'static,
 ) {
-    if let Some(entry) = web_login::window_entry() {
-        std::process::exit(web_login::run_window(entry));
-    }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if let Some(address) = platform::webview::window_entry() {
-        let result = address
-            .ok_or("无效的网页地址")
-            .map_err(Into::into)
-            .and_then(platform::webview::run_window);
-        if let Err(error) = result {
-            eprintln!("无法打开内嵌网页：{error}");
-            std::process::exit(1);
-        }
-        return;
-    }
     #[cfg(any(target_os = "linux", windows))]
     let activations = match platform::desktop::links::start() {
         Ok(platform::desktop::links::Startup::Primary(receiver)) => receiver,

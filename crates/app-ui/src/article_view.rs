@@ -389,9 +389,7 @@ impl ArticleView {
                 Button::new("article-browser")
                     .secondary()
                     .label("网页打开")
-                    .on_click(move |_, window, cx| {
-                        crate::webview::open(source.url().as_str(), window, cx)
-                    }),
+                    .on_click(move |_, _, cx| crate::browser::open(source.url().as_str(), cx)),
             )
             .when_some(
                 self.article().and_then(Article::share_card),

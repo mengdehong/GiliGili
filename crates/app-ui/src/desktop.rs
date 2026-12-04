@@ -23,7 +23,7 @@ impl platform::desktop::DesktopView for MainView {
 
         match target {
             Target::Link(target) => {
-                self.open_link_target(&target, self.settings.browser, window, cx);
+                self.open_link_target(&target, window, cx);
             }
             #[cfg(any(target_os = "linux", windows))]
             Target::LocalVideo(path) => self.open_local_video(path, window, cx),

@@ -2255,8 +2255,8 @@ impl DetailView {
                             .map(|episode| {
                                 let address = episode.referer();
                                 ui::button("check-playback-on-bilibili", "在 B 站查看", true)
-                                    .on_click(move |_, window, cx| {
-                                        crate::webview::open(&address, window, cx);
+                                    .on_click(move |_, _, cx| {
+                                        crate::browser::open(&address, cx);
                                     })
                             }),
                     )

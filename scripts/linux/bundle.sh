@@ -37,9 +37,6 @@ download "$patchelf_archive" \
 tar -xf "$patchelf_archive" -C "$work_dir" ./bin/patchelf
 chmod +x "$linuxdeploy" "$appimagetool"
 
-webkit_dir="$(pkg-config --variable=libdir webkit2gtk-4.1)/webkit2gtk-4.1"
-mkdir -p "$app_dir$webkit_dir"
-cp -R "$webkit_dir"/WebKit* "$webkit_dir/injected-bundle" "$app_dir$webkit_dir/"
 install -Dm644 "$root/crates/app-ui/assets/iconoir/LICENSE" "$app_dir/usr/share/licenses/iconoir/LICENSE"
 
 desktop_file="$work_dir/giligili.desktop"
@@ -48,17 +45,10 @@ printf 'X-AppImage-Version=%s\n' "$version" >> "$desktop_file"
 
 export APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=1 PATCHELF="$work_dir/bin/patchelf"
 "$linuxdeploy" --appdir "$app_dir" \
-    --executable "$1" --deploy-deps-only "$app_dir$webkit_dir" \
+    --executable "$1" \
     --desktop-file "$desktop_file" \
     --icon-file "$root/logo.svg" --icon-filename giligili \
     --custom-apprun "$script_dir/AppRun"
-
-webkit_lib="$app_dir/usr/lib/libwebkit2gtk-4.1.so.0"
-webkit_relative_dir="usr/${webkit_dir#/usr}"
-test "${#webkit_relative_dir}" -eq "${#webkit_dir}"
-grep -aqF "$webkit_dir" "$webkit_lib"
-LC_ALL=C sed -i "s|$webkit_dir|$webkit_relative_dir|g" "$webkit_lib"
-grep -aqF "$webkit_relative_dir" "$webkit_lib"
 
 ARCH=x86_64 "$appimagetool" --runtime-file "$runtime" \
     --mksquashfs-opt -processors --mksquashfs-opt 2 "$app_dir" "$2"
