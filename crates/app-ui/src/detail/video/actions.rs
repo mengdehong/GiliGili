@@ -15,8 +15,13 @@ use app_core::{
 use gpui_kit::{
     AnyElement, Bounds, Context, DispatchPhase, Hsla, KeyDownEvent, KeyUpEvent, LineCap, LineJoin,
     MouseButton, MouseExitEvent, MouseMoveEvent, PathBuilder, PathStyle, Pixels, Stateful,
-    StrokeOptions, Task, Window, canvas,
-    component::{ActiveTheme, Icon, WindowExt, button::Button},
+    StrokeOptions, Task, Window,
+    base::FocusableExt,
+    canvas,
+    component::{
+        ActiveTheme, Icon, WindowExt,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
+    },
     div, point,
     prelude::*,
     px, rgb,
@@ -26,6 +31,8 @@ use http::HeaderValue;
 use crate::{account_view::AccountChanges, ui::Load};
 
 use super::{ActionSite, DetailView, Panel, PanelOrigin, button_row, fade_in};
+
+const REACTION_RADIUS: f32 = 6.;
 
 pub(crate) struct VideoIdentity {
     session: Session,
@@ -617,7 +624,6 @@ impl DetailView {
         };
         let liked = relation.vote == Vote::Like;
         let favorited = relation.favorited;
-        let folders_open = matches!(self.video_panel_at(site), Some(Panel::Folders(_)));
         let tripled = liked && relation.coins > 0 && favorited;
 
         Some(
@@ -656,63 +662,7 @@ impl DetailView {
                         cx,
                     ),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_none()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(self.palette.border))
-                        .when(favorited || folders_open, |button| {
-                            button.bg(rgb(self.palette.selection))
-                        })
-                        .child(
-                            self.reaction_button(
-                                "video-favorite",
-                                if favorited { "star-fill" } else { "star" },
-                                "收藏",
-                                stats.and_then(|s| s.favorites),
-                                false,
-                            )
-                            .rounded(px(0.))
-                            .rounded_tl(px(6.))
-                            .rounded_bl(px(6.))
-                            .when(favorited, |button| {
-                                button.text_color(rgb(self.palette.accent))
-                            })
-                            .toggled(favorited)
-                            .track_focus(&buttons.favorite)
-                            .on_click(cx.listener(
-                                move |view, _, window, cx| {
-                                    let origin = PanelOrigin::new(
-                                        site,
-                                        &view.action_buttons(site, cx).favorite,
-                                    );
-                                    view.favorite_video(origin, window, cx);
-                                },
-                            )),
-                        )
-                        .child(div().h(px(16.)).w(px(1.)).bg(rgb(self.palette.border)))
-                        .child(
-                            self.folders_popover(
-                                site,
-                                self.tool_button(
-                                    "choose-folders",
-                                    "chevron-down",
-                                    "选择收藏夹",
-                                    false,
-                                )
-                                .rounded(px(0.))
-                                .rounded_tr(px(6.))
-                                .rounded_br(px(6.))
-                                .w(px(28.))
-                                .disabled(self.video_busy())
-                                .track_focus(&buttons.folders),
-                                cx,
-                            ),
-                        ),
-                )
+                .child(self.favorite_buttons(site, favorited, stats.and_then(|s| s.favorites), cx))
                 .child(self.triple_button(tripled, cx))
                 .children(error.map(|error| {
                     button_row()
@@ -725,6 +675,104 @@ impl DetailView {
                         )
                 })),
         )
+    }
+
+    fn favorite_buttons(
+        &self,
+        site: ActionSite,
+        favorited: bool,
+        count: Option<u64>,
+        cx: &Context<Self>,
+    ) -> Stateful<gpui_kit::Div> {
+        const GROUP: &str = "video-favorite-split";
+
+        let buttons = self.action_buttons(site, cx);
+        let open = matches!(self.video_panel_at(site), Some(Panel::Folders(_)));
+        let ink: Hsla = rgb(self.palette.ink).into();
+        let tint = if cx.theme().is_dark() {
+            rgb(0xffffff).into()
+        } else {
+            ink
+        };
+        let surface = tint.opacity(0.06);
+        let divider = tint.opacity(0.12);
+        let inner_radius = px(REACTION_RADIUS - 1.);
+        let segment = ButtonCustomVariant::new(cx)
+            .hover(tint.opacity(0.08))
+            .active(tint.opacity(0.12));
+        let favorite_color = if favorited {
+            rgb(self.palette.accent).into()
+        } else {
+            ink
+        };
+        let arrow_color = if open {
+            ink
+        } else {
+            rgb(self.palette.muted).into()
+        };
+        let favorite = self
+            .reaction_button(
+                "video-favorite",
+                if favorited { "star-fill" } else { "star" },
+                "收藏",
+                count,
+                false,
+            )
+            .custom(segment.foreground(favorite_color))
+            .rounded(px(0.))
+            .rounded_tl(inner_radius)
+            .rounded_bl(inner_radius)
+            .pr_1p5()
+            .toggled(favorited)
+            .track_focus(&buttons.favorite)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                let origin = PanelOrigin::new(site, &view.action_buttons(site, cx).favorite);
+                view.favorite_video(origin, window, cx);
+            }));
+        let focus_ring = cx.theme().ring;
+        let arrow = self
+            .tool_button(
+                "choose-folders",
+                if open { "chevron-up" } else { "chevron-down" },
+                "选择收藏夹",
+                false,
+            )
+            .custom(segment.foreground(arrow_color))
+            .rounded(px(0.))
+            .rounded_tr(inner_radius)
+            .rounded_br(inner_radius)
+            .w(px(24.))
+            .p_0()
+            .when(open, |arrow| arrow.bg(tint.opacity(0.10)))
+            .disabled(self.video_busy())
+            .focus_ring(false)
+            .focus_visible(move |style| style.border_1().border_color(focus_ring))
+            .track_focus(&buttons.folders);
+
+        div()
+            .id(GROUP)
+            .group(GROUP)
+            .flex()
+            .items_center()
+            .flex_none()
+            .rounded(px(REACTION_RADIUS))
+            .border_1()
+            .border_color(gpui_kit::transparent_black())
+            .hover(move |style| style.bg(surface))
+            .when(open, |group| {
+                group.bg(surface).border_color(tint.opacity(0.10))
+            })
+            .child(favorite)
+            .child(
+                div()
+                    .id("divider")
+                    .h(px(16.))
+                    .w(px(1.))
+                    .flex_none()
+                    .group_hover(GROUP, move |style| style.bg(divider))
+                    .when(open, |line| line.bg(divider)),
+            )
+            .child(self.folders_popover(site, arrow, cx))
     }
 
     fn triple_button(&self, tripled: bool, cx: &Context<Self>) -> Stateful<gpui_kit::Div> {
@@ -759,14 +807,20 @@ impl DetailView {
             .absolute()
             .inset_0()
         });
+        let accent: Hsla = rgb(self.palette.accent).into();
         let button = self
-            .reaction_button("triple-video", "flash", "长按三连", None, tripled)
+            .reaction_button("triple-video", "flash", "长按三连", None, false)
             .tooltip("按住完成点赞、投币和收藏")
-            .when(!tripled, |button| {
-                button
-                    .bg(rgb(self.palette.hover))
-                    .text_color(rgb(self.palette.accent))
-            })
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .foreground(accent)
+                    .hover(accent.opacity(0.20))
+                    .active(accent.opacity(0.24)),
+            )
+            .rounded(px(REACTION_RADIUS))
+            .bg(accent.opacity(if tripled { 0.18 } else { 0.12 }))
+            .border_1()
+            .border_color(accent.opacity(0.16))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, _, window, cx| {
@@ -911,6 +965,7 @@ impl DetailView {
                     .child(
                         div()
                             .font_features(crate::ui::tabular_numbers())
+                            .text_color(rgb(self.palette.muted))
                             .child(crate::ui::reaction_count(count)),
                     )
             })
@@ -1239,32 +1294,40 @@ impl DetailView {
 
 fn paint_triple_trace(bounds: Bounds<Pixels>, frame: &TripleFrame, window: &mut Window) {
     const INSET: f32 = 1.5;
-    let radius = f32::from(bounds.size.height) / 2. - INSET;
-    let straight = f32::from(bounds.size.width - bounds.size.height);
-    if radius <= 0. || straight < 0. || frame.progress <= 0. {
+    let width = f32::from(bounds.size.width) - 2. * INSET;
+    let height = f32::from(bounds.size.height) - 2. * INSET;
+    let radius = (REACTION_RADIUS - INSET).min(width / 2.).min(height / 2.);
+    if radius <= 0. || frame.progress <= 0. {
         return;
     }
 
+    let horizontal = width - 2. * radius;
+    let vertical = height - 2. * radius;
     let quarter = PI / 2. * radius;
-    let perimeter = 4. * quarter + 2. * straight;
+    let perimeter = 4. * quarter + 2. * (horizontal + vertical);
     let end = perimeter * frame.progress;
-    let center = bounds.origin + point(px(INSET + radius), bounds.size.height / 2.);
+    let origin = bounds.origin + point(px(INSET), px(INSET));
+    let sides = [
+        (point(0., radius), point(0., 1.), vertical),
+        (point(radius, height), point(1., 0.), horizontal),
+        (point(width, height - radius), point(0., -1.), vertical),
+        (point(width - radius, 0.), point(-1., 0.), horizontal),
+    ];
     let at = |distance: f32| {
-        let (x, y) = if distance < quarter {
-            let angle = distance / radius;
-            (-radius * angle.cos(), radius * angle.sin())
-        } else if distance < quarter + straight {
-            (distance - quarter, radius)
-        } else if distance < 3. * quarter + straight {
-            let angle = (distance - quarter - straight) / radius;
-            (straight + radius * angle.sin(), radius * angle.cos())
-        } else if distance < 3. * quarter + 2. * straight {
-            (3. * quarter + 2. * straight - distance, -radius)
-        } else {
-            let angle = (distance - 3. * quarter - 2. * straight) / radius;
-            (-radius * angle.sin(), -radius * angle.cos())
-        };
-        center + point(px(x), px(y))
+        let mut distance = (distance + vertical / 2.).rem_euclid(perimeter);
+        for (start, direction, length) in sides {
+            if distance <= length + quarter {
+                let angle = ((distance - length).max(0.)) / radius;
+                let (sin, cos) = angle.sin_cos();
+                let forward = distance.min(length) + radius * sin;
+                let inward = radius * (1. - cos);
+                let x = start.x + direction.x * forward + direction.y * inward;
+                let y = start.y + direction.y * forward - direction.x * inward;
+                return origin + point(px(x), px(y));
+            }
+            distance -= length + quarter;
+        }
+        origin + point(px(0.), px(radius))
     };
     let mut stroke = |start: f32, width: f32, color: Hsla| {
         let mut path = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
