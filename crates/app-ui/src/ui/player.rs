@@ -264,7 +264,12 @@ impl gpui_kit::RenderOnce for Waiting {
                         .bg(rgba(color::OVERLAY))
                         .text_color(rgb(color::INK))
                         .when(!cx.reduce_motion(), |pill| {
-                            pill.child(gpui_kit::component::spinner::Spinner::new().small())
+                            pill.child(gpui_kit::component::spinner::Spinner::new().small().ease(
+                                |turn| {
+                                    turn - 0.32 * (turn * std::f32::consts::TAU).sin()
+                                        / std::f32::consts::TAU
+                                },
+                            ))
                         })
                         .child(self.0),
                 )

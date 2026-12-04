@@ -2,24 +2,36 @@ use std::{collections::BTreeSet, fs, io::Write, num::NonZeroU64};
 
 use app_core::{accounts::Purpose, links::SpaceLink};
 use gpui_kit::{
-    ClipboardItem, Context, Div, Entity, PathPromptOptions, Subscription, Task, Window,
+    Anchor, ClipboardItem, Context, Div, Entity, FontWeight, PathPromptOptions, ScrollHandle,
+    Stateful, Subscription, Task, Window,
+    accesskit::Role,
+    assets::IconName,
     base::input::{InputEvent, InputState},
     component::{
-        Disableable, Sizable,
+        Sizable,
         button::{Button, ButtonVariants},
         input::Input,
+        menu::{DropdownMenu, PopupMenuItem},
     },
     div,
     prelude::*,
-    rgb,
+    rems, rgb,
 };
 use tempfile::NamedTempFile;
 
 use crate::{
     LocalHistory, MainView,
-    account_view::{self, AccountChanges},
+    account_view::AccountChanges,
+    navigation::MineTab,
     relations_view::{RelationsEvent, RelationsView},
-    ui::Palette,
+    settings_view::Section,
+    ui::{
+        Palette,
+        page::{
+            PageHeader, RowActions, empty_state, icon_button, interactive_row, underline_tab,
+            underline_tabs,
+        },
+    },
 };
 
 enum Tab {
@@ -99,158 +111,243 @@ impl MainView {
         cx.notify();
     }
 
-    pub(super) fn blacklist_controls(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+    pub(super) fn blacklist_page(
+        &self,
+        scroll: &ScrollHandle,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let local = matches!(self.blacklist.tab, Tab::Local);
-        let tabs = crate::settings_view::segmented(
-            "blacklist-tabs",
-            [(true, "本地黑名单"), (false, "平台黑名单")],
-            local,
-            |view, local, window, cx| {
-                if local {
-                    view.blacklist.tab = Tab::Local;
-                    cx.notify();
-                } else {
-                    view.show_platform_blacklist(window, cx);
-                }
-            },
-            cx,
-        );
-        let body = match &self.blacklist.tab {
-            Tab::Local => self.local_blacklist_controls(palette, cx),
-            Tab::Platform { list, .. } => match list {
-                PlatformList::SignIn => row().child("登录主账号以查看平台黑名单。").child(
-                    Button::new("blacklist-sign-in")
-                        .secondary()
-                        .outline()
-                        .label("账号与登录")
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            account_view::open_or_focus(&mut view.account_window, cx);
-                        })),
-                ),
-                PlatformList::Failed(error) => row().child(error.clone()).child(
-                    Button::new("retry-platform-blacklist")
-                        .label("重试")
-                        .on_click(cx.listener(|view, _, window, cx| {
+        let tabs = underline_tabs("blacklist-tabs").children(
+            [
+                ("blacklist-local", "本地", true),
+                ("blacklist-platform", "平台", false),
+            ]
+            .map(|(id, label, select_local)| {
+                let scroll = scroll.clone();
+                underline_tab(id, label, local == select_local, palette).on_click(cx.listener(
+                    move |view, _, window, cx| {
+                        if matches!(view.blacklist.tab, Tab::Local) == select_local {
+                            return;
+                        }
+                        scroll.set_offset(Default::default());
+                        if select_local {
+                            view.blacklist.tab = Tab::Local;
+                            cx.notify();
+                        } else {
                             view.show_platform_blacklist(window, cx);
+                        }
+                    },
+                ))
+            }),
+        );
+        let mut header = PageHeader::new(MineTab::Blacklist.label(), palette).filter(tabs);
+        if local {
+            header = header
+                .tool(
+                    Input::new(&self.blacklist.input)
+                        .accessibility_id("blacklist-uids")
+                        .cleanable(true)
+                        .small()
+                        .w(rems(14.))
+                        .max_w_full(),
+                )
+                .tool(
+                    Button::new("blacklist-import-text")
+                        .primary()
+                        .small()
+                        .label("添加")
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.import_blacklist_input(window, cx);
                         })),
-                ),
+                )
+                .action(self.blacklist_transfer_menu(cx));
+        }
+        let body = match &self.blacklist.tab {
+            Tab::Local => self.local_blacklist(palette, cx),
+            Tab::Platform { list, .. } => match list {
+                PlatformList::SignIn => div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(empty_state(
+                        IconName::Shield,
+                        "登录主账号以查看平台黑名单",
+                        None,
+                        palette,
+                    ))
+                    .child(
+                        Button::new("blacklist-sign-in")
+                            .secondary()
+                            .outline()
+                            .small()
+                            .label("账号与登录")
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.open_settings_section(Section::Accounts, window, cx);
+                            })),
+                    ),
+                PlatformList::Failed(error) => div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(empty_state(
+                        IconName::CircleAlert,
+                        "无法读取平台黑名单",
+                        Some(error),
+                        palette,
+                    ))
+                    .child(
+                        Button::new("retry-platform-blacklist")
+                            .secondary()
+                            .outline()
+                            .small()
+                            .label("重试")
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.show_platform_blacklist(window, cx);
+                            })),
+                    ),
                 PlatformList::Users(view, _events) => {
                     view.update(cx, |view, cx| view.set_palette(palette, cx));
                     div().child(view.clone())
                 }
             },
         };
-        div().flex().flex_col().gap_3().child(tabs).child(body)
+        header.layout(scroll, div().id("mine-blacklist-scroll").child(body))
     }
 
-    fn local_blacklist_controls(&self, palette: Palette, cx: &Context<Self>) -> Div {
-        let blocked = &self.home_feeds.local_blocks;
+    fn blacklist_transfer_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+        let weak = cx.weak_entity();
         let busy = self.blacklist.dialog.is_some();
+        Button::new("blacklist-transfer")
+            .secondary()
+            .outline()
+            .small()
+            .label("导入 / 导出")
+            .icon(IconName::ChevronDown)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let paste = weak.clone();
+                let import = weak.clone();
+                let copy = weak.clone();
+                let export = weak.clone();
+                menu.item(
+                    PopupMenuItem::new("从剪贴板导入").on_click(move |_, _, cx| {
+                        let parsed = cx
+                            .read_from_clipboard()
+                            .and_then(|item| item.text())
+                            .ok_or_else(|| "剪贴板中没有文本。".to_owned())
+                            .and_then(|text| parse_uids(&text));
+                        let _ = paste.update(cx, |view, cx| view.import_blacklist(parsed, cx));
+                    }),
+                )
+                .item(
+                    PopupMenuItem::new("从文件导入")
+                        .disabled(busy)
+                        .on_click(move |_, _, cx| {
+                            let _ = import.update(cx, |view, cx| view.import_blacklist_file(cx));
+                        }),
+                )
+                .separator()
+                .item(PopupMenuItem::new("复制 JSON").on_click(move |_, _, cx| {
+                    let _ = copy.update(cx, |view, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(view.blacklist_json()));
+                        view.blacklist_notice("已复制本地黑名单。".into(), cx);
+                    });
+                }))
+                .item(
+                    PopupMenuItem::new("导出 JSON 文件")
+                        .disabled(busy)
+                        .on_click(move |_, _, cx| {
+                            let _ = export.update(cx, |view, cx| view.export_blacklist_file(cx));
+                        }),
+                )
+            })
+    }
+
+    fn local_blacklist(&self, palette: Palette, cx: &Context<Self>) -> Div {
+        let blocked = &self.home_feeds.local_blocks;
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .child(
-                row()
-                    .child(
-                        div().min_w_40().flex_1().child(
-                            Input::new(&self.blacklist.input)
-                                .accessibility_id("blacklist-uids")
-                                .cleanable(true),
-                        ),
-                    )
-                    .child(
-                        Button::new("blacklist-import-text")
-                            .secondary()
-                            .outline()
-                            .label("添加 / 导入文本")
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.import_blacklist_input(window, cx)
-                            })),
-                    ),
-            )
-            .child(
-                row()
-                    .child(
-                        Button::new("blacklist-paste")
-                            .secondary()
-                            .outline()
-                            .label("从剪贴板导入")
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                let parsed = cx
-                                    .read_from_clipboard()
-                                    .and_then(|item| item.text())
-                                    .ok_or_else(|| "剪贴板中没有文本。".to_owned())
-                                    .and_then(|text| parse_uids(&text));
-                                view.import_blacklist(parsed, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("blacklist-open-file")
-                            .secondary()
-                            .outline()
-                            .label("从文件导入")
-                            .disabled(busy)
-                            .on_click(cx.listener(|view, _, _, cx| view.import_blacklist_file(cx))),
-                    )
-                    .child(
-                        Button::new("blacklist-copy")
-                            .ghost()
-                            .label("复制 JSON")
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    view.blacklist_json(),
-                                ));
-                                view.blacklist_notice("已复制本地黑名单。".into(), cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("blacklist-save-file")
-                            .secondary()
-                            .outline()
-                            .label("导出 JSON 文件")
-                            .disabled(busy)
-                            .on_click(cx.listener(|view, _, _, cx| view.export_blacklist_file(cx))),
-                    ),
-            )
-            .children(
-                self.blacklist
-                    .notice
-                    .as_ref()
-                    .map(|notice| div().text_sm().child(notice.clone())),
-            )
+            .gap_1()
+            .children(self.blacklist.notice.as_ref().map(|notice| {
+                div()
+                    .text_sm()
+                    .text_color(rgb(palette.muted))
+                    .child(notice.clone())
+            }))
             .when(blocked.is_empty(), |body| {
-                body.child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(palette.muted))
-                        .child("本地黑名单为空。"),
-                )
+                body.h_full()
+                    .child(empty_state(IconName::Shield, "本地黑名单为空", None, palette).flex_1())
             })
-            .child(row().children(blocked.iter().map(|(&uid, label)| {
-                Button::new(("remove-local-block", uid.get()))
-                    .secondary()
-                    .outline()
-                    .small()
-                    .label(format!("解除屏蔽 · {label}"))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        let result = cx.global::<LocalHistory>().store().and_then(|store| {
-                            store.unblock_author(uid).map_err(|error| error.to_string())
-                        });
-                        match result {
-                            Ok(()) => {
-                                view.refresh_local_blocks(cx);
-                                view.blacklist_notice(
-                                    format!("已解除对 UID {uid} 的本地屏蔽。"),
-                                    cx,
-                                );
-                            }
-                            Err(error) => {
-                                view.blacklist_notice(format!("无法解除本地屏蔽。{error}"), cx)
-                            }
-                        }
-                    }))
-            })))
+            .children(
+                blocked
+                    .iter()
+                    .map(|(&uid, label)| self.local_block_row(uid, label, palette, cx)),
+            )
+    }
+
+    fn local_block_row(
+        &self,
+        uid: NonZeroU64,
+        name: &str,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        interactive_row(("local-block", uid.get()), palette)
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_h_10()
+            .px_2()
+            .child(
+                div().flex().flex_1().min_w_0().child(
+                    div()
+                        .id("local-block-user")
+                        .role(Role::Link)
+                        .max_w_full()
+                        .focusable()
+                        .tab_stop(true)
+                        .cursor_pointer()
+                        .text_color(rgb(palette.ink))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .hover(move |style| style.underline().text_color(rgb(palette.accent)))
+                        .focus_visible(move |style| {
+                            style.underline().text_color(rgb(palette.accent))
+                        })
+                        .child(
+                            div()
+                                .text_ellipsis()
+                                .overflow_hidden()
+                                .child(name.to_owned()),
+                        )
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.open_space(SpaceLink::home(uid), window, cx);
+                        })),
+                ),
+            )
+            .child(
+                RowActions::default().child(
+                    icon_button("remove-local-block", IconName::ShieldOff, "解除本地屏蔽")
+                        .on_click(
+                            cx.listener(move |view, _, _, cx| view.remove_local_block(uid, cx)),
+                        ),
+                ),
+            )
+    }
+
+    fn remove_local_block(&mut self, uid: NonZeroU64, cx: &mut Context<Self>) {
+        let result = cx
+            .global::<LocalHistory>()
+            .store()
+            .and_then(|store| store.unblock_author(uid).map_err(|error| error.to_string()));
+        let notice = match result {
+            Ok(()) => {
+                self.refresh_local_blocks(cx);
+                format!("已解除对 UID {uid} 的本地屏蔽。")
+            }
+            Err(error) => format!("无法解除本地屏蔽。{error}"),
+        };
+        self.blacklist_notice(notice, cx);
     }
 
     fn blacklist_notice(&mut self, notice: String, cx: &mut Context<Self>) {
@@ -371,10 +468,6 @@ impl MainView {
         }));
         cx.notify();
     }
-}
-
-fn row() -> Div {
-    div().flex().flex_wrap().items_center().gap_2()
 }
 
 fn parse_uids(text: &str) -> Result<BTreeSet<NonZeroU64>, String> {

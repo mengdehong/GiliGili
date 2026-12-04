@@ -116,7 +116,6 @@ pub struct MediaPrefs {
 
 pub enum MediaChange {
     Volume(u16),
-    Cdn(Option<String>),
     LiveCdn(Option<String>),
     LiveDisplay(LiveDisplay),
     AudioEnd(EndBehavior),
@@ -126,7 +125,6 @@ impl MediaChange {
     pub fn apply(&self, prefs: &mut MediaPrefs) {
         match self {
             Self::Volume(level) => prefs.volume.level = (*level).min(prefs.volume.limit),
-            Self::Cdn(host) => prefs.cdn_host.clone_from(host),
             Self::LiveCdn(host) => prefs.live_cdn.clone_from(host),
             Self::LiveDisplay(display) => prefs.live_display = *display,
             Self::AudioEnd(behavior) => prefs.audio_end = *behavior,

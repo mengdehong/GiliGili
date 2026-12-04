@@ -1,23 +1,28 @@
 mod controls;
+mod danmaku;
 mod data;
 mod feed;
 mod maintenance;
 mod media;
+mod messages;
+mod playback;
 mod sections;
 mod segments;
 mod shortcuts;
 
+pub(crate) use danmaku::RuleEditor;
 pub(crate) use data::{DataRestored, DataSettings};
 pub(crate) use feed::FeedSettings;
 pub(crate) use maintenance::MaintenanceSettings;
-use sections::Section;
-pub(crate) use sections::Sections;
+pub(crate) use media::{CdnSample, CdnSettings};
+pub(crate) use messages::{EditMessagePrefs, MessageSettings};
+pub(crate) use sections::{OpenSettings, Section, Sections, more_settings};
 pub(crate) use segments::SegmentSettings;
 pub(crate) use shortcuts::ShortcutEditor;
 
 use std::num::NonZeroU64;
 
-use app_core::favorites::Folder;
+use app_core::{accounts::Purpose, favorites::Folder};
 use gpui_kit::{
     AnyElement, Context, Div, Entity, FontWeight, Stateful, Window,
     assets::IconName,
@@ -36,10 +41,10 @@ pub(crate) use controls::segmented;
 use controls::{control_border, dropdown, inset_input};
 
 use crate::{
-    LocalFont, MainView, PageContent, PageState, account_view,
+    InterfaceFonts, MainView, PageContent, PageState,
     detail::VideoIdentity,
     navigation::{
-        Destination, HomeTab, MineTab, Page,
+        Destination, HomeTab, MineTab, Page, SidebarSlot,
         chrome::{INSET, content_width},
     },
     preferences::{
@@ -58,6 +63,51 @@ const CARD_PADDING: f32 = 16.;
 
 pub(super) type FavoritePicker = Read<(NonZeroU64, Vec<Folder>)>;
 
+struct PlacementGroup {
+    title: Option<&'static str>,
+    entries: Vec<usize>,
+    reorder: bool,
+}
+
+impl PlacementGroup {
+    fn all(count: usize) -> Vec<Self> {
+        vec![Self {
+            title: None,
+            entries: (0..count).collect(),
+            reorder: true,
+        }]
+    }
+
+    fn navigation(prefs: &NavigationPrefs) -> Vec<Self> {
+        if prefs.layout == NavigationLayout::Bottom {
+            return Self::all(prefs.destinations.len());
+        }
+        SidebarSlot::ALL
+            .into_iter()
+            .map(|slot| {
+                let (title, reorder) = match slot {
+                    SidebarSlot::Main => ("侧栏主入口", true),
+                    SidebarSlot::Utilities => ("侧栏底部入口", true),
+                    SidebarSlot::Profile => ("侧栏底部头像", false),
+                    SidebarSlot::Toolbar => ("顶栏入口", false),
+                };
+                Self {
+                    title: Some(title),
+                    entries: prefs
+                        .destinations
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, entry)| {
+                            (entry.item.sidebar_slot() == slot).then_some(index)
+                        })
+                        .collect(),
+                    reorder,
+                }
+            })
+            .collect()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Card {
     Theme,
@@ -66,7 +116,13 @@ enum Card {
     Navigation,
     Home,
     Library,
+    PlaybackBehavior,
+    PlaybackFullscreen,
+    PlaybackSpeed,
     PlaybackQuality,
+    Subtitles,
+    DanmakuDisplay,
+    DanmakuRules,
     PlaybackOutput,
     PlaybackNetwork,
     CellularQuality,
@@ -74,7 +130,6 @@ enum Card {
     Recommendations,
     FeedFilters,
     Blacklist,
-    Account,
     Interactions,
     Comments,
     CommentFilters,
@@ -96,17 +151,20 @@ impl Card {
         match self {
             Self::Theme | Self::Typography | Self::Display => Section::Appearance,
             Self::Navigation | Self::Home | Self::Library => Section::Navigation,
-            Self::PlaybackQuality
+            Self::PlaybackBehavior
+            | Self::PlaybackFullscreen
+            | Self::PlaybackSpeed
+            | Self::PlaybackQuality
             | Self::PlaybackOutput
             | Self::PlaybackNetwork
             | Self::CellularQuality
             | Self::Segments => Section::Playback,
+            Self::Subtitles => Section::Subtitles,
+            Self::DanmakuDisplay | Self::DanmakuRules => Section::Danmaku,
             Self::Recommendations | Self::FeedFilters | Self::Blacklist => Section::Feed,
-            Self::Account
-            | Self::Interactions
-            | Self::Comments
-            | Self::CommentFilters
-            | Self::Dynamics => Section::Community,
+            Self::Interactions | Self::Comments | Self::CommentFilters | Self::Dynamics => {
+                Section::Community
+            }
             Self::Window | Self::Shortcuts | Self::Links | Self::Maintenance => Section::Desktop,
             Self::Connection | Self::RequestCache => Section::Network,
             Self::Files | Self::Backup | Self::WebDav | Self::Reset => Section::Data,
@@ -121,6 +179,12 @@ impl Card {
             Self::Navigation => "全局导航",
             Self::Home => "首页",
             Self::Library => "我的",
+            Self::PlaybackBehavior => "播放行为",
+            Self::PlaybackFullscreen => "全屏",
+            Self::PlaybackSpeed => "倍速",
+            Self::Subtitles => "字幕策略与样式",
+            Self::DanmakuDisplay => "弹幕渲染",
+            Self::DanmakuRules => "弹幕屏蔽规则",
             Self::PlaybackQuality => "画质与音质",
             Self::PlaybackOutput => "播放与解码",
             Self::PlaybackNetwork => "网络与缓冲",
@@ -129,7 +193,6 @@ impl Card {
             Self::Recommendations => "推荐行为",
             Self::FeedFilters => "内容过滤",
             Self::Blacklist => "黑名单",
-            Self::Account => "账号",
             Self::Interactions => "视频互动",
             Self::Comments => "评论显示与行为",
             Self::CommentFilters => "评论过滤",
@@ -154,7 +217,6 @@ impl Card {
             | Self::PlaybackNetwork
             | Self::CellularQuality => Some("修改后下次播放生效"),
             Self::Connection => Some(RESTART),
-            Self::Navigation => Some("启动页与入口排序修改后重启生效"),
             Self::Window => Some(if cfg!(target_os = "macos") {
                 "托盘图标修改后重启生效"
             } else {
@@ -187,6 +249,28 @@ impl MainView {
         let query = input.read(cx).value().trim().to_lowercase();
         let filtering = !query.is_empty();
         let selected = sections.selected();
+        let show_accounts = if filtering {
+            [Section::Accounts.label(), "已保存账号", "账号用途"]
+                .into_iter()
+                .chain(Purpose::ALL.map(Purpose::label))
+                .any(|label| label.contains(&query))
+        } else {
+            selected == Section::Accounts
+        };
+        let show_messages = if filtering {
+            [
+                Section::Messages.label(),
+                "消息入口的未读标记",
+                "收到的赞",
+                "系统通知",
+                "账号消息设置",
+                "消息屏蔽词",
+            ]
+            .into_iter()
+            .any(|label| label.contains(&query))
+        } else {
+            selected == Section::Messages
+        };
         let mine_start = settings.mine_start();
         let muted = cx.theme().foreground.alpha(0.55);
         let matches = |card: Card, title: &str| {
@@ -249,10 +333,10 @@ impl MainView {
         };
         let group = |card, title, timing, controls| row(card, title, timing, controls, true);
         let row = |card, title, timing, controls| row(card, title, timing, controls, false);
-        let font_description = cx.try_global::<LocalFont>().map_or_else(
-            || RESTART.to_owned(),
-            |font| format!("当前字体 {}。{RESTART}", font.0),
-        );
+        let fonts = cx.global::<InterfaceFonts>();
+        let system_font = format!("默认 · {}", fonts.default);
+        let selected_font = fonts.selected(settings).map(str::to_owned);
+        let shown_font = selected_font.clone().unwrap_or_else(|| system_font.clone());
         let options = [
             row(
                 Card::Theme,
@@ -299,8 +383,46 @@ impl MainView {
             ),
             row(
                 Card::Typography,
+                "界面字体",
+                "",
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap_1()
+                    .child(
+                        dropdown(
+                            "interface-font",
+                            "界面字体",
+                            std::iter::once((None, system_font)).chain(
+                                fonts
+                                    .installed
+                                    .iter()
+                                    .map(|family| (Some(family.clone()), family.clone())),
+                            ),
+                            (selected_font, shown_font),
+                            |view, font, window, cx| {
+                                view.edit_settings(window, cx, |settings| {
+                                    settings.font_family = font
+                                });
+                            },
+                            cx,
+                        )
+                        .searchable(),
+                    )
+                    .child(
+                        div()
+                            .font_family(fonts.resolve(settings).to_owned())
+                            .text_sm()
+                            .text_color(rgb(palette.muted))
+                            .child("哔哩哔哩 · Aa 123"),
+                    )
+                    .into_any_element(),
+            ),
+            row(
+                Card::Typography,
                 "自定义字体文件",
-                &font_description,
+                RESTART,
                 self.font_file_controls(cx).into_any_element(),
             ),
             row(
@@ -384,7 +506,7 @@ impl MainView {
             row(
                 Card::Navigation,
                 "默认启动页",
-                "",
+                RESTART,
                 dropdown(
                     "startup-page",
                     "默认启动页",
@@ -412,7 +534,9 @@ impl MainView {
                     settings.mine_tabs().map(|tab| (tab, tab.label())),
                     (mine_start, mine_start.label()),
                     |view, tab, window, cx| {
-                        view.edit_settings(window, cx, |settings| settings.navigation.mine_start = tab)
+                        view.edit_settings(window, cx, |settings| {
+                            settings.navigation.mine_start = tab
+                        })
                     },
                     cx,
                 )
@@ -421,16 +545,13 @@ impl MainView {
             group(
                 Card::Navigation,
                 "全局导航入口显隐与排序",
-                if settings.navigation.layout == NavigationLayout::Sidebar {
-                    "侧栏分组排序，搜索位于顶栏，头像位于底部"
-                } else {
-                    ""
-                },
+                "",
                 self.order_editor(
                     &settings.navigation.destinations,
                     |settings| &mut settings.navigation.destinations,
                     Destination::label,
                     |entry| entry.item == Destination::Settings,
+                    PlacementGroup::navigation(&settings.navigation),
                     "destination",
                     cx,
                 )
@@ -488,7 +609,7 @@ impl MainView {
             group(
                 Card::Home,
                 "首页标签页显隐与排序",
-                RESTART,
+                "",
                 self.order_editor(
                     &settings.navigation.home_views,
                     |settings| &mut settings.navigation.home_views,
@@ -503,6 +624,7 @@ impl MainView {
                                 .count()
                                 == 1
                     },
+                    PlacementGroup::all(settings.navigation.home_views.len()),
                     "home-tab",
                     cx,
                 )
@@ -602,20 +724,6 @@ impl MainView {
                     .outline()
                     .on_click(cx.listener(|view, _, window, cx| {
                         view.open_page(Page::Mine(MineTab::Blacklist), window, cx);
-                    }))
-                    .into_any_element(),
-            ),
-            row(
-                Card::Account,
-                "账号与用途",
-                "管理登录、推荐、取流和观看记录使用的身份",
-                Button::new("open-settings-accounts")
-                    .label("管理账号")
-                    .icon(IconName::CircleUser)
-                    .secondary()
-                    .outline()
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        account_view::open_or_focus(&mut view.account_window, cx)
                     }))
                     .into_any_element(),
             ),
@@ -1078,6 +1186,26 @@ impl MainView {
                         .into_any_element(),
                 )
             });
+        let playback = if filtering || matches!(selected, Section::Playback | Section::Subtitles) {
+            self.playback_rows(palette, cx)
+        } else {
+            Vec::new()
+        };
+        let danmaku = if filtering || selected == Section::Danmaku {
+            self.danmaku_rows(palette, cx)
+        } else {
+            Vec::new()
+        };
+        let player = playback.into_iter().chain(danmaku).filter_map(
+            |(card, title, description, controls)| {
+                if card == Card::DanmakuRules || matches!(title, "字幕预览" | "自定义倍速")
+                {
+                    group(card, title, description, controls)
+                } else {
+                    row(card, title, description, controls)
+                }
+            },
+        );
         let media =
             self.media_rows(cx)
                 .into_iter()
@@ -1102,6 +1230,7 @@ impl MainView {
             .into_iter()
             .flatten()
             .chain(library)
+            .chain(player)
             .chain(media)
             .chain(pgc_segments)
             .chain(sponsor_block)
@@ -1126,23 +1255,6 @@ impl MainView {
                     .size(px(14. * scale))
                     .text_color(rgb(palette.muted)),
             )
-            .when(input.read(cx).value().is_empty(), |input| {
-                input.suffix(
-                    div()
-                        .flex_none()
-                        .border_1()
-                        .border_color(control_border(cx))
-                        .rounded(px(4. * scale))
-                        .px_1()
-                        .text_size(px(11. * scale))
-                        .line_height(px(16. * scale))
-                        .text_color(rgb(palette.muted))
-                        .child(crate::shortcuts::display_key(
-                            crate::shortcuts::SETTINGS_SEARCH,
-                            cx.platform_info().os,
-                        )),
-                )
-            })
             .cleanable(true)
             .accessibility_id("settings-search");
         let (sidebar_search, compact_controls) = if let Some(width) = sidebar {
@@ -1204,13 +1316,27 @@ impl MainView {
                                     div().text_sm().text_color(muted).child(message.to_owned())
                                 }))
                             })
-                            .when(cards.is_empty(), |rows| {
-                                rows.child(ui::notice(
-                                    palette,
-                                    "没有匹配的设置",
-                                    Some("试试其他关键词。"),
-                                ))
+                            .when(show_accounts, |content| {
+                                self.account_view.update(cx, |accounts, cx| {
+                                    accounts.set_layout(reading_width * scale, palette, cx)
+                                });
+                                content.child(self.account_view.clone())
                             })
+                            .when(show_messages, |content| {
+                                self.message_settings
+                                    .update(cx, |settings, cx| settings.set_palette(palette, cx));
+                                content.child(self.message_settings.clone())
+                            })
+                            .when(
+                                cards.is_empty() && !show_accounts && !show_messages,
+                                |rows| {
+                                    rows.child(ui::notice(
+                                        palette,
+                                        "没有匹配的设置",
+                                        Some("试试其他关键词。"),
+                                    ))
+                                },
+                            )
                             .children(cards.into_iter().map(|(card, rows)| {
                                 let detail = match card {
                                     Card::Segments
@@ -1481,99 +1607,124 @@ impl MainView {
         entries_mut: fn(&mut Settings) -> &mut Vec<Placement<T>>,
         label: fn(T) -> &'static str,
         keep_visible: impl Fn(&Placement<T>) -> bool,
+        groups: Vec<PlacementGroup>,
         id: &'static str,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        div().id(id).flex().flex_col().gap_2().child(
-            div()
-                .flex()
-                .flex_col()
-                .rounded_md()
-                .border_1()
-                .border_color(control_border(cx))
-                .bg(cx.theme().background)
-                .children(entries.iter().enumerate().map(|(index, entry)| {
-                    let title = label(entry.item);
-                    let required = keep_visible(entry);
-                    let change_visibility = Switch::new(("visibility", index))
-                        .disabled(required)
-                        .accessibility_label(format!("显示{title}"))
-                        .checked(entry.visible)
-                        .on_change(cx.listener(move |view, &checked, window, cx| {
-                            view.edit_settings(window, cx, |settings| {
-                                entries_mut(settings)[index].visible = checked;
-                            });
-                        }));
-                    div()
-                        .id(("placement", index))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .flex_wrap()
-                        .gap_2()
-                        .px_2()
-                        .py_0p5()
-                        .when(index > 0, |row| {
-                            row.border_t_1().border_color(control_border(cx))
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
+        div()
+            .id(id)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .children(groups.into_iter().map(|group| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(group.title.map(|title| {
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(title)
+                    }))
+                    .child(
+                        div()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(control_border(cx))
+                            .bg(cx.theme().background)
+                            .children(group.entries.iter().enumerate().map(
+                                |(position, &index)| {
+                                    let entry = &entries[index];
+                                    let title = label(entry.item);
                                     div()
-                                        .w_6()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .font_family(cx.theme().mono_font_family.clone())
-                                        .child((index + 1).to_string()),
-                                )
-                                .child(div().text_sm().child(title)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(change_visibility)
-                                .children(
-                                    [
-                                        (-1isize, IconName::ArrowUp, "上移"),
-                                        (1, IconName::ArrowDown, "下移"),
-                                    ]
-                                    .map(
-                                        |(step, icon, action)| {
-                                            let target = index
-                                                .checked_add_signed(step)
-                                                .filter(|&target| target < entries.len());
-                                            Button::new((action, index))
-                                                .ghost()
-                                                .icon(icon)
-                                                .size(rems(1.75))
-                                                .disabled(target.is_none())
-                                                .tooltip(format!("{action} {title}"))
-                                                .accessibility_label(format!("{action} {title}"))
-                                                .on_click(cx.listener(
-                                                    move |view, _, window, cx| {
-                                                        if let Some(target) = target {
-                                                            view.edit_settings(
-                                                                window,
-                                                                cx,
-                                                                |settings| {
-                                                                    entries_mut(settings)
-                                                                        .swap(index, target)
-                                                                },
-                                                            );
-                                                        }
-                                                    },
-                                                ))
-                                        },
-                                    ),
-                                ),
-                        )
-                })),
-        )
+                                        .id(("placement", index))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .px_3()
+                                        .py_1()
+                                        .when(position > 0, |row| {
+                                            row.border_t_1().border_color(control_border(cx))
+                                        })
+                                        .child(div().text_sm().child(title))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    Switch::new(("visibility", index))
+                                                        .disabled(keep_visible(entry))
+                                                        .accessibility_label(format!("显示{title}"))
+                                                        .checked(entry.visible)
+                                                        .on_change(cx.listener(
+                                                            move |view, &checked, window, cx| {
+                                                                view.edit_settings(
+                                                                    window,
+                                                                    cx,
+                                                                    |settings| {
+                                                                        entries_mut(settings)
+                                                                            [index]
+                                                                            .visible = checked;
+                                                                    },
+                                                                );
+                                                            },
+                                                        )),
+                                                )
+                                                .when(group.reorder, |controls| {
+                                                    controls.children(
+                                                        [
+                                                            (-1, IconName::ArrowUp, "上移"),
+                                                            (1, IconName::ArrowDown, "下移"),
+                                                        ]
+                                                        .map(|(step, icon, action)| {
+                                                            let target = position
+                                                                .checked_add_signed(step)
+                                                                .and_then(|position| {
+                                                                    group.entries.get(position)
+                                                                })
+                                                                .copied();
+                                                            Button::new((action, index))
+                                                                .ghost()
+                                                                .icon(icon)
+                                                                .size(rems(1.75))
+                                                                .disabled(target.is_none())
+                                                                .tooltip(format!(
+                                                                    "{action} {title}"
+                                                                ))
+                                                                .accessibility_label(format!(
+                                                                    "{action} {title}"
+                                                                ))
+                                                                .on_click(cx.listener(
+                                                                    move |view, _, window, cx| {
+                                                                        if let Some(target) = target
+                                                                        {
+                                                                            view.edit_settings(
+                                                                                window,
+                                                                                cx,
+                                                                                |settings| {
+                                                                                    entries_mut(
+                                                                                        settings,
+                                                                                    )
+                                                                                    .swap(
+                                                                                        index,
+                                                                                        target,
+                                                                                    );
+                                                                                },
+                                                                            );
+                                                                        }
+                                                                    },
+                                                                ))
+                                                        }),
+                                                    )
+                                                }),
+                                        )
+                                },
+                            )),
+                    )
+            }))
     }
 }
 

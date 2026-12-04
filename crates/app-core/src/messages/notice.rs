@@ -22,12 +22,36 @@ impl NoticeKind {
 }
 
 #[derive(Clone, Debug)]
+pub struct NoticeActor {
+    pub name: String,
+    pub avatar: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NoticeSubject {
+    Comment,
+    Dynamic,
+    Video,
+    #[default]
+    Unknown,
+}
+
+#[derive(Clone, Debug)]
+pub enum SystemNoticeSegment {
+    Text(String),
+    Link { label: String, url: String },
+}
+
+#[derive(Clone, Debug)]
 pub struct Notification {
     pub kind: NoticeKind,
-    pub names: Vec<String>,
-    pub avatar: Option<String>,
+    pub actors: Vec<NoticeActor>,
     pub title: String,
     pub content: String,
+    pub subject: NoticeSubject,
+    pub quoted_reply: Option<String>,
+    pub cover: Option<String>,
+    pub system_segments: Vec<SystemNoticeSegment>,
     pub url: Option<String>,
     pub timestamp: String,
     pub likes: u64,

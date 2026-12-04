@@ -10,27 +10,30 @@ use app_core::{
 };
 use gpui_kit::{
     Action, Anchor, AnyElement, App, BoxShadow, ClickEvent, Context, Div, ElementId, FontWeight,
-    PromptLevel, Stateful, Task, Window, WindowButton, WindowButtonLayout,
+    MouseButton, Stateful, StyleRefinement, Window, WindowButton, WindowButtonLayout,
     assets::IconName,
     base::{LayoutDirection, LogicalStyledExt, Tab, Tabs, animation::ease_out_cubic},
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable, Size, TITLE_BAR_HEIGHT, TitleBar,
+        WindowExt,
         button::{Button, ButtonVariants},
-        menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+        popover::{Popover, PopoverState},
     },
     div, point,
     prelude::*,
     px, rgb,
 };
 
-use super::{Destination, HomeTab, Page, Route};
+use super::{Destination, HomeTab, Page, PrimaryNavigationPosition, Route, SidebarSlot};
 use crate::{
-    Back, Forward, MainView, NavigateRoot, Search,
-    account_view::{self, AccountChanges, SavedAccounts},
+    Back, Forward, MainView, NavigatePrimary, Search,
+    account_view::{self, AccountChanges, AccountView},
     application,
     incognito::Incognito,
     messages_view,
     preferences::NavigationLayout,
+    settings_view::{OpenSettings, Section},
     ui::{
         self, Palette,
         split::{HandleEdge, horizontal_split_handle},
@@ -234,128 +237,6 @@ impl Sidebar {
     }
 }
 
-pub(crate) struct NavigationAccount {
-    saved: Result<SavedAccounts, String>,
-    revision: u64,
-    summary: Option<ProfileSummary>,
-    summary_request: Option<Task<()>>,
-}
-
-impl NavigationAccount {
-    pub(crate) fn new(cx: &Context<MainView>) -> Self {
-        let mut account = Self {
-            saved: Self::read(cx),
-            revision: AccountChanges::revision(cx, Purpose::Main),
-            summary: None,
-            summary_request: None,
-        };
-        account.load_summary(cx);
-        account
-    }
-
-    pub(crate) fn refresh(&mut self, cx: &mut Context<MainView>) {
-        let previous = self.identity();
-        self.saved = Self::read(cx);
-        let account_changed = previous != self.identity();
-        let revision = AccountChanges::revision(cx, Purpose::Main);
-        if account_changed {
-            self.summary = None;
-        }
-        if account_changed || revision != self.revision {
-            self.revision = revision;
-            self.load_summary(cx);
-        }
-        cx.notify();
-    }
-
-    fn load_summary(&mut self, cx: &Context<MainView>) {
-        let Identity::Saved(uid) = self.identity() else {
-            self.summary_request = None;
-            return;
-        };
-        let api = application(cx);
-        self.summary_request = Some(cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { api.account_summary(uid) })
-                .await;
-            let _ = view.update(cx, |view, cx| {
-                view.navigation_account.summary_request = None;
-                match result {
-                    Ok(summary) => {
-                        view.navigation_account.summary = Some(summary);
-                        cx.notify();
-                    }
-                    Err(error) => account_view::log_summary_error(uid, &error),
-                }
-            });
-        }));
-    }
-
-    fn read(cx: &App) -> Result<SavedAccounts, String> {
-        SavedAccounts::read(application(cx).accounts()?.as_ref())
-    }
-
-    fn identity(&self) -> Identity {
-        self.saved
-            .as_ref()
-            .map_or(Identity::Guest, |saved| saved.selected(Purpose::Main))
-    }
-
-    pub(crate) fn name(&self) -> String {
-        match &self.saved {
-            Ok(saved) => match self.identity() {
-                Identity::Guest => "游客".into(),
-                identity => saved.label(identity),
-            },
-            Err(_) => "账号不可用".into(),
-        }
-    }
-
-    pub(crate) fn avatar(&self) -> Option<&String> {
-        self.summary.as_ref()?.avatar.as_ref()
-    }
-
-    pub(crate) fn level(&self) -> Option<u8> {
-        self.summary.as_ref()?.level
-    }
-
-    pub(crate) fn purpose_status(&self) -> Option<(String, String)> {
-        let saved = self.saved.as_ref().ok()?;
-        let main = self.identity();
-        if saved
-            .assignments
-            .iter()
-            .all(|&(_, identity)| identity == main)
-        {
-            return None;
-        }
-        let summary = saved
-            .assignments
-            .iter()
-            .filter(|&&(purpose, identity)| purpose == Purpose::Main || identity != main)
-            .map(|&(purpose, identity)| {
-                let label = match purpose {
-                    Purpose::Main => "主",
-                    Purpose::History => "记",
-                    Purpose::Recommendations => "推",
-                    Purpose::Playback => "流",
-                };
-                let name = saved.label(identity).chars().take(4).collect::<String>();
-                format!("{label} {name}")
-            })
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let details = saved
-            .assignments
-            .iter()
-            .map(|&(purpose, identity)| format!("{} · {}", purpose.label(), saved.label(identity)))
-            .collect::<Vec<_>>()
-            .join("\n");
-        Some((summary, details))
-    }
-}
-
 impl MainView {
     pub(crate) fn sidebar_layout(
         &mut self,
@@ -416,23 +297,20 @@ impl MainView {
             label_reveal,
         } = layout;
         let destinations = self
-            .launch_navigation
+            .settings
+            .navigation
             .destinations
             .iter()
             .filter(|entry| entry.visible)
             .map(|entry| entry.item);
-        let main = destinations.clone().filter(|destination| {
-            matches!(
-                destination,
-                Destination::Home | Destination::Dynamics | Destination::Live | Destination::Anime
-            )
-        });
+        let main = self.settings.navigation.primary_destinations();
         let tools = destinations
             .clone()
-            .filter(|destination| {
-                matches!(destination, Destination::Messages | Destination::Settings)
-            })
-            .chain(destinations.filter(|&destination| destination == Destination::Me));
+            .filter(|destination| destination.sidebar_slot() == SidebarSlot::Utilities)
+            .chain(
+                destinations
+                    .filter(|destination| destination.sidebar_slot() == SidebarSlot::Profile),
+            );
         div()
             .flex()
             .flex_none()
@@ -517,7 +395,8 @@ impl MainView {
     ) -> Div {
         let scale = self.settings.scale();
         let mut destinations: Vec<_> = self
-            .launch_navigation
+            .settings
+            .navigation
             .destinations
             .iter()
             .filter(|entry| entry.visible)
@@ -603,8 +482,12 @@ impl MainView {
             0
         };
         let me = destination == Destination::Me;
+        let account = me.then(|| self.main_account(cx));
         let icon_size = px(if bottom { 16. } else { SIDEBAR_ICON } * scale);
-        let icon = match self.navigation_account.avatar().filter(|_| me) {
+        let avatar = account
+            .as_ref()
+            .and_then(|(_, summary)| summary.and_then(|summary| summary.avatar.as_ref()));
+        let icon = match avatar {
             Some(url) => ui::avatar(Some(url))
                 .size(icon_size)
                 .flex_none()
@@ -619,12 +502,8 @@ impl MainView {
                 icon.size(icon_size).into_any_element()
             }
         };
-        let label = if me {
-            format!(
-                "{} · {}",
-                destination.label(),
-                self.navigation_account.name()
-            )
+        let label = if let Some((name, _)) = account {
+            format!("{} · {name}", destination.label())
         } else {
             messages_view::count_label(destination.label(), unread)
         };
@@ -637,15 +516,12 @@ impl MainView {
             scale,
             palette,
         )
-        .when(
-            matches!(
-                destination,
-                Destination::Home | Destination::Dynamics | Destination::Live | Destination::Anime
-            ),
-            |button| {
+        .when_some(
+            PrimaryNavigationPosition::of(destination, &self.settings.navigation),
+            |button, position| {
                 button.tooltip_with_action(
                     destination.label(),
-                    &NavigateRoot(destination),
+                    &NavigatePrimary(position),
                     Some("GiliGili"),
                 )
             },
@@ -654,11 +530,19 @@ impl MainView {
         .accessibility_label(label)
         .on_click(cx.listener(move |view, _, window, cx| view.navigate(destination, window, cx)));
         let button = if me {
-            div()
-                .id("mine-avatar")
-                .child(button)
-                .context_menu(self.account_menu(cx))
-                .into_any_element()
+            let anchor = if bottom {
+                Anchor::BottomRight
+            } else {
+                Anchor::LeftCenter
+            };
+            self.account_popover(
+                "navigation-accounts",
+                button,
+                anchor,
+                MouseButton::Right,
+                palette,
+            )
+            .into_any_element()
         } else {
             button.into_any_element()
         };
@@ -673,67 +557,37 @@ impl MainView {
             }))
     }
 
-    fn account_menu(
-        &self,
-        cx: &Context<Self>,
-    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
-        let manage = cx.weak_entity();
-        let options = self
-            .navigation_account
-            .saved
-            .as_ref()
-            .ok()
-            .filter(|saved| !saved.accounts.is_empty())
-            .map(|saved| {
-                account_view::identity_options(&saved.accounts)
-                    .map(|(identity, name)| {
-                        let selected = saved
-                            .assignments
-                            .iter()
-                            .all(|&(_, current)| current == identity);
-                        (identity, name, selected)
-                    })
-                    .collect::<Vec<_>>()
-            });
-        move |menu, _, _| {
-            let view = manage.clone();
-            let menu = menu.item(
-                PopupMenuItem::new("账号与登录")
-                    .icon(IconName::CircleUser)
-                    .on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |view, cx| {
-                            account_view::open_or_focus(&mut view.account_window, cx);
-                        });
-                    }),
-            );
-            let Some(options) = &options else {
-                return menu;
-            };
-            options.iter().fold(
-                menu.separator().label("切换全部用途"),
-                |menu, (identity, name, selected)| {
-                    let identity = *identity;
-                    menu.item(
-                        PopupMenuItem::new(name.clone())
-                            .checked(*selected)
-                            .on_click(move |_, window, cx| {
-                                let result = application(cx).accounts().and_then(|store| {
-                                    AccountChanges::switch(store.as_ref(), None, identity, cx)
-                                });
-                                if let Err(error) = result {
-                                    let _ = window.prompt(
-                                        PromptLevel::Warning,
-                                        "无法切换账号",
-                                        Some(&error),
-                                        &["关闭"],
-                                        cx,
-                                    );
-                                }
-                            }),
-                    )
-                },
-            )
+    pub(crate) fn main_account<'a>(&self, cx: &'a App) -> (String, Option<&'a ProfileSummary>) {
+        let accounts = self.account_view.read(cx);
+        match accounts.snapshot() {
+            Ok(saved) => match saved.selected(Purpose::Main) {
+                Identity::Guest => ("游客".into(), None),
+                identity => (saved.label(identity), accounts.summary(identity)),
+            },
+            Err(_) => ("账号不可用".into(), None),
         }
+    }
+
+    pub(crate) fn account_popover(
+        &self,
+        id: &'static str,
+        trigger: Button,
+        anchor: Anchor,
+        mouse_button: MouseButton,
+        palette: Palette,
+    ) -> Popover {
+        let accounts = self.account_view.clone();
+        let scale = self.settings.scale();
+        Popover::new(id)
+            .anchor(anchor)
+            .offset(px(6. * scale))
+            .mouse_button(mouse_button)
+            .trigger_style(StyleRefinement::default().w_full())
+            .trigger(trigger)
+            .p_1()
+            .content(move |_, window, cx| {
+                account_menu(accounts.read(cx), scale, palette, window, cx)
+            })
     }
 
     pub(crate) fn style_toolbar_titlebar(
@@ -765,8 +619,20 @@ impl MainView {
     ) -> Stateful<Div> {
         let route = self.history.current();
         let search = self.current_search();
+        let home_menu = match route {
+            Route::List(Page::Home(tab), _) => self.home_feed_menu(*tab, cx),
+            _ => None,
+        };
         let mut actions = Vec::new();
-        if search.is_none() {
+        if search.is_none()
+            && self.settings.navigation.layout == NavigationLayout::Sidebar
+            && self
+                .settings
+                .navigation
+                .destinations
+                .iter()
+                .any(|entry| entry.visible && entry.item.sidebar_slot() == SidebarSlot::Toolbar)
+        {
             actions.push(ToolbarButton::icon(
                 Self::icon_button("global-search", IconName::Search, "搜索", TOOLBAR_BUTTON)
                     .tooltip_with_action("搜索", &Search, Some("GiliGili"))
@@ -798,8 +664,8 @@ impl MainView {
                         })),
                     ));
                 }
-                actions.extend(self.home_feed_actions(tab, cx));
-                self.launch_navigation
+                self.settings
+                    .navigation
                     .home_views
                     .iter()
                     .filter(|entry| entry.visible)
@@ -831,14 +697,28 @@ impl MainView {
             }
             _ => Vec::new(),
         };
-        if cx.global::<Incognito>().is_enabled()
-            || route.mine_tab().is_some()
-        {
-            actions.push(ToolbarButton::icon(self.incognito_button(0., cx)));
-        }
         if let Some(search) = search {
             actions.push(search.read(cx).toolbar_action(search, window));
         }
+        let owner = cx.weak_entity();
+        actions.push(
+            ToolbarButton::icon(
+                Self::icon_button(
+                    "window-options",
+                    IconName::Ellipsis,
+                    "更多选项",
+                    TOOLBAR_BUTTON,
+                )
+                .selected(cx.global::<Incognito>().is_enabled()),
+            )
+            .menu(move |menu, window, cx| {
+                let menu = match &home_menu {
+                    Some(build) => build(menu, window, cx).separator(),
+                    None => menu,
+                };
+                Self::incognito_menu(menu, &owner, cx)
+            }),
+        );
 
         let viewport = f32::from(window.viewport_size().width);
         let (start, end) = if titlebar {
@@ -1188,6 +1068,181 @@ pub(crate) fn toolbar_tabs_menu(
         }
         menu
     })
+}
+
+fn account_menu(
+    accounts: &AccountView,
+    scale: f32,
+    palette: Palette,
+    window: &Window,
+    cx: &Context<PopoverState>,
+) -> Div {
+    let viewport = window.viewport_size();
+    let title = |label: &'static str| {
+        div()
+            .px_2()
+            .py_1()
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(palette.muted))
+            .child(label)
+    };
+    let button = |id: ElementId| {
+        Button::new(id)
+            .ghost()
+            .flex_none()
+            .w_full()
+            .h(px(34. * scale))
+            .px_2()
+    };
+    let action = |id: &'static str, icon, label: &'static str| {
+        button(id.into()).accessibility_label(label).child(
+            div()
+                .flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .child(Icon::new(icon).size(px(16. * scale)))
+                .child(div().truncate().child(label)),
+        )
+    };
+    let mut menu = div()
+        .max_w(px(288. * scale).min((viewport.width - px(40.)).max(px(1.))))
+        .flex()
+        .flex_col()
+        .child(title("切换当前账号（全部用途）"));
+    if let Ok(saved) = accounts.snapshot() {
+        let main = saved.selected(Purpose::Main);
+        let mut split = saved
+            .assignments
+            .iter()
+            .copied()
+            .filter(|&(_, identity)| identity != main)
+            .peekable();
+        let is_split = split.peek().is_some();
+        let choices = saved.accounts.iter().map(|account| {
+            (
+                Identity::Saved(account.mid),
+                ("switch-account", account.mid.get()).into(),
+                account.name.as_str(),
+            )
+        });
+        let rows =
+            choices
+                .chain([(Identity::Guest, "switch-guest".into(), "匿名 / 游客模式")])
+                .map(|(identity, id, name)| {
+                    let selected = !is_split && identity == main;
+                    let profile = accounts.summary(identity);
+                    let avatar = profile.and_then(|profile| profile.avatar.as_ref());
+                    let level = profile.and_then(|profile| profile.level);
+                    button(id)
+                        .accessibility_label(if selected {
+                            format!("{name}，当前全部用途")
+                        } else {
+                            name.to_owned()
+                        })
+                        .on_click(cx.listener(move |state, _, window, cx| {
+                            state.dismiss(window, cx);
+                            let result = application(cx).accounts().and_then(|store| {
+                                AccountChanges::switch(store.as_ref(), None, identity, cx)
+                            });
+                            if let Err(error) = result {
+                                window.push_notification(format!("无法切换账号：{error}"), cx);
+                            }
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .w_full()
+                                .min_w_0()
+                                .child(div().flex_none().w(px(14. * scale)).when(
+                                    selected,
+                                    |check| {
+                                        check.child(
+                                            Icon::new(IconName::Check)
+                                                .size(px(14. * scale))
+                                                .text_color(rgb(palette.accent)),
+                                        )
+                                    },
+                                ))
+                                .child(account_view::avatar(avatar, px(24. * scale), palette))
+                                .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
+                                .children(level.map(|level| {
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .text_color(rgb(palette.accent))
+                                        .child(format!("LV{level}"))
+                                })),
+                        )
+                });
+        menu = menu
+            .child(
+                div()
+                    .id("account-choices")
+                    .max_h(viewport.height * 0.4)
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .children(rows),
+            )
+            .when(is_split, |menu| {
+                menu.child(
+                    div()
+                        .mt_1()
+                        .pt_1()
+                        .pb_1()
+                        .border_t_1()
+                        .border_color(rgb(palette.border))
+                        .child(title("当前分流状态"))
+                        .children(split.map(|(purpose, identity)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .px_2()
+                                .py_0p5()
+                                .text_xs()
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_color(rgb(palette.muted))
+                                        .child(purpose.label()),
+                                )
+                                .child(div().min_w_0().truncate().child(saved.label(identity)))
+                        })),
+                )
+            });
+    } else {
+        menu = menu.child(title("无法读取已保存账号"));
+    }
+    menu.child(
+        div()
+            .mt_1()
+            .pt_1()
+            .border_t_1()
+            .border_color(rgb(palette.border))
+            .child(
+                action("add-account", IconName::Plus, "添加新账号…").on_click(cx.listener(
+                    |state, _, window, cx| {
+                        state.dismiss(window, cx);
+                        account_view::open_add_account(window, cx);
+                    },
+                )),
+            )
+            .child(
+                action("manage-accounts", IconName::Settings, "管理账号与用途…").on_click(
+                    cx.listener(|state, _, window, cx| {
+                        state.dismiss(window, cx);
+                        window.dispatch_action(Box::new(OpenSettings(Section::Accounts)), cx);
+                    }),
+                ),
+            ),
+    )
 }
 
 fn nav_button(

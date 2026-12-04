@@ -23,7 +23,7 @@ use http::HeaderValue;
 use regex::Regex;
 
 use crate::{
-    preferences::danmaku::{BlockType, Prefs, Rule},
+    preferences::danmaku::{BlockType, Numeric, Prefs, Rule},
     ui::Load,
 };
 
@@ -32,13 +32,27 @@ use compose::Composer;
 use mask::Mask;
 use overlay::{Cue, Overlay, Style, Timeline, VideoMask, VideoOverlay};
 use panel::List;
-use settings::RuleEditor;
 
 type Id = NonZeroU64;
 const MERGE_WINDOW: Duration = Duration::from_secs(5);
 const SEGMENT_SECONDS: u64 = 360;
 
-pub struct DanmakuPreferences(pub Prefs);
+pub enum DanmakuPreferences {
+    Toggle,
+    AddKeyword(String),
+}
+
+impl DanmakuPreferences {
+    pub(crate) fn apply(&self, prefs: &mut Prefs) {
+        match self {
+            Self::Toggle => prefs.enabled = !prefs.enabled,
+            Self::AddKeyword(keyword) if !prefs.has_keyword(keyword) => {
+                prefs.rules.push(Rule::Keyword(keyword.clone()));
+            }
+            Self::AddKeyword(_) => {}
+        }
+    }
+}
 
 #[derive(Clone, PartialEq, Eq)]
 struct Video {
@@ -127,7 +141,7 @@ impl Filter {
         filter
     }
 
-    fn allows(&self, row: &Danmaku, prefs: &Prefs) -> bool {
+    fn allows(&self, row: &Danmaku, state: &DanmakuState) -> bool {
         let block_type = match row.mode {
             Mode::Scroll | Mode::Reverse => BlockType::Scroll,
             Mode::Top => BlockType::Top,
@@ -135,19 +149,19 @@ impl Filter {
             Mode::Advanced => BlockType::Advanced,
             Mode::Other(_) => return false,
         };
-        let matches_type = prefs.blocked.contains(&block_type)
-            || ((row.colorful || row.color != 0xffffff)
-                && prefs.blocked.contains(&BlockType::Colored));
-        if (prefs.cloud_level > 0 && row.weight < i32::from(prefs.cloud_level))
+        let matches_type = state.blocks_type(block_type)
+            || ((row.colorful || row.color != 0xffffff) && state.blocks_type(BlockType::Colored));
+        let cloud_level = state.numeric(Numeric::Cloud, state.prefs.cloud_level);
+        let content = row.display_text();
+        if (cloud_level > 0 && row.weight < i32::from(cloud_level))
             || matches_type
             || row.user_hash.is_some_and(|user| self.users.contains(&user))
+            || state
+                .quick()
+                .is_some_and(|quick| quick.exact.contains(content))
         {
             return false;
         }
-        if self.keywords.is_empty() && self.patterns.is_empty() {
-            return true;
-        }
-        let content = row.display_text();
         !self
             .keywords
             .iter()
@@ -159,8 +173,32 @@ impl Filter {
     }
 }
 
+struct QuickSettings {
+    video: Video,
+    numeric: HashMap<Numeric, u16>,
+    blocked: HashMap<BlockType, bool>,
+    merge: Option<bool>,
+    avoid_subjects: Option<bool>,
+    exact: HashSet<String>,
+}
+
+impl QuickSettings {
+    fn new(video: Video) -> Self {
+        Self {
+            video,
+            numeric: HashMap::new(),
+            blocked: HashMap::new(),
+            merge: None,
+            avoid_subjects: None,
+            exact: HashSet::new(),
+        }
+    }
+}
+
 pub(super) struct DanmakuState {
     prefs: Prefs,
+    quick: Option<QuickSettings>,
+    pending_keyword: Option<String>,
     prefs_error: Option<String>,
     filter: Filter,
     video: Option<Video>,
@@ -168,7 +206,6 @@ pub(super) struct DanmakuState {
     membership: Option<Load<bool>>,
     membership_request: Option<Task<()>>,
     list: Option<List>,
-    rule_editor: Option<RuleEditor>,
     composer: Option<Composer>,
     pages: BTreeMap<u64, PageData>,
     index: Option<Load<Index>>,
@@ -189,6 +226,8 @@ impl DanmakuState {
         Self {
             filter: Filter::new(&prefs.rules),
             prefs,
+            quick: None,
+            pending_keyword: None,
             prefs_error: None,
             video: None,
             account: Ok(Account {
@@ -198,7 +237,6 @@ impl DanmakuState {
             membership: None,
             membership_request: None,
             list: None,
-            rule_editor: None,
             composer: None,
             pages: BTreeMap::new(),
             index: None,
@@ -216,7 +254,37 @@ impl DanmakuState {
     }
 
     pub(super) fn reset(&mut self, cx: &mut Context<DetailView>) {
+        let quick = self.quick.take();
         *self = Self::new(std::mem::take(&mut self.prefs), cx);
+        self.quick = quick;
+    }
+
+    fn quick(&self) -> Option<&QuickSettings> {
+        self.quick.as_ref()
+    }
+
+    fn numeric(&self, kind: Numeric, default: u16) -> u16 {
+        self.quick()
+            .and_then(|quick| quick.numeric.get(&kind).copied())
+            .unwrap_or(default)
+    }
+
+    fn blocks_type(&self, kind: BlockType) -> bool {
+        self.quick()
+            .and_then(|quick| quick.blocked.get(&kind).copied())
+            .unwrap_or_else(|| self.prefs.blocked.contains(&kind))
+    }
+
+    fn merge(&self) -> bool {
+        self.quick()
+            .and_then(|quick| quick.merge)
+            .unwrap_or(self.prefs.merge)
+    }
+
+    fn avoid_subjects(&self) -> bool {
+        self.quick()
+            .and_then(|quick| quick.avoid_subjects)
+            .unwrap_or(self.prefs.avoid_subjects)
     }
 
     fn uid(&self) -> Option<Id> {
@@ -247,11 +315,16 @@ impl DanmakuState {
         if rules_changed {
             self.filter = Filter::new(&prefs.rules);
         }
-        if self.prefs.avoid_subjects && !prefs.avoid_subjects {
-            self.mask = Mask::default();
-        }
         self.prefs = prefs;
         self.prefs_error = error;
+        if !self.avoid_subjects() {
+            self.mask = Mask::default();
+        }
+        if let Some(keyword) = self.pending_keyword.take()
+            && self.prefs.has_keyword(&keyword)
+        {
+            self.notice = Some("已加入全局屏蔽词，将屏蔽包含该词的弹幕。".into());
+        }
         if rebuild {
             self.rebuild_cues();
         }
@@ -270,6 +343,7 @@ impl DanmakuState {
             return;
         };
         let uid = self.uid().map(UserHash::from_uid);
+        let merge = self.merge();
         let mut rows: Vec<_> = self
             .pages
             .range(page.saturating_sub(1)..=page + 1)
@@ -283,11 +357,11 @@ impl DanmakuState {
             if !seen.insert(row.id) {
                 continue;
             }
-            if !self.filter.allows(row, &self.prefs) {
+            if !self.filter.allows(row, self) {
                 continue;
             }
             let own = uid.is_some() && uid == row.user_hash;
-            if self.prefs.merge && !own {
+            if merge && !own {
                 if let Some(&(start, index)) = latest.get(row.text.as_str())
                     && row.position - start <= MERGE_WINDOW
                 {
@@ -315,16 +389,18 @@ impl DanmakuState {
         let prefs = &self.prefs;
         Style {
             font_size: f32::from(if fullscreen {
-                prefs.fullscreen_font_size
+                self.numeric(Numeric::FullscreenSize, prefs.fullscreen_font_size)
             } else {
-                prefs.font_size
+                self.numeric(Numeric::WindowSize, prefs.font_size)
             }),
             font_weight: prefs.font_weight,
             outline: f32::from(prefs.outline) / 10.,
             line_height: f32::from(prefs.line_height) / 10.,
-            opacity: f32::from(prefs.opacity) / 100.,
-            area: f32::from(prefs.area) / 100.,
-            scroll_duration: f32::from(prefs.scroll_duration) / 10.,
+            opacity: f32::from(self.numeric(Numeric::Opacity, prefs.opacity)) / 100.,
+            area: f32::from(self.numeric(Numeric::Area, prefs.area)) / 100.,
+            scroll_duration: f32::from(
+                self.numeric(Numeric::ScrollDuration, prefs.scroll_duration),
+            ) / 10.,
             fixed_duration: f32::from(prefs.fixed_duration) / 10.,
             massive: prefs.massive,
             fixed_to_scroll: prefs.fixed_to_scroll,
@@ -340,25 +416,19 @@ impl DetailView {
         error: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let previous = &self.danmaku.prefs;
-        let start = prefs.enabled
-            && (!previous.enabled || (prefs.avoid_subjects && !previous.avoid_subjects));
+        let previous_enabled = self.danmaku.prefs.enabled;
+        let previous_avoid_subjects = self.danmaku.avoid_subjects();
         self.danmaku.set_prefs(prefs, error);
-        if start {
+        if self.danmaku.prefs.enabled
+            && (!previous_enabled || (self.danmaku.avoid_subjects() && !previous_avoid_subjects))
+        {
             self.update_danmaku(cx);
         }
         cx.notify();
     }
 
     pub(super) fn toggle_danmaku(&mut self, cx: &mut Context<Self>) {
-        self.edit_danmaku_preferences(cx, |prefs| prefs.enabled = !prefs.enabled);
-    }
-
-    fn edit_danmaku_preferences(&self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Prefs)) {
-        let mut prefs = self.danmaku.prefs.clone();
-        edit(&mut prefs);
-        prefs.normalize();
-        cx.emit(DanmakuPreferences(prefs));
+        cx.emit(DanmakuPreferences::Toggle);
     }
 
     fn bind_danmaku(&mut self, cx: &mut Context<Self>) -> Option<Video> {
@@ -373,12 +443,29 @@ impl DetailView {
         };
         if self.danmaku.video.as_ref() != Some(&video) {
             self.danmaku.reset(cx);
+            if self
+                .danmaku
+                .quick
+                .as_ref()
+                .is_some_and(|quick| quick.video != video)
+            {
+                self.danmaku.quick = None;
+            }
             self.danmaku.video = Some(video.clone());
             if self.cached.is_none() {
                 self.danmaku.refresh_account(&self.api);
             }
         }
         Some(video)
+    }
+
+    fn danmaku_quick_mut(&mut self, cx: &mut Context<Self>) -> Option<&mut QuickSettings> {
+        let video = self.bind_danmaku(cx)?;
+        Some(
+            self.danmaku
+                .quick
+                .get_or_insert_with(|| QuickSettings::new(video)),
+        )
     }
 
     pub(super) fn prefetch_danmaku_target(&mut self, position: Duration, cx: &mut Context<Self>) {
@@ -643,7 +730,7 @@ impl DetailView {
                     seek_revision: status.seek_revision,
                     stable_glyphs: state.prefs.stable_glyphs,
                     interaction,
-                    mask: state.prefs.avoid_subjects.then(|| VideoMask {
+                    mask: state.avoid_subjects().then(|| VideoMask {
                         segments: state.mask.segments(),
                         picture,
                         rotation: self.video_options().rotation,

@@ -9,8 +9,8 @@ use app_core::{
     },
 };
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, AppContext, Context, Div, Entity, FontWeight, ScrollHandle,
-    Subscription, Task, Window,
+    AnyElement, AppContext, Context, Div, Entity, FontWeight, ScrollHandle, Subscription, Task,
+    Window,
     base::{
         SelectableText,
         input::{InputEvent, TextareaState},
@@ -27,8 +27,9 @@ use gpui_kit::{
 };
 
 use crate::{
-    account_view::{self, AccountChanges},
+    account_view::AccountChanges,
     detail::VideoIdentity,
+    settings_view::{OpenSettings, Section},
     ui::{self, Load, Palette},
 };
 
@@ -61,7 +62,6 @@ pub(crate) struct PgcReviews {
     write: Option<Task<()>>,
     notice: Option<String>,
     scroll: ScrollHandle,
-    account_window: Option<AnyWindowHandle>,
     palette: Palette,
     _input_events: Subscription,
 }
@@ -100,7 +100,6 @@ impl PgcReviews {
             write: None,
             notice: None,
             scroll: ScrollHandle::new(),
-            account_window: None,
             palette: Palette::LIGHT,
             _input_events: input_events,
         };
@@ -167,7 +166,13 @@ impl PgcReviews {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    api.reviews().pgc_reviews(media_id, kind, sort, cursor.as_ref(), cookie.as_ref())
+                    api.reviews().pgc_reviews(
+                        media_id,
+                        kind,
+                        sort,
+                        cursor.as_ref(),
+                        cookie.as_ref(),
+                    )
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -257,7 +262,7 @@ impl PgcReviews {
         self.scroll.set_offset(Default::default());
         match &self.viewer {
             Err(_) => self.reload_account(cx),
-            Ok(None) => account_view::open_or_focus(&mut self.account_window, cx),
+            Ok(None) => window.dispatch_action(Box::new(OpenSettings(Section::Accounts)), cx),
             Ok(Some(viewer)) => {
                 if self.draft.is_none() {
                     self.draft = match own {
@@ -684,7 +689,9 @@ impl PgcReviews {
                     Button::new(("pgc-review-article", index))
                         .secondary()
                         .label("阅读全文")
-                        .on_click(move |_, window, cx| crate::webview::open(url.as_str(), window, cx)),
+                        .on_click(move |_, window, cx| {
+                            crate::webview::open(url.as_str(), window, cx)
+                        }),
                 )
             }))
     }

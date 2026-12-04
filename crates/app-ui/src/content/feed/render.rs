@@ -8,7 +8,7 @@ use app_core::{
 use chrono::{DateTime, Local};
 use gpui_kit::{
     Anchor, AnyElement, App, Context, Div, FontWeight, ObjectFit, Pixels, RenderOnce, SharedString,
-    TextOverflow, Window,
+    TextOverflow, TextStyle, Window,
     assets::IconName,
     component::{
         Disableable, Icon, Sizable, Size,
@@ -22,13 +22,10 @@ use gpui_kit::{
 };
 
 use crate::{
-    Incognito, MainView,
+    InterfaceFonts, MainView,
     content::{CardGrid, PaginationTrigger},
     gallery::{VideoCardMenu, VideoCreator},
-    navigation::{
-        HomeTab, Page,
-        chrome::{TOOLBAR_BUTTON, ToolbarButton},
-    },
+    navigation::{HomeTab, Page},
     preferences::feed::FeedPrefs,
     ui::{self, Palette, Read},
 };
@@ -49,24 +46,20 @@ impl MainView {
             HomeTab::Popular => Some(self.popular_entries(palette, cx)),
             _ => None,
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .children(controls)
-            .children(
-                self.home_feed()
-                    .borrow()
-                    .current(tab)
-                    .map(|feed| self.feed_items(feed, grid, palette, window, cx)),
-            )
+        div().flex().flex_col().gap_3().children(controls).children(
+            self.home_feed()
+                .borrow()
+                .current(tab)
+                .map(|feed| self.feed_items(feed, grid, palette, window, cx)),
+        )
     }
 
-    pub(crate) fn home_feed_actions(
+    pub(crate) fn home_feed_menu(
         &self,
         tab: HomeTab,
         cx: &Context<Self>,
-    ) -> Option<ToolbarButton> {
+    ) -> Option<impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static>
+    {
         if !tab.has_feed() {
             return None;
         }
@@ -85,13 +78,7 @@ impl MainView {
         }
         let weak = cx.weak_entity();
         Some(
-            ToolbarButton::icon(Self::icon_button(
-                "home-feed-actions",
-                IconName::Ellipsis,
-                "浏览选项",
-                TOOLBAR_BUTTON,
-            ))
-            .menu(move |mut menu, window, cx| {
+            move |mut menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
                 if tab == HomeTab::Recommend {
                     let weak = weak.clone();
                     menu = menu.submenu(
@@ -141,7 +128,7 @@ impl MainView {
                     }
                 }
                 menu
-            }),
+            },
         )
     }
 
@@ -185,8 +172,7 @@ impl MainView {
                             .icon(IconName::SortDescending)
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.open_page(Page::Home(HomeTab::Ranking), window, cx)
-                            },
-                        )),
+                            })),
                     )
                     .child(category(Popular::Weekly, "每周必看", IconName::Calendar))
                     .child(category(Popular::Classics, "入站必刷", IconName::Star)),
@@ -420,17 +406,32 @@ impl MainView {
         if any {
             let scale = self.settings.scale();
             let card = FeedCardLayout::new(grid.width, scale, window);
+            let columns = usize::from(grid.columns);
+            let mut title_style = window.text_style();
+            title_style.font_family = cx
+                .global::<InterfaceFonts>()
+                .resolve(&self.settings)
+                .to_owned()
+                .into();
+            title_style.font_weight = FeedCardLayout::TITLE_WEIGHT;
             let cards = |indices: Vec<usize>| {
+                let heights = indices.chunks(columns).map(|row| {
+                    let wraps = row.iter().any(|&index| {
+                        card.title_wraps(&state.cards[index].title, &title_style, window)
+                    });
+                    let lines = if wraps { 2. } else { 1. };
+                    card.height_without_title() + card.title_line * lines
+                });
                 let preview = self.home_feeds.preview.as_ref().and_then(|preview| {
                     let position = indices.iter().position(|&index| {
                         matches!(&state.cards[index].target, CardTarget::Video(id) if *id == preview.id)
                     })?;
-                    Some((position / usize::from(grid.columns), preview.frame.entity_id()))
+                    Some((position / columns, preview.frame.entity_id()))
                 });
                 let view = cx.weak_entity();
-                grid.visible_rows(
+                grid.visible_rows_with_heights(
                     indices.len(),
-                    card.height(),
+                    heights.collect::<Vec<_>>().into_iter(),
                     scale,
                     window,
                     move |rows, window, cx| {
@@ -455,13 +456,14 @@ impl MainView {
                         view.update(cx, |view, cx| {
                             let home = view.home_feed().borrow();
                             let state = &home.lists[&feed];
-                            rows.render(|position| {
+                            rows.render_with_height(|position, height| {
                                 let index = indices[position];
                                 view.feed_card(
                                     feed,
                                     &state.cards[index],
                                     index,
                                     card,
+                                    height - card.height_without_title(),
                                     palette,
                                     window,
                                     cx,
@@ -550,16 +552,14 @@ impl MainView {
                     },
                 );
             } else {
-                body = body.child(
-                    div().flex().justify_center().child(
-                        ui::button("more-recommendations", "继续加载", false).on_click(cx.listener(
-                            move |view, _, _, cx| {
-                                let page = view.feed_page().clone();
-                                view.append_home_feed(&page, feed, cursor, AppendTrigger::Button, cx);
-                            },
-                        )),
-                    ),
-                );
+                body = body.child(div().flex().justify_center().child(
+                    ui::button("more-recommendations", "继续加载", false).on_click(cx.listener(
+                        move |view, _, _, cx| {
+                            let page = view.feed_page().clone();
+                            view.append_home_feed(&page, feed, cursor, AppendTrigger::Button, cx);
+                        },
+                    )),
+                ));
             }
         }
         body
@@ -588,21 +588,19 @@ impl MainView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(
-                grid.container()
-                    .gap_y(px(24. * scale))
-                    .children((0..usize::from(grid.columns) * 2).map(|_| {
-                        div()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(placeholder(card_width, card_width * 9. / 16.))
-                            .child(placeholder(card_width * 0.9, 14. * scale))
-                            .child(placeholder(card_width * 0.66, 14. * scale))
-                            .child(placeholder(card_width * 0.42, 12. * scale))
-                    })),
-            )
+            .child(grid.container().gap_y(px(24. * scale)).children(
+                (0..usize::from(grid.columns) * 2).map(|_| {
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(placeholder(card_width, card_width * 9. / 16.))
+                        .child(placeholder(card_width * 0.9, 14. * scale))
+                        .child(placeholder(card_width * 0.66, 14. * scale))
+                        .child(placeholder(card_width * 0.42, 12. * scale))
+                }),
+            ))
             .when(cx.reduce_motion(), |status| {
                 status.child(div().text_center().child("加载中"))
             })
@@ -614,6 +612,7 @@ impl MainView {
         card: &Card,
         index: usize,
         layout: FeedCardLayout,
+        title_height: Pixels,
         palette: Palette,
         window: &Window,
         cx: &Context<Self>,
@@ -701,7 +700,7 @@ impl MainView {
                 .h(px(22. * scale))
                 .max_w_full()
                 .justify_start()
-                .text_color(rgb(palette.muted))
+                .text_color(rgb(palette.ink))
                 .tooltip(format!("打开 {} 的主页", card.owner))
                 .child(
                     div()
@@ -709,6 +708,7 @@ impl MainView {
                         .min_w_0()
                         .truncate()
                         .text_size(px(12. * scale))
+                        .font_weight(FontWeight::MEDIUM)
                         .line_height(px(18. * scale))
                         .child(card.owner.clone()),
                 )
@@ -718,6 +718,8 @@ impl MainView {
                 .into_any_element(),
             None => div()
                 .truncate()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(palette.ink))
                 .child(card.owner.clone())
                 .into_any_element(),
         };
@@ -799,12 +801,12 @@ impl MainView {
                     .id("card-title")
                     .mt(layout.title_margin)
                     .w_full()
-                    .h(layout.title)
+                    .h(title_height)
                     .overflow_hidden()
-                    .text_size(px(14. * scale))
+                    .text_size(layout.title_size)
                     .text_color(rgb(palette.ink))
-                    .font_weight(FontWeight::MEDIUM)
-                    .line_height(px(22. * scale))
+                    .font_weight(FeedCardLayout::TITLE_WEIGHT)
+                    .line_height(layout.title_line)
                     .line_clamp(2)
                     .text_overflow(TextOverflow::Truncate("...".into()))
                     .cursor_pointer()
@@ -847,7 +849,6 @@ impl MainView {
         let view = cx.weak_entity();
         let card = card.clone();
         let ai = self.settings.video.ai_summary;
-        let private = cx.global::<Incognito>().is_enabled();
         let accounts = super::AccountRevision::read(cx);
         Button::new("feed-card-more")
             .ghost()
@@ -947,14 +948,7 @@ impl MainView {
                             MenuAction::Block(uid, card.owner.clone()),
                         ));
                 }
-                menu.separator().item(action(
-                    if private {
-                        "退出无痕模式"
-                    } else {
-                        "进入无痕模式"
-                    },
-                    MenuAction::Incognito,
-                ))
+                menu
             })
     }
 }
@@ -965,24 +959,46 @@ struct FeedCardLayout {
     scale: f32,
     cover: Pixels,
     title_margin: Pixels,
-    title: Pixels,
+    title_size: Pixels,
+    title_line: Pixels,
     metadata: Pixels,
 }
 
 impl FeedCardLayout {
+    const TITLE_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
+
     fn new(width: f32, scale: f32, window: &Window) -> Self {
         Self {
             width,
             scale,
             cover: window.pixel_snap(px(width * 9. / 16.)),
             title_margin: window.pixel_snap(px(6. * scale)),
-            title: window.pixel_snap(px(44. * scale)),
+            title_size: px(15. * scale),
+            title_line: window.pixel_snap(px(22. * scale)),
             metadata: window.pixel_snap(px(28. * scale)),
         }
     }
 
-    fn height(self) -> Pixels {
-        self.cover + self.title_margin + self.title + self.metadata
+    fn height_without_title(self) -> Pixels {
+        self.cover + self.title_margin + self.metadata
+    }
+
+    fn title_wraps(self, title: &str, style: &TextStyle, window: &Window) -> bool {
+        window
+            .text_system()
+            .shape_text(
+                title.into(),
+                self.title_size,
+                &[style.to_run(title.len())],
+                Some(px(self.width)),
+                Some(2),
+            )
+            .is_ok_and(|lines| {
+                lines.len() > 1
+                    || lines
+                        .first()
+                        .is_some_and(|line| line.size(self.title_line).height > self.title_line)
+            })
     }
 }
 
@@ -995,14 +1011,13 @@ enum MenuAction {
     Creator(std::num::NonZeroU64),
     Hide(std::num::NonZeroU64, String),
     Block(std::num::NonZeroU64, String),
-    Incognito,
 }
 
 impl MenuAction {
     fn run(self, view: &mut MainView, window: &mut Window, cx: &mut Context<MainView>) {
         match self {
             Self::Copy(bvid) => view.copy_bvid(bvid, cx),
-            Self::Later(id) => view.add_watch_later(id, cx),
+            Self::Later(id) => view.add_watch_later(id, window, cx),
             Self::Summary(feed, card) => view.open_ai_summary(feed, *card, cx),
             Self::Feedback(source, target, feedback) => {
                 view.submit_feedback(source, target, feedback, cx)
@@ -1010,7 +1025,6 @@ impl MenuAction {
             Self::Creator(uid) => view.open_space(SpaceLink::home(uid), window, cx),
             Self::Hide(uid, name) => view.hide_creator(uid, &name, cx),
             Self::Block(uid, name) => view.confirm_creator_block(uid, &name, window, cx),
-            Self::Incognito => view.toggle_incognito(window, cx),
         }
     }
 }

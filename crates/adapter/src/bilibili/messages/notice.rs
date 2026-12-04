@@ -1,6 +1,7 @@
 use app_core::messages::MessagesSession;
 use app_core::messages::{
-    LikeActor, LikeCursor, LikePage, NoticeCursor, NoticeKind, NoticePage, Notification,
+    LikeActor, LikeCursor, LikePage, NoticeActor, NoticeCursor, NoticeKind, NoticePage,
+    NoticeSubject, Notification, SystemNoticeSegment,
 };
 
 use std::{collections::HashSet, num::NonZeroU64, sync::LazyLock};
@@ -15,6 +16,8 @@ use super::{
     wire_number,
 };
 use crate::bilibili::{image_url, links::LinkTarget};
+
+mod system;
 
 const PAGE_SIZE: usize = 20;
 
@@ -358,36 +361,98 @@ struct WireNoticeContent {
     source_content: Option<String>,
     target_reply_content: Option<String>,
     root_reply_content: Option<String>,
+    cover: Option<String>,
+    image: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<Value>,
+}
+
+impl WireNoticeContent {
+    fn subject(&self, url: Option<&str>) -> NoticeSubject {
+        let business = self.business.as_deref().unwrap_or_default();
+        let kind = self
+            .kind
+            .as_ref()
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if business.contains("评论") || matches!(kind, "reply" | "comment") {
+            return NoticeSubject::Comment;
+        }
+        match url.and_then(LinkTarget::parse) {
+            Some(LinkTarget::VideoComment(_, _)) => NoticeSubject::Comment,
+            Some(LinkTarget::Page(url)) if url.path().starts_with("/opus/") => {
+                NoticeSubject::Dynamic
+            }
+            _ if business.contains("动态") || matches!(kind, "dynamic" | "opus") => {
+                NoticeSubject::Dynamic
+            }
+            Some(LinkTarget::Video(_)) => NoticeSubject::Video,
+            _ if business.contains("视频") || matches!(kind, "video" | "archive") => {
+                NoticeSubject::Video
+            }
+            _ => NoticeSubject::Unknown,
+        }
+    }
 }
 
 impl WireNotice {
     fn into_notice(self, kind: NoticeKind, owner: NonZeroU64) -> Notification {
         let notice = self.item.unwrap_or_default();
-        let users: Vec<_> = self
+        let actors = self
             .user
             .into_iter()
             .chain(self.users.into_iter().flatten())
+            .map(|actor| NoticeActor {
+                name: actor.nickname.unwrap_or_default(),
+                avatar: actor.avatar.as_deref().and_then(image_url).map(Into::into),
+            })
             .collect();
-        let avatar = users
-            .first()
-            .and_then(|user| user.avatar.as_deref())
-            .and_then(image_url)
-            .map(Into::into);
-        let content = notice
-            .source_content
-            .or(notice.target_reply_content)
-            .or(notice.root_reply_content)
-            .unwrap_or_default();
+        let url = notice
+            .native_uri
+            .clone()
+            .and_then(notice_link)
+            .or_else(|| notice.uri.clone().and_then(notice_link));
+        let subject = notice.subject(url.as_deref());
+        let (content, quoted_reply) = if matches!(kind, NoticeKind::Reply | NoticeKind::Mention) {
+            let content = notice.source_content.unwrap_or_default();
+            let title = notice
+                .title
+                .clone()
+                .filter(|title| title != notice.business.as_deref().unwrap_or_default());
+            let quote = [
+                title,
+                notice.target_reply_content,
+                notice.root_reply_content,
+            ]
+            .into_iter()
+            .flatten()
+            .find(|quote| !quote.trim().is_empty() && quote.trim() != content.trim());
+            (content, quote)
+        } else {
+            (
+                notice
+                    .source_content
+                    .or(notice.target_reply_content)
+                    .or(notice.root_reply_content)
+                    .unwrap_or_default(),
+                None,
+            )
+        };
         Notification {
             kind,
-            names: users.into_iter().filter_map(|user| user.nickname).collect(),
-            avatar,
+            actors,
             title: notice.title.or(notice.business).unwrap_or_default(),
             content,
-            url: notice
-                .native_uri
-                .and_then(notice_link)
-                .or_else(|| notice.uri.and_then(notice_link)),
+            subject,
+            quoted_reply,
+            cover: notice
+                .cover
+                .or(notice.image)
+                .as_deref()
+                .and_then(image_url)
+                .map(Into::into),
+            system_segments: Vec::new(),
+            url,
             timestamp: self
                 .reply_time
                 .or(self.at_time)
@@ -405,6 +470,27 @@ impl WireNotice {
             id: self.id,
             system_cursor: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reply_prefers_the_recipient_comment_over_thread_context() {
+        let wire: WireNotice = serde_json::from_value(json!({
+            "item": {
+                "title": "我的原评",
+                "source_content": "对方的新回复",
+                "target_reply_content": "另一条线程评论",
+                "root_reply_content": "根评论"
+            }
+        }))
+        .unwrap();
+        let notice = wire.into_notice(NoticeKind::Reply, NonZeroU64::MIN);
+        assert_eq!(notice.content, "对方的新回复");
+        assert_eq!(notice.quoted_reply.as_deref(), Some("我的原评"));
     }
 }
 
@@ -427,13 +513,28 @@ impl SystemNotice {
         {
             content = web.to_owned();
         }
-        let url = system_link(&content);
+        let system_segments = system::segments(&content);
+        let url = (!system_segments
+            .iter()
+            .any(|segment| matches!(segment, SystemNoticeSegment::Link { .. })))
+        .then(|| system_link(&content))
+        .flatten();
+        let content = system_segments
+            .iter()
+            .map(|segment| match segment {
+                SystemNoticeSegment::Text(text) => text.as_str(),
+                SystemNoticeSegment::Link { label, .. } => label.as_str(),
+            })
+            .collect::<String>();
         Notification {
             kind: NoticeKind::System,
-            names: Vec::new(),
-            avatar: None,
+            actors: Vec::new(),
             title: self.title.unwrap_or_default(),
             content,
+            subject: NoticeSubject::Unknown,
+            quoted_reply: None,
+            cover: None,
+            system_segments,
             url,
             timestamp: self.time_at.unwrap_or_default(),
             likes: 0,

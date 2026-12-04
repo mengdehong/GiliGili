@@ -441,7 +441,6 @@ fn status_panel(
 #[derive(Clone, Copy)]
 pub(crate) enum DialogSize {
     Small,
-    Medium,
     Large,
 }
 
@@ -453,7 +452,6 @@ pub(crate) fn dialog(
     use gpui_kit::component::dialog::DialogEntrance;
     let width = match size {
         DialogSize::Small => 420.,
-        DialogSize::Medium => 560.,
         DialogSize::Large => 720.,
     };
     let viewport = window.viewport_size();

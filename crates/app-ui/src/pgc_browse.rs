@@ -17,13 +17,14 @@ use gpui_kit::{
 };
 
 use crate::{
-    MainView, PageContent, PageState, PlaybackLink, account_view,
+    MainView, PageContent, PageState, PlaybackLink,
     content::{BrowseCardLayout, CardGrid, PaginationTrigger},
     detail::VideoIdentity,
     navigation::{
         Destination, HomeTab, Page, Route,
         chrome::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab, toolbar_tabs_menu},
     },
+    settings_view::Section,
     ui::{self, AppendPage, Palette, Read},
 };
 
@@ -456,8 +457,8 @@ impl MainView {
                 ui::notice(palette, "请登录主账号", None)
                     .child(
                         ui::button("pgc-sign-in", "账号与登录", true).on_click(cx.listener(
-                            |view, _, _, cx| {
-                                account_view::open_or_focus(&mut view.account_window, cx)
+                            |view, _, window, cx| {
+                                view.open_settings_section(Section::Accounts, window, cx)
                             },
                         )),
                     )
@@ -679,27 +680,29 @@ impl MainView {
         let count = page.pgc().borrow().active_cards().len();
         let visit = Rc::downgrade(page);
         let view = cx.weak_entity();
-        div()
-            .w_full()
-            .child(
-                grid.visible_rows(count, layout.height(), scale, window, move |rows, _, cx| {
-                    if rows.is_empty() {
+        div().w_full().child(grid.visible_rows(
+            count,
+            layout.height(),
+            scale,
+            window,
+            move |rows, _, cx| {
+                if rows.is_empty() {
+                    return Vec::new();
+                }
+                view.update(cx, |view, cx| {
+                    let Some(page) = view.active_page(&visit) else {
                         return Vec::new();
-                    }
-                    view.update(cx, |view, cx| {
-                        let Some(page) = view.active_page(&visit) else {
-                            return Vec::new();
-                        };
-                        let state = page.pgc().borrow();
-                        let cards = state.active_cards();
-                        rows.render(|index| {
-                            Self::pgc_card(&page, index, &cards[index], layout, scale, palette, cx)
-                                .into_any_element()
-                        })
+                    };
+                    let state = page.pgc().borrow();
+                    let cards = state.active_cards();
+                    rows.render(|index| {
+                        Self::pgc_card(&page, index, &cards[index], layout, scale, palette, cx)
+                            .into_any_element()
                     })
-                    .unwrap_or_default()
-                }),
-            )
+                })
+                .unwrap_or_default()
+            },
+        ))
     }
 
     fn pgc_card(

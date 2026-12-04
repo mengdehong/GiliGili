@@ -1,4 +1,5 @@
 mod overlay;
+pub(crate) use overlay::caption;
 mod panel;
 
 use std::{
@@ -18,7 +19,7 @@ use gpui_kit::{Context, PathPromptOptions, Pixels, Task};
 
 use media_core::playback::{Backend, Command, Player, Status, SubtitleFile};
 
-use super::{DetailView, OptionsPage, Playback};
+use super::{DetailSource, DetailView, Playback};
 
 #[derive(Default)]
 pub(super) struct Subtitles {
@@ -123,7 +124,8 @@ impl DetailView {
                 .background_executor()
                 .spawn(async move {
                     let account = api.playback_account()?;
-                    api.subtitles().subtitle_tracks(&bvid, aid, cid, account.cookie.as_ref())
+                    api.subtitles()
+                        .subtitle_tracks(&bvid, aid, cid, account.cookie.as_ref())
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -246,8 +248,13 @@ impl DetailView {
         cx.notify();
     }
 
+    fn local_subtitle_available(&self) -> bool {
+        !self.media.audio_only
+            && (self.subtitles.video.is_some() || matches!(self.source, DetailSource::File(_)))
+    }
+
     fn choose_local_subtitle(&mut self, cx: &mut Context<Self>) {
-        if self.subtitles.video.is_none() || self.subtitles.dialog.is_some() {
+        if !self.local_subtitle_available() || self.subtitles.dialog.is_some() {
             return;
         }
         let prompt = cx.prompt_for_paths(PathPromptOptions {
@@ -383,7 +390,9 @@ fn local_track(path: PathBuf, api: &Application, backend: &dyn Backend) -> Resul
                 return Err("字幕文件超过 4 MiB。".into());
             }
             let vtt = api.subtitles().import_bcc(&source)?;
-            backend.prepare_vtt(&vtt).map_err(|error| error.to_string())?
+            backend
+                .prepare_vtt(&vtt)
+                .map_err(|error| error.to_string())?
         }
         _ => return Err("请选择 VTT、SRT、ASS、SSA 或哔哩哔哩 JSON 字幕。".into()),
     };

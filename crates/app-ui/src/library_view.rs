@@ -22,7 +22,7 @@ use media_core::playlist::Playlist;
 
 use crate::{
     MainView, PageContent, PlaybackLink,
-    account_view::{self, AccountChanges},
+    account_view::AccountChanges,
     navigation::Library,
     ui::{Palette, Read},
 };
@@ -341,7 +341,9 @@ impl MainView {
                 return;
             }
             match event {
-                LibraryEvent::SignIn => account_view::open_or_focus(&mut view.account_window, cx),
+                LibraryEvent::SignIn => {
+                    view.open_settings_section(crate::settings_view::Section::Accounts, window, cx)
+                }
                 LibraryEvent::Playlist(playlist) => {
                     let link = playlist.current().playback_link(true);
                     view.open_detail(link, None, Some(playlist.clone()), None, true, window, cx);

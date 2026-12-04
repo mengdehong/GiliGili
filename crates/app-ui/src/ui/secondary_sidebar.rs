@@ -14,20 +14,21 @@ use super::{Palette, icons::sidebar_icon};
 
 const LAYOUT_MIN: f32 = 720.;
 const DEFAULT_WIDTH: f32 = 196.;
-const MIN_WIDTH: f32 = 164.;
+pub(crate) const MIN_WIDTH: f32 = 164.;
 const MAX_WIDTH: f32 = 280.;
 const DETAIL_MIN: f32 = 440.;
 pub(crate) const DETAIL_GAP: f32 = 44.;
 pub(crate) const SCROLL_INSET: f32 = 16.;
 
-pub(crate) fn width(available: f32, requested: Option<f32>) -> Option<f32> {
-    (available >= LAYOUT_MIN).then(|| clamp_width(available, requested.unwrap_or(DEFAULT_WIDTH)))
+pub(crate) fn width(available: f32, requested: Option<f32>, minimum: f32) -> Option<f32> {
+    (available >= LAYOUT_MIN)
+        .then(|| clamp_width(available, requested.unwrap_or(DEFAULT_WIDTH), minimum))
 }
 
-pub(crate) fn clamp_width(available: f32, width: f32) -> f32 {
+pub(crate) fn clamp_width(available: f32, width: f32, minimum: f32) -> f32 {
     width.clamp(
-        MIN_WIDTH,
-        (available - DETAIL_GAP - SCROLL_INSET - DETAIL_MIN).clamp(MIN_WIDTH, MAX_WIDTH),
+        minimum,
+        (available - DETAIL_GAP - SCROLL_INSET - DETAIL_MIN).clamp(minimum, MAX_WIDTH),
     )
 }
 

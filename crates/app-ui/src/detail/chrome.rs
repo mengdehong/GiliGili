@@ -1,7 +1,7 @@
 use gpui_kit::{
     Anchor, Context, Div, SharedString, Window,
     component::{
-        ActiveTheme, Disableable, Icon, Selectable, Sizable,
+        ActiveTheme, Disableable, Icon, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         kbd::Kbd,
         popover::Popover,
@@ -19,16 +19,27 @@ use crate::{
     ui::{player, theme::player as player_color},
 };
 
-use super::{DetailView, Progress, SEEK_SECONDS, options::rate_label, seek};
+use super::{DetailView, Progress};
+
+mod speed;
+mod tools;
+
+pub(super) use speed::SpeedWheel;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ControlPanel {
     Speed,
-    Settings,
+    Tools,
+    Quality,
+    Cdn,
+    Subtitles,
+    Timer,
+    Audio,
+    Translation,
     Volume,
     DanmakuStyle,
     DanmakuSettings,
-    More,
+    OtherTools,
     Seek,
     Info,
     Segments,
@@ -38,7 +49,15 @@ pub(super) enum ControlPanel {
 impl ControlPanel {
     fn trigger(self) -> Self {
         match self {
-            Self::Seek | Self::Info | Self::Segments | Self::DanmakuList => Self::More,
+            Self::Cdn => Self::Quality,
+            Self::Seek
+            | Self::Info
+            | Self::Segments
+            | Self::DanmakuList
+            | Self::OtherTools
+            | Self::Timer
+            | Self::Audio
+            | Self::Translation => Self::Tools,
             panel => panel,
         }
     }
@@ -101,7 +120,7 @@ impl DetailView {
     }
 
     fn stacks_controls(&self, width: f32) -> bool {
-        self.has_danmaku_toolbar() && width < 600.
+        self.has_danmaku_toolbar() && width < 715.
     }
 
     pub(super) fn controls_height(&self, width: f32) -> f32 {
@@ -134,12 +153,7 @@ impl DetailView {
         let stacked = self.stacks_controls(width);
         let danmaku = self
             .has_danmaku_toolbar()
-            .then(|| self.danmaku_toolbar(popup_width, stacked, cx));
-        let quality_label_width = if danmaku.is_some() && !stacked {
-            660.
-        } else {
-            440.
-        };
+            .then(|| self.danmaku_toolbar(popup_width, stacked, fullscreen, cx));
         let (middle, lower) = if stacked {
             (None, danmaku)
         } else {
@@ -196,52 +210,33 @@ impl DetailView {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .children(self.stream_button(width < quality_label_width, cx))
+                            .children(self.stream_menu(popup_width, cx))
                             .child(self.speed_menu(popup_width, cx))
-                            .child(
-                                self.control_popover(
-                                    "player-settings-popover",
-                                    ControlPanel::Settings,
-                                    false,
-                                    self.control_icon(
-                                        "playback-settings",
-                                        "settings",
-                                        "播放设置",
-                                        None,
-                                        cx,
-                                    ),
-                                    popup_width.min(540.),
-                                    (self.control_panel == Some(ControlPanel::Settings))
-                                        .then(|| self.settings_panel(cx)),
-                                    cx,
-                                ),
-                            )
+                            .when(video, |row| row.child(self.subtitle_menu(popup_width, cx)))
+                            .child(div().w(px(1.)).h(px(16.)).bg(rgb(self.palette.border)))
                             .child(self.volume_menu(popup_width, cx))
-                            .child(self.control_menu(
+                            .child(self.tools_menu(
                                 active.map(|(status, _)| status),
                                 fullscreen,
+                                self.theater_available(window),
                                 popup_width,
                                 cx,
                             ))
-                            .when(self.theater_available(window), |row| {
-                                let label = if self.theater {
-                                    "退出影院模式"
-                                } else {
-                                    "影院模式"
-                                };
+                            .when(video && !fullscreen, |row| {
                                 row.child(
                                     self.control_icon(
-                                        "theater",
-                                        "media-video",
-                                        label,
-                                        Some(Shortcut::Theater),
+                                        "enter-pip",
+                                        "window-restore",
+                                        "小窗",
+                                        Some(Shortcut::Pip),
                                         cx,
                                     )
-                                    .selected(self.theater)
-                                    .toggled(self.theater)
+                                    .disabled(active.is_none())
                                     .on_click(cx.listener(
                                         |view, _, window, cx| {
-                                            view.toggle_theater(window, cx);
+                                            view.close_control_panel();
+                                            view.enter_pip(window, cx);
+                                            cx.notify();
                                         },
                                     )),
                                 )
@@ -258,10 +253,25 @@ impl DetailView {
         if self.control_panel == Some(ControlPanel::Segments) {
             self.close_segment_panel();
         }
-        if self.control_panel == Some(ControlPanel::DanmakuSettings) {
-            self.clear_danmaku_rule_editor();
-        }
         self.control_panel = None;
+    }
+
+    pub(in crate::detail) fn open_control_panel(
+        &mut self,
+        panel: ControlPanel,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.control_panel != Some(panel) {
+            self.close_control_panel();
+            self.control_panel = Some(panel);
+        }
+        if panel == ControlPanel::Timer {
+            self.timer
+                .update(cx, |timer, cx| timer.set_layout(self.palette, false, cx));
+        }
+        self.show_controls(window, cx);
+        cx.notify();
     }
 
     pub(super) fn control_icon(
@@ -311,7 +321,7 @@ impl DetailView {
             .is_some_and(|active| active.trigger() == panel);
         let anchor = match panel {
             ControlPanel::DanmakuStyle | ControlPanel::DanmakuSettings => Anchor::BottomLeft,
-            _ => Anchor::BottomRight,
+            _ => Anchor::BottomCenter,
         };
         let gap = if lower_row {
             player::CONTROL_SIZE + 10.
@@ -328,8 +338,7 @@ impl DetailView {
             .trigger(trigger.aria_expanded(open))
             .on_open_change(cx.listener(move |view, opening: &bool, window, cx| {
                 if *opening {
-                    view.close_control_panel();
-                    view.control_panel = Some(panel);
+                    view.open_control_panel(panel, window, cx);
                     if panel == ControlPanel::DanmakuStyle {
                         view.load_danmaku_membership(cx);
                     }
@@ -338,9 +347,9 @@ impl DetailView {
                     .is_some_and(|active| active.trigger() == panel)
                 {
                     view.close_control_panel();
+                    view.show_controls(window, cx);
+                    cx.notify();
                 }
-                view.show_controls(window, cx);
-                cx.notify();
             }))
             .children(content.map(|content| {
                 div()
@@ -355,49 +364,6 @@ impl DetailView {
                     .on_scroll(|_, _, cx| cx.stop_propagation())
                     .child(content)
             }))
-    }
-
-    fn speed_menu(&self, width: f32, cx: &Context<Self>) -> Popover {
-        let selected = self.video_options().rate;
-        let label = if selected == 100 {
-            "倍速".into()
-        } else {
-            rate_label(selected)
-        };
-        let content = (self.control_panel == Some(ControlPanel::Speed)).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .children(self.options.rates.iter().map(|&rate| {
-                    crate::ui::chip(
-                        ("player-rate", rate as usize),
-                        rate_label(rate),
-                        rate == selected,
-                        self.palette,
-                    )
-                    .w_full()
-                    .justify_start()
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.close_control_panel();
-                        view.set_shortcut_rate(rate, cx);
-                        view.show_controls(window, cx);
-                    }))
-                }))
-        });
-        self.control_popover(
-            "player-speed-popover",
-            ControlPanel::Speed,
-            false,
-            player::text_button("speed-menu", label, cx)
-                .w(px(42.))
-                .px_0()
-                .when(self.control_panel.is_none(), |button| {
-                    button.tooltip("播放倍速")
-                }),
-            width.min(128.),
-            content,
-            cx,
-        )
     }
 
     fn volume_menu(&self, width: f32, cx: &Context<Self>) -> Popover {
@@ -446,34 +412,6 @@ impl DetailView {
         )
     }
 
-    fn control_menu(
-        &self,
-        status: Option<&Status>,
-        fullscreen: bool,
-        width: f32,
-        cx: &Context<Self>,
-    ) -> Popover {
-        let (panel_width, content) = match self.control_panel {
-            Some(ControlPanel::More) => {
-                (252., Some(self.control_menu_body(status, fullscreen, cx)))
-            }
-            Some(ControlPanel::Info) => (380., Some(self.info_panel(cx))),
-            Some(ControlPanel::Seek) => (280., Some(self.seek_editor(cx))),
-            Some(ControlPanel::Segments) => (540., self.segment_panel(cx)),
-            Some(ControlPanel::DanmakuList) => (420., self.danmaku_list(cx)),
-            _ => (252., None),
-        };
-        self.control_popover(
-            "player-controls-menu",
-            ControlPanel::More,
-            false,
-            self.control_icon("more-player", "more-horiz", "更多播放操作", None, cx),
-            width.min(panel_width),
-            content,
-            cx,
-        )
-    }
-
     pub(super) fn menu_row(
         &self,
         button: Button,
@@ -496,148 +434,6 @@ impl DetailView {
                 shortcut.and_then(|shortcut| self.shortcut_label(shortcut, cx)),
                 |button, key| button.child(Kbd::label(key)),
             )
-    }
-
-    fn control_menu_body(
-        &self,
-        status: Option<&Status>,
-        fullscreen: bool,
-        cx: &Context<Self>,
-    ) -> Div {
-        let row = |button, icon, shortcut| self.menu_row(button, icon, shortcut, cx);
-        let button = |id, label| crate::ui::button(id, label, false);
-        let group = || div().flex().flex_col().gap(px(1.));
-        let has_video = !self.media.audio_only;
-        let can_list = has_video && self.cached.is_none() && self.source.video_link().is_some();
-        div()
-            .flex()
-            .flex_col()
-            .child(
-                group()
-                    .when(status.is_some(), |group| {
-                        group.children(
-                            [
-                                (
-                                    "rewind",
-                                    "快退 10 秒",
-                                    "skip-prev",
-                                    Shortcut::SeekBackward,
-                                    -SEEK_SECONDS,
-                                ),
-                                (
-                                    "forward",
-                                    "快进 10 秒",
-                                    "skip-next",
-                                    Shortcut::SeekForward,
-                                    SEEK_SECONDS,
-                                ),
-                            ]
-                            .map(
-                                |(id, label, icon, shortcut, delta)| {
-                                    row(
-                                        button(id, label).on_click(cx.listener(
-                                            move |view, _, window, cx| {
-                                                view.close_control_panel();
-                                                view.seek(delta, cx);
-                                                view.show_controls(window, cx);
-                                                cx.notify();
-                                            },
-                                        )),
-                                        icon,
-                                        Some(shortcut),
-                                    )
-                                },
-                            ),
-                        )
-                    })
-                    .when(status.is_some_and(seek::can_seek), |group| {
-                        group.child(row(self.seek_button(cx), "clock", None))
-                    })
-                    .children(status.and_then(|status| self.chapter_button(status, cx)))
-                    .children(
-                        self.segments_button(cx)
-                            .map(|button| row(button, "list-video", None)),
-                    )
-                    .children(
-                        self.manual_segment_button(cx)
-                            .map(|button| row(button, "skip-next", Some(Shortcut::SkipOrCompose))),
-                    )
-                    .when(self.source.video_link().is_some() && has_video, |group| {
-                        group.child(row(self.subtitle_button(cx), "subtitles", None))
-                    })
-                    .when(can_list, |group| {
-                        group.child(row(
-                            self.danmaku_list_button(fullscreen, cx),
-                            "chat-lines",
-                            None,
-                        ))
-                    })
-                    .children(
-                        self.translation_button(cx)
-                            .map(|button| row(button, "sound-high", None)),
-                    )
-                    .children(self.media_buttons(cx)),
-            )
-            .child(
-                group()
-                    .mt_1()
-                    .pt_1()
-                    .border_t_1()
-                    .border_color(rgb(self.palette.border))
-                    .when(
-                        has_video && (!fullscreen || self.options.show_screenshot),
-                        |group| {
-                            group.child(row(
-                                self.screenshot_button(cx),
-                                "camera",
-                                fullscreen.then_some(Shortcut::Screenshot),
-                            ))
-                        },
-                    )
-                    .when(fullscreen, |group| {
-                        group.child(row(
-                            button("lock-controls", "锁定控件").on_click(cx.listener(
-                                |view, _, window, cx| view.toggle_control_lock(window, cx),
-                            )),
-                            "shield",
-                            Some(Shortcut::Lock),
-                        ))
-                    })
-                    .when(!fullscreen && has_video, |group| {
-                        group.children(self.player_window_buttons(cx)).child(row(
-                            button("in-app-fullscreen", "应用内全屏").on_click(cx.listener(
-                                |view, _, window, cx| {
-                                    view.change_fullscreen(super::FullscreenMode::InApp, window, cx)
-                                },
-                            )),
-                            "expand",
-                            Some(Shortcut::InAppFullscreen),
-                        ))
-                    })
-                    .child(row(
-                        button("playback-information", "播放信息").on_click(cx.listener(
-                            |view, _, _, cx| {
-                                view.control_panel = Some(ControlPanel::Info);
-                                cx.notify();
-                            },
-                        )),
-                        "info-circle",
-                        None,
-                    )),
-            )
-            .when(can_list, |menu| {
-                menu.child(
-                    group()
-                        .mt_1()
-                        .pt_1()
-                        .border_t_1()
-                        .border_color(rgb(self.palette.border))
-                        .children(
-                            self.cast_buttons(cx)
-                                .map(|button| row(button, "media-video", None)),
-                        ),
-                )
-            })
     }
 }
 

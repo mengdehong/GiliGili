@@ -1,6 +1,6 @@
 mod compose;
 mod format;
-mod inline;
+pub(crate) mod inline;
 mod pictures;
 mod render;
 mod thread;

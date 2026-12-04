@@ -22,11 +22,12 @@ use gpui_kit::{
 
 use crate::{
     MainView, PageContent, PageState,
-    account_view::{self, AccountChanges},
+    account_view::AccountChanges,
     content::{BrowseCardLayout, CardGrid, PaginationTrigger},
     detail::VideoIdentity,
     live_view::room_from_url,
     navigation::chrome::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab},
+    settings_view::Section,
     ui::{self, AppendPage, DialogSize, Palette, Read},
 };
 
@@ -299,8 +300,8 @@ impl MainView {
         ]
         .into_iter()
         .map(|(scope, label)| {
-            let selected = scope == active
-                || matches!((scope, active), (Scope::Area(_), Scope::Area(_)));
+            let selected =
+                scope == active || matches!((scope, active), (Scope::Area(_), Scope::Area(_)));
             ToolbarTab::new(
                 label,
                 selected,
@@ -583,8 +584,8 @@ impl MainView {
             AppendPage::LoginRequired => Some(
                 ui::status(palette, ui::Notice::SignIn, "登录后查看关注的直播", None)
                     .child(ui::button("live-sign-in", "账号与登录", true).on_click(
-                        Self::live_click(page, cx, |view, _, _, cx| {
-                            account_view::open_or_focus(&mut view.account_window, cx)
+                        Self::live_click(page, cx, |view, _, window, cx| {
+                            view.open_settings_section(Section::Accounts, window, cx)
                         }),
                     ))
                     .into_any_element(),
@@ -603,6 +604,7 @@ impl MainView {
             .gap_3()
             .when(!empty, |body| {
                 let layout = BrowseCardLayout::new(grid.width * 9. / 16., scale, window);
+                let show_status = list.rooms.iter().any(|card| !card.live);
                 let visit = Rc::downgrade(page);
                 let view = cx.weak_entity();
                 body.child(grid.visible_rows(
@@ -628,6 +630,7 @@ impl MainView {
                                     &page,
                                     &state.list.rooms[index],
                                     preview,
+                                    show_status,
                                     layout,
                                     scale,
                                     palette,
@@ -658,6 +661,7 @@ impl MainView {
         page: &Rc<PageState>,
         card: &LiveRoomCard,
         preview: Preview,
+        show_status: bool,
         layout: BrowseCardLayout,
         scale: f32,
         palette: Palette,
@@ -694,12 +698,14 @@ impl MainView {
                             .w_full()
                             .h(layout.cover)
                             .child(ui::cover(preview.image(card), ObjectFit::Cover))
-                            .child(div().absolute().top_2().left_2().child(ui::badge(
-                                palette,
-                                if card.live { "直播中" } else { "未开播" },
-                                card.live.then_some(palette.danger),
-                                false,
-                            )))
+                            .when(show_status, |cover| {
+                                cover.child(div().absolute().top_2().left_2().child(ui::badge(
+                                    palette,
+                                    if card.live { "直播中" } else { "未开播" },
+                                    card.live.then_some(palette.danger),
+                                    false,
+                                )))
+                            })
                             .children(card.online.map(|online| {
                                 div().absolute().right_2().bottom_2().child(ui::badge(
                                     Palette::DARK,

@@ -8,19 +8,21 @@ use gpui_kit::{
         Disableable, Selectable, Sizable,
         button::{Button, ButtonVariants},
         input::Input,
+        menu::{ContextMenuExt, PopupMenuItem},
     },
     div,
     prelude::*,
     px, rgb, uniform_list,
 };
 
-use super::{Fetch, Id, SEGMENT_SECONDS, SegmentRequest};
+use super::{DanmakuPreferences, Fetch, Id, SEGMENT_SECONDS, SegmentRequest};
 use crate::{
     detail::{
-        DetailView, Phase, Playback, Progress, chrome::ControlPanel, episodes::SidebarTab, timestamp,
+        DetailView, Phase, Playback, Progress, chrome::ControlPanel, episodes::SidebarTab,
+        timestamp,
     },
     shortcuts::Shortcut,
-    ui::Load,
+    ui::{Load, player},
 };
 
 const REPORT_REASONS: [(i32, &str); 13] = [
@@ -39,9 +41,24 @@ const REPORT_REASONS: [(i32, &str); 13] = [
     (11, "其他"),
 ];
 
-pub(super) const HOVER_LIKE_WIDTH: f32 = 74.;
-pub(super) const HOVER_COPY_WIDTH: f32 = 54.;
-pub(super) const HOVER_HEIGHT: f32 = 30.;
+pub(super) const HOVER_WIDTH: f32 = 238.;
+const HOVER_ROW_HEIGHT: f32 = 30.;
+pub(super) const HOVER_HEIGHT: f32 = HOVER_ROW_HEIGHT * 2.;
+
+#[derive(Clone, Copy)]
+enum BlockContent {
+    Exact,
+    Keyword,
+}
+
+impl BlockContent {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Exact => "在当前分 P 屏蔽相同内容",
+            Self::Keyword => "全局屏蔽包含此内容的弹幕",
+        }
+    }
+}
 
 pub(super) struct List {
     page: u64,
@@ -69,11 +86,12 @@ impl DetailView {
         &self,
         width: f32,
         stacked: bool,
+        fullscreen: bool,
         cx: &Context<Self>,
     ) -> Div {
         let state = &self.danmaku;
         let settings = (self.control_panel == Some(ControlPanel::DanmakuSettings))
-            .then(|| self.render_danmaku_settings(state.rule_editor.as_ref(), cx));
+            .then(|| self.render_danmaku_settings(fullscreen, cx));
         div()
             .flex()
             .items_center()
@@ -140,11 +158,15 @@ impl DetailView {
         self.open_danmaku_list(page, cx);
     }
 
-    pub(in crate::detail) fn danmaku_list(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(in crate::detail) fn danmaku_list(
+        &self,
+        height: Option<f32>,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         self.danmaku
             .list
             .as_ref()
-            .map(|list| self.render_danmaku_list(list, cx))
+            .map(|list| self.render_danmaku_list(list, height, cx))
     }
 
     pub(in crate::detail) fn danmaku_feedback(&self, cx: &Context<Self>) -> Option<Div> {
@@ -156,8 +178,8 @@ impl DetailView {
         Some(
             div()
                 .absolute()
-                .top_2()
-                .right_2()
+                .bottom(px(player::VOD_STRIP + player::CONTROL_SIZE + 12.))
+                .left_2()
                 .max_w_full()
                 .flex()
                 .items_center()
@@ -222,7 +244,7 @@ impl DetailView {
         cx.notify();
     }
 
-    fn render_danmaku_list(&self, list: &List, cx: &Context<Self>) -> Div {
+    fn render_danmaku_list(&self, list: &List, height: Option<f32>, cx: &Context<Self>) -> Div {
         let state = &self.danmaku;
         let data = state.pages.get(&list.page);
         let (caption, refresh_disabled) = match data.map(|data| &data.fetch) {
@@ -249,6 +271,7 @@ impl DetailView {
         let rows = data.map(|data| data.rows.clone()).unwrap_or_default();
         let selected = list.selected;
         let weak = cx.weak_entity();
+        let video = state.video.clone();
         let palette = self.palette;
         let rows_panel = (!rows.is_empty()).then(|| {
             let rows = rows.clone();
@@ -259,6 +282,9 @@ impl DetailView {
                     .map(|row| {
                         let id = row.id;
                         let weak = weak.clone();
+                        let menu_view = weak.clone();
+                        let menu_video = video.clone();
+                        let content = row.display_text().to_owned();
                         div()
                             .id(("danmaku-row", id.get()))
                             .w_full()
@@ -304,10 +330,30 @@ impl DetailView {
                                     cx.notify();
                                 });
                             })
+                            .context_menu(move |menu, _, _| {
+                                [BlockContent::Exact, BlockContent::Keyword]
+                                    .into_iter()
+                                    .fold(menu, |menu, action| {
+                                        let view = menu_view.clone();
+                                        let video = menu_video.clone();
+                                        let content = content.clone();
+                                        menu.item(PopupMenuItem::new(action.label()).on_click(
+                                            move |_, _, cx| {
+                                                let _ = view.update(cx, |view, cx| {
+                                                    if view.danmaku.video == video {
+                                                        view.block_danmaku_content(
+                                                            &content, action, cx,
+                                                        );
+                                                    }
+                                                });
+                                            },
+                                        ))
+                                    })
+                            })
                     })
                     .collect::<Vec<_>>()
             })
-            .h(px(32. * count.min(7) as f32))
+            .h(px((32. * count as f32).min(height.unwrap_or(224.))))
             .w_full();
             div()
                 .id("danmaku-list-scroll")
@@ -541,36 +587,111 @@ impl DetailView {
 
     pub(super) fn danmaku_hover_actions(&self, id: Id, view: WeakEntity<Self>) -> Div {
         let copy_view = view.clone();
+        let like_view = view.clone();
+        let hover_button = |button: Button| button.w(px(HOVER_WIDTH / 2.)).h(px(HOVER_ROW_HEIGHT));
         div()
             .flex()
+            .flex_col()
             .size_full()
+            .rounded_md()
+            .bg(rgb(self.palette.popover))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                self.danmaku_like_button(("danmaku-hover-like", id.get()), id)
-                    .w(px(HOVER_LIKE_WIDTH))
-                    .h(px(HOVER_HEIGHT))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        let _ = view.update(cx, |view, cx| {
-                            if view.hovered_danmaku(id, cx).is_some() {
-                                view.toggle_danmaku_like(id, cx);
-                            }
-                        });
-                    }),
+                div()
+                    .flex()
+                    .child(hover_button(
+                        self.danmaku_like_button(("danmaku-hover-like", id.get()), id)
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                let _ = like_view.update(cx, |view, cx| {
+                                    if view.hovered_danmaku(id, cx).is_some() {
+                                        view.toggle_danmaku_like(id, cx);
+                                    }
+                                });
+                            }),
+                    ))
+                    .child(hover_button(
+                        panel_button(("danmaku-hover-copy", id.get()), "复制").on_click(
+                            move |_, _, cx| {
+                                cx.stop_propagation();
+                                let _ = copy_view.update(cx, |view, cx| {
+                                    if let Some(row) = view.hovered_danmaku(id, cx) {
+                                        copy_danmaku(row.display_text(), cx);
+                                    }
+                                });
+                            },
+                        ),
+                    )),
             )
             .child(
-                panel_button(("danmaku-hover-copy", id.get()), "复制")
-                    .w(px(HOVER_COPY_WIDTH))
-                    .h(px(HOVER_HEIGHT))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        let _ = copy_view.update(cx, |view, cx| {
-                            if let Some(row) = view.hovered_danmaku(id, cx) {
-                                copy_danmaku(row.display_text(), cx);
-                            }
-                        });
+                div().flex().children(
+                    [
+                        (
+                            BlockContent::Exact,
+                            "分 P 屏蔽同文",
+                            "danmaku-hover-block-exact",
+                        ),
+                        (
+                            BlockContent::Keyword,
+                            "全局屏蔽相似",
+                            "danmaku-hover-block-keyword",
+                        ),
+                    ]
+                    .map(|(action, label, element)| {
+                        let view = view.clone();
+                        hover_button(
+                            panel_button((element, id.get()), label)
+                                .accessibility_label(action.label())
+                                .tooltip(action.label())
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    let _ = view.update(cx, |view, cx| {
+                                        if let Some(row) = view.hovered_danmaku(id, cx) {
+                                            let content = row.display_text().to_owned();
+                                            view.block_danmaku_content(&content, action, cx);
+                                        }
+                                    });
+                                }),
+                        )
                     }),
+                ),
             )
+    }
+
+    fn block_danmaku_content(
+        &mut self,
+        content: &str,
+        action: BlockContent,
+        cx: &mut Context<Self>,
+    ) {
+        let keyword = content.trim();
+        if keyword.is_empty() {
+            self.danmaku.notice = Some("空白弹幕无法屏蔽。".into());
+            cx.notify();
+            return;
+        }
+        match action {
+            BlockContent::Exact => {
+                let Some(quick) = self.danmaku_quick_mut(cx) else {
+                    return;
+                };
+                self.danmaku.notice = Some(if quick.exact.insert(content.to_owned()) {
+                    self.danmaku.rebuild_cues();
+                    "当前分 P 已屏蔽相同内容。".into()
+                } else {
+                    "当前分 P 已屏蔽过这段内容。".into()
+                });
+            }
+            BlockContent::Keyword if self.danmaku.prefs.has_keyword(keyword) => {
+                self.danmaku.notice = Some("该内容已在全局弹幕屏蔽词中。".into());
+            }
+            BlockContent::Keyword => {
+                self.danmaku.notice = None;
+                self.danmaku.pending_keyword = Some(keyword.to_owned());
+                cx.emit(DanmakuPreferences::AddKeyword(keyword.to_owned()));
+            }
+        }
+        cx.notify();
     }
 
     fn hovered_danmaku(&self, id: Id, cx: &App) -> Option<&Danmaku> {

@@ -143,7 +143,7 @@ impl DetailView {
             cached.info = self.api.offline().metadata(entry).unwrap_or_default();
             cached.clips_open = false;
         }
-        self.video_override = None;
+        self.reset_session_controls();
         cx.notify();
     }
 
@@ -183,7 +183,7 @@ impl DetailView {
         if index == cached.playlist.current_index() {
             return;
         }
-        self.timer.update(cx, |timer, cx| timer.finish_waiting(cx));
+        self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
         self.stop(Some(window), cx);
         if let Some(cached) = &mut self.cached {
             cached.playlist.select(index);

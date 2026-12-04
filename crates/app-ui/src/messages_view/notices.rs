@@ -1,21 +1,89 @@
 use app_core::{
     links::LinkTarget,
-    messages::{LikeActor, LikeCursor, NoticeCursor, NoticeKind, Notification},
+    messages::{LikeActor, LikeCursor, NoticeCursor, NoticeKind, NoticeSubject, Notification},
 };
+use chrono::{Datelike, Local};
 use gpui_kit::{
-    Context, Div, Window,
+    AnyElement, App, Context, Div, FontWeight, IntoElement, ObjectFit, RenderOnce, Window,
     assets::IconName,
-    component::button::{Button, ButtonVariants},
+    component::{
+        Disableable, Icon, Sizable,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
+    },
     div,
     prelude::*,
-    rgb,
+    px, rgb,
 };
 
+use crate::ui;
+
 use super::{MessageEvent, MessagesView, Paged, Screen};
+
+mod system;
+
+const NOTICE_WIDTH: f32 = 840.;
 
 struct Likes {
     notice: Notification,
     people: Paged<LikeActor, LikeCursor>,
+}
+
+#[derive(IntoElement)]
+struct NoticeTools {
+    buttons: Vec<Button>,
+}
+
+impl RenderOnce for NoticeTools {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = window
+            .use_keyed_state("notice-tools-focus", cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        div()
+            .id("notice-tools")
+            .track_focus(&focus)
+            .flex()
+            .flex_none()
+            .items_center()
+            .opacity(if focus.contains_focused(window, cx) {
+                1.
+            } else {
+                0.
+            })
+            .group_hover("notice-row", |tools| tools.opacity(1.))
+            .children(self.buttons)
+    }
+}
+
+fn short_notice_time(value: &str) -> &str {
+    const MINUTE_END: usize = "0000-00-00 00:00".len();
+    let value = if value.as_bytes().get(MINUTE_END) == Some(&b':') {
+        value.get(..MINUTE_END).unwrap_or(value)
+    } else {
+        value
+    };
+    value.split_once('-').map_or(value, |(year, date)| {
+        if year.parse::<i32>().ok() == Some(Local::now().year()) {
+            date
+        } else {
+            value
+        }
+    })
+}
+
+fn reply_message<'a>(text: &'a str, owner: Option<&str>) -> &'a str {
+    owner
+        .filter(|name| !name.is_empty())
+        .and_then(|name| {
+            text.trim_start()
+                .strip_prefix("回复")?
+                .trim_start()
+                .strip_prefix('@')?
+                .strip_prefix(name)?
+                .trim_start()
+                .strip_prefix([':', '：'])
+        })
+        .map_or(text, str::trim_start)
 }
 
 pub(super) struct Notices {
@@ -37,6 +105,14 @@ impl MessagesView {
         self.load_notices(true, cx);
     }
 
+    pub(super) fn refresh_notices(&mut self, cx: &mut Context<Self>) {
+        if matches!(&self.screen, Screen::Notices(page) if page.likes.is_some()) {
+            self.load_likes(true, cx);
+        } else {
+            self.load_notices(true, cx);
+        }
+    }
+
     fn load_notices(&mut self, reset: bool, cx: &mut Context<Self>) {
         let (Screen::Notices(page), Ok(client)) = (&mut self.screen, self.client.as_ref().cloned())
         else {
@@ -46,6 +122,28 @@ impl MessagesView {
             return;
         }
         let kind = page.kind;
+        if kind != NoticeKind::System
+            && self.notice_emotes.is_none()
+            && self.notice_emote_request.is_none()
+        {
+            self.notice_emote_request = Some(Self::fetch(
+                cx,
+                client.clone(),
+                |client| client.emotes(),
+                |view, result, cx| {
+                    view.notice_emote_request = None;
+                    if let Ok(emotes) = result {
+                        view.notice_emotes = Some(
+                            emotes
+                                .into_iter()
+                                .map(|emote| (emote.token.clone(), emote))
+                                .collect(),
+                        );
+                        cx.notify();
+                    }
+                },
+            ));
+        }
         let cursor = page.entries.begin(reset);
         self.page_request = Some(Self::fetch(
             cx,
@@ -131,7 +229,7 @@ impl MessagesView {
     fn delete_notice(&mut self, notice: Notification, window: &mut Window, cx: &mut Context<Self>) {
         let kind = notice.kind;
         self.confirm(
-            "删除这条通知？",
+            ("删除这条通知？", None),
             "删除通知",
             window,
             cx,
@@ -171,143 +269,311 @@ impl MessagesView {
         if let Some(likes) = &page.likes {
             return self.like_view(likes, cx);
         }
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .px_4()
-                    .py_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(self.title(page.kind.label()))
-                    .child(
-                        self.refresh_button("refresh-notices", "刷新")
-                            .on_click(cx.listener(|view, _, _, cx| view.load_notices(true, cx))),
-                    ),
-            )
-            .child(self.divider())
-            .child(self.scroll_panel(
+        let last = page.entries.items.len().saturating_sub(1);
+        div().flex_1().min_h_0().flex().flex_col().child(
+            self.scroll_panel(
                 "notifications-list",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .children(
-                        page.entries
-                            .items
-                            .iter()
-                            .enumerate()
-                            .map(|(index, notice)| self.notice_row(index, notice, cx)),
-                    )
-                    .child(self.list_status(
-                        &page.entries,
-                        "暂无通知",
-                        "加载更多通知",
-                        "more-notifications",
-                        Self::load_notices,
-                        cx,
-                    )),
-            ))
+                div().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .max_w(px(NOTICE_WIDTH))
+                        .mx_auto()
+                        .children(
+                            page.entries.items.iter().enumerate().map(
+                                |(index, notice)| match notice.kind {
+                                    NoticeKind::System => self
+                                        .system_notice(index, index != last, notice, cx)
+                                        .into_any_element(),
+                                    _ => self
+                                        .compact_notice(index, index != last, notice, cx)
+                                        .into_any_element(),
+                                },
+                            ),
+                        )
+                        .child(self.list_status(
+                            &page.entries,
+                            "暂无通知",
+                            "加载更多通知",
+                            "more-notifications",
+                            Self::load_notices,
+                            cx,
+                        )),
+                ),
+            ),
+        )
     }
 
-    fn notice_row(
+    fn notice_message(&self, text: &str, mention: Option<&str>) -> AnyElement {
+        let empty = Default::default();
+        let emotes = self.notice_emotes.as_ref().unwrap_or(&empty);
+        let tokens = mention.into_iter().map(|name| format!("@{name}")).collect();
+        crate::comments::inline::Message::new(text, emotes).into_text(tokens, false, self.palette)
+    }
+
+    fn notice_quote(&self, quote: &str, yours: bool) -> Div {
+        let text = if yours {
+            format!("我的原评：{quote}")
+        } else {
+            quote.to_owned()
+        };
+        div()
+            .pl_2()
+            .min_w_0()
+            .border_l_2()
+            .border_color(rgb(self.palette.border))
+            .text_sm()
+            .text_color(rgb(self.palette.muted))
+            .line_clamp(1)
+            .text_ellipsis()
+            .overflow_hidden()
+            .child(self.notice_message(&text, None))
+    }
+
+    fn compact_notice(
         &self,
         index: usize,
+        divider: bool,
         notice: &Notification,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let names = notice.names.join("、");
-        let like = notice.clone();
-        let mute = notice.clone();
-        let delete = notice.clone();
+        let liked = notice.kind == NoticeKind::Like;
+        let mentioned = notice.kind == NoticeKind::Mention;
+        let grouped = liked && (notice.likes > 1 || notice.actors.len() > 1);
+        let names = notice
+            .actors
+            .iter()
+            .filter(|actor| !actor.name.is_empty())
+            .take(2)
+            .map(|actor| actor.name.as_str())
+            .collect::<Vec<_>>()
+            .join("、");
+        let avatar = |index: usize| {
+            let actor = notice.actors.get(index);
+            self.avatar(
+                actor.and_then(|actor| actor.avatar.as_ref()),
+                actor.map_or("", |actor| actor.name.as_str()),
+            )
+        };
+        let avatar = if grouped {
+            div()
+                .relative()
+                .flex_none()
+                .size(px(36.))
+                .child(avatar(1).absolute().top_0().left_0().size(px(24.)))
+                .child(
+                    avatar(0)
+                        .absolute()
+                        .bottom_0()
+                        .right_0()
+                        .size(px(24.))
+                        .border_2()
+                        .border_color(rgb(self.palette.background)),
+                )
+        } else {
+            avatar(0)
+        };
+        let owner = self
+            .client
+            .as_ref()
+            .ok()
+            .map(|client| client.account().name.as_str());
+        let message = if notice.kind == NoticeKind::Reply {
+            reply_message(&notice.content, owner)
+        } else {
+            &notice.content
+        };
+        let quote = if liked {
+            let quote = if notice.content.trim().is_empty() {
+                &notice.title
+            } else {
+                &notice.content
+            };
+            (!quote.is_empty()).then_some(quote.as_str())
+        } else {
+            notice.quoted_reply.as_deref()
+        };
+        let action = match notice.kind {
+            NoticeKind::Like => {
+                let object = match notice.subject {
+                    NoticeSubject::Dynamic => "动态",
+                    NoticeSubject::Video => "视频",
+                    NoticeSubject::Comment | NoticeSubject::Unknown => "评论",
+                };
+                format!("{}赞了你的{object}", if grouped { "等人" } else { "" })
+            }
+            NoticeKind::Mention => match notice.subject {
+                NoticeSubject::Comment => "在评论中 @了你",
+                NoticeSubject::Dynamic => "在动态中 @了你",
+                NoticeSubject::Video => "在视频中 @了你",
+                NoticeSubject::Unknown => "@了你",
+            }
+            .into(),
+            _ => "回复了你的评论".into(),
+        };
+        let href = notice.url.clone();
+        let mut quick = Vec::new();
+        if liked {
+            let state = notice.clone();
+            let (icon, label) = if notice.muted {
+                (IconName::Bell, "恢复此内容的通知")
+            } else {
+                (IconName::BellOff, "不再通知此内容")
+            };
+            quick.push(
+                ui::page::icon_button("mute-like", icon, label)
+                    .disabled(self.work.is_some())
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        cx.stop_propagation();
+                        view.mute_notice(state.clone(), window, cx);
+                    })),
+            );
+        } else if let Some(url) = &href {
+            let url = url.clone();
+            quick.push(
+                ui::page::icon_button("open-reply", IconName::ExternalLink, "打开原文").on_click(
+                    cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(MessageEvent::Open(url.clone()));
+                    }),
+                ),
+            );
+        }
+        let palette = self.palette;
+        quick.push(self.notice_delete_button(notice, cx));
+        let detail = notice.clone();
         div()
             .id(("notification", index))
+            .group("notice-row")
             .flex()
             .items_start()
             .gap_3()
-            .p_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(self.palette.border))
-            .bg(rgb(self.palette.surface))
-            .child(self.avatar(notice.avatar.as_ref(), &names))
+            .px_2()
+            .py_2()
+            .when(divider, |row| {
+                row.border_b_1().border_color(rgb(palette.border))
+            })
+            .hover(move |row| row.bg(rgb(palette.hover).opacity(0.42)))
+            .when_some(href, |row, url| {
+                row.cursor_pointer()
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(MessageEvent::Open(url.clone()));
+                    }))
+            })
+            .child(avatar)
             .child(
                 div()
-                    .min_w_0()
                     .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_1()
                     .child(
                         div()
+                            .min_h(px(24.))
                             .flex()
                             .flex_wrap()
                             .items_center()
-                            .gap_2()
-                            .justify_between()
-                            .child(self.title(if names.is_empty() {
-                                notice.kind.label().into()
-                            } else {
-                                names
-                            }))
-                            .child(self.caption(notice.timestamp.clone())),
+                            .gap_x_1()
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(
+                                if names.is_empty() {
+                                    "用户".into()
+                                } else {
+                                    names
+                                },
+                            ))
+                            .child(div().text_xs().text_color(rgb(palette.muted)).child(action))
+                            .when(!notice.timestamp.is_empty(), |header| {
+                                header.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(palette.muted))
+                                        .font_features(ui::tabular_numbers())
+                                        .child(format!(
+                                            "· {}",
+                                            short_notice_time(&notice.timestamp)
+                                        )),
+                                )
+                            }),
                     )
-                    .children((!notice.title.is_empty()).then(|| self.title(notice.title.clone())))
-                    .children(
-                        (!notice.content.is_empty()).then(|| self.caption(notice.content.clone())),
-                    )
-                    .child(
+                    .when(!liked && !message.is_empty(), |body| {
+                        body.child(
+                            div()
+                                .id("notice-reply")
+                                .text_size(px(14.))
+                                .text_color(rgb(palette.ink))
+                                .child(self.notice_message(message, owner.filter(|_| mentioned))),
+                        )
+                    })
+                    .children(quote.map(|quote| {
                         div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .children(
-                                notice.url.as_ref().map(|url| {
-                                    self.content_button(url.clone(), "打开关联内容", cx)
-                                }),
-                            )
-                            .when(notice.kind == NoticeKind::Like, |actions| {
-                                actions
-                                    .child(
-                                        self.header_button(
-                                            "like-detail",
-                                            &format!("点赞详情 {}", notice.likes),
-                                            IconName::Heart,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |view, _, _, cx| {
-                                                view.open_likes(like.clone(), cx)
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        self.write_button(
-                                            "mute-like",
-                                            if notice.muted {
-                                                "恢复通知"
-                                            } else {
-                                                "不再通知"
-                                            },
-                                        )
-                                        .on_click(
-                                            cx.listener(move |view, _, window, cx| {
-                                                view.mute_notice(mute.clone(), window, cx)
-                                            }),
-                                        ),
-                                    )
-                            })
-                            .child(self.write_button("delete-notice", "删除").ghost().on_click(
-                                cx.listener(move |view, _, window, cx| {
-                                    view.delete_notice(delete.clone(), window, cx)
-                                }),
-                            )),
+                            .id("notice-quote")
+                            .child(self.notice_quote(quote, notice.kind == NoticeKind::Reply))
+                    }))
+                    .when(
+                        mentioned && message.is_empty() && quote.is_none() && notice.url.is_some(),
+                        |body| {
+                            let text = match notice.subject {
+                                NoticeSubject::Dynamic => "查看关联动态 ↗",
+                                NoticeSubject::Video => "查看关联视频 ↗",
+                                _ => "查看关联内容 ↗",
+                            };
+                            body.child(self.notice_quote(text, false))
+                        },
                     ),
             )
+            .children(notice.cover.as_ref().filter(|_| !liked).map(|cover| {
+                div()
+                    .flex_none()
+                    .w(px(72.))
+                    .h(px(45.))
+                    .border_1()
+                    .border_color(rgb(palette.border))
+                    .rounded_md()
+                    .overflow_hidden()
+                    .child(ui::cover(Some(cover), ObjectFit::Cover))
+            }))
+            .child(NoticeTools { buttons: quick })
+            .when(liked, |row| {
+                row.child(
+                    Button::new("like-detail")
+                        .ghost()
+                        .small()
+                        .flex_none()
+                        .min_w(px(62.))
+                        .justify_end()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(palette.border))
+                        .text_color(rgb(palette.muted))
+                        .font_features(ui::tabular_numbers())
+                        .icon(Icon::new(IconName::Heart).size(px(14.)))
+                        .label(ui::grouped_count(notice.likes))
+                        .accessibility_label(format!("点赞详情 {}", notice.likes))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            cx.stop_propagation();
+                            view.open_likes(detail.clone(), cx);
+                        })),
+                )
+            })
+    }
+
+    fn notice_delete_button(&self, notice: &Notification, cx: &Context<Self>) -> Button {
+        let notice = notice.clone();
+        let palette = self.palette;
+        ui::page::icon_button("delete-notice", IconName::Trash, "删除")
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .foreground(rgb(palette.muted).into())
+                    .hover_foreground(rgb(palette.danger.ink).into())
+                    .hover(rgb(palette.danger.tint).opacity(0.18).into()),
+            )
+            .disabled(self.work.is_some())
+            .on_click(cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation();
+                view.delete_notice(notice.clone(), window, cx);
+            }))
     }
 
     fn like_view(&self, likes: &Likes, cx: &Context<Self>) -> Div {
@@ -336,46 +602,48 @@ impl MessagesView {
                     .child(self.title("点赞详情")),
             )
             .child(self.divider())
-            .child(self.scroll_panel(
-                "like-details",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .children(
-                        likes
-                            .people
-                            .items
-                            .iter()
-                            .enumerate()
-                            .map(|(index, person)| {
-                                div()
-                                    .id(("like-person", index))
-                                    .flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .p_2()
-                                    .rounded_md()
-                                    .bg(rgb(self.palette.surface))
-                                    .child(self.avatar(person.avatar.as_ref(), &person.name))
-                                    .child(self.title(person.name.clone()).flex_1())
-                                    .children(person.uid.map(|id| {
-                                        self.content_button(
-                                            LinkTarget::user_home(id).to_string(),
-                                            "查看空间",
-                                            cx,
-                                        )
-                                    }))
-                            }),
-                    )
-                    .child(self.list_status(
-                        &likes.people,
-                        "暂无点赞详情",
-                        "加载更多",
-                        "more-like-details",
-                        Self::load_likes,
-                        cx,
-                    )),
-            ))
+            .child(
+                self.scroll_panel(
+                    "like-details",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .children(
+                            likes
+                                .people
+                                .items
+                                .iter()
+                                .enumerate()
+                                .map(|(index, person)| {
+                                    div()
+                                        .id(("like-person", index))
+                                        .flex()
+                                        .gap_2()
+                                        .items_center()
+                                        .p_2()
+                                        .rounded_md()
+                                        .bg(rgb(self.palette.surface))
+                                        .child(self.avatar(person.avatar.as_ref(), &person.name))
+                                        .child(self.title(person.name.clone()).flex_1())
+                                        .children(person.uid.map(|id| {
+                                            self.content_button(
+                                                LinkTarget::user_home(id).to_string(),
+                                                "查看空间",
+                                                cx,
+                                            )
+                                        }))
+                                }),
+                        )
+                        .child(self.list_status(
+                            &likes.people,
+                            "暂无点赞详情",
+                            "加载更多",
+                            "more-like-details",
+                            Self::load_likes,
+                            cx,
+                        )),
+                ),
+            )
     }
 }

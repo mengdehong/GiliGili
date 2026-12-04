@@ -1,7 +1,15 @@
-use app_core::streams::{AudioQuality, LiveQuality, VideoQuality, VideoQualityPreference};
+use std::num::NonZeroU64;
+
+use app_core::{
+    RequestError,
+    links::{Bvid, VideoLink},
+    pgc::PlaybackEpisode,
+    streams::{AudioQuality, LiveQuality, StreamOptions, VideoQuality, VideoQualityPreference},
+};
 use gpui_kit::{
-    AnyElement, Context, Div, SharedString,
+    AnyElement, Context, Div, Entity, SharedString, Task, Window,
     assets::IconName,
+    base::input::InputState,
     component::{
         ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
@@ -20,7 +28,7 @@ use media_core::playback::{Buffer, HardwareDecode, SuperResolution, VideoSync, V
 
 use super::{
     Card,
-    controls::{SELECT_WIDTH, control_border},
+    controls::{SELECT_WIDTH, control_border, inset_input},
     dropdown, segmented,
 };
 
@@ -158,7 +166,7 @@ impl MainView {
             (
                 Card::PlaybackNetwork,
                 "首选视频 CDN",
-                "可在播放时选择和测速",
+                "可在播放时切换线路",
                 cdn_control(
                     "reset-cdn",
                     prefs.cdn_host.as_deref(),
@@ -269,6 +277,12 @@ impl MainView {
                 cx,
             ));
         }
+        rows.push((
+            Card::PlaybackNetwork,
+            "视频 CDN 测速",
+            "",
+            self.cdn_test_control(cx).into_any_element(),
+        ));
         rows
     }
 }
@@ -469,5 +483,207 @@ fn audio_label(quality: AudioQuality) -> String {
             format!("{} ({})", quality.label(), quality.code())
         }
         _ => quality.label().to_owned(),
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct CdnSample {
+    pub(crate) bvid: Bvid,
+    pub(crate) cid: NonZeroU64,
+    pub(crate) episode: Option<PlaybackEpisode>,
+    pub(crate) title: String,
+}
+
+type CdnResults = Vec<(String, Result<u64, RequestError>)>;
+
+#[derive(Default)]
+enum CdnTest {
+    #[default]
+    Idle,
+    Running {
+        _task: Task<()>,
+    },
+    Done(Result<CdnResults, RequestError>),
+}
+
+enum CdnTarget {
+    Recent(CdnSample),
+    Video(VideoLink),
+}
+
+pub(crate) struct CdnSettings {
+    input: Entity<InputState>,
+    sample: Option<CdnSample>,
+    test: CdnTest,
+}
+
+impl CdnSettings {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<MainView>) -> Self {
+        Self {
+            input: cx.new(|cx| InputState::new(window, cx).placeholder("视频链接或 BV 号")),
+            sample: None,
+            test: CdnTest::Idle,
+        }
+    }
+
+    pub(crate) fn sample(&mut self, sample: CdnSample) {
+        if self
+            .sample
+            .as_ref()
+            .is_none_or(|old| old.bvid != sample.bvid || old.cid != sample.cid)
+        {
+            self.sample = Some(sample);
+            self.test = CdnTest::Idle;
+        }
+    }
+}
+
+impl MainView {
+    fn cdn_test_control(&self, cx: &Context<Self>) -> Div {
+        let running = matches!(self.cdn_settings.test, CdnTest::Running { .. });
+        let status = match &self.cdn_settings.test {
+            CdnTest::Done(Ok(results)) if results.is_empty() => {
+                vec!["本次播放地址未提供可测速的 CDN。".to_owned()]
+            }
+            CdnTest::Done(Ok(results)) => results
+                .iter()
+                .map(|(host, result)| {
+                    let speed = match result {
+                        Ok(bytes) => format!("{:.1} MiB/s", *bytes as f64 / 1_048_576.),
+                        Err(error) => error.to_string(),
+                    };
+                    format!("{host} · {speed}")
+                })
+                .collect(),
+            CdnTest::Done(Err(error)) => vec![format!("无法获取测速线路。{error}")],
+            _ => Vec::new(),
+        };
+        div()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(self.cdn_settings.sample.as_ref().map(|sample| {
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .truncate()
+                    .child(format!("留空时测试最近播放的视频 · {}", sample.title))
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        inset_input(&self.cdn_settings.input, cx)
+                            .w(rems(12.))
+                            .accessibility_id("cdn-test-video")
+                            .disabled(running),
+                    )
+                    .child(
+                        Button::new("test-video-cdn")
+                            .small()
+                            .secondary()
+                            .label(if running {
+                                "正在测速…"
+                            } else {
+                                "测试 CDN"
+                            })
+                            .disabled(running)
+                            .on_click(cx.listener(|view, _, _, cx| view.test_video_cdn(cx))),
+                    ),
+            )
+            .children(status.into_iter().map(|line| div().text_sm().child(line)))
+    }
+
+    fn test_video_cdn(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.cdn_settings.test, CdnTest::Running { .. }) {
+            return;
+        }
+        let value = self.cdn_settings.input.read(cx).value();
+        let target = if value.trim().is_empty() {
+            self.cdn_settings.sample.clone().map(CdnTarget::Recent)
+        } else {
+            VideoLink::parse(&value).map(CdnTarget::Video)
+        };
+        let Some(target) = target else {
+            self.cdn_settings.test = CdnTest::Done(Err(RequestError::Unavailable(
+                "请输入有效的视频链接或 BV 号。".into(),
+            )));
+            cx.notify();
+            return;
+        };
+        let api = crate::application(cx);
+        let prefs = self.settings.media.clone();
+        let task = cx.spawn(async move |view, cx| {
+            let resolve = api.clone();
+            let endpoints = cx
+                .background_executor()
+                .spawn(async move {
+                    let account = resolve.playback_account()?;
+                    let profile = prefs.stream_profile();
+                    let (bvid, cid, episode) = match target {
+                        CdnTarget::Recent(sample) => (sample.bvid, sample.cid, sample.episode),
+                        CdnTarget::Video(link) => {
+                            let detail = resolve.catalog().detail_for_playback(
+                                &link.id,
+                                account.cookie.as_ref(),
+                                account.authenticated,
+                            )?;
+                            let cid = detail
+                                .part(link.part)
+                                .map_err(RequestError::Unavailable)?
+                                .cid;
+                            (detail.bvid, cid, None)
+                        }
+                    };
+                    let catalog = resolve.streams().stream_catalog(
+                        &bvid,
+                        cid,
+                        episode,
+                        StreamOptions {
+                            guest_1080: prefs.guest_1080,
+                            authenticated: account.authenticated,
+                            cookie: account.cookie.as_ref(),
+                            translation: None,
+                        },
+                    )?;
+                    let selection = catalog.default_selection(
+                        profile.video_quality,
+                        profile.audio,
+                        &profile.codecs,
+                    );
+                    Ok(catalog.cdn_probes(selection))
+                })
+                .await;
+            let result = match endpoints {
+                Ok(endpoints) => {
+                    let tests = endpoints
+                        .into_iter()
+                        .map(|endpoint| {
+                            let api = api.clone();
+                            cx.background_executor().spawn(async move {
+                                let result = api.streams().probe_cdn(&endpoint);
+                                (endpoint.host, result)
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    let mut results = Vec::with_capacity(tests.len());
+                    for test in tests {
+                        results.push(test.await);
+                    }
+                    Ok(results)
+                }
+                Err(error) => Err(error),
+            };
+            let _ = view.update(cx, |view, cx| {
+                view.cdn_settings.test = CdnTest::Done(result);
+                cx.notify();
+            });
+        });
+        self.cdn_settings.test = CdnTest::Running { _task: task };
+        cx.notify();
     }
 }

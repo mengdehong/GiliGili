@@ -19,7 +19,7 @@ use platform::web_login::{PASSWORD_RECOVERY_URL, verify_captcha};
 
 use crate::application;
 
-use super::{AccountView, button};
+use super::{Login, button};
 
 pub(super) struct PasswordLogin {
     account: Entity<InputState>,
@@ -57,17 +57,16 @@ enum Progress {
 }
 
 impl PasswordLogin {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<AccountView>) -> Self {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Login>) -> Self {
         let account = cx.new(|cx| InputState::new(window, cx).placeholder("邮箱或手机号"));
         let password = cx.new(|cx| InputState::new(window, cx).placeholder("密码").masked(true));
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("六位短信验证码"));
         let account_events = cx.subscribe_in(&account, window, |view, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. })
                 && view.password_idle()
-                && view.login.password.phone.is_none()
+                && view.password.phone.is_none()
             {
-                view.login
-                    .password
+                view.password
                     .password
                     .update(cx, |input, cx| input.focus(window, cx));
             }
@@ -92,7 +91,7 @@ impl PasswordLogin {
         }
     }
 
-    pub(super) fn reset(&mut self, window: &mut Window, cx: &mut Context<AccountView>) {
+    pub(super) fn reset(&mut self, window: &mut Window, cx: &mut Context<Login>) {
         self.pending = None;
         self.phone = None;
         self.clear_password(window, cx);
@@ -100,14 +99,14 @@ impl PasswordLogin {
             .update(cx, |input, cx| input.set_value("", window, cx));
     }
 
-    fn clear_password(&self, window: &mut Window, cx: &mut Context<AccountView>) {
+    fn clear_password(&self, window: &mut Window, cx: &mut Context<Login>) {
         self.password.update(cx, |input, cx| {
             input.set_masked(true, window, cx);
             input.set_value("", window, cx);
         });
     }
 
-    pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<AccountView>) {
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Login>) {
         self.account.update(cx, |input, cx| input.focus(window, cx));
     }
 
@@ -116,18 +115,18 @@ impl PasswordLogin {
     }
 }
 
-impl AccountView {
+impl Login {
     fn password_idle(&self) -> bool {
-        self.login.method == super::Method::Password
+        self.method == super::Method::Password
             && self.pending.is_none()
-            && self.login.password.pending.is_none()
+            && self.password.pending.is_none()
     }
 
     fn submit_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.password_idle() || self.login.password.phone.is_some() {
+        if !self.password_idle() || self.password.phone.is_some() {
             return;
         }
-        let login = &self.login.password;
+        let login = &self.password;
         match PasswordCredentials::parse(
             login.account.read(cx).value().as_ref(),
             login.password.read(cx).value().as_ref(),
@@ -144,7 +143,7 @@ impl AccountView {
         if !self.password_idle() {
             return;
         }
-        if let Some(step) = &self.login.password.phone {
+        if let Some(step) = &self.password.phone {
             self.run_password(Action::SendCode(step.phone().clone()), window, cx);
         }
     }
@@ -153,7 +152,7 @@ impl AccountView {
         if !self.password_idle() {
             return;
         }
-        let login = &self.login.password;
+        let login = &self.password;
         let Some(PhoneStep::Sent(verification)) = &login.phone else {
             return;
         };
@@ -181,16 +180,12 @@ impl AccountView {
         let task = cx.spawn_in(window, async move |view, cx| {
             let result = action.run(app, cx.background_executor().clone()).await;
             let _ = view.update_in(cx, |view, window, cx| {
-                let login = &mut view.login.password;
+                let login = &mut view.password;
                 login.pending = None;
                 match result {
                     Ok(Some(Progress::SignedIn(session))) => {
                         login.reset(window, cx);
-                        if view.store_session(&session, cx) {
-                            view.login.password.account.update(cx, |input, cx| {
-                                input.set_value("", window, cx);
-                            });
-                        }
+                        view.store_session(&session, window, cx);
                     }
                     Ok(Some(Progress::Phone(phone))) => {
                         login.phone = Some(PhoneStep::Needed(phone));
@@ -202,10 +197,9 @@ impl AccountView {
                             .update(cx, |input, cx| input.set_value("", window, cx));
                         cx.defer_in(window, |view, window, cx| {
                             if view.password_idle()
-                                && matches!(view.login.password.phone, Some(PhoneStep::Sent(_)))
+                                && matches!(view.password.phone, Some(PhoneStep::Sent(_)))
                             {
-                                view.login
-                                    .password
+                                view.password
                                     .code
                                     .update(cx, |input, cx| input.focus(window, cx));
                             }
@@ -218,12 +212,12 @@ impl AccountView {
                 cx.notify();
             });
         });
-        self.login.password.pending = Some((label, task));
+        self.password.pending = Some((label, task));
         cx.notify();
     }
 
     pub(super) fn password_form(&self, busy: bool, cx: &Context<Self>) -> Div {
-        let login = &self.login.password;
+        let login = &self.password;
         let busy = busy || login.pending.is_some();
         let form = div().flex().flex_col().gap_3();
         if let Some(step) = &login.phone {
@@ -268,8 +262,8 @@ impl AccountView {
                         .child(
                             button("cancel-password-code", "返回密码登录", false, false).on_click(
                                 cx.listener(|view, _, window, cx| {
-                                    view.login.password.reset(window, cx);
-                                    view.login.password.focus(window, cx);
+                                    view.password.reset(window, cx);
+                                    view.password.focus(window, cx);
                                     view.notice = None;
                                     cx.notify();
                                 }),

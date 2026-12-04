@@ -1,6 +1,9 @@
 use std::{
+    cell::Cell,
     collections::BTreeSet,
     num::{NonZeroU32, NonZeroU64},
+    rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -13,9 +16,21 @@ use app_core::{
     video::{AiSummary, CoinAmount, NotePage},
 };
 use gpui_kit::{
-    AnyElement, Context, Div, FocusHandle, FontWeight, ObjectFit, Pixels, Stateful, Window,
-    component::ActiveTheme, div, prelude::*, px, rgb,
+    Anchor, AnyElement, Context, Div, FocusHandle, FontWeight, ObjectFit, Pixels, RenderImage,
+    Stateful, Window,
+    assets::IconName,
+    canvas,
+    component::{
+        ActiveTheme,
+        button::{Button, ButtonVariants},
+        menu::{DropdownMenu, PopupMenuItem},
+        popover::Popover,
+    },
+    div, img,
+    prelude::*,
+    px, rgb,
 };
+use qrcode::QrCode;
 
 use crate::{
     LocalHistory, ShareMessage,
@@ -30,7 +45,7 @@ use super::{
 use crate::detail::timestamp;
 
 pub(super) enum Panel {
-    More,
+    Details,
     Report,
     Coins,
     Folders(Load<FolderSelection>),
@@ -39,10 +54,39 @@ pub(super) enum Panel {
     Summary(Load<AiSummary>),
 }
 
-#[derive(Clone, Copy)]
 pub(super) struct Share {
-    part: Option<NonZeroU32>,
-    at_playhead: bool,
+    link: VideoLink,
+    code: Option<Arc<RenderImage>>,
+    reveal_below: Rc<Cell<bool>>,
+}
+
+const SHARE_MENU_GAP: Pixels = px(6.);
+
+impl Share {
+    fn new(link: VideoLink) -> Self {
+        Self {
+            link,
+            code: None,
+            reveal_below: Rc::new(Cell::new(true)),
+        }
+    }
+
+    fn toggle_code(&mut self) {
+        if self.code.take().is_some() {
+            return;
+        }
+        self.code = QrCode::new(self.link.to_url().as_str()).ok().map(|code| {
+            let pixels = code
+                .render::<image::Luma<u8>>()
+                .min_dimensions(140, 140)
+                .build();
+            let image = image::DynamicImage::ImageLuma8(pixels).into_rgba8();
+            Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+                image
+            )]))
+        });
+        self.reveal_below.set(self.code.is_some());
+    }
 }
 
 pub(super) struct FolderSelection {
@@ -74,6 +118,7 @@ impl PanelOrigin {
 pub(super) struct PanelLayout {
     height: Pixels,
     bottom: Pixels,
+    buttons_bottom: Pixels,
     scroll_y: Pixels,
 }
 
@@ -89,7 +134,7 @@ impl DetailView {
             return;
         };
         self.tools.close_panel();
-        if matches!(panel, Panel::More) && self.tools.tags.is_none() {
+        if matches!(panel, Panel::Details) && self.tools.tags.is_none() {
             self.load_video_tags(cx);
         }
         self.tools.panel = Some(panel);
@@ -162,6 +207,7 @@ impl DetailView {
                 let current = PanelLayout {
                     height: last.bottom() - first.top(),
                     bottom: last.bottom() - offset.y,
+                    buttons_bottom: first.bottom() - offset.y,
                     scroll_y: offset.y,
                 };
                 let Some(previous) = layout.replace(Some(current)) else {
@@ -218,15 +264,7 @@ impl DetailView {
         let video = self.video()?;
         let panel = self.video_panel_at(site)?;
         let (title, body) = match panel {
-            Panel::More => (
-                "更多操作",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(self.more_video_actions(video, cx))
-                    .child(self.video_details(video, cx)),
-            ),
+            Panel::Details => ("视频详情", self.video_details(video, cx)),
             Panel::Report => ("举报视频", self.video_report(video, cx)),
             Panel::Coins => ("投币", self.coin_options(cx)),
             Panel::Folders(data) => (
@@ -235,7 +273,7 @@ impl DetailView {
                     self.folder_options(selection, cx)
                 }),
             ),
-            Panel::Share(share) => ("分享视频", self.video_share(*share, video, cx)),
+            Panel::Share(_) => return None,
             Panel::Notes(notes) => ("视频笔记", self.video_notes(notes, cx)),
             Panel::Summary(summary) if self.video_prefs.ai_summary => (
                 "AI 总结",
@@ -279,46 +317,92 @@ impl DetailView {
         }
     }
 
-    fn more_video_actions(&self, video: &VideoDetail, cx: &Context<Self>) -> Div {
-        button_row()
-            .children(self.collection_subscription(cx))
-            .children(video.target().map(|_| {
-                button_row()
-                    .child(
-                        self.video_button("watch-later", "加入稍后再看", false)
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.add_to_watch_later(window, cx)
-                            })),
-                    )
-                    .child(
-                        self.video_button("video-notes", "查看笔记", false)
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.open_video_notes(NonZeroU32::MIN, window, cx)
-                            })),
-                    )
-                    .child(
-                        self.video_button("report-video", "举报视频", false)
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.show_video_panel(Panel::Report, None, window, cx);
-                            })),
-                    )
-            }))
-            .children(video.cover.as_ref().map(|_| {
-                self.video_button(
-                    "save-cover",
-                    if self.tools.cover_request.is_some() {
-                        "正在保存封面…"
-                    } else {
-                        "保存封面"
-                    },
-                    false,
-                )
-                .on_click(cx.listener(|view, _, _, cx| view.save_video_cover(cx)))
-            }))
-            .children(self.video_prefs.ai_summary.then(|| {
-                self.video_button("video-ai", "AI 总结", false)
-                    .on_click(cx.listener(|view, _, window, cx| view.open_ai_summary(window, cx)))
-            }))
+    pub(super) fn video_more_button(&self, cx: &Context<Self>) -> impl IntoElement {
+        let focus = &self.action_buttons(ActionSite::Video, cx).more;
+        let owner = cx.weak_entity();
+        self.tool_button("video-more", "ellipsis", "更多操作", false)
+            .track_focus(focus)
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, cx| {
+                let Some(entity) = owner.upgrade() else {
+                    return menu;
+                };
+                let view = entity.read(cx);
+                let Some(video) = view.video() else {
+                    return menu;
+                };
+                let item = |label, icon, action: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+                    let owner = owner.clone();
+                    PopupMenuItem::new(label)
+                        .icon(icon)
+                        .on_click(move |_, window, cx| {
+                            let _ = owner.update(cx, |view, cx| action(view, window, cx));
+                        })
+                };
+                menu = menu.accessibility_label("更多操作").max_w(px(216.));
+                if let Some((season, _, label)) = view.collection_subscription_option() {
+                    let owner = owner.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .icon(IconName::Bookmark)
+                            .disabled(view.video_busy())
+                            .on_click(move |_, window, cx| {
+                                let _ = owner.update(cx, |view, cx| {
+                                    view.run_video_change(
+                                        Change::SeasonSubscription(season),
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }),
+                    );
+                }
+                if video.target().is_some() {
+                    menu = menu
+                        .item(
+                            item("加入稍后再看", IconName::Clock, Self::add_to_watch_later)
+                                .disabled(view.video_busy()),
+                        )
+                        .item(item(
+                            "查看笔记",
+                            IconName::StickyNote,
+                            |view, window, cx| {
+                                let origin = view.more_panel_origin(cx);
+                                view.open_video_notes(NonZeroU32::MIN, Some(origin), window, cx);
+                            },
+                        ))
+                        .item(item("举报视频", IconName::Flag, |view, window, cx| {
+                            let origin = view.more_panel_origin(cx);
+                            view.show_video_panel(Panel::Report, Some(origin), window, cx);
+                        }));
+                }
+                if video.cover.is_some() {
+                    let saving = view.tools.cover_request.is_some();
+                    menu = menu.item(
+                        item(
+                            if saving {
+                                "正在保存封面…"
+                            } else {
+                                "保存封面"
+                            },
+                            IconName::ImageDown,
+                            |view, _, cx| view.save_video_cover(cx),
+                        )
+                        .disabled(saving),
+                    );
+                }
+                if view.video_prefs.ai_summary {
+                    menu = menu.item(item("AI 总结", IconName::Sparkles, |view, window, cx| {
+                        let origin = view.more_panel_origin(cx);
+                        view.open_ai_summary(origin, window, cx);
+                    }));
+                }
+                menu
+            })
+    }
+
+    fn more_panel_origin(&self, cx: &Context<Self>) -> PanelOrigin {
+        let site = ActionSite::Video;
+        PanelOrigin::new(site, &self.action_buttons(site, cx).more)
     }
 
     fn video_report(&self, video: &VideoDetail, cx: &Context<Self>) -> Div {
@@ -408,6 +492,82 @@ impl DetailView {
                     }
                 }),
         )
+    }
+
+    pub(in crate::detail) fn playback_finished(&self, size: [f32; 2], cx: &Context<Self>) -> Div {
+        let [width, height] = size;
+        let count = ((width - 40.) / 180.).floor().clamp(1., 3.) as usize;
+        let recommendations = match &self.tools.related {
+            Some(Load::Ready(cards)) if !cards.is_empty() && height >= 210. => {
+                let card_width =
+                    ((width - 40. - (count - 1) as f32 * 12.) / count as f32).clamp(1., 206.);
+                let cover_height = (card_width * 9. / 16.).min(height * 0.44);
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(div().text_sm().child("相关推荐"))
+                        .child(div().flex().gap_3().children(cards.iter().take(count).map(
+                            |card| {
+                                let target = card.clone();
+                                div()
+                                    .id(format!("after-play-{}", card.bvid))
+                                    .w(px(card_width))
+                                    .p_1()
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .focusable()
+                                    .tab_stop(true)
+                                    .role(gpui_kit::accesskit::Role::Button)
+                                    .aria_label(format!("播放 {}", card.title))
+                                    .hover(|row| row.bg(gpui_kit::white().opacity(0.12)))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .h(px(cover_height))
+                                            .rounded_md()
+                                            .overflow_hidden()
+                                            .child(ui::cover(
+                                                card.cover.as_ref(),
+                                                ObjectFit::Cover,
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .mt_1()
+                                            .text_sm()
+                                            .line_clamp(2)
+                                            .child(card.title.clone()),
+                                    )
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(OpenRelated {
+                                            card: target.clone(),
+                                            play_now: true,
+                                        });
+                                    }))
+                            },
+                        ))),
+                )
+            }
+            _ => None,
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .bg(gpui_kit::black().opacity(0.78))
+            .text_color(gpui_kit::white())
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .child(
+                ui::button("playback-replay", "重播", true)
+                    .icon(IconName::RotateCcw)
+                    .on_click(cx.listener(|view, _, window, cx| view.toggle(window, cx))),
+            )
+            .children(recommendations)
     }
 
     pub(crate) fn hide_blocked_related_creator(
@@ -639,127 +799,217 @@ impl DetailView {
         );
     }
 
-    pub(super) fn toggle_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(
-            self.video_panel_at(ActionSite::Video),
-            Some(Panel::Share(_))
-        ) {
-            self.dismiss_video_panel(window, cx);
-        } else if let Some(video) = self.video() {
-            let part = self.selected_part().filter(|_| video.parts().len() > 1);
-            let origin = PanelOrigin::new(
-                ActionSite::Video,
-                &self.action_buttons(ActionSite::Video, cx).share,
-            );
-            self.show_video_panel(
-                Panel::Share(Share {
-                    part,
-                    at_playhead: false,
-                }),
-                Some(origin),
-                window,
-                cx,
-            );
+    pub(super) fn video_share_button(&self, video: &VideoDetail, cx: &Context<Self>) -> Popover {
+        let site = ActionSite::Video;
+        let share = match self.video_panel_at(site) {
+            Some(Panel::Share(share)) => Some(share),
+            _ => None,
+        };
+        let focus = &self.action_buttons(site, cx).share;
+        let trigger = self
+            .tool_button("share-video", "share-ios", "分享", share.is_some())
+            .track_focus(focus)
+            .aria_expanded(share.is_some());
+        Popover::new("video-share")
+            .anchor(Anchor::TopRight)
+            .offset(SHARE_MENU_GAP)
+            .open(share.is_some())
+            .trigger(trigger)
+            .on_open_change(cx.listener(move |view, open: &bool, window, cx| {
+                if *open {
+                    let part = view
+                        .video()
+                        .and_then(|video| view.selected_part().filter(|_| video.parts().len() > 1));
+                    if let Some(link) = view.share_link(part, None) {
+                        view.tools.close_panel();
+                        let origin = PanelOrigin::new(site, &view.action_buttons(site, cx).share);
+                        view.tools.panel = Some(Panel::Share(Share::new(link)));
+                        view.tools.panel_origin = Some(origin);
+                        cx.notify();
+                    }
+                } else if matches!(view.video_panel_at(site), Some(Panel::Share(_))) {
+                    view.dismiss_video_panel(window, cx);
+                }
+            }))
+            .children(share.map(|share| self.video_share(share, video, cx)))
+    }
+
+    fn select_share(
+        &mut self,
+        part: Option<NonZeroU32>,
+        position: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(link) = self.share_link(part, position)
+            && let Some(Panel::Share(share)) = &mut self.tools.panel
+        {
+            let show_code = share.code.is_some();
+            *share = Share::new(link);
+            if show_code {
+                share.toggle_code();
+            }
+            cx.notify();
         }
     }
 
-    fn video_share(&self, share: Share, video: &VideoDetail, cx: &Context<Self>) -> Div {
+    fn video_share(&self, share: &Share, video: &VideoDetail, cx: &Context<Self>) -> Div {
         let parts = video.parts();
-        let choices = [(None, "整个视频".to_owned())]
-            .into_iter()
+        let selected = share.link.part;
+        let position = share
+            .link
+            .start
+            .or_else(|| self.share_position())
+            .filter(|_| parts.len() <= 1 || selected.is_some() && selected == self.selected_part());
+        let current = share.link.start;
+        let address = share.link.to_url().to_string();
+        let copy = address.clone();
+        let external = address.clone();
+        let scroll = self.scroll.clone();
+        let layout = self.tools.action_layout.clone();
+        let reveal_below = share.reveal_below.clone();
+        let row = |id, label: &str, icon| {
+            Button::new(id)
+                .ghost()
+                .label(label.to_owned())
+                .icon(icon)
+                .w_full()
+                .justify_start()
+        };
+        let options = std::iter::once((None, "整个视频".to_owned()))
             .chain(parts.iter().map(|part| {
-                let label = if part.title.is_empty() {
+                let title = if part.title.is_empty() {
                     format!("P{}", part.number)
                 } else {
                     format!("P{} · {}", part.number, part.title)
                 };
-                (Some(part.number), label)
-            }));
-        let options = choices.enumerate().map(|(index, (part, title))| {
-            self.video_button(("share-part", index), &title, part == share.part)
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    if let Some(Panel::Share(share)) = &mut view.tools.panel {
-                        *share = Share {
-                            part,
-                            at_playhead: false,
-                        };
-                        cx.notify();
-                    }
-                }))
-        });
-        let position = self.share_position().filter(|_| {
-            parts.len() <= 1 || share.part.is_some() && share.part == self.selected_part()
-        });
+                (Some(part.number), title)
+            }))
+            .enumerate()
+            .map(|(index, (part, title))| {
+                self.video_button(("share-part", index), &title, part == selected)
+                    .on_click(cx.listener(move |view, _, _, cx| view.select_share(part, None, cx)))
+            });
         div()
+            .w(px(188.))
+            .max_w_full()
+            .relative()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_1()
+            .child(
+                row("copy-link", "复制链接", IconName::Link2).on_click(cx.listener(
+                    move |view, _, window, cx| {
+                        view.copy_video_text(copy.clone(), window, cx);
+                        view.dismiss_video_panel(window, cx);
+                    },
+                )),
+            )
+            .child(
+                row("external-video", "在浏览器打开", IconName::ExternalLink).on_click(
+                    cx.listener(move |view, _, window, cx| {
+                        view.dismiss_video_panel(window, cx);
+                        cx.open_url(&external);
+                    }),
+                ),
+            )
+            .children(video.aid().map(|aid| {
+                row("share-message", "分享至站内私信", IconName::Send).on_click(cx.listener(
+                    move |view, _, window, cx| {
+                        if let Some(video) = view.video() {
+                            let card = ShareCard {
+                                title: video.title.clone(),
+                                description: video.description.clone(),
+                                cover: video.cover.clone(),
+                                url: address.clone(),
+                                source: ShareSource::Video(aid),
+                            };
+                            view.dismiss_video_panel(window, cx);
+                            window.dispatch_action(Box::new(ShareMessage(card)), cx);
+                        }
+                    },
+                ))
+            }))
+            .children(position.map(|time| {
+                let label = format!("包含当前时间 {}", timestamp(time.as_secs_f64()));
+                row("share-position", &label, IconName::Clock)
+                    .toggled(current.is_some())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.select_share(selected, current.is_none().then_some(time), cx);
+                    }))
+            }))
             .when(parts.len() > 1, |panel| {
                 panel.child(ui::nested_vertical_scroll(
                     div()
                         .id("share-parts")
-                        .max_h(px(150.))
-                        .child(button_row().children(options)),
+                        .max_h(px(112.))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .children(options),
                 ))
             })
+            .child(div().border_t_1().border_color(rgb(self.palette.border)))
             .child(
-                button_row()
-                    .children(position.map(|time| {
-                        let label = format!("包含当前时间 {}", timestamp(time.as_secs_f64()));
-                        self.video_button("share-position", &label, share.at_playhead)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                if let Some(Panel::Share(share)) = &mut view.tools.panel {
-                                    share.at_playhead = !share.at_playhead;
-                                    cx.notify();
-                                }
-                            }))
-                    }))
-                    .child(
-                        self.video_button("copy-link", "复制链接", true)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Some(link) = view.chosen_share_link(share) {
-                                    view.copy_video_text(link.to_url().to_string(), cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        self.video_button("external-video", "外部应用打开", false)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Some(link) = view.chosen_share_link(share) {
-                                    cx.open_url(link.to_url().as_str());
-                                }
-                            })),
-                    )
-                    .children(video.aid().map(|aid| {
-                        self.video_button("share-message", "分享至站内私信", false)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                if let Some(video) = view.video()
-                                    && let Some(link) = view.chosen_share_link(share)
-                                {
-                                    let card = ShareCard {
-                                        title: video.title.clone(),
-                                        description: video.description.clone(),
-                                        cover: video.cover.clone(),
-                                        url: link.to_url().into(),
-                                        source: ShareSource::Video(aid),
-                                    };
-                                    window.dispatch_action(Box::new(ShareMessage(card)), cx);
-                                }
-                            }))
+                row("share-qr-code", "二维码分享", IconName::QrCode)
+                    .aria_expanded(share.code.is_some())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if let Some(Panel::Share(share)) = &mut view.tools.panel {
+                            share.toggle_code();
+                            cx.notify();
+                        }
                     })),
+            )
+            .children(share.code.clone().map(|code| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_1()
+                    .child(img(code).size(px(114.)).rounded_sm())
+                    .child(self.video_caption("手机扫码观看"))
+            }))
+            .child(
+                canvas(
+                    move |bounds, window, _| {
+                        let Some(layout) = layout.get() else {
+                            return;
+                        };
+                        if !reveal_below.replace(false) {
+                            return;
+                        }
+                        let viewport = scroll.bounds();
+                        let offset = scroll.offset();
+                        let buttons_bottom = layout.buttons_bottom + offset.y;
+                        let menu_height =
+                            bounds.size.height + window.rem_size() * 1.5 + SHARE_MENU_GAP + px(8.);
+                        let adjustment = (buttons_bottom + menu_height - viewport.bottom())
+                            .min(offset.y + scroll.max_offset().y)
+                            .min(buttons_bottom - viewport.top() - px(36.));
+                        if adjustment > px(0.) {
+                            let scroll = scroll.clone();
+                            window.on_next_frame(move |window, _| {
+                                let mut offset = scroll.offset();
+                                offset.y -= adjustment;
+                                scroll.set_offset(offset);
+                                window.refresh();
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0()
+                .size_full(),
             )
     }
 
-    fn chosen_share_link(&self, share: Share) -> Option<VideoLink> {
-        let time = if share.at_playhead {
-            self.share_position()
-        } else {
-            None
-        };
-        self.share_link(share.part, time)
-    }
-
-    fn open_video_notes(&mut self, page: NonZeroU32, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_video_notes(
+        &mut self,
+        page: NonZeroU32,
+        origin: Option<PanelOrigin>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(video) = self.video() else { return };
         let Some(target) = video.target() else { return };
         let owner = video.owner_id;
@@ -768,7 +1018,7 @@ impl DetailView {
                 page,
                 data: Load::Loading,
             }),
-            None,
+            origin,
             window,
             cx,
         );
@@ -832,7 +1082,9 @@ impl DetailView {
                     button_row().children(page_choices(notes.page, data.has_more).map(
                         |(label, page)| {
                             self.video_button(label, label, false).on_click(cx.listener(
-                                move |view, _, window, cx| view.open_video_notes(page, window, cx),
+                                move |view, _, window, cx| {
+                                    view.open_video_notes(page, None, window, cx)
+                                },
                             ))
                         },
                     )),
@@ -844,7 +1096,12 @@ impl DetailView {
         }))
     }
 
-    fn open_ai_summary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_ai_summary(
+        &mut self,
+        origin: PanelOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Load::Ready(video) = &self.detail else {
             return;
         };
@@ -852,7 +1109,7 @@ impl DetailView {
             return self.show_video_error("此分 P 暂无可用于 AI 总结的视频信息。", cx);
         };
         let (bvid, owner) = (video.detail.bvid.clone(), video.detail.owner_id);
-        self.show_video_panel(Panel::Summary(Load::Loading), None, window, cx);
+        self.show_video_panel(Panel::Summary(Load::Loading), Some(origin), window, cx);
         self.request_panel(
             cx,
             move |api| {

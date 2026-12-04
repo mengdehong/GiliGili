@@ -75,8 +75,10 @@ use content::HomeFeeds;
 use detail::{DanmakuPreferences, DetailView, OpenRelated, SearchText, SeasonEvent};
 use dynamics_view::{DynamicsEvent, DynamicsView, Screen as DynamicsScreen};
 use favorites_view::FavoritesView;
-use gallery::{CloseGallery, CoverActivation, CoverPress, Gallery, Lightbox, OpenGallery, OpenLightbox};
-use incognito::{Incognito, IncognitoHint};
+use gallery::{
+    CloseGallery, CoverActivation, CoverPress, Gallery, Lightbox, OpenGallery, OpenLightbox,
+};
+use incognito::Incognito;
 use library_view::LibraryView;
 use live_view::LiveView;
 use messages_view::{MessageEvent, MessagesView};
@@ -88,9 +90,9 @@ use navigation::{
 use offline_view::CachePage;
 use pgc_browse::{BrowseKind, PgcBrowse};
 use pgc_reviews::PgcReviews;
+use preferences::Appearance;
 pub use preferences::Settings;
 use preferences::media::MediaChange;
-use preferences::{Appearance, NavigationPrefs};
 use search_view::{BrowseHints, OpenContent, SearchView};
 use space_view::{SpaceEvent, SpaceView};
 use ui::Palette;
@@ -157,7 +159,7 @@ actions!(
 
 #[derive(gpui_kit::Action, Clone, PartialEq)]
 #[action(no_json)]
-struct NavigateRoot(Destination);
+struct NavigatePrimary(navigation::PrimaryNavigationPosition);
 
 #[derive(gpui_kit::Action, Clone, PartialEq)]
 #[action(no_json)]
@@ -194,9 +196,33 @@ struct CurrentSettings(Settings);
 
 impl Global for CurrentSettings {}
 
-struct LocalFont(String);
+struct InterfaceFonts {
+    default: String,
+    installed: Vec<String>,
+}
 
-impl Global for LocalFont {}
+impl Global for InterfaceFonts {}
+
+impl InterfaceFonts {
+    fn new(default: String, cx: &gpui_kit::App) -> Self {
+        Self {
+            default,
+            installed: cx.text_system().all_font_names(),
+        }
+    }
+
+    fn selected<'a>(&'a self, settings: &'a Settings) -> Option<&'a str> {
+        settings.font_family.as_deref().filter(|name| {
+            self.installed
+                .binary_search_by(|family| family.as_str().cmp(name))
+                .is_ok()
+        })
+    }
+
+    fn resolve<'a>(&'a self, settings: &'a Settings) -> &'a str {
+        self.selected(settings).unwrap_or(&self.default)
+    }
+}
 
 impl LocalHistory {
     fn open(application: &Application, local: &dyn LocalData<Settings>) -> Self {
@@ -209,6 +235,20 @@ impl LocalHistory {
 
     fn store(&self) -> Result<&dyn HistoryRepository, String> {
         self.0.as_deref().map_err(String::clone)
+    }
+
+    fn update_player_options(
+        &self,
+        edit: impl FnOnce(&mut media_core::playback::PlayerOptions),
+    ) -> Result<media_core::playback::PlayerOptions, String> {
+        let store = self.store()?;
+        let mut options = store.player_options().map_err(|error| error.to_string())?;
+        edit(&mut options);
+        options.normalize();
+        store
+            .set_player_options(&options)
+            .map_err(|error| error.to_string())?;
+        Ok(options)
     }
 }
 
@@ -262,8 +302,7 @@ struct MainView {
     gallery: Option<Entity<Gallery>>,
     lightbox: Option<Entity<Lightbox>>,
     cover_press: Option<CoverPress>,
-    account_window: Option<AnyWindowHandle>,
-    navigation_account: navigation::chrome::NavigationAccount,
+    account_view: Entity<account_view::AccountView>,
     bottom_navigation_focus: FocusHandle,
     history: History,
     history_swipe: HistorySwipe,
@@ -273,8 +312,13 @@ struct MainView {
     home_feeds: HomeFeeds,
     browse_resize: content::BrowseResize,
     messages: Entity<MessagesView>,
+    message_settings: Entity<settings_view::MessageSettings>,
     shortcut_editor: settings_view::ShortcutEditor,
     data_settings: settings_view::DataSettings,
+    player_rate_input: Entity<InputState>,
+    subtitle_fullscreen_preview: bool,
+    danmaku_rule_editor: Option<settings_view::RuleEditor>,
+    cdn_settings: settings_view::CdnSettings,
     maintenance: settings_view::MaintenanceSettings,
     live_input: Entity<InputState>,
     live_input_invalid: bool,
@@ -288,8 +332,6 @@ struct MainView {
     segment_settings: settings_view::SegmentSettings,
     timer: Entity<shutdown::Timer>,
     settings: Settings,
-    incognito_hint: Option<IncognitoHint>,
-    launch_navigation: NavigationPrefs,
     sidebar: Sidebar,
     settings_error: Option<String>,
     appearance_observer: (AnyWindowHandle, Subscription),
@@ -298,6 +340,8 @@ struct MainView {
     #[cfg(any(target_os = "linux", windows))]
     _video_association: Subscription,
     _message_events: Subscription,
+    _message_settings_events: Subscription,
+    _account_view_events: Subscription,
     _account_events: Subscription,
     _live_input_events: Subscription,
     _shutdown_events: Subscription,
@@ -346,24 +390,36 @@ impl MainView {
         let segment_settings = settings_view::SegmentSettings::new(&settings.segments, window, cx);
         let feed_settings = settings_view::FeedSettings::new(&settings.feed.filters, window, cx);
         let blacklist = mine::Blacklist::new(window, cx);
-        let messages = cx.new(|cx| MessagesView::new(settings.messages, primary, cx));
+        let account_view = cx.new(|cx| account_view::AccountView::new(window, cx));
+        let messages =
+            cx.new(|cx| MessagesView::new(settings.messages, primary, account_view.clone(), cx));
         let message_events = cx.subscribe(&messages, |_, _, event: &MessageEvent, cx| {
             if matches!(event, MessageEvent::UnreadChanged) {
                 cx.notify();
             }
         });
+        let message_settings = cx.new(|cx| settings_view::MessageSettings::new(window, cx));
+        let message_settings_events = cx.subscribe_in(
+            &message_settings,
+            window,
+            |view, _, event: &settings_view::EditMessagePrefs, window, cx| {
+                view.edit_settings(window, cx, |settings| settings.messages = event.0);
+            },
+        );
+        let account_view_events = cx.observe(&account_view, |_, _, cx| cx.notify());
         let account_events =
             cx.observe_global_in::<account_view::AccountChanges>(window, |view, window, cx| {
                 view.stop_feed_preview(window, cx);
                 view.release_buffered_detail(Some(window), cx);
-                view.navigation_account.refresh(cx);
                 view.home_accounts_changed(cx);
                 view.refresh_blacklist_account(window, cx);
-                view.refresh_incognito_hint(cx);
                 view.refresh_pgc_account(cx);
                 view.refresh_live_browse_account(cx);
                 view.messages.update(cx, |messages, cx| {
                     messages.account_changed(false, window, cx)
+                });
+                view.message_settings.update(cx, |settings, cx| {
+                    settings.refresh_account(window, cx);
                 });
                 for (_, state) in view.history.pages() {
                     if let PageContent::Messages { view: messages, .. } = &state.content {
@@ -421,15 +477,14 @@ impl MainView {
         let initial_route = if initial_page == Page::Section(Destination::Dynamics) {
             Self::dynamics_route(DynamicsScreen::Feed, window, cx)
         } else {
-            Self::list_route(initial_page, &settings, window, cx)
+            Self::list_route(initial_page, &settings, &account_view, window, cx)
         };
         let mut view = Self {
             focus,
             gallery: None,
             lightbox: None,
             cover_press: None,
-            account_window: None,
-            navigation_account: navigation::chrome::NavigationAccount::new(cx),
+            account_view,
             bottom_navigation_focus: cx.focus_handle(),
             history: History::new(initial_route),
             history_swipe: HistorySwipe::default(),
@@ -439,8 +494,13 @@ impl MainView {
             home_feeds: HomeFeeds::new(cx),
             browse_resize: content::BrowseResize::default(),
             messages,
+            message_settings,
             shortcut_editor: Default::default(),
             data_settings,
+            player_rate_input: cx.new(|cx| InputState::new(window, cx).placeholder("如 1.3")),
+            subtitle_fullscreen_preview: false,
+            danmaku_rule_editor: None,
+            cdn_settings: settings_view::CdnSettings::new(window, cx),
             maintenance,
             live_input,
             live_input_invalid: false,
@@ -453,8 +513,6 @@ impl MainView {
             feed_settings,
             segment_settings,
             timer,
-            incognito_hint: None,
-            launch_navigation: settings.navigation.clone(),
             sidebar: Sidebar::default(),
             settings,
             settings_error,
@@ -464,6 +522,8 @@ impl MainView {
             #[cfg(any(target_os = "linux", windows))]
             _video_association: cx.observe_global::<desktop::VideoAssociation>(|_, cx| cx.notify()),
             _message_events: message_events,
+            _message_settings_events: message_settings_events,
+            _account_view_events: account_view_events,
             _account_events: account_events,
             _live_input_events: live_input_events,
             _shutdown_events: shutdown_events,
@@ -490,7 +550,10 @@ impl MainView {
     }
 
     fn apply_theme(&self, window: &Window, cx: &mut Context<Self>) {
-        let family = cx.global::<LocalFont>().0.clone();
+        let family = cx
+            .global::<InterfaceFonts>()
+            .resolve(&self.settings)
+            .to_owned();
         ui::theme::apply(self.settings.appearance, window, &family, cx);
         #[cfg(target_os = "macos")]
         {
@@ -525,7 +588,8 @@ impl MainView {
         match local_data(cx).save_settings(&next) {
             Ok(()) => {
                 let window_style_changed = self.settings.appearance != next.appearance
-                    || self.settings.scale != next.scale;
+                    || self.settings.scale != next.scale
+                    || self.settings.font_family != next.font_family;
                 Self::publish_settings(next.clone(), cx);
                 self.settings = next;
                 self.settings_error = None;
@@ -576,6 +640,7 @@ impl MainView {
     fn reload_restored_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = cx.global::<CurrentSettings>().0.clone();
         self.settings_error = None;
+        self.danmaku_rule_editor = None;
         let settings = &self.settings;
         self.data_settings.sync(&settings.webdav, window, cx);
         self.maintenance = settings_view::MaintenanceSettings::new(settings, window, cx);
@@ -646,7 +711,9 @@ impl MainView {
                 .map(|state| Route::List(page, state.clone())),
             _ => None,
         };
-        let route = cached.unwrap_or_else(|| Self::list_route(page, &self.settings, window, cx));
+        let route = cached.unwrap_or_else(|| {
+            Self::list_route(page, &self.settings, &self.account_view, window, cx)
+        });
         self.history.push(route);
         self.show_current(window, cx);
     }
@@ -654,16 +721,15 @@ impl MainView {
     fn list_route(
         page: Page,
         settings: &Settings,
+        account_view: &Entity<account_view::AccountView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Route {
         let scroll = ScrollHandle::new();
         let content = match page {
-            Page::Home(tab) if tab.has_feed() => {
-                PageContent::HomeFeed(RefCell::new(content::HomeFeed::new(
-                    settings.feed.source.unwrap_or_default(),
-                )))
-            }
+            Page::Home(tab) if tab.has_feed() => PageContent::HomeFeed(RefCell::new(
+                content::HomeFeed::new(settings.feed.source.unwrap_or_default()),
+            )),
             Page::Home(HomeTab::Film) | Page::Section(Destination::Anime) => {
                 PageContent::Pgc(RefCell::default())
             }
@@ -697,14 +763,12 @@ impl MainView {
                                     cx,
                                 );
                             }
-                            OpenContent::Page(url) => {
-                                view.open_link_target(
-                                    &LinkTarget::Page(url.clone()),
-                                    view.settings.browser,
-                                    window,
-                                    cx,
-                                )
-                            }
+                            OpenContent::Page(url) => view.open_link_target(
+                                &LinkTarget::Page(url.clone()),
+                                view.settings.browser,
+                                window,
+                                cx,
+                            ),
                             OpenContent::CancelPendingPlayback => {
                                 view.season_request.take();
                                 if view.playback_link_status.take().is_some() {
@@ -720,7 +784,9 @@ impl MainView {
                 }
             }
             Page::Section(Destination::Messages) => {
-                let messages = cx.new(|cx| MessagesView::new(settings.messages, false, cx));
+                let messages = cx.new(|cx| {
+                    MessagesView::new(settings.messages, false, account_view.clone(), cx)
+                });
                 let events = cx.subscribe_in(
                     &messages,
                     window,
@@ -733,16 +799,10 @@ impl MainView {
                         }
                         _ if view.current_messages() != Some(&messages) => {}
                         MessageEvent::SignIn => {
-                            account_view::open_or_focus(&mut view.account_window, cx)
+                            view.open_settings_section(settings_view::Section::Accounts, window, cx)
                         }
                         MessageEvent::Open(url) => {
                             view.open_content_url(url, webview::BrowserMode::External, window, cx)
-                        }
-                        MessageEvent::Preferences(prefs) => {
-                            view.edit_settings(window, cx, |settings| settings.messages = *prefs);
-                            messages.update(cx, |messages, cx| {
-                                messages.set_feedback(view.settings_error.clone(), cx)
-                            });
                         }
                     },
                 );
@@ -825,7 +885,9 @@ impl MainView {
                 ArticleEvent::Dynamic(id) => {
                     view.open_dynamics(DynamicsScreen::Post(DetailTarget::Dynamic(*id)), window, cx)
                 }
-                ArticleEvent::SignIn => account_view::open_or_focus(&mut view.account_window, cx),
+                ArticleEvent::SignIn => {
+                    view.open_settings_section(settings_view::Section::Accounts, window, cx)
+                }
             }
         });
         self.history.push(Route::Article {
@@ -885,14 +947,16 @@ impl MainView {
             }
             match event {
                 DynamicsEvent::Open(screen) => view.open_dynamics(screen.clone(), window, cx),
+                DynamicsEvent::SignIn => {
+                    view.open_settings_section(settings_view::Section::Accounts, window, cx)
+                }
+                DynamicsEvent::User(uid) => view.open_space(SpaceLink::home(*uid), window, cx),
                 DynamicsEvent::Search(query) => {
                     view.navigate(Destination::Search, window, cx);
                     if let Some(search) = view.current_search() {
                         search.update(cx, |search, cx| search.search_text(query, window, cx));
                     }
                 }
-                DynamicsEvent::SignIn => account_view::open_or_focus(&mut view.account_window, cx),
-                DynamicsEvent::User(uid) => view.open_space(SpaceLink::home(*uid), window, cx),
                 DynamicsEvent::Link(url) => {
                     view.open_content_url(url.as_str(), view.settings.browser, window, cx)
                 }
@@ -1030,7 +1094,9 @@ impl MainView {
                     return;
                 }
                 match event {
-                    SpaceEvent::SignIn => account_view::open_or_focus(&mut view.account_window, cx),
+                    SpaceEvent::SignIn => {
+                        view.open_settings_section(settings_view::Section::Accounts, window, cx)
+                    }
                     SpaceEvent::Profile(uid) => view.open_space(SpaceLink::home(*uid), window, cx),
                     SpaceEvent::Content(target) => {
                         view.open_link_target(target, view.settings.browser, window, cx)
@@ -1244,7 +1310,7 @@ impl MainView {
             window,
             |view, detail, event: &DanmakuPreferences, window, cx| {
                 if matches!(view.history.current(), Route::Detail { view: current, .. } if current == detail) {
-                    view.edit_settings(window, cx, |settings| settings.danmaku = event.0.clone());
+                    view.edit_settings(window, cx, |settings| event.apply(&mut settings.danmaku));
                     detail.update(cx, |detail, cx| {
                         detail.set_danmaku_preferences(view.settings.danmaku.clone(), view.settings_error.clone(), cx);
                     });
@@ -1281,7 +1347,9 @@ impl MainView {
                     view.history.push(Route::PgcReviews(reviews));
                     view.show_current(window, cx);
                 }
-                SeasonEvent::SignIn => account_view::open_or_focus(&mut view.account_window, cx),
+                SeasonEvent::SignIn => {
+                    view.open_settings_section(settings_view::Section::Accounts, window, cx)
+                }
                 SeasonEvent::FollowChanged => {}
                 SeasonEvent::Collection { id, owner, title } => view.open_favorites(
                     favorites_view::Location::Detail {
@@ -1317,9 +1385,12 @@ impl MainView {
         }
         self.season_request.take();
         self.playback_link_status = None;
-        self.timer.update(cx, |timer, cx| timer.finish_waiting(cx));
+        self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
         match self.history.current() {
             Route::Detail { view, .. } => {
+                if let Some(sample) = view.read(cx).cdn_sample() {
+                    self.cdn_settings.sample(sample);
+                }
                 if view.update(cx, |view, cx| view.deactivate(window, cx)) {
                     let buffered = view.downgrade();
                     self.release_buffered_detail(Some(window), cx);
@@ -1409,9 +1480,6 @@ impl MainView {
                     view.reload_restored_settings(window, cx);
                 }
                 if restored.accounts {
-                    if let Some(handle) = view.account_window.take() {
-                        let _ = handle.update(cx, |_, window, _| window.remove_window());
-                    }
                     view.favorite_picker = Default::default();
                 }
                 view.refresh_local_blocks(cx);
@@ -1510,9 +1578,9 @@ impl MainView {
             }
             Route::Live { view, .. } => view.update(cx, |view, cx| view.dismiss_player(window, cx)),
             Route::Comments(view) => view.update(cx, |view, cx| view.dismiss_panel(window, cx)),
-            _ => self.current_favorites().is_some_and(|view| {
-                view.update(cx, FavoritesView::dismiss_panel)
-            }),
+            _ => self
+                .current_favorites()
+                .is_some_and(|view| view.update(cx, FavoritesView::dismiss_panel)),
         };
         if !dismissed {
             self.travel(-1, window, cx);
@@ -1639,11 +1707,7 @@ impl Render for MainView {
         if let Some(state) = self.current_page()
             && let PageContent::Settings { sections, .. } = &state.content
         {
-            sections.update_layout(
-                navigation::chrome::content_width(width, scale),
-                window,
-                cx,
-            );
+            sections.update_layout(navigation::chrome::content_width(width, scale), window, cx);
         }
         window.set_rem_size(px(14. * self.settings.scale()));
         if self.appearance_observer.0 != window.window_handle() {
@@ -1738,7 +1802,9 @@ impl Render for MainView {
                 (None, view.into_any_element())
             }
             Route::Space { view, .. } => {
-                view.update(cx, |space, cx| space.set_layout(width, palette, &self.settings, cx));
+                view.update(cx, |space, cx| {
+                    space.set_layout(width, palette, &self.settings, cx)
+                });
                 (None, view.into_any_element())
             }
             Route::Favorites { view, .. } => {
@@ -1747,7 +1813,9 @@ impl Render for MainView {
             }
         };
         let content = match mine {
-            Some(layout) => self.mine_workspace(layout, content, palette, cx).into_any_element(),
+            Some(layout) => self
+                .mine_workspace(layout, content, palette, cx)
+                .into_any_element(),
             None => content,
         };
         let active = self.history.destination();
@@ -1764,7 +1832,8 @@ impl Render for MainView {
         let titlebar = (!player_fullscreen)
             .then(|| desktop::titlebar(window, cx))
             .flatten();
-        let sidebar_bar = sidebar.map(|layout| self.sidebar_bar(active, layout, palette, window, cx));
+        let sidebar_bar =
+            sidebar.map(|layout| self.sidebar_bar(active, layout, palette, window, cx));
         let toolbar = (!player_fullscreen)
             .then(|| self.toolbar(sidebar_width, titlebar.is_some(), palette, window, cx));
         let (titlebar, toolbar) = if let Some(titlebar) = titlebar {
@@ -1832,7 +1901,11 @@ impl Render for MainView {
             .bg(rgb(palette.background))
             .text_color(rgb(palette.ink))
             .text_base()
-            .font_family(cx.global::<LocalFont>().0.clone())
+            .font_family(
+                cx.global::<InterfaceFonts>()
+                    .resolve(&self.settings)
+                    .to_owned(),
+            )
             .line_height(px(22. * self.settings.scale()))
             .key_context(if page == Some(Page::Section(Destination::Settings)) {
                 "GiliGili Settings"
@@ -1879,8 +1952,10 @@ impl Render for MainView {
             }))
             .on_action(cx.listener(|view, _: &Back, window, cx| view.travel(-1, window, cx)))
             .on_action(cx.listener(|view, _: &Forward, window, cx| view.travel(1, window, cx)))
-            .on_action(cx.listener(|view, action: &NavigateRoot, window, cx| {
-                view.navigate(action.0, window, cx);
+            .on_action(cx.listener(|view, action: &NavigatePrimary, window, cx| {
+                if let Some(destination) = action.0.destination(&view.settings.navigation) {
+                    view.navigate(destination, window, cx);
+                }
             }))
             .on_action(cx.listener(|view, _: &NewWindow, _, cx| view.open_window(cx)))
             .on_action(
@@ -1949,6 +2024,11 @@ impl Render for MainView {
                 }
             }))
             .on_action(cx.listener(|view, _: &Dismiss, window, cx| view.dismiss(window, cx)))
+            .on_action(
+                cx.listener(|view, action: &settings_view::OpenSettings, window, cx| {
+                    view.open_settings_section(action.0, window, cx);
+                }),
+            )
             .on_action(cx.listener(|view, _: &FocusSettingsSearch, window, cx| {
                 if let Some(page) = view.current_page()
                     && let PageContent::Settings { input, .. } = &page.content
@@ -1968,31 +2048,23 @@ impl Render for MainView {
             .children(titlebar)
             .children(toolbar)
             .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .children(sidebar_bar)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            .when(!player_fullscreen, |column| {
-                                column.children(self.render_incognito_hint(palette, cx))
-                            })
-                            .children(self.playback_link_status.as_ref().map(|status| {
-                                div()
-                                    .px_4()
-                                    .py_2()
-                                    .text_sm()
-                                    .text_color(rgb(palette.muted))
-                                    .child(status.clone())
-                            }))
-                            .child(content),
-                    ),
+                div().flex().flex_1().min_h_0().children(sidebar_bar).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .children(self.playback_link_status.as_ref().map(|status| {
+                            div()
+                                .px_4()
+                                .py_2()
+                                .text_sm()
+                                .text_color(rgb(palette.muted))
+                                .child(status.clone())
+                        }))
+                        .child(content),
+                ),
             )
             .children(bar)
             .children(self.gallery.clone())
@@ -2008,9 +2080,9 @@ fn register_local_font(
         cx.text_system()
             .add_fonts(vec![Cow::Owned(font.bytes)])
             .map_err(|_| "无法加载自定义字体。".to_owned())?;
-        cx.set_global(LocalFont(font.family));
+        cx.set_global(InterfaceFonts::new(font.family, cx));
     } else {
-        cx.set_global(LocalFont(ui::theme::font_family(cx)));
+        cx.set_global(InterfaceFonts::new(ui::theme::font_family(cx), cx));
     }
     Ok(())
 }
@@ -2098,7 +2170,7 @@ pub fn run(
         if let Err(error) = register_local_font(local.as_ref(), cx) {
             local.record_error("自定义字体加载失败", &error);
             settings_error.get_or_insert(error);
-            cx.set_global(LocalFont(ui::theme::font_family(cx)));
+            cx.set_global(InterfaceFonts::new(ui::theme::font_family(cx), cx));
         }
         cx.set_global(LocalHistory::open(&api, local.as_ref()));
         cx.set_global(Services {

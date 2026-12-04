@@ -4,12 +4,13 @@ pub(crate) use blacklist::Blacklist;
 
 use app_core::{RequestError, accounts::Purpose, links::SpaceLink};
 use gpui_kit::{
-    Anchor, AnyElement, Context, Div, Entity, FontWeight, Subscription, Window,
+    Anchor, AnyElement, Context, Div, Entity, FontWeight, MouseButton, Subscription, Window,
     assets::IconName,
     component::{
         Icon,
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenuItem},
+        popover::Popover,
     },
     div,
     prelude::*,
@@ -27,8 +28,9 @@ use crate::{
     },
     offline_view::CachePage,
     relations_view::{OwnRelationsTab, RelationsEvent, RelationsView},
+    settings_view::Section,
     space_view::SpaceView,
-    ui::{self, Notice, Palette, secondary_sidebar},
+    ui::{self, Notice, Palette, page::PageHeader, secondary_sidebar},
 };
 
 pub(crate) struct Layout {
@@ -41,7 +43,11 @@ impl Layout {
     pub(crate) fn new(tab: MineTab, width: f32, scale: f32) -> Self {
         Self {
             tab,
-            sidebar: secondary_sidebar::width(content_width(width, scale), None),
+            sidebar: secondary_sidebar::width(
+                content_width(width, scale),
+                None,
+                secondary_sidebar::MIN_WIDTH,
+            ),
             scale,
         }
     }
@@ -254,15 +260,15 @@ impl MainView {
                     }
                     Some(Ok(Some(AccountPageView::Connections { view, .. }))) => {
                         view.update(cx, |view, cx| view.set_palette(palette, cx));
-                        div().child(view.clone())
+                        return view.clone().into_any_element();
                     }
                     Some(Ok(None)) => ui::status(palette, Notice::SignIn, "请先登录主账号", None)
                         .child(
                             Button::new("mine-sign-in")
                                 .primary()
                                 .label("账号与登录")
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    account_view::open_or_focus(&mut view.account_window, cx);
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.open_settings_section(Section::Accounts, window, cx);
                                 })),
                         ),
                     Some(Err(error)) => {
@@ -278,28 +284,17 @@ impl MainView {
                 }
                 .into_any_element()
             }
-            PageContent::Offline(_) => self.offline_page(palette, cx),
-            PageContent::MineBlacklist => self.blacklist_controls(palette, cx).into_any_element(),
+            PageContent::Offline(_) => return self.offline_page(&page.scroll, palette, cx),
+            PageContent::MineBlacklist => {
+                return self
+                    .blacklist_page(&page.scroll, palette, cx)
+                    .into_any_element();
+            }
             _ => unreachable!(),
         };
-        let scale = self.settings.scale();
-        ui::scroll_area(
-            &page.scroll,
-            div().id(tab.label()).p(px(INSET * scale)).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tab.label()),
-                    )
-                    .child(body),
-            ),
-        )
-        .into_any_element()
+        PageHeader::new(tab.label(), palette)
+            .layout(&page.scroll, div().id(tab.label()).child(body))
+            .into_any_element()
     }
 
     pub(crate) fn mine_workspace(
@@ -438,70 +433,55 @@ impl MainView {
             }))
     }
 
-    fn mine_account_card(&self, scale: f32, palette: Palette, cx: &Context<Self>) -> Button {
-        let account = &self.navigation_account;
-        let status = account.purpose_status();
-        let tooltip = status.as_ref().map_or_else(
-            || format!("账号与登录 · {}", account.name()),
-            |(_, details)| details.clone(),
-        );
-        Button::new("mine-account")
+    fn mine_account_card(&self, scale: f32, palette: Palette, cx: &Context<Self>) -> Popover {
+        let (name, profile) = self.main_account(cx);
+        let avatar = profile.and_then(|profile| profile.avatar.as_ref());
+        let level = profile.and_then(|profile| profile.level);
+        let label = format!("切换账号 · {name}");
+        let button = Button::new("mine-account")
             .ghost()
             .w_full()
-            .h(px(if status.is_some() { 62. } else { 46. } * scale))
+            .h(px(46. * scale))
             .px_2()
             .rounded_md()
             .bg(rgb(palette.surface))
-            .accessibility_label("账号与登录")
-            .tooltip(tooltip)
-            .on_click(cx.listener(|view, _, _, cx| {
-                account_view::open_or_focus(&mut view.account_window, cx);
-            }))
+            .accessibility_label(label.clone())
+            .tooltip(label)
             .child(
                 div()
                     .w_full()
                     .min_w_0()
                     .flex()
-                    .flex_col()
-                    .gap_1()
+                    .items_center()
+                    .gap_2()
+                    .child(account_view::avatar(avatar, px(28. * scale), palette))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(account_view::avatar(
-                                account.avatar(),
-                                px(28. * scale),
-                                palette,
-                            ))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .truncate()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(account.name()),
-                            )
-                            .children(account.level().map(|level| {
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(palette.accent))
-                                    .child(format!("LV{level}"))
-                            }))
-                            .child(
-                                Icon::new(IconName::Repeat)
-                                    .size(px(14. * scale))
-                                    .text_color(rgb(palette.muted))
-                                    .flex_none(),
-                            ),
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(name),
                     )
-                    .children(status.map(|(summary, _)| {
+                    .children(level.map(|level| {
                         div()
                             .text_xs()
+                            .text_color(rgb(palette.accent))
+                            .child(format!("LV{level}"))
+                    }))
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(px(14. * scale))
                             .text_color(rgb(palette.muted))
-                            .truncate()
-                            .child(summary)
-                    })),
-            )
+                            .flex_none(),
+                    ),
+            );
+        self.account_popover(
+            "mine-accounts",
+            button,
+            Anchor::TopLeft,
+            MouseButton::Left,
+            palette,
+        )
     }
 }

@@ -1,5 +1,9 @@
 use gpui_kit::component::Disableable;
-use std::{num::NonZeroU64, time::Duration};
+use std::{
+    f32::consts::PI,
+    num::NonZeroU64,
+    time::{Duration, Instant},
+};
 
 use app_core::{
     Application, RequestError,
@@ -9,9 +13,11 @@ use app_core::{
     video::{CoinAmount, Relation, VideoAccount, VideoStats, VideoTarget, Vote, VoteAction},
 };
 use gpui_kit::{
-    AnyElement, Context, Stateful, Task, Window,
-    component::{ActiveTheme, Icon, button::Button},
-    div,
+    AnyElement, Bounds, Context, DispatchPhase, Hsla, KeyDownEvent, KeyUpEvent, LineCap, LineJoin,
+    MouseButton, MouseExitEvent, MouseMoveEvent, PathBuilder, PathStyle, Pixels, Stateful,
+    StrokeOptions, Task, Window, canvas,
+    component::{ActiveTheme, Icon, WindowExt, button::Button},
+    div, point,
     prelude::*,
     px, rgb,
 };
@@ -79,6 +85,80 @@ pub(super) struct ActionState {
     confirmation: Option<ReactionConfirmation>,
     confirmation_id: usize,
     confirmation_timer: Option<Task<()>>,
+    triple_hold: Option<TripleHold>,
+    triple_finish: Option<TripleFinish>,
+}
+
+const TRIPLE_HOLD: Duration = Duration::from_millis(680);
+const TRIPLE_CANCEL: Duration = Duration::from_millis(120);
+const TRIPLE_SETTLE: Duration = Duration::from_millis(210);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TripleInput {
+    Pointer,
+    Key,
+}
+
+struct TripleHold {
+    input: TripleInput,
+    started_at: Instant,
+    _complete: Task<()>,
+}
+
+impl TripleHold {
+    fn progress(&self) -> f32 {
+        (self.started_at.elapsed().as_secs_f32() / TRIPLE_HOLD.as_secs_f32()).min(1.)
+    }
+}
+
+enum TripleFinish {
+    Cancelled { at: Instant, progress: f32 },
+    Completed(Instant),
+}
+
+struct TripleFrame {
+    progress: f32,
+    opacity: f32,
+    offset: f32,
+}
+
+impl TripleFrame {
+    fn charging(progress: f32) -> Self {
+        Self {
+            progress,
+            opacity: 1.,
+            offset: 0.,
+        }
+    }
+}
+
+impl TripleFinish {
+    fn frame(&self) -> Option<TripleFrame> {
+        let (at, duration) = match self {
+            Self::Cancelled { at, .. } => (at, TRIPLE_CANCEL),
+            Self::Completed(at) => (at, TRIPLE_SETTLE),
+        };
+        let time = at.elapsed().as_secs_f32() / duration.as_secs_f32();
+        if time >= 1. {
+            return None;
+        }
+        Some(match self {
+            Self::Cancelled { progress, .. } => TripleFrame {
+                progress: *progress,
+                opacity: 1. - time,
+                offset: 0.,
+            },
+            Self::Completed(_) => TripleFrame {
+                progress: 1.,
+                opacity: 1. - time.powi(3),
+                offset: 2. * (time * 4. * PI).sin() * (1. - time).powi(2),
+            },
+        })
+    }
+}
+
+fn triple_key(key: &str) -> bool {
+    matches!(key, "space" | "enter")
 }
 
 impl ActionState {
@@ -132,6 +212,7 @@ impl Change {
     ) -> Result<Receipt, RequestError> {
         let mut relation = previous.unwrap_or_default();
         let confirm_reaction = matches!(self, Self::Coin(_) | Self::Triple);
+        let notify = matches!(self, Self::WatchLater);
         let mut close_panel = false;
         let notice = match self {
             Self::ToggleLike | Self::ToggleDislike => {
@@ -260,6 +341,8 @@ impl Change {
             relation: previous.map(|_| relation),
             feedback: if confirm_reaction {
                 Feedback::Reaction(notice)
+            } else if notify {
+                Feedback::Toast(notice)
             } else {
                 Feedback::Inline(notice)
             },
@@ -289,6 +372,7 @@ struct Receipt {
 enum Feedback {
     Inline(String),
     Reaction(String),
+    Toast(String),
 }
 
 struct ReactionConfirmation {
@@ -300,6 +384,7 @@ impl DetailView {
     pub(crate) fn video_account_changed(&mut self, cx: &mut Context<Self>) {
         self.refresh_season_follow(false, cx);
         if self.tools.actions.account_revision != AccountChanges::revision(cx, Purpose::Main) {
+            self.cancel_triple_hold(cx);
             self.refresh_video_relation(cx);
             if let Some(comments) = &self.comments {
                 comments.update(cx, |comments, cx| comments.activate(cx));
@@ -468,6 +553,7 @@ impl DetailView {
                         if same_account {
                             match receipt.feedback {
                                 Feedback::Reaction(message) => view.confirm_reaction(message, cx),
+                                Feedback::Toast(message) => window.push_notification(message, cx),
                                 Feedback::Inline(message) => {
                                     view.tools.notice = Some(Ok(message));
                                 }
@@ -599,13 +685,7 @@ impl DetailView {
                             )),
                         ),
                 )
-                .child(
-                    self.reaction_button("triple-video", "flash", "一键三连", None, tripled)
-                        .when(!tripled, |button| {
-                            button.text_color(rgb(self.palette.accent))
-                        })
-                        .on_click(cx.listener(|view, _, window, cx| view.triple_video(window, cx))),
-                )
+                .child(self.triple_button(tripled, cx))
                 .children(error.map(|error| {
                     button_row()
                         .child(self.video_caption(&error.to_string()))
@@ -617,6 +697,173 @@ impl DetailView {
                         )
                 })),
         )
+    }
+
+    fn triple_button(&self, tripled: bool, cx: &Context<Self>) -> Stateful<gpui_kit::Div> {
+        let hold = self.tools.actions.triple_hold.as_ref();
+        let reduce_motion = cx.reduce_motion();
+        let frame = if let Some(hold) = hold {
+            Some(TripleFrame::charging(if reduce_motion {
+                1.
+            } else {
+                hold.progress()
+            }))
+        } else if reduce_motion {
+            None
+        } else {
+            self.tools
+                .actions
+                .triple_finish
+                .as_ref()
+                .and_then(TripleFinish::frame)
+        };
+        let offset = frame.as_ref().map_or(0., |frame| frame.offset);
+        let trace = frame.map(|frame| {
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    paint_triple_trace(bounds, &frame, window);
+                    if !reduce_motion {
+                        window.request_animation_frame();
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+        });
+        let button = self
+            .reaction_button("triple-video", "flash", "长按三连", None, tripled)
+            .tooltip("按住完成点赞、投币和收藏")
+            .when(!tripled, |button| {
+                button
+                    .bg(rgb(self.palette.hover))
+                    .text_color(rgb(self.palette.accent))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|view, _, window, cx| {
+                    view.begin_triple_hold(TripleInput::Pointer, window, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|view, _, _, cx| {
+                    view.release_triple_hold(TripleInput::Pointer, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|view, _, _, cx| {
+                    view.release_triple_hold(TripleInput::Pointer, cx);
+                }),
+            )
+            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
+                if triple_key(&event.keystroke.key) {
+                    if !event.is_held {
+                        view.begin_triple_hold(TripleInput::Key, window, cx);
+                    }
+                    cx.stop_propagation();
+                }
+            }))
+            .on_key_up(cx.listener(|view, event: &KeyUpEvent, _, cx| {
+                if triple_key(&event.keystroke.key) {
+                    view.release_triple_hold(TripleInput::Key, cx);
+                    cx.stop_propagation();
+                }
+            }));
+        let pointer = hold
+            .filter(|hold| hold.input == TripleInput::Pointer)
+            .map(|_| {
+                let view = cx.weak_entity();
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        let on_move = view.clone();
+                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture && !bounds.contains(&event.position)
+                            {
+                                let _ = on_move.update(cx, |view, cx| {
+                                    view.release_triple_hold(TripleInput::Pointer, cx)
+                                });
+                            }
+                        });
+                        window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture {
+                                let _ = view.update(cx, |view, cx| {
+                                    view.release_triple_hold(TripleInput::Pointer, cx)
+                                });
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0()
+            });
+        div()
+            .id("triple-hold")
+            .relative()
+            .left(px(offset))
+            .child(button)
+            .children(trace)
+            .children(pointer)
+    }
+
+    fn begin_triple_hold(
+        &mut self,
+        input: TripleInput,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.video_busy() || self.tools.actions.triple_hold.is_some() {
+            return;
+        }
+        let actions = &mut self.tools.actions;
+        actions.triple_finish = None;
+        actions.triple_hold = Some(TripleHold {
+            input,
+            started_at: Instant::now(),
+            _complete: cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor().timer(TRIPLE_HOLD).await;
+                let _ = view.update_in(cx, |view, window, cx| {
+                    if window.is_window_active() {
+                        view.tools.actions.triple_hold.take();
+                        if !cx.reduce_motion() {
+                            view.tools.actions.triple_finish =
+                                Some(TripleFinish::Completed(Instant::now()));
+                        }
+                        view.triple_video(window, cx);
+                        cx.notify();
+                    } else {
+                        view.cancel_triple_hold(cx);
+                    }
+                });
+            }),
+        });
+        cx.notify();
+    }
+
+    fn release_triple_hold(&mut self, input: TripleInput, cx: &mut Context<Self>) {
+        if self
+            .tools
+            .actions
+            .triple_hold
+            .as_ref()
+            .is_some_and(|hold| hold.input == input)
+        {
+            self.cancel_triple_hold(cx);
+        }
+    }
+
+    pub(in crate::detail) fn cancel_triple_hold(&mut self, cx: &mut Context<Self>) {
+        if let Some(hold) = self.tools.actions.triple_hold.take() {
+            if !cx.reduce_motion() {
+                self.tools.actions.triple_finish = Some(TripleFinish::Cancelled {
+                    at: Instant::now(),
+                    progress: hold.progress(),
+                });
+            }
+            cx.notify();
+        }
     }
 
     fn reaction_button(
@@ -632,7 +879,7 @@ impl DetailView {
             .text_sm()
             .child(label)
             .when_some(count, |button, count| {
-                let exact = grouped_count(count);
+                let exact = crate::ui::grouped_count(count);
                 let accessible_label = format!("{label} {exact}");
                 button
                     .tooltip(exact)
@@ -640,7 +887,7 @@ impl DetailView {
                     .child(
                         div()
                             .font_features(crate::ui::tabular_numbers())
-                            .child(compact_count(count)),
+                            .child(crate::ui::reaction_count(count)),
                     )
             })
             .disabled(self.video_busy())
@@ -669,7 +916,9 @@ impl DetailView {
         )
     }
 
-    pub(in crate::detail) fn collection_subscription(&self, cx: &Context<Self>) -> Option<Button> {
+    pub(super) fn collection_subscription_option(
+        &self,
+    ) -> Option<(NonZeroU64, bool, &'static str)> {
         let season = self.collection_id()?;
         let subscribed = self.relation().and_then(|relation| relation.season_favored);
         let label = match subscribed {
@@ -677,16 +926,17 @@ impl DetailView {
             Some(false) => "订阅合集",
             None => "合集订阅",
         };
+        Some((season, subscribed == Some(true), label))
+    }
+
+    pub(in crate::detail) fn collection_subscription(&self, cx: &Context<Self>) -> Option<Button> {
+        let (season, subscribed, label) = self.collection_subscription_option()?;
         Some(
-            self.video_button(
-                "subscribe-video-collection",
-                label,
-                subscribed == Some(true),
-            )
-            .disabled(self.video_busy())
-            .on_click(cx.listener(move |view, _, window, cx| {
-                view.run_video_change(Change::SeasonSubscription(season), window, cx);
-            })),
+            self.video_button("subscribe-video-collection", label, subscribed)
+                .disabled(self.video_busy())
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.run_video_change(Change::SeasonSubscription(season), window, cx);
+                })),
         )
     }
 
@@ -894,34 +1144,63 @@ impl DetailView {
     }
 }
 
-fn compact_count(count: u64) -> String {
-    const WAN: u64 = 10_000;
-    const YI: u64 = WAN * WAN;
-    const TENTHS: u64 = 10;
-
-    if count < WAN {
-        return count.to_string();
+fn paint_triple_trace(bounds: Bounds<Pixels>, frame: &TripleFrame, window: &mut Window) {
+    const INSET: f32 = 1.5;
+    let radius = f32::from(bounds.size.height) / 2. - INSET;
+    let straight = f32::from(bounds.size.width - bounds.size.height);
+    if radius <= 0. || straight < 0. || frame.progress <= 0. {
+        return;
     }
 
-    let wan_tenths = count.div_ceil(WAN / TENTHS);
-    let (tenths, unit) = if wan_tenths < YI / WAN * TENTHS {
-        (wan_tenths, "万")
-    } else {
-        (count.div_ceil(YI / TENTHS), "亿")
+    let quarter = PI / 2. * radius;
+    let perimeter = 4. * quarter + 2. * straight;
+    let end = perimeter * frame.progress;
+    let center = bounds.origin + point(px(INSET + radius), bounds.size.height / 2.);
+    let at = |distance: f32| {
+        let (x, y) = if distance < quarter {
+            let angle = distance / radius;
+            (-radius * angle.cos(), radius * angle.sin())
+        } else if distance < quarter + straight {
+            (distance - quarter, radius)
+        } else if distance < 3. * quarter + straight {
+            let angle = (distance - quarter - straight) / radius;
+            (straight + radius * angle.sin(), radius * angle.cos())
+        } else if distance < 3. * quarter + 2. * straight {
+            (3. * quarter + 2. * straight - distance, -radius)
+        } else {
+            let angle = (distance - 3. * quarter - 2. * straight) / radius;
+            (-radius * angle.sin(), -radius * angle.cos())
+        };
+        center + point(px(x), px(y))
     };
-    format!("{}.{}{unit}", tenths / TENTHS, tenths % TENTHS)
-}
-
-fn grouped_count(count: u64) -> String {
-    let digits = count.to_string();
-    let mut grouped = String::with_capacity(digits.len() + (digits.len() - 1) / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            grouped.push(',');
+    let mut stroke = |start: f32, width: f32, color: Hsla| {
+        let mut path = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
+            line_width: width,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..StrokeOptions::default()
+        }));
+        path.move_to(at(start));
+        let steps = ((end - start) / 1.5).ceil() as usize;
+        for step in 1..=steps {
+            path.line_to(at(start + (end - start) * step as f32 / steps as f32));
         }
-        grouped.push(digit);
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color.opacity(frame.opacity));
+        }
+    };
+    let cyan: Hsla = rgb(0x60baff).into();
+    let brightness = ((frame.progress - 0.72) / 0.28).max(0.);
+    let tail = (end - 16.).max(0.);
+    if brightness > 0. {
+        stroke(tail, 6., cyan.opacity(0.12 * brightness));
+        stroke(tail, 3.5, cyan.opacity(0.25 * brightness));
     }
-    grouped
+    stroke(0., 2., cyan);
+    if brightness > 0. {
+        let highlight: Hsla = rgb(0xc5eeff).into();
+        stroke(tail, 2., highlight.opacity(0.46 * brightness));
+    }
 }
 
 fn apply_stats(stats: &mut VideoStats, from: Relation, to: Relation) {

@@ -1,21 +1,26 @@
 use app_core::{
+    accounts::{Account, Identity},
     links::LinkTarget,
     messages::{InboxEntry, InboxLink, MessageBody, NoticeKind, SessionGroup},
 };
 use gpui_kit::{
     Context, Div, FontWeight, ObjectFit, Window,
     assets::IconName,
+    base::input::InputEvent,
     component::{
-        Disableable, Selectable,
+        Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
-        input::Input,
-        menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
+        input::{Input, Textarea},
+        menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+        tooltip::Tooltip,
     },
     div,
     prelude::*,
     px, rgb,
 };
 use std::sync::LazyLock;
+
+const SESSION_ROW: &str = "session-row";
 
 use crate::{
     messages_view::MessageEvent,
@@ -31,10 +36,21 @@ use super::{
 
 impl MessagesView {
     pub(in crate::messages_view) fn inbox_view(
-        &self,
+        &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let (filter, _) = self.inbox.filter.get_or_insert_with(|| {
+            let input = super::input("筛选会话…", window, cx);
+            let events = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
+            (input, events)
+        });
+        let filter = filter.clone();
+        let query = filter.read(cx).value().trim().to_lowercase();
         let chat = self.inbox.chat.as_ref();
         let narrow = self.layout.narrow();
         let list_width = self.layout.inbox_width();
@@ -46,24 +62,36 @@ impl MessagesView {
             .min_h_0()
             .min_w_0()
             .when(!narrow || chat.is_none(), |row| {
-                let sessions = self.scroll_panel(
-                    "session-list",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .children(self.inbox.entries.items.iter().enumerate().map(
-                            |(index, entry)| self.inbox_row(index, entry, compact_rows, cx),
-                        ))
-                        .child(self.list_status(
-                            &self.inbox.entries,
-                            "暂无会话",
-                            "加载更多会话",
-                            "more-sessions",
-                            Self::load_inbox,
-                            cx,
-                        )),
-                );
+                let entries: Vec<_> = self
+                    .inbox
+                    .entries
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, entry)| matches_session(entry, &query))
+                    .collect();
+                let no_matches =
+                    entries.is_empty() && !query.is_empty() && !self.inbox.entries.items.is_empty();
+                let sessions =
+                    self.scroll_panel(
+                        "session-list",
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .children(entries.into_iter().map(|(index, entry)| {
+                                self.inbox_row(index, entry, compact_rows, cx)
+                            }))
+                            .children(no_matches.then(|| self.caption("没有匹配的会话").px_2()))
+                            .child(self.list_status(
+                                &self.inbox.entries,
+                                "暂无会话",
+                                "加载更多会话",
+                                "more-sessions",
+                                Self::load_inbox,
+                                cx,
+                            )),
+                    );
                 row.child(
                     div()
                         .flex()
@@ -73,8 +101,12 @@ impl MessagesView {
                         .relative()
                         .when(narrow, |column| column.flex_1())
                         .when(!narrow, |column| column.w(width).flex_none())
-                        .child(self.inbox_toolbar(cx))
-                        .child(self.divider())
+                        .child(
+                            div()
+                                .px_3()
+                                .pt_3()
+                                .child(ui::page::search_input(&filter, cx).w_full()),
+                        )
                         .child(sessions.when(!narrow, |list| list.mr(px(5.))))
                         .when(!narrow, |column| {
                             column.child(horizontal_split_handle(
@@ -105,59 +137,52 @@ impl MessagesView {
             })
     }
 
-    fn inbox_toolbar(&self, cx: &Context<Self>) -> Div {
+    pub(in crate::messages_view) fn inbox_group_controls(&self, cx: &Context<Self>) -> Option<Div> {
+        let in_group = self.inbox.group != SessionGroup::MAIN;
         let menu = self.inbox.menu.as_ref();
-        div()
-            .flex_none()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_1()
-            .px_3()
-            .py_2()
-            .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .items_center()
-                    .children((self.inbox.group != SessionGroup::MAIN).then(|| {
-                        Button::new("return-to-main-inbox")
-                            .icon(IconName::ArrowLeft)
-                            .ghost()
-                            .tooltip("返回会话")
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.open_group(SessionGroup::MAIN, "会话".into(), cx)
-                            }))
-                    }))
-                    .child(self.title(self.inbox.title.clone())),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .child(
-                        Button::new("refresh-sessions")
-                            .icon(IconName::RefreshCw)
-                            .ghost()
-                            .tooltip("刷新会话")
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.load_inbox(true, cx);
-                                view.refresh_unread(cx);
-                            })),
+        (in_group || menu.is_some_and(|menu| menu.clear)).then(|| {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
+                .when(in_group, |controls| {
+                    controls
+                        .child(
+                            Button::new("return-to-main-inbox")
+                                .icon(IconName::ArrowLeft)
+                                .ghost()
+                                .tooltip("返回会话")
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.open_group(SessionGroup::MAIN, "会话".into(), cx)
+                                })),
+                        )
+                        .child(self.title(self.inbox.title.clone()))
+                })
+                .children(menu.filter(|menu| menu.clear).map(|_| {
+                    self.write_button("clear-group", "清空会话").on_click(
+                        cx.listener(|view, _, window, cx| view.act_on_group(true, window, cx)),
                     )
-                    .children(menu.filter(|menu| menu.read_all).map(|_| {
-                        self.write_button("mark-group-read", "一键已读").on_click(
-                            cx.listener(|view, _, window, cx| view.act_on_group(false, window, cx)),
-                        )
-                    }))
-                    .children(menu.filter(|menu| menu.clear).map(|_| {
-                        self.write_button("clear-group", "清空会话").on_click(
-                            cx.listener(|view, _, window, cx| view.act_on_group(true, window, cx)),
-                        )
-                    })),
-            )
+                }))
+        })
+    }
+
+    pub(in crate::messages_view) fn mark_group_read_button(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<Button> {
+        self.inbox
+            .menu
+            .as_ref()
+            .filter(|menu| menu.read_all)
+            .map(|_| {
+                self.write_button("mark-group-read", "一键已读")
+                    .ghost()
+                    .icon(IconName::CheckCheck)
+                    .on_click(
+                        cx.listener(|view, _, window, cx| view.act_on_group(false, window, cx)),
+                    )
+            })
     }
 
     fn inbox_row(
@@ -203,48 +228,80 @@ impl MessagesView {
         };
         let time = match entry {
             InboxEntry::Conversation(conversation) if conversation.timestamp > 0 => {
-                Some(timestamp(conversation.timestamp))
+                local_time(conversation.timestamp).map(|time| {
+                    if time.date_naive() == chrono::Local::now().date_naive() {
+                        time.format("%H:%M").to_string()
+                    } else {
+                        time.format("%m-%d").to_string()
+                    }
+                })
             }
             _ => None,
         };
-        let actions = match entry {
+        let menu = match entry {
             InboxEntry::Conversation(conversation) => {
-                Some(self.conversation_menu(index, conversation, cx))
+                Some(self.conversation_menu(conversation, cx))
             }
             _ => None,
         };
-        let metadata = (time.is_some() || count > 0).then(|| {
-            div()
-                .flex()
-                .flex_none()
-                .gap_1()
-                .when(compact, |row| row.flex_wrap().items_center())
-                .when(!compact, |column| column.flex_col().items_end())
-                .children(time.map(|time| self.caption(time).whitespace_nowrap()))
-                .children((count > 0).then(|| {
-                    ui::badge(
-                        self.palette,
-                        if count > 99 {
-                            "99+ 未读".into()
-                        } else {
-                            format!("{count} 未读")
-                        },
-                        Some(self.palette.info),
-                        false,
-                    )
-                    .whitespace_nowrap()
-                }))
-        });
-        let (below_preview, trailing) = if compact {
-            (metadata, None)
-        } else {
-            (None, metadata)
-        };
+        let metadata = div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .items_end()
+            .gap_1()
+            .children((time.is_some() || menu.is_some()).then(|| {
+                div()
+                    .relative()
+                    .w(px(44.))
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .children(time.map(|time| {
+                        div()
+                            .when(menu.is_some(), |time| {
+                                time.group_hover(SESSION_ROW, |time| time.opacity(0.))
+                            })
+                            .child(self.caption(time).whitespace_nowrap())
+                    }))
+                    .children(menu.clone().map(|menu| {
+                        div()
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .opacity(0.)
+                            .group_hover(SESSION_ROW, |actions| actions.opacity(1.))
+                            .child(
+                                ui::page::icon_button(
+                                    ("session-actions", index),
+                                    IconName::Ellipsis,
+                                    "会话操作",
+                                )
+                                .disabled(self.work.is_some())
+                                .dropdown_menu(menu),
+                            )
+                    }))
+            }))
+            .children((count > 0).then(|| {
+                ui::badge(
+                    self.palette,
+                    if count > 99 {
+                        "99+".into()
+                    } else {
+                        count.to_string()
+                    },
+                    Some(self.palette.info),
+                    false,
+                )
+                .whitespace_nowrap()
+            }));
         let scale = self.layout.scale;
         let avatar_size = px(if compact { 32. } else { 36. } * scale);
         let entry = entry.clone();
         let row = div()
-            .id(("session-row", index))
+            .id((SESSION_ROW, index))
+            .group(SESSION_ROW)
             .focusable()
             .tab_stop(true)
             .cursor_pointer()
@@ -258,7 +315,9 @@ impl MessagesView {
             .rounded_md()
             .min_h(px(64. * scale))
             .when(selected, |row| row.bg(rgb(self.palette.selection)))
-            .hover(|style| style.bg(rgb(self.palette.hover)))
+            .when(!selected, |row| {
+                row.hover(|style| style.bg(rgb(self.palette.hover)))
+            })
             .child(self.avatar(avatar, name).size(avatar_size))
             .child(
                 div()
@@ -269,10 +328,9 @@ impl MessagesView {
                     .gap_1()
                     .when(compact, |details| details.gap(px(2. * scale)))
                     .child(self.title(name.clone()).truncate())
-                    .child(self.caption(preview.clone()).truncate())
-                    .children(below_preview),
+                    .child(self.caption(preview.clone()).truncate()),
             )
-            .children(trailing)
+            .child(metadata)
             .on_click(cx.listener(move |view, _, window, cx| match &entry {
                 InboxEntry::Conversation(conversation) => {
                     view.open_chat(Peer::from(conversation), window, cx);
@@ -285,20 +343,18 @@ impl MessagesView {
                     InboxLink::Url(url) => cx.emit(MessageEvent::Open(url.clone())),
                 },
             }));
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(row)
-            .children(actions)
+        if let Some(menu) = menu.filter(|_| self.work.is_none()) {
+            div().child(row.context_menu(menu))
+        } else {
+            div().child(row)
+        }
     }
 
     fn conversation_menu(
         &self,
-        index: usize,
         conversation: &Conversation,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + Clone + use<> {
         let id = conversation.id;
         let view = cx.weak_entity();
         let actions = [
@@ -321,25 +377,18 @@ impl MessagesView {
             ),
             ("删除会话", ChatAction::Remove),
         ];
-        Button::new(("session-actions", index))
-            .ghost()
-            .icon(IconName::Ellipsis)
-            .tooltip("会话操作")
-            .accessibility_label("会话操作")
-            .disabled(self.work.is_some())
-            .dropdown_menu(move |mut menu, _, _| {
-                for (label, action) in actions {
-                    if !id.is_direct() && matches!(action, ChatAction::Mute(_)) {
-                        continue;
-                    }
-                    let view = view.clone();
-                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        let _ =
-                            view.update(cx, |view, cx| view.act_on_chat(id, action, window, cx));
-                    }));
+        move |mut menu, _, _| {
+            for (label, action) in actions {
+                if !id.is_direct() && matches!(action, ChatAction::Mute(_)) {
+                    continue;
                 }
-                menu
-            })
+                let view = view.clone();
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |view, cx| view.act_on_chat(id, action, window, cx));
+                }));
+            }
+            menu
+        }
     }
 
     fn chat_view(&self, chat: &Chat, cx: &Context<Self>) -> Div {
@@ -387,11 +436,11 @@ impl MessagesView {
                     }),
             )
             .child(match chat.pane {
-                ChatPane::Messages => self
-                    .header_button("chat-settings", "聊天设置", IconName::Settings)
-                    .on_click(cx.listener(|view, _, _, cx| view.load_chat_settings(cx))),
-                _ => self
-                    .header_button("return-to-chat", "返回聊天", IconName::ArrowLeft)
+                ChatPane::Messages => {
+                    ui::page::icon_button("chat-settings", IconName::Settings, "聊天设置")
+                        .on_click(cx.listener(|view, _, _, cx| view.load_chat_settings(cx)))
+                }
+                _ => ui::page::icon_button("return-to-chat", IconName::ArrowLeft, "返回聊天")
                     .on_click(cx.listener(|view, _, _, cx| view.close_chat_pane(cx))),
             });
         div()
@@ -463,7 +512,23 @@ impl MessagesView {
             .as_ref()
             .expect("chat requires an account")
             .account();
-        let owner = account.mid;
+        let own_avatar = self
+            .accounts
+            .read(cx)
+            .summary(Identity::Saved(account.mid))
+            .and_then(|profile| profile.avatar.as_ref());
+        let peer_avatar = chat.peer.avatar.as_ref().or_else(|| {
+            self.inbox
+                .entries
+                .items
+                .iter()
+                .find_map(|entry| match entry {
+                    InboxEntry::Conversation(conversation) if conversation.id == chat.peer.id => {
+                        conversation.avatar.as_ref()
+                    }
+                    _ => None,
+                })
+        });
         let can_send = chat.picture.is_some() || !chat.composer.read(cx).value().trim().is_empty();
         div()
             .flex_1()
@@ -492,7 +557,28 @@ impl MessagesView {
                             .iter()
                             .enumerate()
                             .map(|(index, message)| {
-                                self.message_row(index, owner, chat, message, cx)
+                                let previous = index.checked_sub(1).and_then(|index| {
+                                    chat.messages
+                                        .items
+                                        .get(index)
+                                        .map(|message| message.timestamp)
+                                });
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_3()
+                                    .children(
+                                        time_separator(previous, message.timestamp)
+                                            .map(|time| self.chat_time_separator(time)),
+                                    )
+                                    .child(self.message_row(
+                                        index,
+                                        (account, own_avatar),
+                                        peer_avatar,
+                                        chat,
+                                        message,
+                                        cx,
+                                    ))
                             }),
                     ),
             ))
@@ -505,73 +591,121 @@ impl MessagesView {
                     .flex_col()
                     .gap_2()
                     .children(chat.emoji_open.then(|| self.emote_picker(chat, cx)))
-                    .children(chat.picture.as_ref().map(|path| {
-                        let name = path
-                            .file_name()
-                            .unwrap_or(path.as_os_str())
-                            .to_string_lossy()
-                            .into_owned();
-                        div()
-                            .flex()
-                            .gap_2()
-                            .items_center()
-                            .child(self.caption(name))
-                            .child(
-                                self.header_button(
-                                    "remove-message-picture",
-                                    "移除图片",
-                                    IconName::X,
-                                )
-                                .on_click(cx.listener(
-                                    |view, _, _, cx| {
-                                        if let Some(chat) = &mut view.inbox.chat {
-                                            chat.picture = None;
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                            )
-                    }))
-                    .child(self.caption(crate::account_view::composer_account(Some(account))))
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap_1()
+                            .flex_col()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(self.palette.border))
                             .child(
-                                Button::new("message-picture")
-                                    .ghost()
-                                    .icon(IconName::Image)
-                                    .tooltip("添加图片")
-                                    .accessibility_label("添加图片")
-                                    .disabled(self.work.is_some() || chat.picture_prompt.is_some())
-                                    .on_click(
-                                        cx.listener(|view, _, _, cx| view.choose_picture(cx)),
+                                Textarea::new(&chat.composer)
+                                    .appearance(false)
+                                    .accessibility_id("message-editor"),
+                            )
+                            .children(chat.picture.as_ref().map(|path| {
+                                let name = path
+                                    .file_name()
+                                    .unwrap_or(path.as_os_str())
+                                    .to_string_lossy()
+                                    .into_owned();
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .px_2()
+                                    .child(self.caption(name).truncate())
+                                    .child(
+                                        ui::page::icon_button(
+                                            "remove-message-picture",
+                                            IconName::X,
+                                            "移除图片",
+                                        )
+                                        .on_click(
+                                            cx.listener(|view, _, _, cx| {
+                                                if let Some(chat) = &mut view.inbox.chat {
+                                                    chat.picture = None;
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        ),
+                                    )
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .p_1()
+                                    .child(
+                                        ui::page::icon_button(
+                                            "message-picture",
+                                            IconName::Image,
+                                            "添加图片",
+                                        )
+                                        .disabled(
+                                            self.work.is_some() || chat.picture_prompt.is_some(),
+                                        )
+                                        .on_click(
+                                            cx.listener(|view, _, _, cx| view.choose_picture(cx)),
+                                        ),
+                                    )
+                                    .child(
+                                        Button::new("message-emoji")
+                                            .ghost()
+                                            .small()
+                                            .icon(
+                                                Icon::empty()
+                                                    .path("iconoir/emoji-satisfied.svg")
+                                                    .size(px(16.)),
+                                            )
+                                            .tooltip("表情")
+                                            .accessibility_label("表情")
+                                            .selected(chat.emoji_open)
+                                            .on_click(
+                                                cx.listener(|view, _, _, cx| {
+                                                    view.toggle_emotes(cx)
+                                                }),
+                                            ),
+                                    )
+                                    .child(div().flex_1().min_w_0())
+                                    .child(
+                                        self.caption("Enter 发送 / Shift+Enter 换行")
+                                            .min_w_0()
+                                            .text_xs()
+                                            .truncate(),
+                                    )
+                                    .child(
+                                        Button::new("send-message")
+                                            .small()
+                                            .when(can_send && self.work.is_none(), |button| {
+                                                button.primary()
+                                            })
+                                            .label(if chat.picture.is_some() {
+                                                "发送图片"
+                                            } else {
+                                                "发送"
+                                            })
+                                            .disabled(!can_send || self.work.is_some())
+                                            .on_click(cx.listener(|view, _, window, cx| {
+                                                view.send_chat(window, cx)
+                                            })),
                                     ),
-                            )
-                            .child(
-                                Button::new("message-emoji")
-                                    .ghost()
-                                    .label("表情")
-                                    .selected(chat.emoji_open)
-                                    .on_click(cx.listener(|view, _, _, cx| view.toggle_emotes(cx))),
-                            )
-                            .child(div().flex_1().min_w_0().child(Input::new(&chat.composer)))
-                            .child(
-                                Button::new("send-message")
-                                    .primary()
-                                    .label(if chat.picture.is_some() {
-                                        "发送图片"
-                                    } else {
-                                        "发送"
-                                    })
-                                    .disabled(!can_send || self.work.is_some())
-                                    .on_click(cx.listener(|view, _, window, cx| {
-                                        view.send_chat(window, cx)
-                                    })),
                             ),
                     ),
             )
+    }
+
+    fn chat_time_separator(&self, time: String) -> Div {
+        let line = || div().w(px(24.)).h(px(1.)).bg(rgb(self.palette.border));
+        div()
+            .flex()
+            .justify_center()
+            .items_center()
+            .gap_2()
+            .child(line())
+            .child(self.caption(time).text_xs())
+            .child(line())
     }
 
     fn emote_picker(&self, chat: &Chat, cx: &Context<Self>) -> Div {
@@ -623,21 +757,32 @@ impl MessagesView {
     fn message_row(
         &self,
         index: usize,
-        owner: std::num::NonZeroU64,
+        (account, own_avatar): (&Account, Option<&String>),
+        peer_avatar: Option<&String>,
         chat: &Chat,
         message: &Message,
         cx: &Context<Self>,
     ) -> Div {
+        let owner = account.mid;
         let own = message.sender == Some(owner);
         let id = chat.peer.id;
         let recall = message.can_recall(owner);
         let report = message.can_report(owner);
+        let key = message.key.filter(|_| message.owner == owner);
         let target = message.clone();
         let view = cx.weak_entity();
         let menu =
             move |mut menu: gpui_kit::component::menu::PopupMenu,
                   _: &mut gpui_kit::Window,
                   _: &mut gpui_kit::Context<gpui_kit::component::menu::PopupMenu>| {
+                if let Some(key) = key {
+                    let view = view.clone();
+                    menu = menu.item(PopupMenuItem::new("删除").on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |view, cx| {
+                            view.delete_local_message(owner, id, key, window, cx)
+                        });
+                    }));
+                }
                 if recall {
                     let view = view.clone();
                     let message = target.clone();
@@ -660,59 +805,75 @@ impl MessagesView {
                 }
                 menu
             };
+        let card_url = match &message.body {
+            MessageBody::Card {
+                url,
+                expired: false,
+                ..
+            } => url.clone(),
+            _ => None,
+        };
         let bubble = div()
             .id(("chat-message", index))
             .max_w(px(510.))
+            .min_w_0()
             .flex()
             .flex_col()
             .gap_1()
             .px_3()
             .py_2()
             .rounded_lg()
-            .bg(rgb(if own {
-                self.palette.hover
-            } else {
-                self.palette.background
-            }))
+            .border_1()
+            .when(own, |bubble| {
+                bubble
+                    .bg(rgb(self.palette.accent).opacity(0.18))
+                    .border_color(rgb(self.palette.accent).opacity(0.35))
+            })
+            .when(!own, |bubble| {
+                bubble
+                    .bg(rgb(self.palette.hover).opacity(0.4))
+                    .border_color(rgb(self.palette.border))
+            })
+            .when_some(local_time(message.timestamp), |bubble, time| {
+                let time = time.format("%Y-%m-%d %H:%M:%S").to_string();
+                bubble.tooltip(move |window, cx| Tooltip::new(time.clone()).build(window, cx))
+            })
+            .when_some(card_url, |card, url| {
+                card.focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgb(self.palette.selection)))
+                    .on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(MessageEvent::Open(url.clone()))),
+                    )
+            })
             .child(self.message_body(chat, &message.body, cx));
-        let bubble = if (recall || report) && self.work.is_none() {
-            bubble.context_menu(menu.clone()).into_any_element()
+        let bubble = if (key.is_some() || recall || report) && self.work.is_none() {
+            bubble.context_menu(menu).into_any_element()
         } else {
             bubble.into_any_element()
         };
-        div()
-            .flex_none()
+        let avatar = if own {
+            self.avatar(own_avatar, &account.name)
+        } else if id.is_direct() && message.sender == Some(id.uid()) {
+            self.avatar(peer_avatar, &chat.peer.name)
+        } else {
+            crate::account_view::avatar(None, px(36.), self.palette)
+        };
+        let content = div()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap_1()
-            .when(own, |row| row.items_end())
-            .when(!own, |row| row.items_start())
-            .child(self.caption(timestamp(message.timestamp)))
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap_1()
-                    .min_w_0()
-                    .max_w_full()
-                    .children((own && (recall || report)).then(|| {
-                        Button::new(("chat-message-menu", index))
-                            .ghost()
-                            .icon(IconName::Ellipsis)
-                            .tooltip("消息操作")
-                            .disabled(self.work.is_some())
-                            .dropdown_menu(menu.clone())
-                    }))
-                    .child(bubble)
-                    .children((!own && (recall || report)).then(|| {
-                        Button::new(("chat-message-menu", index))
-                            .ghost()
-                            .icon(IconName::Ellipsis)
-                            .tooltip("消息操作")
-                            .disabled(self.work.is_some())
-                            .dropdown_menu(menu.clone())
-                    })),
-            )
+            .when(own, |column| column.items_end())
+            .when(!own, |column| column.items_start())
+            .child(bubble);
+        let row = div().flex_none().flex().items_start().gap_2();
+        if own {
+            row.justify_end().child(content).child(avatar)
+        } else {
+            row.child(avatar).child(content)
+        }
     }
 
     fn message_text(&self, chat: &Chat, text: &str) -> Div {
@@ -777,38 +938,40 @@ impl MessagesView {
                 cover,
                 url,
                 expired,
-            } => div()
-                .flex()
-                .gap_3()
-                .items_start()
-                .min_w_0()
-                .children(cover.as_ref().map(|cover| {
-                    div()
-                        .w(px(92.))
-                        .h(px(56.))
-                        .flex_none()
-                        .rounded_md()
-                        .overflow_hidden()
-                        .child(ui::cover(Some(cover), ObjectFit::Cover))
-                }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(self.title(title.clone()))
-                        .children(
-                            (!description.is_empty()).then(|| self.caption(description.clone())),
+            } => {
+                let video = url
+                    .as_deref()
+                    .and_then(LinkTarget::parse)
+                    .is_some_and(|link| {
+                        matches!(link, LinkTarget::Video(_) | LinkTarget::VideoComment(..))
+                    });
+                div()
+                    .flex()
+                    .gap_3()
+                    .items_center()
+                    .min_w_0()
+                    .children(cover.as_ref().map(|cover| {
+                        ui::page::attachment_cover(
+                            cover,
+                            video.then_some(ui::page::AttachmentBadge::Play),
                         )
-                        .children((*expired).then(|| self.caption("该内容已失效")))
-                        .children(
-                            url.as_ref()
-                                .filter(|_| !*expired)
-                                .map(|url| self.content_button(url.clone(), "打开内容", cx)),
-                        ),
-                ),
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(self.title(title.clone()).text_sm().line_clamp(2))
+                            .children(
+                                (!description.is_empty()).then(|| {
+                                    self.caption(description.clone()).text_xs().truncate()
+                                }),
+                            )
+                            .children((*expired).then(|| self.caption("该内容已失效"))),
+                    )
+            }
             MessageBody::Recalled => self.caption("消息已撤回"),
             MessageBody::Unsupported => self.caption("暂不支持显示此消息"),
         }
@@ -884,50 +1047,74 @@ impl MessagesView {
                 )
             }
         };
-        div().flex_1().min_h_0().flex().flex_col().child(self.scroll_panel(
-            "conversation-settings",
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    self.title("聊天设置")
-                        .text_lg()
-                        .font_weight(FontWeight::BOLD),
-                )
-                .child(list)
-                .child(self.divider())
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .when(id.is_direct(), |row| {
-                            row.child(
-                                self.write_button("report-chat-peer", "举报聊天对象")
-                                    .on_click(cx.listener(|view, _, window, cx| {
-                                        view.open_report(None, window, cx)
-                                    })),
-                            )
-                        })
-                        .child(self.write_button("delete-open-chat", "删除会话").on_click(
-                            cx.listener(move |view, _, window, cx| {
-                                view.act_on_chat(id, ChatAction::Remove, window, cx)
-                            }),
-                        )),
-                ),
-        ))
+        div().flex_1().min_h_0().flex().flex_col().child(
+            self.scroll_panel(
+                "conversation-settings",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        self.title("聊天设置")
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD),
+                    )
+                    .child(list)
+                    .child(self.divider())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .when(id.is_direct(), |row| {
+                                row.child(
+                                    self.write_button("report-chat-peer", "举报聊天对象")
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            view.open_report(None, window, cx)
+                                        })),
+                                )
+                            })
+                            .child(self.write_button("delete-open-chat", "删除会话").on_click(
+                                cx.listener(move |view, _, window, cx| {
+                                    view.act_on_chat(id, ChatAction::Remove, window, cx)
+                                }),
+                            )),
+                    ),
+            ),
+        )
     }
 }
 
-fn timestamp(seconds: u64) -> String {
-    i64::try_from(seconds)
-        .ok()
-        .and_then(|seconds| chrono::DateTime::from_timestamp_secs(seconds))
-        .map(|time| {
-            time.with_timezone(&chrono::Local)
-                .format("%m-%d %H:%M")
-                .to_string()
-        })
-        .unwrap_or_default()
+fn matches_session(entry: &InboxEntry, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let (name, preview) = match entry {
+        InboxEntry::Conversation(conversation) => (&conversation.name, &conversation.preview),
+        InboxEntry::Group { title, preview, .. } | InboxEntry::Link { title, preview, .. } => {
+            (title, preview)
+        }
+    };
+    name.to_lowercase().contains(query) || preview.to_lowercase().contains(query)
+}
+
+fn local_time(seconds: u64) -> Option<chrono::DateTime<chrono::Local>> {
+    chrono::DateTime::from_timestamp_secs(i64::try_from(seconds).ok()?)
+        .map(|time| time.with_timezone(&chrono::Local))
+}
+
+fn time_separator(previous: Option<u64>, timestamp: u64) -> Option<String> {
+    const GROUP_INTERVAL_SECONDS: u64 = 5 * 60;
+    let time = local_time(timestamp).filter(|_| timestamp > 0)?;
+    if let Some(previous) = previous
+        && timestamp.saturating_sub(previous) <= GROUP_INTERVAL_SECONDS
+        && local_time(previous).is_some_and(|previous| previous.date_naive() == time.date_naive())
+    {
+        return None;
+    }
+    Some(if time.date_naive() == chrono::Local::now().date_naive() {
+        time.format("今天 %H:%M").to_string()
+    } else {
+        time.format("%-m月%-d日 %H:%M").to_string()
+    })
 }

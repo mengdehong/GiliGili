@@ -19,7 +19,7 @@ use gpui_kit::{
     px, rgb,
 };
 
-use crate::{ui};
+use crate::ui;
 
 use super::{MessagesView, Paged, Screen, inbox::Peer, input};
 
@@ -105,7 +105,7 @@ impl MessagesView {
         self.load_contacts(true, cx);
     }
 
-    fn load_contacts(&mut self, reset: bool, cx: &mut Context<Self>) {
+    pub(super) fn load_contacts(&mut self, reset: bool, cx: &mut Context<Self>) {
         let (Screen::Contacts(contacts), Ok(client)) =
             (&mut self.screen, self.client.as_ref().cloned())
         else {
@@ -311,61 +311,65 @@ impl MessagesView {
                     }),
             )
             .child(self.divider())
-            .child(self.scroll_panel(
-                "contacts-list",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .children(contacts.people.items.iter().map(|person| {
-                        let uid = person.uid;
-                        let peer = Peer::direct(uid, person.name.clone(), person.avatar.clone());
-                        let chosen = recipient.is_some_and(|recipient| recipient.id() == peer.id());
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .p_2()
-                            .rounded_md()
-                            .bg(rgb(self.palette.surface))
-                            .child(self.avatar(person.avatar.as_ref(), &person.name))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .child(self.title(person.name.clone()).truncate())
-                                    .children(
-                                        person
-                                            .signature
-                                            .as_ref()
-                                            .map(|text| self.caption(text.clone()).truncate()),
-                                    ),
-                            )
-                            .child(
-                                self.write_button(
-                                    ("contact", uid.get()),
-                                    match (sharing.is_some(), chosen) {
-                                        (true, true) => "已选择",
-                                        (true, false) => "选择",
-                                        (false, _) => "发私信",
-                                    },
+            .child(
+                self.scroll_panel(
+                    "contacts-list",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .children(contacts.people.items.iter().map(|person| {
+                            let uid = person.uid;
+                            let peer =
+                                Peer::direct(uid, person.name.clone(), person.avatar.clone());
+                            let chosen =
+                                recipient.is_some_and(|recipient| recipient.id() == peer.id());
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .p_2()
+                                .rounded_md()
+                                .bg(rgb(self.palette.surface))
+                                .child(self.avatar(person.avatar.as_ref(), &person.name))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(self.title(person.name.clone()).truncate())
+                                        .children(
+                                            person
+                                                .signature
+                                                .as_ref()
+                                                .map(|text| self.caption(text.clone()).truncate()),
+                                        ),
                                 )
-                                .selected(chosen)
-                                .on_click(cx.listener(
-                                    move |view, _, window, cx| {
-                                        view.pick_contact(peer.clone(), window, cx);
-                                    },
-                                )),
-                            )
-                    }))
-                    .child(self.list_status(
-                        &contacts.people,
-                        "没有找到用户",
-                        "加载更多用户",
-                        "more-contacts",
-                        Self::load_contacts,
-                        cx,
-                    )),
-            ))
+                                .child(
+                                    self.write_button(
+                                        ("contact", uid.get()),
+                                        match (sharing.is_some(), chosen) {
+                                            (true, true) => "已选择",
+                                            (true, false) => "选择",
+                                            (false, _) => "发私信",
+                                        },
+                                    )
+                                    .selected(chosen)
+                                    .on_click(cx.listener(
+                                        move |view, _, window, cx| {
+                                            view.pick_contact(peer.clone(), window, cx);
+                                        },
+                                    )),
+                                )
+                        }))
+                        .child(self.list_status(
+                            &contacts.people,
+                            "没有找到用户",
+                            "加载更多用户",
+                            "more-contacts",
+                            Self::load_contacts,
+                            cx,
+                        )),
+                ),
+            )
     }
 }

@@ -4,8 +4,8 @@ use gpui_kit::{Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, O
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Back, CurrentSettings, Dismiss, FocusSettingsSearch, Forward, NavigateRoot, NewWindow, Quit,
-    Search, ToggleSidebar, navigation::Destination,
+    Back, CurrentSettings, Dismiss, FocusSettingsSearch, Forward, NavigatePrimary, NewWindow, Quit,
+    Search, ToggleSidebar, navigation::PrimaryNavigationPosition,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -27,6 +27,10 @@ pub(crate) enum Shortcut {
     Mute,
     Pip,
     Screenshot,
+    Rotate,
+    Repeat,
+    Stats,
+    CopyTimeLink,
     Lock,
     SkipOrCompose,
     Coin,
@@ -39,10 +43,14 @@ pub(crate) enum Shortcut {
     Back,
     Forward,
     Search,
-    Home,
-    Dynamics,
-    Live,
-    Anime,
+    #[serde(rename = "home")]
+    FirstPrimary,
+    #[serde(rename = "dynamics")]
+    SecondPrimary,
+    #[serde(rename = "live")]
+    ThirdPrimary,
+    #[serde(rename = "anime")]
+    FourthPrimary,
     NewWindow,
     ToggleSidebar,
     Quit,
@@ -69,7 +77,11 @@ pub(crate) const PLAYER: &[ShortcutSpec] = &[
     (Shortcut::Danmaku, "切换弹幕", &["d"]),
     (Shortcut::Mute, "切换静音", &["m"]),
     (Shortcut::Pip, "切换画中画", &["p"]),
-    (Shortcut::Screenshot, "全屏截图／保存截图", &["s"]),
+    (Shortcut::Screenshot, "截图／保存截图", &["s"]),
+    (Shortcut::Rotate, "顺时针旋转画面", &["shift-r"]),
+    (Shortcut::Repeat, "切换单集循环", &["shift-l"]),
+    (Shortcut::Stats, "视频统计信息", &["shift-i"]),
+    (Shortcut::CopyTimeLink, "复制当前时间点链接", &["shift-c"]),
     (Shortcut::Lock, "锁定或解锁全屏／画中画控件", &["l"]),
     (
         Shortcut::SkipOrCompose,
@@ -102,6 +114,7 @@ const QUIT: &str = if cfg!(target_os = "macos") {
 };
 const SEARCH: &str = command_key!("f");
 pub(crate) const SETTINGS_SEARCH: &str = SEARCH;
+pub(crate) const PLAYER_SETTINGS: &str = command_key!(",");
 const NEW_WINDOW: &str = if cfg!(target_os = "macos") {
     "cmd-n"
 } else {
@@ -116,6 +129,7 @@ pub(crate) const DISMISS: &str = "escape";
 
 pub(crate) const RESERVED: &[(&str, &str)] = &[
     ("搜索设置", SETTINGS_SEARCH),
+    ("打开全部播放器设置", PLAYER_SETTINGS),
     ("关闭当前面板／返回", DISMISS),
     ("下一个控件", "tab"),
     ("上一个控件", "shift-tab"),
@@ -153,38 +167,38 @@ const APPLICATION: &[ApplicationShortcut] = &[
     },
     ApplicationShortcut {
         spec: (
-            Shortcut::Home,
-            Destination::Home.label(),
+            Shortcut::FirstPrimary,
+            "切换到第 1 个主入口",
             &[command_key!("1")],
         ),
-        action: || Box::new(NavigateRoot(Destination::Home)),
+        action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::First)),
         global: false,
     },
     ApplicationShortcut {
         spec: (
-            Shortcut::Dynamics,
-            Destination::Dynamics.label(),
+            Shortcut::SecondPrimary,
+            "切换到第 2 个主入口",
             &[command_key!("2")],
         ),
-        action: || Box::new(NavigateRoot(Destination::Dynamics)),
+        action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::Second)),
         global: false,
     },
     ApplicationShortcut {
         spec: (
-            Shortcut::Live,
-            Destination::Live.label(),
+            Shortcut::ThirdPrimary,
+            "切换到第 3 个主入口",
             &[command_key!("3")],
         ),
-        action: || Box::new(NavigateRoot(Destination::Live)),
+        action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::Third)),
         global: false,
     },
     ApplicationShortcut {
         spec: (
-            Shortcut::Anime,
-            Destination::Anime.label(),
+            Shortcut::FourthPrimary,
+            "切换到第 4 个主入口",
             &[command_key!("4")],
         ),
-        action: || Box::new(NavigateRoot(Destination::Anime)),
+        action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::Fourth)),
         global: false,
     },
     ApplicationShortcut {
@@ -215,6 +229,9 @@ pub(crate) fn application_shortcuts() -> impl Iterator<Item = ShortcutSpec> {
 }
 
 pub(crate) fn bind_application_keys(cx: &mut App) {
+    use crate::settings_view::{OpenSettings, Section};
+
+    let player_settings = OpenSettings(Section::Playback);
     let app = &*cx;
     let bindings = &app.global::<CurrentSettings>().0.shortcuts;
     let actions = APPLICATION
@@ -230,6 +247,7 @@ pub(crate) fn bind_application_keys(cx: &mut App) {
                 .iter()
                 .any(|action| binding.action().partial_eq(action.as_ref()))
                 && !binding.action().partial_eq(&FocusSettingsSearch)
+                && !binding.action().partial_eq(&player_settings)
         })
         .cloned()
         .collect::<Vec<_>>();
@@ -255,11 +273,10 @@ pub(crate) fn bind_application_keys(cx: &mut App) {
         })
         .collect::<Vec<_>>();
     cx.clear_key_bindings();
-    cx.bind_keys(retained.into_iter().chain(keys).chain([KeyBinding::new(
-        SETTINGS_SEARCH,
-        FocusSettingsSearch,
-        Some("Settings"),
-    )]));
+    cx.bind_keys(retained.into_iter().chain(keys).chain([
+        KeyBinding::new(SETTINGS_SEARCH, FocusSettingsSearch, Some("Settings")),
+        KeyBinding::new(PLAYER_SETTINGS, player_settings, Some("GiliGili")),
+    ]));
 }
 
 pub(crate) fn init(cx: &mut App) {

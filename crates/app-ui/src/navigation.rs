@@ -6,7 +6,7 @@ use std::{collections::HashMap, rc::Rc};
 use gpui_kit::{Entity, Subscription, assets::IconName};
 use serde::{Deserialize, Serialize};
 
-use crate::detail::DetailView;
+use crate::{detail::DetailView, preferences::NavigationPrefs};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -19,6 +19,50 @@ pub enum Destination {
     Messages,
     Me,
     Settings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SidebarSlot {
+    Main,
+    Utilities,
+    Profile,
+    Toolbar,
+}
+
+impl SidebarSlot {
+    pub(crate) const ALL: [Self; 4] = [Self::Main, Self::Utilities, Self::Profile, Self::Toolbar];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrimaryNavigationPosition {
+    First,
+    Second,
+    Third,
+    Fourth,
+}
+
+impl PrimaryNavigationPosition {
+    const ALL: [Self; 4] = [Self::First, Self::Second, Self::Third, Self::Fourth];
+
+    pub(crate) fn destination(self, navigation: &NavigationPrefs) -> Option<Destination> {
+        navigation.primary_destinations().nth(self as usize)
+    }
+
+    pub(crate) fn of(destination: Destination, navigation: &NavigationPrefs) -> Option<Self> {
+        navigation
+            .primary_destinations()
+            .zip(Self::ALL)
+            .find_map(|(item, position)| (item == destination).then_some(position))
+    }
+}
+
+impl NavigationPrefs {
+    pub(crate) fn primary_destinations(&self) -> impl Iterator<Item = Destination> + '_ {
+        self.destinations
+            .iter()
+            .filter(|entry| entry.visible && entry.item.sidebar_slot() == SidebarSlot::Main)
+            .map(|entry| entry.item)
+    }
 }
 
 impl Destination {
@@ -50,6 +94,15 @@ impl Destination {
 
     pub fn icon(self) -> IconName {
         Self::MENU[self as usize].2
+    }
+
+    pub(crate) fn sidebar_slot(self) -> SidebarSlot {
+        match self {
+            Self::Home | Self::Dynamics | Self::Live | Self::Anime => SidebarSlot::Main,
+            Self::Messages | Self::Settings => SidebarSlot::Utilities,
+            Self::Me => SidebarSlot::Profile,
+            Self::Search => SidebarSlot::Toolbar,
+        }
     }
 }
 
@@ -130,7 +183,8 @@ pub(crate) enum MineTab {
 }
 
 impl MineTab {
-    pub(crate) const PERSONAL_SPACE: [Self; 3] = [Self::Profile, Self::Connections, Self::Blacklist];
+    pub(crate) const PERSONAL_SPACE: [Self; 3] =
+        [Self::Profile, Self::Connections, Self::Blacklist];
 
     pub(crate) fn label(self) -> &'static str {
         match self {

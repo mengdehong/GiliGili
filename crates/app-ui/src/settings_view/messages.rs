@@ -1,6 +1,10 @@
-use app_core::messages::{MessageSetting, MessagesClient, NoticeKind, SettingOption, UnreadCounts};
+use app_core::{
+    RequestError,
+    accounts::{LoginTarget, Purpose},
+    messages::{MessageSetting, MessagesClient, SettingOption},
+};
 use gpui_kit::{
-    Context, Div, Entity, Subscription, Window,
+    Context, Div, Entity, EventEmitter, FontWeight, SharedString, Subscription, Task, Window,
     assets::IconName,
     base::input::{InputEvent, InputState},
     component::{
@@ -13,110 +17,146 @@ use gpui_kit::{
     rgb,
 };
 
-use super::{Load, MessageEvent, MessagePrefs, MessagesView, Screen, input};
+use crate::{
+    CurrentSettings,
+    account_view::{AccountChanges, offer_login},
+    messages_view::badge::BadgeSource,
+    preferences::MessagePrefs,
+    settings_view::{OpenSettings, Section},
+    ui::{Load, Palette},
+};
 
-pub(super) struct SettingsPage {
+pub(crate) struct MessageSettings {
+    client: Result<MessagesClient, RequestError>,
+    revision: u64,
+    started: bool,
     options: Load<Vec<MessageSetting>>,
     words: Load<Vec<String>>,
     input: Entity<InputState>,
     _input_events: Subscription,
+    _preferences: Subscription,
+    request: Option<Task<()>>,
+    work: Option<Task<()>>,
+    feedback: Option<String>,
+    palette: Palette,
 }
 
-#[derive(Clone, Copy)]
-enum BadgeSource {
-    Private,
-    Notice(NoticeKind),
-}
+pub(crate) struct EditMessagePrefs(pub(crate) MessagePrefs);
 
-impl BadgeSource {
-    const ALL: [Self; 5] = [
-        Self::Private,
-        Self::Notice(NoticeKind::Reply),
-        Self::Notice(NoticeKind::Mention),
-        Self::Notice(NoticeKind::Like),
-        Self::Notice(NoticeKind::System),
-    ];
+impl EventEmitter<EditMessagePrefs> for MessageSettings {}
 
-    fn label(self) -> &'static str {
-        match self {
-            Self::Private => "私信",
-            Self::Notice(kind) => kind.label(),
+impl MessageSettings {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入消息屏蔽词"));
+        let events = cx.subscribe_in(&input, window, |view, _, event, window, cx| match event {
+            InputEvent::PressEnter { .. } => view.add_keyword(window, cx),
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        });
+        Self {
+            client: crate::application(cx).messages_client(),
+            revision: AccountChanges::revision(cx, Purpose::Main),
+            started: false,
+            options: Load::Loading,
+            words: Load::Loading,
+            input,
+            _input_events: events,
+            _preferences: cx.observe_global::<CurrentSettings>(|_, cx| cx.notify()),
+            request: None,
+            work: None,
+            feedback: None,
+            palette: Palette::LIGHT,
         }
     }
 
-    fn flag(self, prefs: &mut MessagePrefs) -> &mut bool {
-        match self {
-            Self::Private => &mut prefs.private,
-            Self::Notice(NoticeKind::Reply) => &mut prefs.reply,
-            Self::Notice(NoticeKind::Mention) => &mut prefs.mention,
-            Self::Notice(NoticeKind::Like) => &mut prefs.like,
-            Self::Notice(NoticeKind::System) => &mut prefs.system,
+    pub(crate) fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
+        if self.palette != palette {
+            self.palette = palette;
+            cx.notify();
         }
     }
 
-    fn count(self, counts: &UnreadCounts) -> u64 {
-        match self {
-            Self::Private => counts.conversations,
-            Self::Notice(kind) => counts.for_notice(kind),
+    pub(crate) fn refresh_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let revision = AccountChanges::revision(cx, Purpose::Main);
+        if self.revision == revision {
+            return;
         }
-    }
-}
-
-pub(super) fn shown_count(counts: &UnreadCounts, mut prefs: MessagePrefs) -> u64 {
-    BadgeSource::ALL
-        .into_iter()
-        .filter_map(|source| {
-            let visible =
-                !(matches!(source, BadgeSource::Notice(NoticeKind::Like)) && prefs.hide_likes);
-            (visible && *source.flag(&mut prefs)).then(|| source.count(counts))
-        })
-        .fold(0, u64::saturating_add)
-}
-
-impl MessagesView {
-    pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let field = input("输入消息屏蔽词", window, cx);
-        let field_events =
-            cx.subscribe_in(&field, window, |view, _, event, window, cx| match event {
-                InputEvent::PressEnter { .. } => view.add_keyword(window, cx),
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            });
-        self.change_screen(
-            Screen::Settings(SettingsPage {
-                options: Load::Loading,
-                words: Load::Loading,
-                input: field,
-                _input_events: field_events,
-            }),
-            cx,
-        );
-        self.load_settings(cx);
+        self.revision = revision;
+        self.client = crate::application(cx).messages_client();
+        self.started = false;
+        self.request = None;
+        self.work = None;
+        self.feedback = None;
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
     }
 
     fn load_settings(&mut self, cx: &mut Context<Self>) {
-        let (Screen::Settings(settings), Ok(client)) =
-            (&mut self.screen, self.client.as_ref().cloned())
-        else {
+        self.started = true;
+        let Ok(client) = self.client.as_ref().cloned() else {
             return;
         };
-        settings.options = Load::Loading;
-        settings.words = Load::Loading;
-        self.page_request = Some(Self::fetch(
-            cx,
-            client,
-            |client| Ok((client.settings(), client.keywords())),
-            |view, result, cx| {
-                view.page_request = None;
-                if let (Screen::Settings(settings), Ok((options, words))) =
-                    (&mut view.screen, result)
-                {
-                    settings.options = options.into();
-                    settings.words = words.into();
+        self.options = Load::Loading;
+        self.words = Load::Loading;
+        self.request = Some(cx.spawn(async move |view, cx| {
+            let (options, words) = cx
+                .background_executor()
+                .spawn(async move { (client.settings(), client.keywords()) })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                view.request = None;
+                view.options = options.into();
+                view.words = words.into();
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn run(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        request: impl FnOnce(&MessagesClient) -> Result<(), RequestError> + Clone + Send + 'static,
+        finish: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.refresh_account(window, cx);
+        if self.work.is_some() {
+            return;
+        }
+        let Ok(client) = self.client.as_ref().cloned() else {
+            return;
+        };
+        let target = LoginTarget::for_account(Purpose::Main, Some(client.owner()));
+        let retry = request.clone();
+        self.feedback = None;
+        self.work = Some(cx.spawn_in(window, async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { request(&client) })
+                .await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.work = None;
+                if view.revision != AccountChanges::revision(cx, Purpose::Main) {
+                    view.refresh_account(window, cx);
+                    view.load_settings(cx);
                     cx.notify();
+                    return;
                 }
-            },
-        ));
+                match result {
+                    Ok(()) => finish(view, window, cx),
+                    Err(RequestError::SignIn(message)) => {
+                        view.feedback = Some(message);
+                        offer_login(target, window, cx, move |view, window, cx| {
+                            view.run(window, cx, retry, finish);
+                        });
+                    }
+                    Err(error) => view.feedback = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -136,10 +176,7 @@ impl MessagesView {
     }
 
     fn add_keyword(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Screen::Settings(settings) = &self.screen else {
-            return;
-        };
-        let keyword = settings.input.read(cx).value().trim().to_owned();
+        let keyword = self.input.read(cx).value().trim().to_owned();
         if keyword.is_empty() {
             return;
         }
@@ -149,11 +186,8 @@ impl MessagesView {
             cx,
             move |client| client.add_keyword(&request),
             move |view, window, cx| {
-                if let Screen::Settings(settings) = &view.screen
-                    && settings.input.read(cx).value().trim() == keyword
-                {
-                    settings
-                        .input
+                if view.input.read(cx).value().trim() == keyword {
+                    view.input
                         .update(cx, |input, cx| input.set_value("", window, cx));
                 }
                 view.load_settings(cx);
@@ -170,8 +204,8 @@ impl MessagesView {
         );
     }
 
-    pub(super) fn settings_view(&self, settings: &SettingsPage, cx: &Context<Self>) -> Div {
-        let prefs = self.prefs;
+    fn controls(&self, cx: &Context<Self>) -> Div {
+        let prefs = cx.global::<CurrentSettings>().0.messages;
         let local = div()
             .p_4()
             .rounded_lg()
@@ -195,9 +229,9 @@ impl MessagesView {
                             Button::new(("toggle-message-badge", index))
                                 .label(source.label())
                                 .selected(selected)
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(MessageEvent::Preferences(next))
-                                }))
+                                .on_click(
+                                    cx.listener(move |_, _, _, cx| cx.emit(EditMessagePrefs(next))),
+                                )
                         }),
                 ),
             )
@@ -206,7 +240,7 @@ impl MessagesView {
                     .label("隐藏“收到的赞”入口")
                     .selected(prefs.hide_likes)
                     .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(MessageEvent::Preferences(MessagePrefs {
+                        cx.emit(EditMessagePrefs(MessagePrefs {
                             hide_likes: !prefs.hide_likes,
                             ..prefs
                         }));
@@ -214,16 +248,16 @@ impl MessagesView {
             );
         #[cfg(target_os = "linux")]
         let local = local
-            .child(self.divider())
+            .child(div().border_b_1().border_color(rgb(self.palette.border)))
             .child(self.title("系统通知"))
             .child(
                 gpui_kit::component::checkbox::Checkbox::new("message-notification-preview")
                     .label("预览消息正文")
                     .checked(prefs.notification_preview)
-                    .on_click(cx.listener(|view, checked: &bool, _, cx| {
-                        cx.emit(MessageEvent::Preferences(MessagePrefs {
+                    .on_click(cx.listener(|_, checked: &bool, _, cx| {
+                        cx.emit(EditMessagePrefs(MessagePrefs {
                             notification_preview: *checked,
-                            ..view.prefs
+                            ..cx.global::<CurrentSettings>().0.messages
                         }));
                     })),
             );
@@ -235,30 +269,38 @@ impl MessagesView {
                 .gap_2()
                 .child(self.caption(error.to_string()))
                 .child(
-                    self.header_button("sign-in-message-settings", "账号与登录", IconName::User)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(MessageEvent::SignIn))),
+                    Button::new("sign-in-message-settings")
+                        .label("账号与登录")
+                        .icon(IconName::User)
+                        .ghost()
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(OpenSettings(Section::Accounts)), cx)
+                        }),
                 )
         } else {
             div()
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(self.server_settings(settings, cx))
-                .child(self.keyword_settings(settings, cx))
+                .child(self.server_settings(cx))
+                .child(self.keyword_settings(cx))
         };
-        div().flex_1().min_h_0().flex().flex_col().child(self.scroll_panel(
-            "message-settings-options",
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(local)
-                .child(remote),
-        ))
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .children(self.feedback.as_ref().map(|message| {
+                div()
+                    .text_sm()
+                    .text_color(rgb(self.palette.danger.ink))
+                    .child(message.clone())
+            }))
+            .child(local)
+            .child(remote)
     }
 
-    fn server_settings(&self, settings: &SettingsPage, cx: &Context<Self>) -> Div {
-        let options = match &settings.options {
+    fn server_settings(&self, cx: &Context<Self>) -> Div {
+        let options = match &self.options {
             Load::Loading => self.caption("正在加载消息设置…"),
             Load::Failed(error) => {
                 self.settings_failure(error.to_string(), "retry-message-options", cx)
@@ -290,7 +332,8 @@ impl MessagesView {
                                 setting.options.iter().enumerate().map(|(index, option)| {
                                     let setting = setting.clone();
                                     let option = option.clone();
-                                    self.write_button(("message-option", index), &option.label)
+                                    Button::new(("message-option", index))
+                                        .label(option.label.clone())
                                         .selected(option.selected)
                                         .disabled(option.selected || self.work.is_some())
                                         .on_click(cx.listener(move |view, _, window, cx| {
@@ -319,8 +362,8 @@ impl MessagesView {
             .child(options)
     }
 
-    fn keyword_settings(&self, settings: &SettingsPage, cx: &Context<Self>) -> Div {
-        let words = match &settings.words {
+    fn keyword_settings(&self, cx: &Context<Self>) -> Div {
+        let words = match &self.words {
             Load::Loading => self.caption("正在加载消息屏蔽词…"),
             Load::Failed(error) => {
                 self.settings_failure(error.to_string(), "retry-message-words", cx)
@@ -334,7 +377,9 @@ impl MessagesView {
                     .children(words.iter().enumerate().map(|(index, word)| {
                         let label = format!("移除 {word}");
                         let word = word.clone();
-                        self.write_button(("remove-keyword", index), &label)
+                        Button::new(("remove-keyword", index))
+                            .label(label)
+                            .disabled(self.work.is_some())
                             .icon(IconName::X)
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.remove_keyword(word.clone(), window, cx)
@@ -357,12 +402,13 @@ impl MessagesView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(Input::new(&settings.input)))
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.input)))
                     .child(
-                        self.write_button("add-keyword", "添加")
+                        Button::new("add-keyword")
+                            .label("添加")
                             .primary()
                             .disabled(
-                                settings.input.read(cx).value().trim().is_empty()
+                                self.input.read(cx).value().trim().is_empty()
                                     || self.work.is_some(),
                             )
                             .on_click(
@@ -373,6 +419,17 @@ impl MessagesView {
             .child(words)
     }
 
+    fn caption(&self, text: impl Into<SharedString>) -> Div {
+        div()
+            .text_sm()
+            .text_color(rgb(self.palette.muted))
+            .child(text.into())
+    }
+
+    fn title(&self, text: impl Into<SharedString>) -> Div {
+        div().font_weight(FontWeight::SEMIBOLD).child(text.into())
+    }
+
     fn settings_failure(&self, message: String, id: &'static str, cx: &Context<Self>) -> Div {
         div()
             .flex()
@@ -380,8 +437,21 @@ impl MessagesView {
             .gap_2()
             .child(self.caption(message))
             .child(
-                self.refresh_button(id, "重试")
+                Button::new(id)
+                    .label("重试")
+                    .icon(IconName::RefreshCw)
+                    .ghost()
                     .on_click(cx.listener(|view, _, _, cx| view.load_settings(cx))),
             )
+    }
+}
+
+impl gpui_kit::Render for MessageSettings {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_account(window, cx);
+        if !self.started {
+            self.load_settings(cx);
+        }
+        self.controls(cx)
     }
 }

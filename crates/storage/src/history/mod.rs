@@ -1,5 +1,6 @@
 mod backup;
 mod comments;
+mod messages;
 mod options;
 mod playback;
 mod search;
@@ -24,6 +25,7 @@ impl HistoryStore {
         transaction.execute_batch(playback::SCHEMA)?;
         transaction.execute_batch(options::SCHEMA)?;
         transaction.execute_batch(comments::SCHEMA)?;
+        transaction.execute_batch(messages::SCHEMA)?;
         transaction.commit()?;
         Ok(Self { connection })
     }

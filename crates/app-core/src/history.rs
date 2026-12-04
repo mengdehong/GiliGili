@@ -1,6 +1,6 @@
-use crate::links::Bvid;
+use crate::{links::Bvid, messages::ConversationId};
 use media_core::playback::{PlayerOptions, SEEK_SECONDS};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::{
     num::{NonZeroU32, NonZeroU64},
     time::Duration,
@@ -113,4 +113,22 @@ pub trait SearchRecords {
     fn set_search_user_blocked(&self, uid: NonZeroU64, blocked: bool) -> HistoryResult<()>;
 }
 
-pub trait History: CommentHistory + PlayerPreferences + PlaybackHistory + SearchRecords {}
+pub trait MessageHistory {
+    fn deleted_messages(
+        &self,
+        account: NonZeroU64,
+        conversation: ConversationId,
+    ) -> HistoryResult<HashSet<NonZeroU64>>;
+
+    fn delete_message(
+        &self,
+        account: NonZeroU64,
+        conversation: ConversationId,
+        key: NonZeroU64,
+    ) -> HistoryResult<()>;
+}
+
+pub trait History:
+    CommentHistory + PlayerPreferences + PlaybackHistory + SearchRecords + MessageHistory
+{
+}

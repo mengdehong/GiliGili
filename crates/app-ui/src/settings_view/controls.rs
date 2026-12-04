@@ -4,10 +4,10 @@ use gpui_kit::{
     assets::IconName,
     base::input::InputState,
     component::{
-        ActiveTheme, Disableable, IndexPath, Sizable,
+        ActiveTheme, Disableable, IndexPath,
         button::{Button, ButtonVariants},
         input::Input,
-        searchable_list::SearchableListItem,
+        searchable_list::{SearchableListItem, SearchableVec},
         select::{Select, SelectEvent, SelectState},
         switch::Switch,
         tab::TabBar,
@@ -39,16 +39,7 @@ pub(crate) fn segmented<T: Copy + Eq + 'static, const N: usize>(
     change: impl Fn(&mut MainView, T, &mut Window, &mut Context<MainView>) + 'static,
     cx: &Context<MainView>,
 ) -> TabBar {
-    TabBar::new(id)
-        .segmented()
-        .small()
-        .max_w_full()
-        .border_1()
-        .border_color(control_border(cx))
-        .bg(cx
-            .theme()
-            .background
-            .blend(cx.theme().foreground.alpha(0.025)))
+    crate::ui::page::segmented_filter(id, cx)
         .children(options.map(|(_, label)| label))
         .when_some(
             options.iter().position(|(value, _)| *value == current),
@@ -65,7 +56,7 @@ struct Choice<T> {
     label: SharedString,
 }
 
-impl<T: Copy + Eq + 'static> SearchableListItem for Choice<T> {
+impl<T: Clone + Eq + 'static> SearchableListItem for Choice<T> {
     type Value = T;
 
     fn title(&self) -> SharedString {
@@ -77,25 +68,26 @@ impl<T: Copy + Eq + 'static> SearchableListItem for Choice<T> {
     }
 }
 
-struct Picker<T: Copy + Eq + 'static> {
+struct Picker<T: Clone + Eq + 'static> {
     items: Vec<Choice<T>>,
-    select: Entity<SelectState<Vec<Choice<T>>>>,
+    select: Entity<SelectState<SearchableVec<Choice<T>>>>,
     _subscription: Subscription,
 }
 
 type OnSelect<T> = dyn Fn(&mut MainView, T, &mut Window, &mut Context<MainView>);
 
 #[derive(IntoElement)]
-pub(super) struct SettingsSelect<T: Copy + Eq + 'static> {
+pub(super) struct SettingsSelect<T: Clone + Eq + 'static> {
     id: ElementId,
     title: &'static str,
     items: Vec<Choice<T>>,
     current: Choice<T>,
+    searchable: bool,
     view: WeakEntity<MainView>,
     change: Box<OnSelect<T>>,
 }
 
-pub(super) fn dropdown<T: Copy + Eq + 'static>(
+pub(super) fn dropdown<T: Clone + Eq + 'static>(
     id: impl Into<ElementId>,
     title: &'static str,
     options: impl IntoIterator<Item = (T, impl Into<SharedString>)>,
@@ -117,12 +109,20 @@ pub(super) fn dropdown<T: Copy + Eq + 'static>(
             value: current.0,
             label: current.1.into(),
         },
+        searchable: false,
         view: cx.weak_entity(),
         change: Box::new(change),
     }
 }
 
-impl<T: Copy + Eq + 'static> RenderOnce for SettingsSelect<T> {
+impl<T: Clone + Eq + 'static> SettingsSelect<T> {
+    pub(super) fn searchable(mut self) -> Self {
+        self.searchable = true;
+        self
+    }
+}
+
+impl<T: Clone + Eq + 'static> RenderOnce for SettingsSelect<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let index = self
             .items
@@ -131,12 +131,15 @@ impl<T: Copy + Eq + 'static> RenderOnce for SettingsSelect<T> {
         let selected = index.map(|index| &self.items[index].value);
         let index = index.map(IndexPath::new);
         let picker = window.use_keyed_state(self.id.clone(), cx, |window, cx| {
-            let select = cx.new(|cx| SelectState::new(self.items.clone(), index, window, cx));
+            let select = cx.new(|cx| {
+                SelectState::new(SearchableVec::new(self.items.clone()), index, window, cx)
+                    .searchable(self.searchable)
+            });
             let view = self.view;
             let change = self.change;
             let subscription = window.subscribe(&select, cx, move |_, event, window, cx| {
                 if let SelectEvent::Confirm(Some(value)) = event {
-                    let _ = view.update(cx, |view, cx| change(view, *value, window, cx));
+                    let _ = view.update(cx, |view, cx| change(view, value.clone(), window, cx));
                 }
             });
             Picker {
@@ -148,25 +151,35 @@ impl<T: Copy + Eq + 'static> RenderOnce for SettingsSelect<T> {
         let select = picker.read(cx).select.clone();
         if picker.read(cx).items != self.items {
             select.update(cx, |select, cx| {
-                select.set_items(self.items.clone(), window, cx)
+                select.set_items(SearchableVec::new(self.items.clone()), window, cx)
             });
             picker.update(cx, |picker, _| picker.items = self.items.clone());
         }
         if select.read(cx).selected_value() != selected {
             select.update(cx, |select, cx| {
-                select.set_selected_index(index, window, cx)
+                select.set_selected_value(&self.current.value, window, cx)
             });
         }
-        div().w(SELECT_WIDTH).max_w_full().child(
-            Select::new(&select)
-                .id(self.id)
-                .accessibility_label(self.title)
-                .placeholder(self.current.label)
-                .bg(cx.theme().background)
-                .border_color(control_border(cx))
-                .rounded(rems(0.45))
-                .w_full(),
-        )
+        div()
+            .w(if self.searchable {
+                rems(16.)
+            } else {
+                SELECT_WIDTH
+            })
+            .max_w_full()
+            .child(
+                Select::new(&select)
+                    .id(self.id)
+                    .accessibility_label(self.title)
+                    .placeholder(self.current.label)
+                    .when(self.searchable, |select| {
+                        select.search_placeholder("搜索字体")
+                    })
+                    .bg(cx.theme().background)
+                    .border_color(control_border(cx))
+                    .rounded(rems(0.45))
+                    .w_full(),
+            )
     }
 }
 
@@ -196,51 +209,68 @@ impl MainView {
         unit: &'static str,
         cx: &Context<Self>,
     ) -> Div {
-        let (minimum, maximum, step) = range;
-        let adjust = |increase: bool, name, icon| {
-            let next = move |value: u16| {
-                if increase {
-                    value.saturating_add(step).min(maximum)
-                } else {
-                    value.saturating_sub(step).max(minimum)
-                }
-            };
-            Button::new(name)
-                .ghost()
-                .size(rems(2.))
-                .icon(icon)
-                .disabled(next(value) == value)
-                .accessibility_label(format!("{name}{label}"))
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.edit_settings(window, cx, |settings| {
-                        let value = value_mut(settings);
-                        *value = next(*value);
-                    });
-                }))
-        };
-        let control = div()
-            .id(id)
-            .flex()
-            .items_center()
-            .border_1()
-            .border_color(control_border(cx))
-            .rounded_md()
-            .bg(cx.theme().background)
-            .child(adjust(false, "减小", IconName::Minus))
-            .child(
-                div()
-                    .w(rems(5.25))
-                    .px_2()
-                    .text_sm()
-                    .text_center()
-                    .whitespace_nowrap()
-                    .border_x_1()
-                    .border_color(control_border(cx))
-                    .line_height(rems(2.))
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .child(format!("{value}{unit}")),
-            )
-            .child(adjust(true, "增大", IconName::Plus));
-        div().flex().child(control)
+        step_control(
+            id,
+            label,
+            value,
+            range,
+            format!("{value}{unit}"),
+            move |view, next, window, cx| {
+                view.edit_settings(window, cx, |settings| *value_mut(settings) = next);
+            },
+            cx,
+        )
     }
+}
+
+pub(super) fn step_control(
+    id: &'static str,
+    label: &'static str,
+    value: u16,
+    range: (u16, u16, u16),
+    display: String,
+    change: impl Fn(&mut MainView, u16, &mut Window, &mut Context<MainView>) + 'static,
+    cx: &Context<MainView>,
+) -> Div {
+    let change = std::rc::Rc::new(change);
+    let (minimum, maximum, step) = range;
+    let adjust = |increase, name, icon| {
+        let next = if increase {
+            value.saturating_add(step).min(maximum)
+        } else {
+            value.saturating_sub(step).max(minimum)
+        };
+        let change = change.clone();
+        Button::new(name)
+            .ghost()
+            .size(rems(2.))
+            .icon(icon)
+            .disabled(next == value)
+            .accessibility_label(format!("{name}{label}"))
+            .on_click(cx.listener(move |view, _, window, cx| change(view, next, window, cx)))
+    };
+    let control = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .border_1()
+        .border_color(control_border(cx))
+        .rounded_md()
+        .bg(cx.theme().background)
+        .child(adjust(false, "减小", IconName::Minus))
+        .child(
+            div()
+                .w(rems(5.25))
+                .px_2()
+                .text_sm()
+                .text_center()
+                .whitespace_nowrap()
+                .border_x_1()
+                .border_color(control_border(cx))
+                .line_height(rems(2.))
+                .font_family(cx.theme().mono_font_family.clone())
+                .child(display),
+        )
+        .child(adjust(true, "增大", IconName::Plus));
+    div().flex().child(control)
 }

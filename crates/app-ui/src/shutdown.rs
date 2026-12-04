@@ -1,8 +1,12 @@
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, FontWeight, Task, Window, base::input::InputState,
-    component::input::Input, div, prelude::*, px, rgb,
+    App, Context, Entity, EventEmitter, FontWeight, Task, Window,
+    base::input::InputState,
+    component::{Icon, Sizable, button::Button, input::Input},
+    div,
+    prelude::*,
+    px, rgb,
 };
 
 use crate::ui::{self, Palette};
@@ -54,6 +58,9 @@ pub fn init(window: &mut Window, cx: &mut App) -> Entity<Timer> {
 
 impl Timer {
     pub fn set_layout(&mut self, palette: Palette, live: bool, cx: &mut Context<Self>) {
+        if self.palette == palette && self.live == live {
+            return;
+        }
         self.palette = palette;
         self.live = live;
         cx.notify();
@@ -63,36 +70,63 @@ impl Timer {
         let State::Waiting(action) = self.state else {
             return false;
         };
-        self.state = State::Idle;
+        self.cancel(cx);
         if action == Action::Quit {
             cx.defer(|cx| cx.quit());
         }
-        cx.notify();
+        true
+    }
+
+    pub(crate) fn cancel_waiting(&mut self, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.state, State::Waiting(_)) {
+            return false;
+        }
+        self.cancel(cx);
         true
     }
 
     pub fn wait_for_end(&mut self, action: Action, cx: &mut Context<Self>) {
         self.state = State::Waiting(action);
+        self.error = None;
         cx.notify();
     }
 
     pub fn label(&self) -> String {
         match self.state {
             State::Idle => "定时关闭".into(),
-            State::Counting { deadline, .. } => {
-                let left = deadline
-                    .saturating_duration_since(Instant::now())
-                    .as_secs_f64()
-                    .ceil() as u64;
-                format!(
-                    "定时 {:02}:{:02}:{:02}",
-                    left / 3600,
-                    left % 3600 / 60,
-                    left % 60
-                )
-            }
+            State::Counting { deadline, .. } => format!("定时 {}", remaining(deadline)),
             State::Waiting(_) => "等待本集结束".into(),
         }
+    }
+
+    pub(crate) fn badge(timer: &Entity<Self>, cx: &App) -> Option<Button> {
+        let (label, description) = match timer.read(cx).state {
+            State::Idle => return None,
+            State::Counting { deadline, .. } => {
+                let time = remaining(deadline);
+                let description = format!("定时剩余 {time}，点击取消定时");
+                (time, description)
+            }
+            State::Waiting(_) => ("播完本集".into(), "等待本集结束，点击取消定时".into()),
+        };
+        let timer = timer.downgrade();
+        Some(
+            ui::player::text_button("sleep-badge", label, cx)
+                .small()
+                .icon(Icon::empty().path("iconoir/clock.svg").size(px(14.)))
+                .font_features(ui::tabular_numbers())
+                .accessibility_label(description.clone())
+                .tooltip(description)
+                .on_click(move |_, _, cx| {
+                    let _ = timer.update(cx, |timer, cx| timer.cancel(cx));
+                }),
+        )
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.state = State::Idle;
+        self.error = None;
+        cx.notify();
     }
 
     fn start(&mut self, duration: Duration, cx: &mut Context<Self>) {
@@ -149,6 +183,7 @@ impl Timer {
 impl Render for Timer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
+        let off = matches!(self.state, State::Idle);
         div()
             .flex()
             .flex_col()
@@ -179,7 +214,7 @@ impl Render for Timer {
                     )
                     .when(!self.live, |row| {
                         row.child(
-                            ui::button("sleep-finish", "等当前视频播完", self.wait).on_click(
+                            ui::button("sleep-finish", "到时等本集播完", self.wait).on_click(
                                 cx.listener(|timer, _, _, cx| {
                                     timer.wait = !timer.wait;
                                     cx.notify();
@@ -193,21 +228,30 @@ impl Render for Timer {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .children([15_u64, 30, 45, 60].map(|minutes| {
+                    .child(
+                        ui::button("sleep-cancel", if off { "关闭" } else { "取消定时" }, off)
+                            .on_click(cx.listener(|timer, _, _, cx| timer.cancel(cx))),
+                    )
+                    .when(!self.live, |row| {
+                        row.child(
+                            ui::button(
+                                "sleep-until-end",
+                                "播完本集",
+                                matches!(self.state, State::Waiting(_)),
+                            )
+                            .on_click(cx.listener(
+                                |timer, _, _, cx| {
+                                    timer.wait_for_end(timer.action, cx);
+                                },
+                            )),
+                        )
+                    })
+                    .children([15_u64, 30, 60].map(|minutes| {
                         ui::button(("sleep-preset", minutes), &format!("{minutes} 分钟"), false)
                             .on_click(cx.listener(move |timer, _, _, cx| {
-                                timer.start(Duration::from_secs(minutes * 60), cx);
+                                timer.start(Duration::from_mins(minutes), cx);
                             }))
-                    }))
-                    .when(!matches!(self.state, State::Idle), |row| {
-                        row.child(ui::button("sleep-cancel", "取消计时", false).on_click(
-                            cx.listener(|timer, _, _, cx| {
-                                timer.state = State::Idle;
-                                timer.error = None;
-                                cx.notify();
-                            }),
-                        ))
-                    }),
+                    })),
             )
             .child(
                 div()
@@ -230,6 +274,20 @@ impl Render for Timer {
                     .map(|error| div().text_sm().text_color(rgb(palette.accent)).child(error)),
             )
     }
+}
+
+fn remaining(deadline: Instant) -> String {
+    let left = deadline
+        .saturating_duration_since(Instant::now())
+        .as_secs_f64()
+        .ceil() as u64;
+    let hours = left / 3600;
+    let minutes = left % 3600 / 60;
+    let seconds = left % 60;
+    if hours > 0 {
+        return format!("{hours:02}:{minutes:02}:{seconds:02}");
+    }
+    format!("{minutes:02}:{seconds:02}")
 }
 
 fn custom_duration(value: &str) -> Option<Duration> {

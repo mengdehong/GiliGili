@@ -22,9 +22,16 @@ use super::{DetailView, ReadyVideo, VideoIdentity, VideoTools};
 
 pub(crate) enum SeasonEvent {
     Open(SeasonLink),
-    Reviews { media: NonZeroU64, title: String },
+    Reviews {
+        media: NonZeroU64,
+        title: String,
+    },
     FollowChanged,
-    Collection { id: NonZeroU64, owner: Option<NonZeroU64>, title: String },
+    Collection {
+        id: NonZeroU64,
+        owner: Option<NonZeroU64>,
+        title: String,
+    },
     SignIn,
 }
 
@@ -35,6 +42,7 @@ pub(super) struct SeasonPlayback {
     queue: Playlist<usize>,
     scroll: ScrollHandle,
     follow: Follow,
+    info_expanded: bool,
 }
 
 #[derive(Default)]
@@ -58,6 +66,7 @@ impl SeasonPlayback {
                 queue,
                 scroll: ScrollHandle::new(),
                 follow: Follow::default(),
+                info_expanded: false,
             },
             link,
         ))
@@ -98,8 +107,10 @@ impl DetailView {
             .detail(&season.work)
             .expect("selected episode has a video ID");
         self.tools = VideoTools::default();
-        self.video_override = None;
-        let Some(link) = self.source.video_link() else { return };
+        self.reset_session_controls();
+        let Some(link) = self.source.video_link() else {
+            return;
+        };
         self.detail = Load::Ready(ReadyVideo::new(detail, link, cx));
         self.refresh_options(cx);
         self.refresh_video_relation(cx);
@@ -139,7 +150,7 @@ impl DetailView {
             .and_then(|season| season.episode().video_link())
             .expect("queued episode has a video ID");
         link.start = start;
-        self.timer.update(cx, |timer, cx| timer.finish_waiting(cx));
+        self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
         self.stop(Some(window), cx);
         self.source = super::DetailSource::Video(link);
         self.prepare_season_episode(cx);
@@ -153,7 +164,8 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) {
         if let Some(season) = &mut self.season
-            && let Some(index) = super::episodes::episode_index_in_direction(&season.queue, direction)
+            && let Some(index) =
+                super::episodes::episode_index_in_direction(&season.queue, direction)
         {
             season.queue.select(index);
             season.shown_section = season.section;
@@ -251,9 +263,10 @@ impl DetailView {
         season.follow.pending = Some(cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(
-                    async move { api.seasons().set_season_follow(id, previous, next, &identity.account()) },
-                )
+                .spawn(async move {
+                    api.seasons()
+                        .set_season_follow(id, previous, next, &identity.account())
+                })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 let Some(season) = &mut view.season else {
@@ -273,10 +286,46 @@ impl DetailView {
         cx.notify();
     }
 
-    pub(super) fn season_header(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn season_header(&self) -> Option<Div> {
         let season = self.season.as_ref()?;
         let work = &season.work;
         let episode = season.episode();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xl()
+                        .font_weight(FontWeight::BOLD)
+                        .child(work.title.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_x_3()
+                        .text_sm()
+                        .text_color(rgb(self.palette.muted))
+                        .children((episode.title != work.title).then(|| episode.title.clone()))
+                        .children(
+                            work.rating
+                                .as_ref()
+                                .map(|rating| format!("评分 {:.1}", rating.score)),
+                        )
+                        .children(
+                            work.stats
+                                .views
+                                .map(|views| format!("{} 播放", ui::abbreviated_count(views))),
+                        ),
+                ),
+        )
+    }
+
+    pub(super) fn season_info(&self, cx: &Context<Self>) -> Option<Div> {
+        let season = self.season.as_ref()?;
+        let work = &season.work;
         let follow_label = match work.kind {
             SeasonKind::Anime => "追番",
             SeasonKind::Film => "追剧",
@@ -296,9 +345,8 @@ impl DetailView {
             Some(work.areas.join(" / ")).filter(|text| !text.is_empty()),
             Some(work.styles.join(" / ")).filter(|text| !text.is_empty()),
             work.stats
-                .views
-                .map(|count| format!("{} 播放", ui::abbreviated_count(count))),
-            work.stats.danmakus.map(|count| format!("{count} 弹幕")),
+                .danmakus
+                .map(|count| format!("{} 弹幕", ui::abbreviated_count(count))),
             work.stats
                 .follow_text
                 .clone()
@@ -376,35 +424,14 @@ impl DetailView {
             div()
                 .flex()
                 .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .text_xl()
-                        .font_weight(FontWeight::BOLD)
-                        .child(work.title.clone()),
-                )
-                .children(
-                    work.subtitle
-                        .as_ref()
-                        .filter(|title| !metadata.iter().flatten().any(|text| text == *title))
-                        .map(|title| caption(title.clone())),
-                )
+                .gap_2()
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap_x_3()
-                        .gap_y_1()
-                        .children(metadata.into_iter().flatten().map(caption)),
-                )
-                .child(caption(format!("当前分集 · {}", episode.title)))
-                .when(!season.is_course(), |header| {
-                    header
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_2()
+                        .gap_2()
+                        .when(!season.is_course(), |actions| {
+                            actions
                                 .child(follow)
                                 .children(work.media_id.map(|media| {
                                     let title = work.title.clone();
@@ -420,15 +447,64 @@ impl DetailView {
                                 .child(
                                     ui::button("share-season-message", "分享至站内私信", false)
                                         .on_click(share),
-                                ),
-                        )
-                        .children(season.follow.notice.clone().map(caption))
-                })
-                .child(self.description(&work.description, cx)),
+                                )
+                        })
+                        .child(
+                            ui::button(
+                                "season-info",
+                                if season.info_expanded {
+                                    "收起简介"
+                                } else {
+                                    "作品简介"
+                                },
+                                season.info_expanded,
+                            )
+                            .aria_expanded(season.info_expanded)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if let Some(season) = &mut view.season {
+                                    season.info_expanded = !season.info_expanded;
+                                    cx.notify();
+                                }
+                            })),
+                        ),
+                )
+                .children(season.follow.notice.clone().map(caption))
+                .when(season.info_expanded, |info| {
+                    info.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .rounded_md()
+                            .bg(rgb(self.palette.surface))
+                            .p_3()
+                            .children(
+                                work.subtitle
+                                    .as_ref()
+                                    .filter(|title| {
+                                        !metadata.iter().flatten().any(|text| text == *title)
+                                    })
+                                    .map(|title| caption(title.clone())),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_x_3()
+                                    .gap_y_1()
+                                    .children(metadata.into_iter().flatten().map(caption)),
+                            )
+                            .child(self.description(&work.description, cx)),
+                    )
+                }),
         )
     }
 
-    pub(super) fn season_episodes(&self, sidebar: bool, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn season_episodes(
+        &self,
+        height: Option<f32>,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let season = self.season.as_ref()?;
         let work = &season.work;
         let section = &work.sections[season.shown_section];
@@ -478,7 +554,7 @@ impl DetailView {
                         }))
                 })
                 .when(!enabled, |row| row.opacity(0.6))
-                .when(sidebar, |row| {
+                .when(height.is_some(), |row| {
                     row.child(
                         div()
                             .w(px(72.))
@@ -579,9 +655,9 @@ impl DetailView {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .when(sidebar, |list| {
+                        .when_some(height, |list, height| {
                             ui::nested_vertical_scroll(list)
-                                .max_h(px(420.))
+                                .max_h(px(height))
                                 .track_scroll(&season.scroll)
                         })
                         .children(rows),

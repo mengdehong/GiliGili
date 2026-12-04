@@ -7,6 +7,7 @@ use gpui_kit::{
     Along, App, Axis, Context, KeyDownEvent, KeyUpEvent, Pixels, Point, ScrollDelta, ScrollEvent,
     ScrollSource, Task, TouchPhase, Window, px,
 };
+use media_core::playback::NORMAL_RATE;
 
 use crate::{
     shortcuts::{Shortcut, ShortcutBindings, release_key},
@@ -377,12 +378,27 @@ impl DetailView {
             }
             Shortcut::RateDown => self.step_rate(Direction::Backward, cx),
             Shortcut::RateUp => self.step_rate(Direction::Forward, cx),
-            Shortcut::RateNormal => self.set_shortcut_rate(100, cx),
+            Shortcut::RateNormal => self.set_shortcut_rate(NORMAL_RATE, cx),
             Shortcut::RateDouble => self.set_shortcut_rate(200, cx),
             Shortcut::Danmaku => self.toggle_danmaku(cx),
             Shortcut::Mute => self.toggle_player_mute(window, cx),
             Shortcut::Pip if !fullscreen => self.enter_pip(window, cx),
-            Shortcut::Screenshot if fullscreen => self.take_screenshot(window, cx),
+            Shortcut::Screenshot if !self.media.audio_only => self.take_screenshot(window, cx),
+            Shortcut::Rotate if !self.media.audio_only => self.rotate_clockwise(cx),
+            Shortcut::Repeat => self.toggle_repeat(cx),
+            Shortcut::Stats if matches!(self.playback, Playback::Active { .. }) => {
+                if self.control_panel == Some(super::chrome::ControlPanel::Info) {
+                    self.close_control_panel();
+                    cx.notify();
+                } else {
+                    self.open_control_panel(super::chrome::ControlPanel::Info, window, cx);
+                }
+            }
+            Shortcut::CopyTimeLink => {
+                if !self.copy_time_link(window, cx) {
+                    return false;
+                }
+            }
             Shortcut::Lock if fullscreen => self.toggle_control_lock(window, cx),
             Shortcut::SkipOrCompose if !self.media.audio_only => {
                 if !self.skip_manual_segment() && self.cached.is_none() {
@@ -488,6 +504,7 @@ impl DetailView {
         self.pending_stage_click.take();
         self.playback_scroll = PlaybackScroll::default();
         self.release_speed_hold(cx);
+        self.cancel_triple_hold(cx);
     }
 
     pub(super) fn player_scroll(
@@ -515,13 +532,14 @@ impl DetailView {
             }
             ScrollDispatch::Action(ScrollAction::Seek(seconds)) if !self.interaction_waiting() => {
                 let previous = self.playback_scroll.seek_origin.take();
-                if let Some(jump) = self.seek_relative(seconds, cx)
-                    && !self.player_window.in_pip()
-                {
-                    let hint = self
-                        .playback_scroll
-                        .seek_hint(previous.unwrap_or(jump.from), jump.to);
-                    self.player_hint(hint, window, cx);
+                if let Some(jump) = self.seek_relative(seconds, cx) {
+                    self.sync_progress_slider(window, cx);
+                    if !self.player_window.in_pip() {
+                        let hint = self
+                            .playback_scroll
+                            .seek_hint(previous.unwrap_or(jump.from), jump.to);
+                        self.player_hint(hint, window, cx);
+                    }
                 }
             }
             ScrollDispatch::Consume => return true,

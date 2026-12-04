@@ -7,7 +7,7 @@ use app_core::{
     links::VideoId,
     video::AiSummary,
 };
-use gpui_kit::{ClipboardItem, Context, PromptLevel, Task, Window};
+use gpui_kit::{ClipboardItem, Context, PromptLevel, Task, Window, component::WindowExt};
 
 use crate::{LocalHistory, MainView};
 
@@ -92,7 +92,9 @@ impl MainView {
         cx.notify();
     }
 
-    pub(super) fn add_watch_later(&mut self, id: VideoId, cx: &mut Context<Self>) {
+    pub(super) fn add_watch_later(&mut self, id: VideoId, window: &Window, cx: &mut Context<Self>) {
+        let window = window.window_handle();
+        let revision = AccountRevision::read(cx).main;
         self.request_card(
             cx,
             Purpose::Main,
@@ -100,8 +102,12 @@ impl MainView {
                 let (cookie, csrf) = reader.write_credentials()?;
                 api.feed_actions().watch_later(&cookie, csrf, &id)
             },
-            |view, _, _| {
-                view.home_feeds.actions.notice = Some("已加入稍后再看".into());
+            move |_, _, cx| {
+                if revision == AccountRevision::read(cx).main {
+                    let _ = window.update(cx, |_, window, cx| {
+                        window.push_notification("已加入稍后再看", cx);
+                    });
+                }
             },
         );
     }

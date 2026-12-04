@@ -1,8 +1,13 @@
 mod render;
 
-use std::{collections::BTreeMap, num::NonZeroU64, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashSet},
+    num::NonZeroU64,
+    path::PathBuf,
+};
 
 use app_core::{
+    RequestError,
     comments::Emote,
     messages::{
         ChatSettings, Conversation, ConversationId, HistoryCursor, InboxCursor, InboxEntry,
@@ -10,8 +15,8 @@ use app_core::{
     },
 };
 use gpui_kit::{
-    Context, Entity, PathPromptOptions, ScrollHandle, Subscription, Task, Window,
-    base::input::{InputEvent, InputState},
+    AppContext, Context, Entity, PathPromptOptions, ScrollHandle, Subscription, Task, Window,
+    base::input::{InputEvent, InputState, TextareaState},
 };
 
 use super::{Load, MessagesView, Paged, input};
@@ -20,6 +25,7 @@ pub(super) struct InboxState {
     group: SessionGroup,
     title: String,
     entries: Paged<InboxEntry, InboxCursor>,
+    filter: Option<(Entity<InputState>, Subscription)>,
     menu: Option<InboxMenu>,
     request: Option<Task<()>>,
     read_request: Option<Task<()>>,
@@ -33,6 +39,7 @@ impl Default for InboxState {
             group: SessionGroup::MAIN,
             title: "会话".into(),
             entries: Paged::default(),
+            filter: None,
             menu: None,
             request: None,
             read_request: None,
@@ -100,9 +107,10 @@ struct Chat {
     history_request: Option<Task<()>>,
     receipt: Option<ReadReceipt>,
     history_emotes: BTreeMap<String, String>,
+    deleted_messages: HashSet<NonZeroU64>,
     pane: ChatPane,
     settings_request: Option<Task<()>>,
-    composer: Entity<InputState>,
+    composer: Entity<TextareaState>,
     _composer_events: Subscription,
     picture: Option<PathBuf>,
     picture_prompt: Option<Task<()>>,
@@ -194,7 +202,12 @@ impl MessagesView {
             self.load_history(true, cx);
             return;
         }
-        let composer = input("输入私信", window, cx);
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 6)
+                .submit_on_enter(true)
+                .placeholder("输入私信…")
+        });
         let composer_events =
             cx.subscribe_in(
                 &composer,
@@ -212,6 +225,7 @@ impl MessagesView {
             history_request: None,
             receipt: None,
             history_emotes: BTreeMap::new(),
+            deleted_messages: HashSet::new(),
             pane: ChatPane::Messages,
             settings_request: None,
             composer,
@@ -237,18 +251,24 @@ impl MessagesView {
         if reset {
             chat.receipt = None;
         }
+        let api = crate::application(cx);
         let cursor = chat.messages.begin(reset);
         let older = cursor.is_some();
         chat.history_request = Some(Self::fetch(
             cx,
             client,
-            move |client| client.history(id, cursor.as_ref()),
+            move |client| api.message_history(client, id, cursor.as_ref()),
             move |view, result, cx| {
                 let Some(chat) = view.inbox.chat.as_mut() else {
                     return;
                 };
                 chat.history_request = None;
-                let result = result.map(|history| {
+                let result = result.map(|mut history| {
+                    history.messages.retain(|message| {
+                        message
+                            .key
+                            .is_none_or(|key| !chat.deleted_messages.contains(&key))
+                    });
                     if let Some(receipt) = history.receipt {
                         chat.receipt = Some(receipt);
                     }
@@ -453,12 +473,22 @@ impl MessagesView {
             view.refresh_unread(cx);
         };
         match action {
-            ChatAction::Remove => {
-                self.confirm("删除这条会话？", "删除会话", window, cx, request, finish)
-            }
-            ChatAction::Block(true) => {
-                self.confirm("拉黑这个聊天对象？", "拉黑", window, cx, request, finish)
-            }
+            ChatAction::Remove => self.confirm(
+                ("删除这条会话？", None),
+                "删除会话",
+                window,
+                cx,
+                request,
+                finish,
+            ),
+            ChatAction::Block(true) => self.confirm(
+                ("拉黑这个聊天对象？", None),
+                "拉黑",
+                window,
+                cx,
+                request,
+                finish,
+            ),
             _ => self.run(window, cx, request, finish),
         }
     }
@@ -476,7 +506,7 @@ impl MessagesView {
         };
         if clear {
             self.confirm(
-                "清空此列表的所有会话？",
+                ("清空此列表的所有会话？", None),
                 "清空会话",
                 window,
                 cx,
@@ -526,6 +556,40 @@ impl MessagesView {
         }
     }
 
+    fn delete_local_message(
+        &mut self,
+        owner: NonZeroU64,
+        id: ConversationId,
+        key: NonZeroU64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let api = crate::application(cx);
+        self.confirm(
+            (
+                "删除这条私信？",
+                Some("这条消息将从此设备的聊天记录中移除。B 站及其他设备仍可查看。"),
+            ),
+            "删除",
+            window,
+            cx,
+            move |client| {
+                if client.owner() != owner {
+                    return Err(RequestError::Unavailable("当前账号已切换。".into()));
+                }
+                api.delete_local_message(owner, id, key)
+            },
+            move |view, _, _| {
+                if let Some(chat) = view.inbox.chat.as_mut().filter(|chat| chat.peer.id == id) {
+                    chat.deleted_messages.insert(key);
+                    chat.messages
+                        .items
+                        .retain(|message| message.key != Some(key));
+                }
+            },
+        );
+    }
+
     fn recall_message(
         &mut self,
         id: ConversationId,
@@ -534,7 +598,7 @@ impl MessagesView {
         cx: &mut Context<Self>,
     ) {
         self.confirm(
-            "撤回这条私信？",
+            ("撤回这条私信？", None),
             "撤回",
             window,
             cx,

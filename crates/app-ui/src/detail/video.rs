@@ -18,7 +18,8 @@ use chrono::{DateTime, Local};
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, ClipboardItem, Context, Div, FocusHandle, FontWeight,
     Task, Window,
-    component::{Disableable, Icon, button::ButtonVariants},
+    assets::IconName,
+    component::{Disableable, Icon, WindowExt, button::ButtonVariants},
     div,
     prelude::*,
     px, rgb,
@@ -85,6 +86,7 @@ pub(super) enum ActionSite {
 
 struct ActionButtons {
     more: FocusHandle,
+    details: FocusHandle,
     share: FocusHandle,
     coin: FocusHandle,
     favorite: FocusHandle,
@@ -99,6 +101,7 @@ impl DetailView {
         };
         buttons.get_or_init(|| ActionButtons {
             more: cx.focus_handle(),
+            details: cx.focus_handle(),
             share: cx.focus_handle(),
             coin: cx.focus_handle(),
             favorite: cx.focus_handle(),
@@ -171,6 +174,7 @@ impl DetailView {
         let video = self.video()?;
         let site = ActionSite::Video;
         let buttons = self.action_buttons(site, cx);
+        let details_open = matches!(self.video_panel_at(site), Some(Panel::Details));
         let tools = button_row()
             .children(self.reaction_buttons(site, cx))
             .child(
@@ -179,36 +183,8 @@ impl DetailView {
                     .gap_1()
                     .children(self.dislike_button(cx))
                     .children(self.download_button(cx))
-                    .child(
-                        self.tool_button(
-                            "share-video",
-                            "share-ios",
-                            "分享",
-                            matches!(self.video_panel_at(site), Some(Panel::Share(_))),
-                        )
-                        .track_focus(&buttons.share)
-                        .on_click(cx.listener(|view, _, window, cx| view.toggle_share(window, cx))),
-                    )
-                    .child(
-                        self.tool_button(
-                            "video-more",
-                            "ellipsis",
-                            "更多",
-                            matches!(self.video_panel_at(site), Some(Panel::More)),
-                        )
-                        .track_focus(&buttons.more)
-                        .on_click(cx.listener(
-                            move |view, _, window, cx| {
-                                if matches!(view.video_panel_at(site), Some(Panel::More)) {
-                                    view.dismiss_video_panel(window, cx);
-                                } else {
-                                    let origin =
-                                        PanelOrigin::new(site, &view.action_buttons(site, cx).more);
-                                    view.show_video_panel(Panel::More, Some(origin), window, cx);
-                                }
-                            },
-                        )),
-                    ),
+                    .child(self.video_share_button(video, cx))
+                    .child(self.video_more_button(cx)),
             );
         let warning = self.palette.warning;
         Some(
@@ -232,7 +208,52 @@ impl DetailView {
                         .child(video_icon("info-circle", 14.).flex_none())
                         .child(message.clone())
                 }))
-                .child(self.video_panel_region(tools, cx).w_full()),
+                .child(
+                    self.video_panel_region(
+                        tools.child(
+                            Button::new("video-info")
+                                .ghost()
+                                .h(px(32.))
+                                .rounded(px(16.))
+                                .px_2()
+                                .text_sm()
+                                .label("简介与标签")
+                                .accessibility_label(if details_open {
+                                    "收起简介"
+                                } else {
+                                    "简介与标签"
+                                })
+                                .aria_expanded(details_open)
+                                .child(
+                                    Icon::new(if details_open {
+                                        IconName::ChevronUp
+                                    } else {
+                                        IconName::ChevronDown
+                                    })
+                                    .size(px(14.)),
+                                )
+                                .track_focus(&buttons.details)
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    if matches!(view.video_panel_at(site), Some(Panel::Details)) {
+                                        view.dismiss_video_panel(window, cx);
+                                    } else {
+                                        let origin = PanelOrigin::new(
+                                            site,
+                                            &view.action_buttons(site, cx).details,
+                                        );
+                                        view.show_video_panel(
+                                            Panel::Details,
+                                            Some(origin),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                })),
+                        ),
+                        cx,
+                    )
+                    .w_full(),
+                ),
         )
     }
 
@@ -427,7 +448,7 @@ impl DetailView {
         let selection = match &self.detail {
             Load::Ready(video)
                 if visible
-                    && matches!(self.tools.panel, Some(Panel::More))
+                    && matches!(self.tools.panel, Some(Panel::Details))
                     && self.cached.is_none() =>
             {
                 self.interaction
@@ -536,15 +557,14 @@ impl DetailView {
     fn copy_video_button(&self, id: &'static str, value: &str, cx: &Context<Self>) -> Button {
         let value = value.to_owned();
         self.video_button(id, &format!("复制 {value}"), false)
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.copy_video_text(value.clone(), cx);
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.copy_video_text(value.clone(), window, cx);
             }))
     }
 
-    fn copy_video_text(&mut self, text: String, cx: &mut Context<Self>) {
+    fn copy_video_text(&self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.tools.notice = Some(Ok("已复制".into()));
-        cx.notify();
+        window.push_notification("已复制", cx);
     }
 
     fn save_video_cover(&mut self, cx: &mut Context<Self>) {
@@ -611,7 +631,18 @@ impl DetailView {
         })
     }
 
-    fn share_position(&self) -> Option<Duration> {
+    pub(super) fn copy_time_link(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(link) = self
+            .share_position()
+            .and_then(|position| self.share_link(self.selected_part(), Some(position)))
+        else {
+            return false;
+        };
+        self.copy_video_text(link.to_url().to_string(), window, cx);
+        true
+    }
+
+    pub(super) fn share_position(&self) -> Option<Duration> {
         match &self.playback {
             Playback::Active { status, .. } if !self.video()?.interactive => {
                 status.confirmed_position

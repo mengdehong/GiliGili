@@ -1,4 +1,3 @@
-use gpui_kit::component::button::Button;
 mod translation;
 
 use std::{
@@ -14,10 +13,23 @@ use app_core::{
         VideoQualityPreference,
     },
 };
-use gpui_kit::{Context, Div, Task, Window, div, prelude::*, px, rgb};
+use gpui_kit::{
+    Context, Div, ElementId, FontWeight, Task, Window,
+    assets::IconName,
+    component::{
+        Icon, Sizable,
+        button::{Button, ButtonVariants},
+        popover::Popover,
+        tab::{Tab, TabBar},
+    },
+    div,
+    prelude::*,
+    px, rgb,
+};
 use media_core::source::LocalMedia;
 
 use crate::{
+    CurrentSettings,
     preferences::media::{MediaChange, MediaPrefs, StreamPrefs},
     ui, volume_control,
 };
@@ -26,7 +38,7 @@ use media_core::{
     source::Source,
 };
 
-use super::{DetailView, Load, OptionsPage, Playback, Progress};
+use super::{DetailView, Load, Playback, Progress, chrome::ControlPanel};
 
 pub(super) enum ResolvedPlayback {
     Local(Box<LocalMedia>),
@@ -38,8 +50,14 @@ pub(super) struct MediaState {
     pub(super) audio_only: bool,
     streams: Option<SelectedStreams>,
     super_resolution: Option<SuperResolution>,
-    tests: CdnTests,
+    cdn: Option<CdnSelection>,
     translation: translation::TranslationState,
+}
+
+#[derive(PartialEq, Eq)]
+enum CdnSelection {
+    Auto,
+    Host(String),
 }
 
 struct SelectedStreams {
@@ -81,14 +99,11 @@ impl SelectedStreams {
     }
 }
 
-#[derive(Default)]
-enum CdnTests {
-    #[default]
-    Idle,
-    Running {
-        _task: Task<()>,
-    },
-    Done(Vec<(String, Result<u64, RequestError>)>),
+fn compact_quality_label(label: &str) -> &str {
+    match label.split_once(' ') {
+        Some((value, "高清" | "准高清" | "标清" | "流畅")) => value,
+        _ => label,
+    }
 }
 
 impl MediaState {
@@ -115,7 +130,6 @@ impl MediaState {
                     },
                     |streams| streams.selection_in(&catalog, &profile),
                 );
-                self.tests = CdnTests::Idle;
                 self.streams = Some(SelectedStreams {
                     catalog,
                     selection,
@@ -142,15 +156,26 @@ impl MediaState {
         let streams = self.streams.as_ref()?;
         Some(streams.catalog.media(
             streams.selection,
-            prefs.cdn_host.as_deref(),
+            self.cdn_host(prefs),
             prefs.audio_follows_cdn,
             self.audio_only,
         ))
     }
 
+    fn cdn_host<'a>(&'a self, prefs: &'a MediaPrefs) -> Option<&'a str> {
+        match &self.cdn {
+            Some(CdnSelection::Auto) => None,
+            Some(CdnSelection::Host(host)) => Some(host),
+            None => prefs.cdn_host.as_deref(),
+        }
+    }
+
+    pub(super) fn reset_cdn(&mut self) {
+        self.cdn = None;
+    }
+
     pub(super) fn clear_streams(&mut self) {
         self.streams = None;
-        self.tests = CdnTests::Idle;
         self.translation = translation::TranslationState::default();
     }
 
@@ -362,9 +387,6 @@ impl DetailView {
         if streams.selection == selection {
             return;
         }
-        if streams.selection.video != selection.video {
-            self.media.tests = CdnTests::Idle;
-        }
         streams.selection = selection;
         self.restart_selection(window, cx);
     }
@@ -484,67 +506,39 @@ impl DetailView {
         }));
     }
 
-    fn set_cdn(&mut self, host: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.media_prefs.cdn_host == host {
-            return;
+    fn set_cdn(&mut self, choice: CdnSelection, window: &mut Window, cx: &mut Context<Self>) {
+        if self.media.cdn.as_ref() != Some(&choice) {
+            self.media.cdn = Some(choice);
+            self.restart_selection(window, cx);
         }
-        self.media_prefs.cdn_host = host.clone();
-        cx.emit(MediaChange::Cdn(host));
-        self.restart_selection(window, cx);
-    }
-
-    fn probe_cdn(&mut self, cx: &mut Context<Self>) {
-        let Some(streams) = &self.media.streams else {
-            return;
-        };
-        let endpoints = streams.catalog.cdn_probes(streams.selection);
-        let api = self.api.clone();
-        let task = cx.spawn(async move |this, cx| {
-            let tests = endpoints
-                .into_iter()
-                .map(|endpoint| {
-                    let api = api.clone();
-                    cx.background_executor().spawn(async move {
-                        let result = api.streams().probe_cdn(&endpoint);
-                        (endpoint.host, result)
-                    })
-                })
-                .collect::<Vec<_>>();
-            let mut results = Vec::with_capacity(tests.len());
-            for test in tests {
-                results.push(test.await);
-            }
-            let _ = this.update(cx, |view, cx| {
-                view.media.tests = CdnTests::Done(results);
-                cx.notify();
-            });
-        });
-        self.media.tests = CdnTests::Running { _task: task };
-        cx.notify();
-    }
-
-    pub(in crate::detail) fn open_media_page(
-        &mut self,
-        page: OptionsPage,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if page == OptionsPage::Timer {
-            self.timer
-                .update(cx, |timer, cx| timer.set_layout(self.palette, false, cx));
-        }
-        let open = self.control_panel != Some(super::chrome::ControlPanel::Settings)
-            || self.options_page != page;
         self.close_control_panel();
-        self.control_panel = open.then_some(super::chrome::ControlPanel::Settings);
-        self.options_page = page;
-        if self.is_player_fullscreen(window) {
-            self.show_controls(window, cx);
-        }
+        self.show_controls(window, cx);
         cx.notify();
     }
 
-    pub(super) fn stream_button(&self, compact: bool, cx: &Context<Self>) -> Option<Button> {
+    pub(crate) fn cdn_sample(&self) -> Option<crate::settings_view::CdnSample> {
+        if self.media.audio_only || self.media.streams.is_none() {
+            return None;
+        }
+        let Load::Ready(video) = &self.detail else {
+            return None;
+        };
+        let cid = self
+            .interaction
+            .active_cid()
+            .unwrap_or(video.start.as_ref().ok()?.cid);
+        Some(crate::settings_view::CdnSample {
+            bvid: video.detail.bvid.clone(),
+            cid,
+            episode: self
+                .season
+                .as_ref()
+                .and_then(|season| season.playback_episode()),
+            title: video.detail.title.clone(),
+        })
+    }
+
+    pub(super) fn stream_menu(&self, width: f32, cx: &Context<Self>) -> Option<Popover> {
         let streams = self.media.streams.as_ref()?;
         let (kind, label) = if self.media.audio_only {
             (
@@ -564,277 +558,324 @@ impl DetailView {
             )
         };
         let automatic = !self.media.audio_only && streams.automatic.is_some();
-        let auto_label = VideoQualityPreference::Automatic.label();
-        let button_label = if automatic {
-            auto_label
-        } else if compact {
-            kind
-        } else {
-            label
+        let caption = format!(
+            "{kind} · {label}{}",
+            if automatic { "（自动）" } else { "" }
+        );
+        let trigger = ui::player::text_button(
+            "track-settings",
+            compact_quality_label(label).to_owned(),
+            cx,
+        )
+        .px_2()
+        .max_w(px(92.))
+        .accessibility_label(caption.clone())
+        .when(self.control_panel.is_none(), |button| {
+            button.tooltip(caption)
+        });
+        let (content, preferred_width) = match self.control_panel {
+            Some(ControlPanel::Cdn) => (Some(self.cdn_options(streams, cx)), 260.),
+            panel => (
+                (panel == Some(ControlPanel::Quality)).then(|| self.quality_options(streams, cx)),
+                224.,
+            ),
         };
-        let tooltip = if automatic {
-            format!("{kind} · {auto_label} · {label}")
+        let scale = cx.global::<CurrentSettings>().0.scale().max(1.);
+        Some(self.control_popover(
+            "player-quality",
+            ControlPanel::Quality,
+            false,
+            trigger,
+            width.min(preferred_width * scale),
+            content,
+            cx,
+        ))
+    }
+
+    pub(super) fn audio_mode_button(&self, cx: &Context<Self>) -> Option<Button> {
+        if self.cached_audio()
+            || !matches!(&self.detail, Load::Ready(video) if !video.detail.interactive)
+        {
+            return None;
+        }
+        let label = if self.media.audio_only {
+            "返回视频"
         } else {
-            format!("{kind} · {label}")
+            "仅听音频"
         };
         Some(
-            ui::player::text_button("track-settings", button_label, cx)
-                .px_2()
-                .max_w(px(104.))
-                .when(self.control_panel.is_none(), |button| {
-                    button.tooltip(tooltip)
-                })
-                .aria_expanded(
-                    self.control_panel == Some(super::chrome::ControlPanel::Settings)
-                        && self.options_page == OptionsPage::Media,
-                )
-                .on_click(cx.listener(|view, _, window, cx| {
-                    view.open_media_page(OptionsPage::Media, window, cx);
-                })),
+            ui::button("audio-mode", label, false).on_click(cx.listener(|view, _, window, cx| {
+                view.media.audio_only = !view.media.audio_only;
+                view.fullscreen.pending = false;
+                if view.is_player_fullscreen(window) && view.media.audio_only {
+                    view.toggle_fullscreen(window, cx);
+                }
+                view.restart_selection(window, cx);
+                view.close_control_panel();
+                cx.notify();
+            })),
         )
     }
 
-    pub(super) fn media_buttons(&self, cx: &Context<Self>) -> Vec<Button> {
-        let mut buttons = Vec::new();
-        if !self.cached_audio()
-            && matches!(&self.detail, Load::Ready(video) if !video.detail.interactive)
-        {
-            buttons.push((
-                ui::button(
-                    "audio-mode",
-                    if self.media.audio_only {
-                        "返回视频"
-                    } else {
-                        "音频播放"
-                    },
-                    false,
-                )
-                .on_click(cx.listener(|view, _, window, cx| {
-                    view.close_control_panel();
-                    view.media.audio_only = !view.media.audio_only;
-                    view.fullscreen.pending = false;
-                    if view.is_player_fullscreen(window) && view.media.audio_only {
-                        view.toggle_fullscreen(window, cx);
-                    }
-                    view.options_page = if view.media.audio_only {
-                        OptionsPage::Audio
-                    } else {
-                        OptionsPage::Media
-                    };
-                    view.control_panel = view
-                        .media
-                        .audio_only
-                        .then_some(super::chrome::ControlPanel::Settings);
-                    view.restart_selection(window, cx);
-                    cx.notify();
-                })),
-                if self.media.audio_only {
-                    "media-video"
-                } else {
-                    "sound-high"
-                },
-            ));
-        }
-        if self.media.audio_only {
-            buttons.push((
-                ui::button("audio-playlist", "音频播放列表", false).on_click(cx.listener(
-                    |view, _, window, cx| view.open_media_page(OptionsPage::Audio, window, cx),
-                )),
-                "list-video",
-            ));
-        }
-        buttons.push((
-            ui::button("shutdown-timer", &self.timer.read(cx).label(), false).on_click(
-                cx.listener(|view, _, window, cx| {
-                    view.open_media_page(OptionsPage::Timer, window, cx)
-                }),
-            ),
-            "clock",
-        ));
-        buttons
-            .into_iter()
-            .map(|(button, icon)| self.menu_row(button, icon, None, cx))
-            .collect()
+    pub(super) fn has_cdn_choices(&self) -> bool {
+        !self.media.audio_only
+            && self
+                .media
+                .streams
+                .as_ref()
+                .is_some_and(|streams| !streams.catalog.cdn_hosts(streams.selection).is_empty())
     }
 
-    pub(super) fn media_options(&self, cx: &Context<Self>) -> Div {
-        let mut panel = div().flex().flex_col().gap_2();
-        if let Some(streams) = &self.media.streams {
-            let selection = streams.selection;
-            let current = &streams.catalog.video[selection.video];
-            if !self.media.audio_only {
-                let automatic = streams.automatic.is_some();
-                let auto_label = VideoQualityPreference::Automatic.label();
-                let current_auto_label =
-                    automatic.then(|| format!("{auto_label} · {}", current.label));
-                let mut qualities = std::collections::HashSet::new();
-                panel = panel
-                    .child(
-                        super::options::row("画质")
-                            .child(
-                                ui::chip(
-                                    "stream-quality-auto",
-                                    current_auto_label
-                                        .as_deref()
-                                        .unwrap_or(auto_label)
-                                        .to_owned(),
-                                    automatic,
-                                    self.palette,
-                                )
-                                .on_click(cx.listener(
-                                    |view, _, window, cx| view.select_automatic_quality(window, cx),
-                                )),
-                            )
-                            .children(streams.catalog.video.iter().filter_map(|track| {
-                                let quality = track.quality;
-                                qualities.insert(quality).then(|| {
-                                    ui::chip(
-                                        ("stream-quality", quality as usize),
-                                        track.label.clone(),
-                                        !automatic && quality == current.quality,
-                                        self.palette,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |view, _, window, cx| {
-                                            view.select_quality(quality, window, cx)
-                                        },
-                                    ))
-                                })
-                            })),
-                    )
-                    .child(
-                        super::options::row("视频编码").children(
-                            streams.catalog.video.iter().enumerate().filter_map(
-                                |(index, track)| {
-                                    let codec =
-                                        track.codec.filter(|_| track.quality == current.quality)?;
-                                    Some(
-                                        ui::chip(
-                                            ("stream-codec", index),
-                                            codec.label(),
-                                            index == selection.video,
-                                            self.palette,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |view, _, window, cx| {
-                                                view.set_streams(
-                                                    Selection {
-                                                        video: index,
-                                                        ..selection
-                                                    },
-                                                    window,
-                                                    cx,
-                                                )
-                                            }),
-                                        ),
-                                    )
-                                },
-                            ),
-                        ),
-                    );
-            }
-            if !streams.catalog.audio.is_empty()
-                && (self.media.audio_only || current.separate_audio)
-            {
-                panel = panel.child(
-                    super::options::row("音质").children(
-                        streams
-                            .catalog
-                            .audio
-                            .iter()
-                            .enumerate()
-                            .map(|(index, track)| {
-                                ui::chip(
-                                    ("stream-audio", index),
-                                    track.label.clone(),
-                                    selection.audio == Some(index),
-                                    self.palette,
-                                )
-                                .on_click(cx.listener(
-                                    move |view, _, window, cx| {
-                                        view.set_streams(
-                                            Selection {
-                                                audio: Some(index),
-                                                ..selection
-                                            },
-                                            window,
-                                            cx,
-                                        )
-                                    },
-                                ))
-                            }),
-                    ),
-                );
-            } else {
-                panel = panel
-                    .child(super::options::row("音质").child(div().text_sm().child("随视频流")));
-            }
-            if !self.media.audio_only {
-                panel = panel.child(self.cdn_options(streams, cx));
-            }
-        }
-        if !self.media.audio_only {
-            panel = panel.child(self.super_resolution_options(cx));
-        }
-        panel
-    }
-
-    fn cdn_options(&self, streams: &SelectedStreams, cx: &Context<Self>) -> Div {
-        let hosts = streams.catalog.cdn_hosts(streams.selection);
-        let active = self
-            .media_prefs
-            .cdn_host
-            .as_ref()
-            .filter(|host| hosts.contains(host));
-        let mut row = super::options::row("首选视频 CDN")
-            .child(
-                ui::chip("cdn-auto", "自动", active.is_none(), self.palette)
-                    .on_click(cx.listener(|view, _, window, cx| view.set_cdn(None, window, cx))),
-            )
-            .children(hosts.iter().cloned().enumerate().map(|(index, host)| {
-                ui::chip(
-                    ("cdn-host", index),
-                    host.clone(),
-                    active == Some(&host),
-                    self.palette,
-                )
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.set_cdn(Some(host.clone()), window, cx)
-                }))
-            }));
-        if !hosts.is_empty() {
-            row = row.child(if matches!(self.media.tests, CdnTests::Running { .. }) {
-                div().text_sm().child("正在测速…").into_any_element()
-            } else {
-                ui::button("cdn-test", "测试 CDN", false)
-                    .on_click(cx.listener(|view, _, _, cx| view.probe_cdn(cx)))
-                    .into_any_element()
-            });
-        }
+    fn quality_options(&self, streams: &SelectedStreams, cx: &Context<Self>) -> Div {
+        let selection = streams.selection;
+        let current = &streams.catalog.video[selection.video];
+        let cdn_hosts = streams.catalog.cdn_hosts(selection);
+        let heading = |label| div().text_sm().font_weight(FontWeight::MEDIUM).child(label);
+        let muted = rgb(self.palette.muted);
+        let mut qualities = std::collections::HashSet::new();
+        let automatic = streams.automatic.is_some();
         div()
             .flex()
             .flex_col()
             .gap_1()
-            .child(row)
-            .children(match &self.media.tests {
-                CdnTests::Done(tests) => tests
-                    .iter()
-                    .map(|(host, result)| {
-                        let speed = match result {
-                            Ok(bytes) => format!("{:.1} MiB/s", *bytes as f64 / 1048576.),
-                            Err(error) => error.to_string(),
-                        };
-                        div()
-                            .text_sm()
-                            .text_color(rgb(self.palette.muted))
-                            .child(format!("{host} · {speed}"))
+            .font_features(ui::tabular_numbers())
+            .when(!self.media.audio_only, |panel| {
+                panel
+                    .child(heading("画质"))
+                    .child(
+                        self.quality_row(
+                            "stream-quality-auto",
+                            compact_quality_label(&current.label),
+                            true,
+                            automatic,
+                        )
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.close_control_panel();
+                            view.select_automatic_quality(window, cx);
+                            cx.notify();
+                        })),
+                    )
+                    .children(streams.catalog.video.iter().filter_map(|track| {
+                        let quality = track.quality;
+                        qualities.insert(quality).then(|| {
+                            self.quality_row(
+                                ("stream-quality", quality as usize),
+                                &track.label,
+                                false,
+                                !automatic && quality == current.quality,
+                            )
+                            .on_click(cx.listener(
+                                move |view, _, window, cx| {
+                                    view.close_control_panel();
+                                    view.select_quality(quality, window, cx);
+                                    cx.notify();
+                                },
+                            ))
+                        })
+                    }))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .pt_1()
+                    .when(!self.media.audio_only, |row| {
+                        row.border_t_1().border_color(rgb(self.palette.border))
                     })
-                    .collect::<Vec<_>>(),
-                _ => Vec::new(),
+                    .map(|row| {
+                        if !streams.catalog.audio.is_empty()
+                            && (self.media.audio_only || current.separate_audio)
+                        {
+                            let has_bitrate = streams
+                                .catalog
+                                .audio
+                                .iter()
+                                .any(|track| track.label.ends_with(" kbps"));
+                            row.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(heading("音质"))
+                                    .children(
+                                        has_bitrate.then(|| {
+                                            div().text_xs().text_color(muted).child("kbps")
+                                        }),
+                                    ),
+                            )
+                            .child(self.audio_quality_control(streams, cx))
+                        } else {
+                            row.child(heading("音质"))
+                                .child(div().text_xs().text_color(muted).child("随视频流"))
+                        }
+                    }),
+            )
+            .when(!self.media.audio_only && !cdn_hosts.is_empty(), |panel| {
+                let host = self.available_cdn_host(&cdn_hosts);
+                panel.child(
+                    div()
+                        .mt_1()
+                        .pt_1()
+                        .border_t_1()
+                        .border_color(rgb(self.palette.border))
+                        .child(
+                            Button::new("quality-cdn")
+                                .ghost()
+                                .small()
+                                .w_full()
+                                .px_1()
+                                .justify_start()
+                                .label("线路 (CDN)")
+                                .accessibility_label(format!(
+                                    "线路 (CDN) · {}",
+                                    host.unwrap_or("默认")
+                                ))
+                                .child(div().flex_1())
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .child(host.unwrap_or("默认").to_owned()),
+                                )
+                                .child(
+                                    Icon::new(IconName::ChevronRight)
+                                        .size(px(14.))
+                                        .text_color(muted),
+                                )
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.open_control_panel(ControlPanel::Cdn, window, cx)
+                                })),
+                        ),
+                )
             })
     }
 
-    fn super_resolution_options(&self, cx: &Context<Self>) -> Div {
+    fn quality_row(
+        &self,
+        id: impl Into<ElementId>,
+        label: &str,
+        automatic: bool,
+        selected: bool,
+    ) -> Button {
+        let (value, description) = label
+            .split_once(' ')
+            .filter(|(value, _)| value.as_bytes().first().is_some_and(u8::is_ascii_digit))
+            .map_or((label, None), |(value, description)| {
+                (value, Some(description))
+            });
+        let muted = rgb(self.palette.muted);
+        let accent = rgb(self.palette.accent);
+        Button::new(id)
+            .ghost()
+            .small()
+            .w_full()
+            .px_1()
+            .justify_start()
+            .toggled(selected)
+            .when(selected, |row| row.bg(accent.opacity(0.09)))
+            .accessibility_label(if automatic {
+                format!("自动 · {label}")
+            } else {
+                label.to_owned()
+            })
+            .when(automatic, |row| {
+                row.child(div().text_xs().text_color(muted).child("自动"))
+            })
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(value.to_owned()),
+            )
+            .children(description.map(|description| {
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(description.to_owned())
+            }))
+            .child(div().flex_1())
+            .when(selected, |row| {
+                row.child(Icon::new(IconName::Check).size(px(14.)).text_color(accent))
+            })
+    }
+
+    fn audio_quality_control(&self, streams: &SelectedStreams, cx: &Context<Self>) -> TabBar {
+        ui::page::segmented_filter("stream-audio", cx)
+            .last_empty_space(div())
+            .children(streams.catalog.audio.iter().map(|track| {
+                let label = track.label.strip_suffix(" kbps").unwrap_or(&track.label);
+                Tab::from(label.to_owned()).min_w(px(40.))
+            }))
+            .when_some(streams.selection.audio, TabBar::selected_index)
+            .on_click(cx.listener(|view, &index: &usize, window, cx| {
+                if let Some(streams) = &view.media.streams
+                    && index < streams.catalog.audio.len()
+                {
+                    view.set_streams(
+                        Selection {
+                            audio: Some(index),
+                            ..streams.selection
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                cx.notify();
+            }))
+    }
+
+    fn available_cdn_host<'a>(&'a self, hosts: &[String]) -> Option<&'a str> {
+        self.media
+            .cdn_host(&self.media_prefs)
+            .filter(|host| hosts.iter().any(|choice| choice == host))
+    }
+
+    pub(super) fn cdn_button(&self, cx: &Context<Self>) -> Button {
+        ui::button("switch-cdn", "切换线路 (CDN)", false)
+            .ghost()
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.open_control_panel(ControlPanel::Cdn, window, cx)
+            }))
+    }
+
+    fn cdn_options(&self, streams: &SelectedStreams, cx: &Context<Self>) -> Div {
+        let hosts = streams.catalog.cdn_hosts(streams.selection);
+        let current = self.available_cdn_host(&hosts);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                ui::chip("cdn-back", "‹ 画质与音质", false, self.palette)
+                    .w_full()
+                    .child(div().flex_1())
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.open_control_panel(ControlPanel::Quality, window, cx)
+                    })),
+            )
+            .child(
+                ui::chip("cdn-auto", "自动选择线路", current.is_none(), self.palette)
+                    .w_full()
+                    .child(div().flex_1())
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.set_cdn(CdnSelection::Auto, window, cx)
+                    })),
+            )
+            .children(hosts.into_iter().enumerate().map(|(index, host)| {
+                let selected = current == Some(host.as_str());
+                ui::chip(("cdn-host", index), host.clone(), selected, self.palette)
+                    .w_full()
+                    .tooltip(host.clone())
+                    .child(div().flex_1())
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        view.set_cdn(CdnSelection::Host(host.clone()), window, cx)
+                    }))
+            }))
+    }
+
+    pub(super) fn super_resolution_options(&self, cx: &Context<Self>) -> Div {
         let preference = self.super_resolution(cx);
         let status = match &self.playback {
             Playback::Active { status, .. } if status.phase != Phase::Loading => Some(status),

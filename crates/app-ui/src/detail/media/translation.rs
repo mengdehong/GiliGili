@@ -4,7 +4,7 @@ use gpui_kit::{Context, Div, Task, Window, div, prelude::*, rgb};
 
 use crate::ui;
 
-use super::{DetailView, Load, OptionsPage, Playback};
+use super::{DetailView, Load, Playback};
 
 #[derive(Default)]
 pub(super) struct TranslationState {
@@ -26,7 +26,13 @@ impl DetailView {
         }
         Some(
             ui::button("audio-translation", "原声翻译", false).on_click(cx.listener(
-                |view, _, window, cx| view.open_media_page(OptionsPage::Translation, window, cx),
+                |view, _, window, cx| {
+                    view.open_control_panel(
+                        crate::detail::chrome::ControlPanel::Translation,
+                        window,
+                        cx,
+                    )
+                },
             )),
         )
     }
@@ -146,7 +152,6 @@ impl DetailView {
                             }
                             streams.selection = streams.selection_in(&catalog, &streams.profile);
                             streams.catalog = catalog;
-                            view.media.tests = super::CdnTests::Idle;
                             view.restart_selection(window, cx);
                         }
                         Err(error) => {

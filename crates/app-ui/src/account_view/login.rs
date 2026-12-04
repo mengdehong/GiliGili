@@ -1,16 +1,17 @@
 mod password;
 
 use std::{
+    num::NonZeroU64,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use app_core::accounts::{
-    QrChallenge, Session,
+    Identity, LoginTarget, QrChallenge, Session,
     auth::{QrProgress, QrState},
 };
 use gpui_kit::{
-    ClipboardItem, Context, Div, Entity, RenderImage, Task, Window,
+    App, ClipboardItem, Context, Div, Entity, RenderImage, Task, Window,
     base::input::InputState,
     component::{
         WindowExt,
@@ -33,7 +34,7 @@ use crate::{
     web_login,
 };
 
-use super::{AccountView, button, muted};
+use super::{AccountChanges, Resume, button, muted};
 use password::PasswordLogin;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -54,12 +55,48 @@ impl Method {
     ];
 }
 
+pub(super) enum LoginIntent {
+    Add,
+    Refresh(NonZeroU64),
+    Resume(LoginTarget, Resume),
+}
+
+pub(super) fn open(intent: LoginIntent, window: &mut Window, cx: &mut App) {
+    let login = cx.new(|cx| Login::new(intent, window, cx));
+    window.open_dialog(cx, move |dialog, window, _| {
+        let close_button = login.downgrade();
+        let on_close = close_button.clone();
+        ui::dialog(dialog, window, DialogSize::Small)
+            .title("登录哔哩哔哩")
+            .close_button(false)
+            .on_ok(|_, _, _| false)
+            .child(login.clone())
+            .footer(
+                div().flex().justify_end().child(
+                    Button::new("close-login-dialog").label("关闭").on_click(
+                        move |_, window, cx| {
+                            let _ = close_button.update(cx, |login, cx| login.cancel(window, cx));
+                            window.close_dialog(cx);
+                        },
+                    ),
+                ),
+            )
+            .on_close(move |_, window, cx| {
+                let _ = on_close.update(cx, |login, cx| login.cancel(window, cx));
+            })
+    });
+}
+
 pub(super) struct Login {
+    intent: Option<LoginIntent>,
     method: Method,
     cookie: Entity<InputState>,
     password: PasswordLogin,
     qr: QrState<QrImage>,
     polling: Option<Task<()>>,
+    pending: Option<(&'static str, Task<()>)>,
+    saving_qr: Option<Task<()>>,
+    notice: Option<String>,
 }
 
 struct QrImage {
@@ -69,8 +106,9 @@ struct QrImage {
 }
 
 impl Login {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<AccountView>) -> Self {
-        Self {
+    fn new(intent: LoginIntent, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut login = Self {
+            intent: Some(intent),
             method: Method::Qr,
             cookie: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -80,12 +118,27 @@ impl Login {
             password: PasswordLogin::new(window, cx),
             qr: QrState::Idle,
             polling: None,
-        }
+            pending: None,
+            saving_qr: None,
+            notice: None,
+        };
+        login.start_qr(window, cx);
+        login
     }
 
     fn cancel_qr(&mut self) {
         self.polling = None;
         self.qr = QrState::Idle;
+    }
+
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.intent = None;
+        self.cancel_qr();
+        self.pending = None;
+        self.saving_qr = None;
+        self.password.reset(window, cx);
+        self.cookie
+            .update(cx, |input, cx| input.set_value("", window, cx));
     }
 }
 
@@ -106,70 +159,80 @@ impl QrImage {
     }
 }
 
-impl AccountView {
-    fn store_session(&mut self, session: &Session, cx: &mut Context<Self>) -> bool {
-        if let Some(recovery) = &self.recovery {
-            let target = recovery.target;
-            match self.with_accounts(|store| target.renew(store, session)) {
-                Ok(true) => {
-                    let recovery = self.recovery.take().unwrap();
-                    let login_window = self.window;
-                    super::AccountChanges::notify(cx, None);
-                    cx.defer(move |cx| {
-                        let _ = login_window.update(cx, |_, window, _| window.remove_window());
-                        let _ = recovery.origin.update(cx, |_, window, cx| {
-                            window.activate_window();
-                            (recovery.resume)(window, cx);
-                        });
-                    });
-                    return true;
+impl Login {
+    fn store_session(&mut self, session: &Session, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(intent) = self.intent.as_ref() else {
+            return;
+        };
+        let saved = application(cx).accounts().and_then(|store| match intent {
+            LoginIntent::Add => store.save(session),
+            LoginIntent::Refresh(uid) => {
+                if *uid != session.account().mid {
+                    return Err(format!("请登录原账号 UID {uid}。"));
                 }
-                Ok(false) => self.notice = Some("账号用途已切换，请返回原页面重试。".into()),
-                Err(error) => self.notice = Some(error),
+                if store.session(*uid)?.is_none() {
+                    return Err("此账号已移除，请使用「添加账号」重新登录。".into());
+                }
+                store.save(session)
             }
-            return false;
+            LoginIntent::Resume(target, _) => {
+                if target.renew(store.as_ref(), session)? {
+                    Ok(())
+                } else {
+                    Err("账号用途已切换，请返回原页面重试。".into())
+                }
+            }
+        });
+        if let Err(error) = saved {
+            self.notice = Some(error);
+            return;
         }
-        let saved = self.with_accounts(|store| store.save(session));
-        let success = saved.is_ok();
-        if success {
-            super::AccountChanges::notify(cx, None);
+
+        let intent = self.intent.take();
+        self.cancel(window, cx);
+        AccountChanges::notify(cx, None);
+        window.close_dialog(cx);
+        match intent {
+            Some(LoginIntent::Add) => {
+                window.push_notification(format!("已保存 {}", session.account().name), cx);
+            }
+            Some(LoginIntent::Refresh(_)) => {
+                window.push_notification(format!("已刷新 {} 的会话", session.account().name), cx);
+            }
+            Some(LoginIntent::Resume(_, resume)) => window.defer(cx, resume),
+            None => {}
         }
-        self.report(
-            saved,
-            format!("已保存 {}，可为该账号选择用途", session.account().name),
-        );
-        success
     }
 
     fn login_with_cookie(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
-        self.login.cancel_qr();
-        let cookie = self.login.cookie.read(cx).value().to_string();
-        self.request(
-            "正在验证 Cookie…",
-            window,
-            cx,
-            move |api| api.authentication().import_cookie(&cookie),
-            |this, result, window, cx| match result {
-                Ok(session) => {
-                    if this.store_session(&session, cx) {
-                        this.login
-                            .cookie
-                            .update(cx, |input, cx| input.set_value("", window, cx));
-                    }
+        self.notice = None;
+        let cookie = self.cookie.read(cx).value().to_string();
+        let app = application(cx);
+        let task = cx.spawn_in(window, async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { app.authentication().import_cookie(&cookie) })
+                .await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.pending = None;
+                match result {
+                    Ok(session) => view.store_session(&session, window, cx),
+                    Err(error) => view.notice = Some(error.to_string()),
                 }
-                Err(error) => this.notice = Some(error.to_string()),
-            },
-        );
+                cx.notify();
+            });
+        });
+        self.pending = Some(("正在验证 Cookie…", task));
+        cx.notify();
     }
 
     fn login_with_sms(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.pending.is_some() {
             return;
         }
-        self.login.cancel_qr();
         self.notice = None;
         let app = application(cx);
         let task = cx.spawn_in(window, async move |view, cx| {
@@ -182,12 +245,10 @@ impl AccountView {
                 Ok(None) => Ok(None),
                 Err(error) => Err(error),
             };
-            let _ = view.update_in(cx, |this, _, cx| {
+            let _ = view.update_in(cx, |this, window, cx| {
                 this.pending = None;
                 match result {
-                    Ok(Some(session)) => {
-                        this.store_session(&session, cx);
-                    }
+                    Ok(Some(session)) => this.store_session(&session, window, cx),
                     Ok(None) => {}
                     Err(error) => this.notice = Some(error),
                 }
@@ -202,11 +263,11 @@ impl AccountView {
         if self.pending.is_some() {
             return;
         }
-        self.login.cancel_qr();
-        self.login.qr = QrState::Loading;
+        self.cancel_qr();
+        self.qr = QrState::Loading;
         self.notice = None;
         let app = application(cx);
-        self.login.polling = Some(cx.spawn_in(window, async move |view, cx| {
+        self.polling = Some(cx.spawn_in(window, async move |view, cx| {
             let executor = cx.background_executor().clone();
             let begin_app = app.clone();
             let begin = executor
@@ -223,7 +284,7 @@ impl AccountView {
                 Ok(value) => value,
                 Err(error) => {
                     let _ = view.update_in(cx, |this, _, cx| {
-                        this.login.cancel_qr();
+                        this.cancel_qr();
                         this.notice = Some(error);
                         cx.notify();
                     });
@@ -232,7 +293,7 @@ impl AccountView {
             };
             if view
                 .update_in(cx, |this, _, cx| {
-                    this.login.qr = QrState::ready(image, challenge.expires_at());
+                    this.qr = QrState::ready(image, challenge.expires_at());
                     cx.notify();
                 })
                 .is_err()
@@ -247,14 +308,11 @@ impl AccountView {
                     .spawn(async move { poll_app.authentication().poll_qr(&challenge) })
                     .await;
                 let waiting = view.update_in(cx, |this, window, cx| {
-                    let waiting = match this.login.qr.advance(result) {
+                    let waiting = match this.qr.advance(result) {
                         QrProgress::Waiting => true,
                         QrProgress::Expired => false,
                         QrProgress::Confirmed(session) => {
-                            let normal_login = this.recovery.is_none();
-                            if this.store_session(&session, cx) && normal_login {
-                                window.close_dialog(cx);
-                            }
+                            this.store_session(&session, window, cx);
                             false
                         }
                         QrProgress::Failed(error) => {
@@ -263,7 +321,7 @@ impl AccountView {
                         }
                     };
                     if !waiting {
-                        this.login.polling = None;
+                        this.polling = None;
                     }
                     cx.notify();
                     waiting
@@ -276,10 +334,10 @@ impl AccountView {
         cx.notify();
     }
 
-    fn save_qr(pixels: Arc<GrayImage>, cx: &mut Context<Self>) {
+    fn save_qr(&mut self, pixels: Arc<GrayImage>, cx: &mut Context<Self>) {
         let directory = dirs::download_dir().unwrap_or_else(std::env::temp_dir);
         let path = cx.prompt_for_new_path(&directory, Some("bilibili-login.png"));
-        cx.spawn(async move |view, cx| {
+        self.saving_qr = Some(cx.spawn(async move |view, cx| {
             let result = match path.await {
                 Ok(Ok(Some(path))) => {
                     cx.background_executor()
@@ -290,60 +348,32 @@ impl AccountView {
                         })
                         .await
                 }
-                Ok(Ok(None)) | Err(_) => return,
+                Ok(Ok(None)) | Err(_) => {
+                    let _ = view.update(cx, |this, cx| {
+                        this.saving_qr = None;
+                        cx.notify();
+                    });
+                    return;
+                }
                 Ok(Err(_)) => Err("无法打开保存对话框".into()),
             };
             let _ = view.update(cx, |this, cx| {
-                this.report(result, "已保存二维码");
+                this.saving_qr = None;
+                this.notice = Some(result.err().unwrap_or_else(|| "已保存二维码".into()));
                 cx.notify();
             });
-        })
-        .detach();
-    }
-
-    fn close_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.login.cancel_qr();
-        self.login.password.reset(window, cx);
+        }));
         cx.notify();
     }
+}
 
-    pub(super) fn open_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.login.password.reset(window, cx);
-        self.login.method = Method::Qr;
-        self.start_qr(window, cx);
-        let weak = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let body = weak
-                .update(cx, |view, cx| view.render_login(window, cx))
-                .ok();
-            let on_close = weak.clone();
-            let close_button = weak.clone();
-            ui::dialog(dialog, window, DialogSize::Medium)
-                .title("登录哔哩哔哩")
-                .close_button(false)
-                .on_ok(|_, _, _| false)
-                .children(body)
-                .footer(div().flex().justify_end().child(
-                    Button::new("close-login-dialog").label("关闭").on_click(
-                        move |_, window, cx| {
-                            let _ =
-                                close_button.update(cx, |view, cx| view.close_login(window, cx));
-                            window.close_dialog(cx);
-                        },
-                    ),
-                ))
-                .on_close(move |_, window, cx| {
-                    let _ = on_close.update(cx, |view, cx| view.close_login(window, cx));
-                })
-        });
-    }
-
-    fn render_login(&self, window: &Window, cx: &Context<Self>) -> Div {
+impl Render for Login {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::current(window, cx);
         let busy = self.pending.is_some();
         let active = Method::ALL
             .iter()
-            .position(|(method, _)| *method == self.login.method)
+            .position(|(method, _)| *method == self.method)
             .unwrap();
         let tab = TabBar::new("login-method")
             .underline()
@@ -358,32 +388,28 @@ impl AccountView {
                 let Some(&(method, _)) = Method::ALL.get(*index) else {
                     return;
                 };
-                if method == view.login.method {
+                if method == view.method {
                     return;
                 }
-                if view.login.method == Method::Password {
-                    view.login.password.reset(window, cx);
+                if view.method == Method::Password {
+                    view.password.reset(window, cx);
                 }
-                view.login.method = method;
+                view.method = method;
+                view.pending = None;
                 view.notice = None;
                 if method == Method::Qr {
                     view.start_qr(window, cx);
                 } else {
-                    view.login.cancel_qr();
+                    view.cancel_qr();
                 }
                 match method {
-                    Method::Cookie => view
-                        .login
-                        .cookie
-                        .update(cx, |input, cx| input.focus(window, cx)),
-                    Method::Password if view.pending.is_none() => {
-                        view.login.password.focus(window, cx)
-                    }
+                    Method::Cookie => view.cookie.update(cx, |input, cx| input.focus(window, cx)),
+                    Method::Password if view.pending.is_none() => view.password.focus(window, cx),
                     _ => {}
                 }
                 cx.notify();
             }));
-        let content = match self.login.method {
+        let content = match self.method {
             Method::Qr => self.qr_form(palette, busy, cx),
             Method::Cookie => div()
                 .flex()
@@ -392,7 +418,7 @@ impl AccountView {
                 .child(
                     Alert::warning(
                         "cookie-login-warning",
-                        "Cookie 登录功能受限，只能获取 Web 会话。使用扫码或密码登录即可提交推荐反馈。",
+                        "粘贴浏览器里的 B 站 Cookie 可登录。要对 App 推荐提交「不感兴趣」等反馈，请使用扫码登录。",
                     )
                     .banner()
                     .bg(rgb(palette.warning.tint))
@@ -407,7 +433,7 @@ impl AccountView {
                     .line_height(px(22.)),
                 )
                 .child(
-                    Input::new(&self.login.cookie)
+                    Input::new(&self.cookie)
                         .disabled(busy)
                         .accessibility_id("bilibili-cookie"),
                 )
@@ -432,19 +458,25 @@ impl AccountView {
             .flex_col()
             .gap(px(16.))
             .min_h_0()
-            .children(self.recovery.as_ref().map(|recovery| {
-                let purpose = recovery.target.purpose.label();
-                muted(
-                    palette,
-                    match recovery.target.identity {
-                        app_core::accounts::Identity::Guest => {
-                            format!("登录后将此账号用于「{purpose}」，并继续原操作。")
-                        }
-                        app_core::accounts::Identity::Saved(uid) => {
-                            format!("请为「{purpose}」重新登录 UID {uid}，以继续原操作。")
-                        }
-                    },
-                )
+            .children(self.intent.as_ref().and_then(|intent| match intent {
+                LoginIntent::Add => None,
+                LoginIntent::Refresh(uid) => {
+                    Some(muted(palette, format!("请重新登录 UID {uid}。")))
+                }
+                LoginIntent::Resume(target, _) => {
+                    let purpose = target.purpose.label();
+                    Some(muted(
+                        palette,
+                        match target.identity {
+                            Identity::Guest => {
+                                format!("登录后将此账号用于「{purpose}」，并继续原操作。")
+                            }
+                            Identity::Saved(uid) => {
+                                format!("请为「{purpose}」重新登录 UID {uid}，以继续原操作。")
+                            }
+                        },
+                    ))
+                }
             }))
             .child(tab)
             .child(
@@ -459,19 +491,16 @@ impl AccountView {
                     .as_ref()
                     .map(|(status, _)| muted(palette, *status)),
             )
-            .children(
-                self.login
-                    .password
-                    .status()
-                    .map(|status| muted(palette, status)),
-            )
+            .children(self.password.status().map(|status| muted(palette, status)))
             .children(
                 self.notice
                     .as_ref()
                     .map(|status| muted(palette, status.clone())),
             )
     }
+}
 
+impl Login {
     fn qr_form(&self, palette: Palette, busy: bool, cx: &Context<Self>) -> Div {
         let size = px(204.);
         let placeholder = || {
@@ -484,7 +513,7 @@ impl AccountView {
                 .justify_center()
         };
         let mut qr = div().flex().flex_col().items_center().gap(px(8.));
-        qr = match &self.login.qr {
+        qr = match &self.qr {
             QrState::Idle => qr.child(placeholder().child("二维码不可用")),
             QrState::Loading => qr.child(placeholder().child("正在获取二维码…")),
             QrState::Expired => qr.child(placeholder().child("二维码已过期")),
@@ -519,11 +548,15 @@ impl AccountView {
                                 ),
                             )
                             .child(
-                                button("save-login-qr", "保存二维码", false, false).on_click(
-                                    cx.listener(move |_, _, _, cx| {
-                                        Self::save_qr(pixels.clone(), cx)
-                                    }),
-                                ),
+                                button(
+                                    "save-login-qr",
+                                    "保存二维码",
+                                    false,
+                                    self.saving_qr.is_some(),
+                                )
+                                .on_click(cx.listener(
+                                    move |view, _, _, cx| view.save_qr(pixels.clone(), cx),
+                                )),
                             ),
                     )
             }
@@ -533,7 +566,7 @@ impl AccountView {
                 "refresh-login-code",
                 "刷新二维码",
                 false,
-                busy || matches!(self.login.qr, QrState::Loading),
+                busy || matches!(self.qr, QrState::Loading),
             )
             .on_click(cx.listener(|view, _, window, cx| view.start_qr(window, cx))),
         )

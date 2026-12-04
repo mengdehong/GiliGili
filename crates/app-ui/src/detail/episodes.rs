@@ -7,7 +7,7 @@ use std::{
 };
 
 use gpui_kit::{
-    Anchor, Context, Div, Task, Window,
+    Anchor, Context, Div, Global, Task, Window,
     component::{
         Disableable,
         menu::{DropdownMenu, PopupMenuItem},
@@ -25,11 +25,21 @@ use app_core::{
 use crate::{
     LocalHistory,
     preferences::media::MediaChange,
-    ui::{self, Load},
+    ui::{self, Load, split::vertical_split_handle},
 };
 use media_core::playback::Phase;
 
 use super::{DetailView, Playback, SeasonEvent};
+
+const MIN_SIDEBAR_LIST_HEIGHT: f32 = 96.;
+const EPISODE_ROW_HEIGHT: f32 = 34.;
+const EPISODE_ROW_GAP: f32 = 2.;
+const EPISODE_LIST_END_INSET: f32 = 4.;
+
+#[derive(Clone, Copy, PartialEq)]
+struct SidebarListHeight(Option<f32>);
+
+impl Global for SidebarListHeight {}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum EpisodeList {
@@ -211,8 +221,11 @@ impl DetailView {
         };
         if changing_episode {
             self.tools.close_panel();
+            self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
+            if same_video {
+                self.reset_session_controls();
+            }
         }
-        self.timer.update(cx, |timer, cx| timer.finish_waiting(cx));
         self.stop(Some(window), cx);
         self.source = super::DetailSource::Video(link.clone());
         if same_video && let Load::Ready(video) = &mut self.detail {
@@ -479,7 +492,12 @@ impl DetailView {
         true
     }
 
-    pub(super) fn episode_lists(&self, sidebar: bool, cx: &Context<Self>) -> Div {
+    pub(super) fn episode_lists(
+        &self,
+        sidebar: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let mut tabs = Vec::new();
         let parts = self.episode_queue.parts.as_ref();
         if let Some(parts) = parts.filter(|list| list.entries().len() > 1) {
@@ -513,6 +531,67 @@ impl DetailView {
             .sidebar_tab
             .filter(|selected| tabs.iter().any(|(tab, _)| *tab == *selected))
             .or(first);
+        let maximum = (self.content_height * 0.72).max(MIN_SIDEBAR_LIST_HEIGHT);
+        let default_height = match selected {
+            Some(SidebarTab::Season) => maximum,
+            Some(SidebarTab::Danmaku) => 224.,
+            _ => 146.,
+        }
+        .clamp(MIN_SIDEBAR_LIST_HEIGHT, maximum);
+        let list_maximum = match selected {
+            Some(SidebarTab::Episodes(source)) => {
+                self.episode_queue
+                    .list(source)
+                    .map_or(default_height, |list| {
+                        let rows = list.entries().len() as f32;
+                        (rows * EPISODE_ROW_HEIGHT
+                            + (rows - 1.) * EPISODE_ROW_GAP
+                            + EPISODE_LIST_END_INSET)
+                            .min(maximum)
+                    })
+            }
+            _ => maximum,
+        };
+        let resizable = sidebar
+            && selected.is_some()
+            && (!matches!(selected, Some(SidebarTab::Episodes(_)))
+                || list_maximum > default_height);
+        let height = cx
+            .try_global::<SidebarListHeight>()
+            .and_then(|height| height.0)
+            .map(|height| height.clamp(MIN_SIDEBAR_LIST_HEIGHT, maximum))
+            .filter(|height| resizable && *height <= list_maximum)
+            .unwrap_or(default_height);
+        let splitter = resizable.then(|| {
+            div()
+                .relative()
+                .h(px(8.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(28.))
+                        .h(px(2.))
+                        .rounded_full()
+                        .bg(rgb(self.palette.input)),
+                )
+                .child(vertical_split_handle(
+                    "episode-list-height",
+                    px(height),
+                    window,
+                    cx,
+                    move |_: &mut Self, height, _, cx| {
+                        let next = SidebarListHeight(height.map(|height| {
+                            f32::from(height).clamp(MIN_SIDEBAR_LIST_HEIGHT, list_maximum)
+                        }));
+                        if cx.try_global::<SidebarListHeight>() != Some(&next) {
+                            cx.set_global(next);
+                            cx.notify();
+                        }
+                    },
+                ))
+        });
         let lists = div()
             .flex()
             .flex_col()
@@ -547,16 +626,17 @@ impl DetailView {
                 )
             })
             .children(match selected {
-                Some(SidebarTab::Episodes(source)) => self
-                    .episode_queue
-                    .list(source)
-                    .map(|list| self.episode_list(source, list, cx).into_any_element()),
-                Some(SidebarTab::Season) => self.season_episodes(sidebar, cx),
-                Some(SidebarTab::Danmaku) => {
-                    self.danmaku_list(cx).map(IntoElement::into_any_element)
-                }
+                Some(SidebarTab::Episodes(source)) => self.episode_queue.list(source).map(|list| {
+                    self.episode_list(source, list, height, cx)
+                        .into_any_element()
+                }),
+                Some(SidebarTab::Season) => self.season_episodes(sidebar.then_some(height), cx),
+                Some(SidebarTab::Danmaku) => self
+                    .danmaku_list(sidebar.then_some(height), cx)
+                    .map(IntoElement::into_any_element),
                 None => None,
-            });
+            })
+            .children(splitter);
         let related_status = if self.episode_queue.related_request.is_some() {
             Some("正在查找相关推荐…")
         } else {
@@ -700,6 +780,7 @@ impl DetailView {
         &self,
         source: EpisodeList,
         list: &Playlist<Episode>,
+        height: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let current = self.is_current_episode(&list.current().link);
@@ -720,9 +801,6 @@ impl DetailView {
             .flex()
             .flex_col()
             .gap_1()
-            .pb_2()
-            .border_b_1()
-            .border_color(rgb(self.palette.border))
             .child(
                 div()
                     .flex()
@@ -801,11 +879,11 @@ impl DetailView {
             )
             .child(
                 ui::nested_vertical_scroll(div().id("choices"))
-                    .max_h(px(146.))
-                    .pb_1()
+                    .max_h(px(height))
+                    .pb(px(EPISODE_LIST_END_INSET))
                     .flex()
                     .flex_col()
-                    .gap(px(2.))
+                    .gap(px(EPISODE_ROW_GAP))
                     .children((0..list.entries().len()).map(|position| {
                         let entries = list.entries();
                         let index = if reverse {
@@ -827,7 +905,7 @@ impl DetailView {
                             format!("{:02}", position + 1)
                         };
                         ui::chip(("episode", index), "", selected, self.palette)
-                            .h(px(34.))
+                            .h(px(EPISODE_ROW_HEIGHT))
                             .flex_none()
                             .w_full()
                             .justify_start()

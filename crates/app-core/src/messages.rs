@@ -280,6 +280,40 @@ fn timestamp() -> u64 {
         .unwrap_or_default()
 }
 
+impl crate::Application {
+    pub fn message_history(
+        &self,
+        client: &MessagesClient,
+        id: ConversationId,
+        before: Option<&HistoryCursor>,
+    ) -> Result<History, RequestError> {
+        let mut history = client.history(id, before)?;
+        let deleted = self
+            .history()
+            .map_err(|error| RequestError::Retryable(format!("无法打开本机聊天记录。{error}")))?
+            .deleted_messages(client.owner(), id)
+            .map_err(|error| {
+                RequestError::Retryable(format!("无法读取本机私信删除记录。{error}"))
+            })?;
+        history
+            .messages
+            .retain(|message| message.key.is_none_or(|key| !deleted.contains(&key)));
+        Ok(history)
+    }
+
+    pub fn delete_local_message(
+        &self,
+        account: NonZeroU64,
+        conversation: ConversationId,
+        key: NonZeroU64,
+    ) -> Result<(), RequestError> {
+        self.history()
+            .map_err(|error| RequestError::Retryable(format!("无法打开本机聊天记录。{error}")))?
+            .delete_message(account, conversation, key)
+            .map_err(|error| RequestError::Retryable(format!("无法在本机删除这条私信。{error}")))
+    }
+}
+
 pub type MessagesClient = Arc<dyn MessagesSession>;
 
 pub trait MessagesSession: Send + Sync {

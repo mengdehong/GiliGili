@@ -6,7 +6,7 @@ use gpui_kit::{
     WeakEntity, Window, canvas, point, px, size,
 };
 
-use super::super::panel::{HOVER_COPY_WIDTH, HOVER_HEIGHT, HOVER_LIKE_WIDTH};
+use super::super::panel::{HOVER_HEIGHT, HOVER_WIDTH};
 use super::{DetailView, State};
 
 #[derive(Clone, Copy)]
@@ -37,7 +37,7 @@ impl Hover {
     }
 
     fn menu(self, clip: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
-        let width = px(HOVER_LIKE_WIDTH + HOVER_COPY_WIDTH);
+        let width = px(HOVER_WIDTH);
         let height = px(HOVER_HEIGHT);
         if clip.size.width < width || clip.size.height < height {
             return None;

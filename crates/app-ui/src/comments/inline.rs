@@ -36,14 +36,14 @@ impl Slot {
     }
 }
 
-pub(super) struct Message {
+pub(crate) struct Message {
     text: SharedString,
     slots: Vec<Slot>,
     widths: Vec<(usize, Pixels)>,
 }
 
 impl Message {
-    pub(super) fn new(message: &str, emotes: &BTreeMap<String, Emote>) -> Self {
+    pub(crate) fn new(message: &str, emotes: &BTreeMap<String, Emote>) -> Self {
         let mut matches: Vec<_> = emotes
             .values()
             .filter(|emote| !emote.token.is_empty())
@@ -124,7 +124,7 @@ impl Message {
             })
     }
 
-    pub(super) fn into_text(
+    pub(crate) fn into_text(
         self,
         tokens: Vec<String>,
         hints: bool,

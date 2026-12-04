@@ -27,7 +27,7 @@ use reorder::OrderList;
 
 use crate::{
     MainView, PageContent,
-    account_view::{self, AccountChanges},
+    account_view::AccountChanges,
     detail::VideoIdentity,
     navigation::Route,
     ui::{Palette, Read},
@@ -1065,7 +1065,9 @@ impl MainView {
                     }
                     Event::CloseFolder => view.travel(-1, window, cx),
                     Event::FollowChanged => {}
-                    Event::SignIn => account_view::open_or_focus(&mut view.account_window, cx),
+                    Event::SignIn => {
+                    view.open_settings_section(crate::settings_view::Section::Accounts, window, cx)
+                }
                 }
             },
         );

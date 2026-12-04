@@ -5,29 +5,32 @@ use std::{collections::BTreeMap, num::NonZeroU64};
 use app_core::{
     Application, RequestError,
     accounts::{Account, Accounts, Buvid, Identity, LoginMethod, LoginTarget, Purpose},
+    space::account::ProfileSummary,
 };
 use gpui_kit::{
-    Anchor, AnyWindowHandle, App, Bounds, Context, Div, ElementId, Entity, FontWeight, Global,
-    Pixels, PromptLevel, ScrollHandle, Subscription, Task, TitlebarOptions, Window, WindowBounds,
-    WindowOptions,
+    Anchor, App, Context, Div, ElementId, Entity, FontWeight, Global, Pixels, PromptLevel,
+    Subscription, Task, Window,
     assets::IconName,
     base::input::InputState,
     component::{
-        ActiveTheme, Disableable, Icon, WindowExt,
+        Disableable, Icon, WindowExt,
         button::{Button, ButtonVariants},
         input::Input,
         menu::{DropdownMenu, PopupMenuItem},
     },
     div,
     prelude::*,
-    px, rgb, size,
+    px, rgb,
 };
 
-use crate::ui::{self, DialogSize, Palette, Read};
-use login::Login;
+use crate::ui::{self, DialogSize, Palette};
+use login::LoginIntent;
 
 #[derive(Clone, Copy, Default)]
-pub(crate) struct AccountChanges([u64; Purpose::ALL.len()]);
+pub(crate) struct AccountChanges {
+    purposes: [u64; Purpose::ALL.len()],
+    profiles: u64,
+}
 
 impl Global for AccountChanges {}
 
@@ -36,13 +39,15 @@ impl AccountChanges {
         let changes = cx.try_global::<Self>().copied().unwrap_or_default();
         Purpose::ALL
             .into_iter()
-            .zip(changes.0)
+            .zip(changes.purposes)
             .find_map(|(item, revision)| (item == purpose).then_some(revision))
             .expect("all account purposes have a revision")
     }
 
     pub(crate) fn notify(cx: &mut App, purpose: Option<Purpose>) {
-        Self::publish(cx, |item| purpose.is_none_or(|purpose| purpose == item));
+        Self::publish(cx, true, |item| {
+            purpose.is_none_or(|purpose| purpose == item)
+        });
     }
 
     pub(crate) fn switch(
@@ -52,20 +57,23 @@ impl AccountChanges {
         cx: &mut App,
     ) -> Result<(), String> {
         let changed = store.select_identity(purpose, identity)?;
-        Self::publish(cx, |purpose| changed.contains(&purpose));
+        Self::publish(cx, false, |purpose| changed.contains(&purpose));
         Ok(())
     }
 
-    fn publish(cx: &mut App, changed: impl Fn(Purpose) -> bool) {
+    fn publish(cx: &mut App, refresh_profiles: bool, changed: impl Fn(Purpose) -> bool) {
         let mut changes = cx.try_global::<Self>().copied().unwrap_or_default();
         let mut any_changed = false;
-        for (revision, item) in changes.0.iter_mut().zip(Purpose::ALL) {
+        for (revision, item) in changes.purposes.iter_mut().zip(Purpose::ALL) {
             if changed(item) {
                 *revision = revision.wrapping_add(1);
                 any_changed = true;
             }
         }
         if any_changed {
+            if refresh_profiles {
+                changes.profiles = changes.profiles.wrapping_add(1);
+            }
             cx.set_global(changes);
         }
     }
@@ -77,7 +85,7 @@ pub(crate) struct SavedAccounts {
 }
 
 impl SavedAccounts {
-    pub(crate) fn read(store: &dyn Accounts) -> Result<Self, String> {
+    fn read(store: &dyn Accounts) -> Result<Self, String> {
         Ok(Self {
             accounts: store.accounts()?,
             assignments: Purpose::ALL
@@ -106,7 +114,7 @@ impl SavedAccounts {
     }
 }
 
-pub(crate) fn identity_options(accounts: &[Account]) -> impl Iterator<Item = (Identity, String)> {
+fn identity_options(accounts: &[Account]) -> impl Iterator<Item = (Identity, String)> {
     std::iter::once((Identity::Guest, "匿名".to_owned())).chain(
         accounts
             .iter()
@@ -133,7 +141,7 @@ pub(crate) fn avatar(url: Option<&String>, diameter: Pixels, palette: Palette) -
         })
 }
 
-pub(crate) fn log_summary_error(uid: NonZeroU64, error: &RequestError) {
+fn log_summary_error(uid: NonZeroU64, error: &RequestError) {
     let reason = match error {
         RequestError::Retryable(_) => "请求失败",
         RequestError::InvalidResponse(_) => "响应格式错误",
@@ -151,12 +159,6 @@ pub(crate) fn composer_account(account: Option<&Account>) -> String {
 }
 
 type Resume = Box<dyn FnOnce(&mut Window, &mut App)>;
-
-struct Recovery {
-    target: LoginTarget,
-    origin: AnyWindowHandle,
-    resume: Resume,
-}
 
 pub(crate) fn offer_login<T: 'static>(
     target: LoginTarget,
@@ -183,19 +185,19 @@ pub(crate) fn offer_login<T: 'static>(
 
 pub(crate) fn login_and_resume<T: 'static>(
     target: LoginTarget,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<T>,
     resume: impl FnOnce(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) {
     let view = cx.weak_entity();
-    open_account_window(
-        Some(Recovery {
+    login::open(
+        LoginIntent::Resume(
             target,
-            origin: window.window_handle(),
-            resume: Box::new(move |window, cx| {
+            Box::new(move |window, cx| {
                 let _ = view.update(cx, |view, cx| resume(view, window, cx));
             }),
-        }),
+        ),
+        window,
         cx,
     );
 }
@@ -225,48 +227,23 @@ pub(crate) fn login_button<T: 'static>(
         }))
 }
 
-pub fn open_or_focus(slot: &mut Option<AnyWindowHandle>, cx: &mut App) {
-    if slot.is_some_and(|handle| {
-        handle
-            .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-    }) {
-        return;
-    }
-    *slot = open_account_window(None, cx);
+pub(crate) fn open_add_account(window: &mut Window, cx: &mut App) {
+    login::open(LoginIntent::Add, window, cx);
 }
 
-fn open_account_window(recovery: Option<Recovery>, cx: &mut App) -> Option<AnyWindowHandle> {
-    let bounds = Bounds::centered(None, size(px(768.), px(760.)), cx);
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(560.), px(620.))),
-        titlebar: Some(TitlebarOptions {
-            title: Some("账号与登录".into()),
-            ..Default::default()
-        }),
-        app_id: Some("giligili".into()),
-        ..Default::default()
-    };
-    match gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| AccountView::new(recovery, window, cx))
-    }) {
-        Ok((handle, _)) => Some(handle),
-        Err(error) => {
-            eprintln!("无法打开账号窗口：{error}");
-            None
-        }
-    }
+#[derive(Default)]
+struct AccountProfile {
+    summary: Option<ProfileSummary>,
+    request: Option<Task<()>>,
 }
 
-struct AccountView {
-    accounts: Result<Box<dyn Accounts>, String>,
-    avatars: BTreeMap<NonZeroU64, Read<Option<String>>>,
-    login: Login,
-    recovery: Option<Recovery>,
-    window: AnyWindowHandle,
-    scroll: ScrollHandle,
-    row_notice: Option<(std::num::NonZeroU64, String, bool)>,
+pub(crate) struct AccountView {
+    saved: Result<SavedAccounts, String>,
+    profiles: BTreeMap<NonZeroU64, AccountProfile>,
+    profiles_revision: u64,
+    width: f32,
+    palette: Palette,
+    row_notice: Option<(NonZeroU64, String, bool)>,
     device_input: Entity<InputState>,
     device: Option<Identity>,
     pending: Option<(&'static str, Task<()>)>,
@@ -275,35 +252,52 @@ struct AccountView {
 }
 
 impl AccountView {
-    fn new(recovery: Option<Recovery>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        if recovery.is_some() {
-            cx.defer_in(window, |view, window, cx| view.open_login(window, cx));
-        }
-        cx.defer_in(window, |view, window, cx| view.refresh_avatars(window, cx));
-        Self {
-            accounts: crate::application(cx).accounts(),
-            avatars: BTreeMap::new(),
-            login: Login::new(window, cx),
-            recovery,
-            window: window.window_handle(),
-            scroll: ScrollHandle::new(),
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut view = Self {
+            saved: Self::read_saved(cx),
+            profiles: BTreeMap::new(),
+            profiles_revision: Self::profiles_revision(cx),
+            width: window.viewport_size().width.into(),
+            palette: Palette::current(window, cx),
             row_notice: None,
             device_input: cx.new(|cx| InputState::new(window, cx).placeholder("buvid3")),
             device: None,
             pending: None,
             notice: None,
-            _account_events: cx.observe_global_in::<AccountChanges>(window, |view, window, cx| {
-                view.refresh_avatars(window, cx);
-                cx.notify();
-            }),
+            _account_events: cx.observe_global::<AccountChanges>(Self::refresh),
+        };
+        view.refresh_profiles(false, cx);
+        view
+    }
+
+    pub(crate) fn set_layout(&mut self, width: f32, palette: Palette, cx: &mut Context<Self>) {
+        if self.width != width || self.palette != palette {
+            self.width = width;
+            self.palette = palette;
+            cx.notify();
         }
     }
 
+    pub(crate) fn snapshot(&self) -> Result<&SavedAccounts, &str> {
+        self.saved.as_ref().map_err(String::as_str)
+    }
+
+    pub(crate) fn summary(&self, identity: Identity) -> Option<&ProfileSummary> {
+        match identity {
+            Identity::Guest => None,
+            Identity::Saved(uid) => self.profiles.get(&uid)?.summary.as_ref(),
+        }
+    }
+
+    fn read_saved(cx: &App) -> Result<SavedAccounts, String> {
+        Self::with_accounts(cx, SavedAccounts::read)
+    }
+
     fn with_accounts<R>(
-        &self,
+        cx: &App,
         run: impl FnOnce(&dyn Accounts) -> Result<R, String>,
     ) -> Result<R, String> {
-        run(self.accounts.as_deref().map_err(String::clone)?)
+        run(crate::application(cx).accounts()?.as_ref())
     }
 
     fn report(&mut self, result: Result<(), String>, success: impl Into<String>) {
@@ -341,42 +335,68 @@ impl AccountView {
         cx.notify();
     }
 
-    fn switch(&mut self, purpose: Option<Purpose>, identity: Identity, cx: &mut Context<Self>) {
-        let result =
-            self.with_accounts(|store| AccountChanges::switch(store, purpose, identity, cx));
+    fn switch(&mut self, purpose: Purpose, identity: Identity, cx: &mut Context<Self>) {
+        let result = crate::application(cx)
+            .accounts()
+            .and_then(|store| AccountChanges::switch(store.as_ref(), Some(purpose), identity, cx));
         self.report(result, "已保存账号用途");
         cx.notify();
     }
 
-    fn refresh_avatars(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Ok(accounts) = self.with_accounts(|store| store.accounts()) else {
+    fn profiles_revision(cx: &App) -> u64 {
+        cx.try_global::<AccountChanges>()
+            .map_or(0, |changes| changes.profiles)
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.saved = Self::read_saved(cx);
+        let revision = Self::profiles_revision(cx);
+        let sessions_changed = self.profiles_revision != revision;
+        if sessions_changed {
+            self.row_notice = None;
+        }
+        self.refresh_profiles(sessions_changed, cx);
+        self.profiles_revision = revision;
+        cx.notify();
+    }
+
+    fn refresh_profiles(&mut self, replace: bool, cx: &mut Context<Self>) {
+        let Ok(saved) = &self.saved else {
             return;
         };
-        self.avatars
-            .retain(|uid, _| accounts.iter().any(|account| account.mid == *uid));
-        for uid in accounts.into_iter().map(|account| account.mid) {
-            if matches!(
-                self.avatars.get(&uid),
-                Some(Read::Loading { .. } | Read::Ready(_))
-            ) {
+        self.profiles
+            .retain(|uid, _| saved.accounts.iter().any(|account| account.mid == *uid));
+        if self.device.is_some_and(|identity| match identity {
+            Identity::Saved(uid) => !self.profiles.contains_key(&uid),
+            Identity::Guest => false,
+        }) {
+            self.device = None;
+        }
+        for uid in saved.accounts.iter().map(|account| account.mid) {
+            let profile = self.profiles.entry(uid).or_default();
+            if !replace && (profile.request.is_some() || profile.summary.is_some()) {
                 continue;
             }
             let api = crate::application(cx);
-            let task = cx.spawn_in(window, async move |view, cx| {
+            profile.request = Some(cx.spawn(async move |view, cx| {
                 let result = cx
                     .background_executor()
-                    .spawn(async move { api.account_summary(uid).map(|summary| summary.avatar) })
+                    .spawn(async move { api.account_summary(uid) })
                     .await;
-                let _ = view.update_in(cx, |view, window, cx| {
-                    if let Err(error) = &result {
-                        log_summary_error(uid, error);
+                let _ = view.update(cx, |view, cx| {
+                    let Some(profile) = view.profiles.get_mut(&uid) else {
+                        return;
+                    };
+                    profile.request = None;
+                    match result {
+                        Ok(summary) => {
+                            profile.summary = Some(summary);
+                            cx.notify();
+                        }
+                        Err(error) => log_summary_error(uid, &error),
                     }
-                    view.avatars.insert(uid, result.into());
-                    window.refresh();
-                    cx.notify();
                 });
-            });
-            self.avatars.insert(uid, Read::Loading { _task: task });
+            }));
         }
     }
 
@@ -387,7 +407,7 @@ impl AccountView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let saved = self.with_accounts(|store| {
+        let saved = Self::with_accounts(cx, |store| {
             Ok((
                 store.session(account.mid)?,
                 store.buvid(Identity::Saved(account.mid))?,
@@ -519,8 +539,7 @@ impl AccountView {
     }
 
     fn forget(&mut self, account: &Account, action: &str, cx: &mut Context<Self>) {
-        let result = self
-            .with_accounts(|store| store.forget(account.mid).map(|_| ()))
+        let result = Self::with_accounts(cx, |store| store.forget(account.mid).map(|_| ()))
             .map_err(|error| format!("{}：{error}", account.name));
         if result.is_ok() {
             AccountChanges::notify(cx, None);
@@ -535,7 +554,7 @@ impl AccountView {
     }
 
     fn edit_device(&mut self, identity: Identity, window: &mut Window, cx: &mut Context<Self>) {
-        match self.with_accounts(|store| store.buvid(identity)) {
+        match Self::with_accounts(cx, |store| store.buvid(identity)) {
             Ok(value) => {
                 self.device = (self.device != Some(identity)).then_some(identity);
                 self.device_input.update(cx, |input, cx| {
@@ -550,11 +569,11 @@ impl AccountView {
     fn save_device(&mut self, identity: Identity, cx: &mut Context<Self>) {
         let input = self.device_input.read(cx).value();
         let result = match input.trim() {
-            "" => self.with_accounts(|store| store.set_buvid(identity, None)),
+            "" => Self::with_accounts(cx, |store| store.set_buvid(identity, None)),
             value => Buvid::parse(value)
                 .ok_or_else(|| "设备标识格式无效".into())
                 .and_then(|buvid| {
-                    self.with_accounts(|store| store.set_buvid(identity, Some(&buvid)))
+                    Self::with_accounts(cx, |store| store.set_buvid(identity, Some(&buvid)))
                 }),
         };
         self.report(result, "已保存设备标识");
@@ -584,10 +603,8 @@ impl AccountView {
         cx: &Context<Self>,
     ) -> Div {
         let identity = account.map_or(Identity::Guest, |account| Identity::Saved(account.mid));
-        let url = match account.and_then(|account| self.avatars.get(&account.mid)) {
-            Some(Read::Ready(url)) => url.as_ref(),
-            _ => None,
-        };
+        let summary = self.summary(identity);
+        let url = summary.and_then(|summary| summary.avatar.as_ref());
         let name = account
             .map_or("匿名", |account| account.name.as_str())
             .to_owned();
@@ -612,10 +629,25 @@ impl AccountView {
                     let Some(account) = account.as_ref() else {
                         return menu;
                     };
+                    let menu = if main != identity {
+                        let promote = weak.clone();
+                        menu.item(PopupMenuItem::new("设为主账号").on_click(move |_, _, cx| {
+                            let _ = promote
+                                .update(cx, |view, cx| view.switch(Purpose::Main, identity, cx));
+                        }))
+                    } else {
+                        menu
+                    };
                     let check = weak.clone();
                     let to_check = account.clone();
+                    let uid = account.mid;
                     [false, true].into_iter().fold(
                         menu.item(
+                            PopupMenuItem::new("刷新会话").on_click(move |_, window, cx| {
+                                login::open(LoginIntent::Refresh(uid), window, cx);
+                            }),
+                        )
+                        .item(
                             PopupMenuItem::new("检查登录").on_click(move |_, window, cx| {
                                 let _ = check.update(cx, |view, cx| {
                                     view.check_or_logout(to_check.clone(), false, window, cx)
@@ -672,7 +704,13 @@ impl AccountView {
                                             .child(name),
                                     )
                                     .children(account.map(|account| {
-                                        muted(palette, format!("UID {}", account.mid))
+                                        let uid = account.mid;
+                                        let details =
+                                            summary.and_then(|summary| summary.level).map_or_else(
+                                                || format!("UID {uid}"),
+                                                |level| format!("UID {uid} · Lv.{level}"),
+                                            );
+                                        muted(palette, details)
                                     })),
                             )
                             .child(ui::badge(
@@ -744,63 +782,46 @@ impl AccountView {
 
     fn purpose_picker(
         &self,
-        purpose: Option<Purpose>,
+        purpose: Purpose,
         label: String,
         accounts: &[Account],
-        current: Option<Identity>,
+        current: Identity,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let weak = cx.weak_entity();
         let options = identity_options(accounts).collect::<Vec<_>>();
-        Button::new((
-            "purpose-identity",
-            purpose.map_or(4, |purpose| purpose as usize),
-        ))
-        .label(label)
-        .dropdown_caret(true)
-        .min_w(px(128.))
-        .max_w(px(240.))
-        .disabled(self.pending.is_some())
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-            for &(identity, ref name) in &options {
-                let weak = weak.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(name.clone())
-                        .checked(current == Some(identity))
-                        .on_click(move |_, _, cx| {
-                            let _ = weak.update(cx, |view, cx| view.switch(purpose, identity, cx));
-                        }),
-                );
-            }
-            menu
-        })
+        Button::new(("purpose-identity", purpose as usize))
+            .label(label)
+            .dropdown_caret(true)
+            .min_w(px(128.))
+            .max_w(px(240.))
+            .disabled(self.pending.is_some())
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                for &(identity, ref name) in &options {
+                    let weak = weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .checked(current == identity)
+                            .on_click(move |_, _, cx| {
+                                let _ =
+                                    weak.update(cx, |view, cx| view.switch(purpose, identity, cx));
+                            }),
+                    );
+                }
+                menu
+            })
     }
 }
 
 impl Render for AccountView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::current(window, cx);
-        let width = window.viewport_size().width;
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        let narrow = self.width < 568.;
         let root = div()
-            .size_full()
+            .w_full()
             .flex()
             .flex_col()
             .gap(px(16.))
-            .p(px(24.))
-            .bg(rgb(palette.background))
-            .text_color(rgb(palette.ink))
-            .font_family(cx.theme().font_family.clone())
-            .text_size(px(14.))
-            .line_height(px(22.))
-            .child(
-                div().flex().items_center().justify_between().gap_3().child(
-                    div()
-                        .text_size(px(20.))
-                        .line_height(px(30.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child("账号与用途"),
-                ),
-            )
             .children(
                 self.pending
                     .as_ref()
@@ -811,8 +832,7 @@ impl Render for AccountView {
                     .as_ref()
                     .map(|notice| muted(palette, notice.clone())),
             );
-        let snapshot = self.with_accounts(SavedAccounts::read);
-        match snapshot {
+        match self.snapshot() {
             Ok(snapshot) => {
                 let main = snapshot.selected(Purpose::Main);
                 let accounts = &snapshot.accounts;
@@ -824,14 +844,7 @@ impl Render for AccountView {
                         .font_weight(FontWeight::MEDIUM)
                         .child(name)
                 };
-                let groups = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(24.))
-                    .max_w(px(720.))
-                    .w_full()
-                    .mx_auto()
-                    .pr(px(12.))
+                root.gap(px(24.))
                     .child(
                         div()
                             .flex()
@@ -850,11 +863,12 @@ impl Render for AccountView {
                                         heading.child(
                                             Button::new("open-login")
                                                 .primary()
+                                                .icon(IconName::Plus)
                                                 .label("添加账号")
                                                 .disabled(busy)
-                                                .on_click(cx.listener(|view, _, window, cx| {
-                                                    view.open_login(window, cx)
-                                                })),
+                                                .on_click(|_, window, cx| {
+                                                    open_add_account(window, cx)
+                                                }),
                                         )
                                     }),
                             )
@@ -871,9 +885,7 @@ impl Render for AccountView {
                                             .primary()
                                             .label("登录 B 站")
                                             .disabled(busy)
-                                            .on_click(cx.listener(|view, _, window, cx| {
-                                                view.open_login(window, cx)
-                                            })),
+                                            .on_click(|_, window, cx| open_add_account(window, cx)),
                                     ),
                                 )
                             })
@@ -890,22 +902,7 @@ impl Render for AccountView {
                         div()
                             .flex()
                             .flex_col()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .pb_2()
-                                    .child(heading("账号用途"))
-                                    .child(self.purpose_picker(
-                                        None,
-                                        "切换全部用途".to_owned(),
-                                        accounts,
-                                        None,
-                                        cx,
-                                    )),
-                            )
+                            .child(div().pb_2().child(heading("账号用途")))
                             .children(snapshot.assignments.iter().copied().enumerate().map(
                                 |(index, (purpose, current))| {
                                     let label =
@@ -919,10 +916,8 @@ impl Render for AccountView {
                                         .min_h(px(48.))
                                         .gap_3()
                                         .py_2()
-                                        .when(width < px(568.), |row| row.flex_col())
-                                        .when(width >= px(568.), |row| {
-                                            row.justify_between().items_center()
-                                        })
+                                        .when(narrow, |row| row.flex_col())
+                                        .when(!narrow, |row| row.justify_between().items_center())
                                         .when(index + 1 < Purpose::ALL.len(), |row| {
                                             row.border_b_1().border_color(rgb(palette.border))
                                         })
@@ -934,13 +929,11 @@ impl Render for AccountView {
                                                 .child(purpose.label())
                                                 .child(muted(palette, purpose.description())),
                                         )
-                                        .child(self.purpose_picker(
-                                            Some(purpose),
-                                            label,
-                                            accounts,
-                                            Some(current),
-                                            cx,
-                                        ))
+                                        .child(
+                                            self.purpose_picker(
+                                                purpose, label, accounts, current, cx,
+                                            ),
+                                        )
                                 },
                             )),
                     )
@@ -950,17 +943,13 @@ impl Render for AccountView {
                             .border_t_1()
                             .border_color(rgb(palette.border))
                             .child(self.account_row(None, main, palette, cx)),
-                    );
-                root.child(ui::scroll_area(
-                    &self.scroll,
-                    div().id("account-list").child(groups),
-                ))
+                    )
             }
             Err(error) => root.child(ui::status(
                 palette,
                 ui::Notice::Error,
                 "无法读取账号",
-                Some(&error),
+                Some(error),
             )),
         }
     }

@@ -71,7 +71,7 @@ impl Mask {
 
 impl DetailView {
     pub(super) fn update_danmaku_mask(&mut self, position: Duration, cx: &mut Context<Self>) {
-        if !self.danmaku.prefs.avoid_subjects {
+        if !self.danmaku.avoid_subjects() {
             return;
         }
         let state = &mut self.danmaku;

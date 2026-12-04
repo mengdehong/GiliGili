@@ -49,6 +49,7 @@ pub(crate) struct VideoCardMenu {
     link: VideoLink,
     anchor: Option<CommentAnchor>,
     play: Option<Rc<PlayCard>>,
+    watch_later_item: Option<Box<dyn Fn() -> PopupMenuItem>>,
     creator: Option<VideoCreator>,
     cover: Option<VideoCover>,
 }
@@ -65,6 +66,7 @@ impl VideoCardMenu {
             link,
             anchor: None,
             play: None,
+            watch_later_item: None,
             creator,
             cover,
         }
@@ -94,6 +96,11 @@ impl VideoCardMenu {
         self
     }
 
+    pub(crate) fn watch_later_item(mut self, item: impl Fn() -> PopupMenuItem + 'static) -> Self {
+        self.watch_later_item = Some(Box::new(item));
+        self
+    }
+
     pub(crate) fn bind(card: Stateful<Div>, video: Option<Self>) -> AnyElement {
         let Some(video) = video else {
             return card.into_any_element();
@@ -115,14 +122,18 @@ impl VideoCardMenu {
             };
             let link = video.link.to_url().to_string();
             let revision = AccountChanges::revision(cx, Purpose::Main);
-            let menu = menu
-                .menu(
+            let menu = if let Some(item) = &video.watch_later_item {
+                menu.item(item())
+            } else {
+                menu.menu(
                     "加入稍后再看",
                     Box::new(VideoCardAction::Write(
                         VideoCardWrite::WatchLater(video.link.id.clone()),
                         revision,
                     )),
                 )
+            };
+            let menu = menu
                 .menu(
                     "收藏",
                     Box::new(VideoCardAction::Write(

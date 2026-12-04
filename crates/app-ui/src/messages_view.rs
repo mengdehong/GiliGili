@@ -1,25 +1,26 @@
 use app_core::accounts::LoginTarget;
+pub(crate) mod badge;
 mod contacts;
 mod inbox;
 mod notices;
 #[cfg(target_os = "linux")]
 mod notification;
-mod settings;
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     time::{Duration, Instant},
 };
 
 use app_core::{
     RequestError,
     accounts::Purpose,
+    comments::Emote,
     messages::{MessagesClient, NoticeKind, UnreadCounts},
 };
 use gpui_kit::{
     Context, Div, ElementId, Entity, EventEmitter, FontWeight, Pixels, PromptLevel, ScrollHandle,
-    Task, Window,
+    Subscription, Task, Window,
     assets::IconName,
     base::input::InputState,
     component::{
@@ -32,21 +33,16 @@ use gpui_kit::{
 };
 
 use crate::{
-    account_view::{AccountChanges, offer_login},
+    account_view::{AccountChanges, AccountView, offer_login},
     preferences::MessagePrefs,
     ui::{self, Load, Palette},
 };
 
-use self::{
-    contacts::Contacts,
-    inbox::InboxState,
-    notices::Notices,
-    settings::{SettingsPage, shown_count},
-};
+use self::{badge::shown_count, contacts::Contacts, inbox::InboxState, notices::Notices};
 
 const NOTICE_TABS: [(NoticeKind, &str, IconName); 4] = [
     (NoticeKind::Reply, "回复我的", IconName::MessageSquare),
-    (NoticeKind::Mention, "@ 我的", IconName::AtSign),
+    (NoticeKind::Mention, "我的", IconName::AtSign),
     (NoticeKind::Like, "收到的赞", IconName::Heart),
     (NoticeKind::System, "系统通知", IconName::Bell),
 ];
@@ -57,14 +53,12 @@ pub(crate) enum MessageEvent {
     SignIn,
     Open(String),
     UnreadChanged,
-    Preferences(MessagePrefs),
 }
 
 enum Screen {
     Inbox,
     Notices(Notices),
     Contacts(Contacts),
-    Settings(SettingsPage),
 }
 
 struct Paged<T, C> {
@@ -170,6 +164,8 @@ impl MessageLayout {
 
 pub(crate) struct MessagesView {
     client: Result<MessagesClient, RequestError>,
+    accounts: Entity<AccountView>,
+    _account_profiles: Subscription,
     revision: u64,
     unread: Option<(UnreadCounts, Instant)>,
     unread_request: Option<Task<()>>,
@@ -178,6 +174,8 @@ pub(crate) struct MessagesView {
     notification_poll: Option<Task<()>>,
     inbox: InboxState,
     screen: Screen,
+    notice_emotes: Option<BTreeMap<String, Emote>>,
+    notice_emote_request: Option<Task<()>>,
     page_request: Option<Task<()>>,
     work: Option<Task<()>>,
     feedback: Option<String>,
@@ -193,10 +191,13 @@ impl MessagesView {
     pub(crate) fn new(
         prefs: MessagePrefs,
         notifications_enabled: bool,
+        accounts: Entity<AccountView>,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = Self {
             client: Self::client(cx),
+            _account_profiles: cx.observe(&accounts, |_, _, cx| cx.notify()),
+            accounts,
             revision: AccountChanges::revision(cx, Purpose::Main),
             unread: None,
             unread_request: None,
@@ -205,6 +206,8 @@ impl MessagesView {
             notification_poll: None,
             inbox: InboxState::default(),
             screen: Screen::Inbox,
+            notice_emotes: None,
+            notice_emote_request: None,
             page_request: None,
             work: None,
             feedback: None,
@@ -265,7 +268,12 @@ impl MessagesView {
         *self = Self {
             layout: self.layout,
             palette: self.palette,
-            ..Self::new(self.prefs, self.notifications_enabled, cx)
+            ..Self::new(
+                self.prefs,
+                self.notifications_enabled,
+                self.accounts.clone(),
+                cx,
+            )
         };
         cx.emit(MessageEvent::UnreadChanged);
         if active {
@@ -417,7 +425,7 @@ impl MessagesView {
 
     fn confirm(
         &mut self,
-        title: &'static str,
+        (title, detail): (&'static str, Option<&'static str>),
         action: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -427,7 +435,7 @@ impl MessagesView {
         if self.work.is_some() {
             return;
         }
-        let response = window.prompt(PromptLevel::Warning, title, None, &[action, "取消"], cx);
+        let response = window.prompt(PromptLevel::Warning, title, detail, &[action, "取消"], cx);
         self.work = Some(cx.spawn_in(window, async move |view, cx| {
             let accepted = response.await.ok() == Some(0);
             let _ = view.update_in(cx, |view, window, cx| {
@@ -586,6 +594,7 @@ impl Render for MessagesView {
                             .map_or(0, |counts| counts.for_notice(kind));
                         Button::new(("notice-tab", kind as usize))
                             .label(count_label(name, count))
+                            .accessibility_label(count_label(kind.label(), count))
                             .icon(icon)
                             .ghost()
                             .selected(
@@ -602,19 +611,42 @@ impl Render for MessagesView {
             .gap_1()
             .items_center()
             .children(self.client.is_ok().then(|| {
-                self.header_button("messages-contacts", "通讯录", IconName::Users)
-                    .selected(matches!(self.screen, Screen::Contacts(_)))
-                    .on_click(
-                        cx.listener(|view, _, window, cx| view.open_contacts(None, window, cx)),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .children(
+                        matches!(self.screen, Screen::Inbox)
+                            .then(|| self.mark_group_read_button(cx))
+                            .flatten(),
                     )
+                    .child(
+                        self.header_button("messages-contacts", "通讯录", IconName::Users)
+                            .selected(matches!(self.screen, Screen::Contacts(_)))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.open_contacts(None, window, cx)
+                            })),
+                    )
+            }))
+            .children(self.client.is_ok().then(|| {
+                self.refresh_button("refresh-messages", "刷新")
+                    .on_click(cx.listener(|view, _, _, cx| match view.screen {
+                        Screen::Inbox => {
+                            view.load_inbox(true, cx);
+                            view.refresh_unread(cx);
+                        }
+                        Screen::Notices(_) => view.refresh_notices(cx),
+                        Screen::Contacts(_) => view.load_contacts(true, cx),
+                    }))
             }))
             .child(
                 self.header_button("messages-settings", "消息设置", IconName::Settings)
-                    .selected(matches!(self.screen, Screen::Settings(_)))
-                    .on_click(cx.listener(|view, _, window, cx| view.open_settings(window, cx))),
+                    .on_click(|_, window, cx| {
+                        use crate::settings_view::{OpenSettings, Section};
+                        window.dispatch_action(Box::new(OpenSettings(Section::Messages)), cx)
+                    }),
             );
         let body = match (&self.client, &self.screen) {
-            (_, Screen::Settings(settings)) => self.settings_view(settings, cx),
             (Ok(_), Screen::Inbox) => self.inbox_view(window, cx),
             (Ok(_), Screen::Notices(page)) => self.notices_view(page, cx),
             (Ok(_), Screen::Contacts(page)) => self.contacts_view(page, cx),
@@ -644,6 +676,11 @@ impl Render for MessagesView {
                     .py_2()
                     .bg(rgb(self.palette.surface))
                     .child(tabs)
+                    .children(
+                        matches!(self.screen, Screen::Inbox)
+                            .then(|| self.inbox_group_controls(cx))
+                            .flatten(),
+                    )
                     .child(tools),
             )
             .child(self.divider())

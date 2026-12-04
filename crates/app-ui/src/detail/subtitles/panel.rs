@@ -1,9 +1,10 @@
 use gpui_kit::{
-    Context, Div, SharedString,
+    Context, Div,
     component::{
-        Sizable,
+        Disableable, Sizable,
         button::Button,
         menu::{DropdownMenu, PopupMenuItem},
+        popover::Popover,
     },
     div,
     prelude::*,
@@ -11,22 +12,34 @@ use gpui_kit::{
 };
 
 use app_core::subtitles::SubtitleFormat;
-use media_core::playback::{SubtitleOptions, SubtitlePolicy};
 
 use crate::ui;
 
-use super::super::options::row;
-use super::{DetailView, OptionsPage, Playback, Selection, TrackSource};
+use super::super::{chrome::ControlPanel, options::row};
+use super::{DetailView, Playback, Selection, TrackSource};
 
 impl DetailView {
-    pub(in crate::detail) fn subtitle_button(&self, cx: &Context<Self>) -> Button {
-        ui::button("subtitles", "字幕", false).on_click(cx.listener(|view, _, window, cx| {
-            view.open_media_page(OptionsPage::Subtitles, window, cx);
-        }))
+    pub(in crate::detail) fn subtitle_menu(&self, width: f32, cx: &Context<Self>) -> Popover {
+        let trigger = ui::player::text_button("subtitles", "CC", cx)
+            .w(px(34.))
+            .px_0()
+            .accessibility_label("字幕 (CC)")
+            .when(self.control_panel.is_none(), |button| {
+                button.tooltip("字幕")
+            });
+        self.control_popover(
+            "player-subtitle-popover",
+            ControlPanel::Subtitles,
+            false,
+            trigger,
+            width.min(298.),
+            (self.control_panel == Some(ControlPanel::Subtitles))
+                .then(|| self.subtitle_options(cx)),
+            cx,
+        )
     }
 
-    pub(in crate::detail) fn subtitle_options(&self, cx: &Context<Self>) -> Div {
-        let options = self.options.subtitles;
+    fn subtitle_options(&self, cx: &Context<Self>) -> Div {
         let status = match &self.playback {
             Playback::Active { status, .. } => self.subtitles.status(status),
             _ => None,
@@ -35,13 +48,22 @@ impl DetailView {
             .subtitles
             .active
             .filter(|_| status.is_none_or(|status| status.subtitle_error.is_none()));
-        let mut panel = div().flex().flex_col().gap_2();
-        if self.subtitles.video.is_some() && !self.media.audio_only {
-            panel = panel.child(
-                row("字幕轨道")
+        let default = if self.subtitles.selection == Selection::Default
+            && let Some(track) = active.and_then(|index| self.subtitles.tracks.get(index))
+        {
+            format!("使用默认偏好 · {}", track.label)
+        } else {
+            "使用默认偏好".to_owned()
+        };
+        let panel = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(!self.subtitles.tracks.is_empty(), |panel| {
+                panel
                     .child(self.subtitle_choice(
                         "subtitle-default",
-                        "使用默认偏好",
+                        &default,
                         Selection::Default,
                         self.subtitles.selection == Selection::Default,
                         cx,
@@ -50,7 +72,7 @@ impl DetailView {
                         "subtitle-off",
                         "关闭字幕",
                         Selection::Off,
-                        active.is_none() && self.subtitles.pending.is_none(),
+                        self.subtitles.selection == Selection::Off,
                         cx,
                     ))
                     .children(
@@ -63,18 +85,20 @@ impl DetailView {
                                     ("subtitle-track", index),
                                     &track.label,
                                     Selection::Track(index),
-                                    active == Some(index),
+                                    self.subtitles.selection == Selection::Track(index),
                                     cx,
                                 )
                             }),
                     )
-                    .child(
-                        ui::button("load-subtitle", "载入本地字幕", false)
-                            .on_click(cx.listener(|view, _, _, cx| view.choose_local_subtitle(cx))),
-                    ),
-            );
-            panel = panel.children(self.subtitle_export_row(cx));
-        }
+            })
+            .child(
+                ui::chip("load-subtitle", "载入本地字幕", false, self.palette)
+                    .w_full()
+                    .child(div().flex_1())
+                    .disabled(!self.local_subtitle_available() || self.subtitles.dialog.is_some())
+                    .on_click(cx.listener(|view, _, _, cx| view.choose_local_subtitle(cx))),
+            )
+            .children(self.subtitle_export_row(cx));
         let message = self
             .subtitles
             .notice
@@ -103,78 +127,9 @@ impl DetailView {
                     .text_color(rgb(self.palette.muted))
                     .child(message)
             }))
-            .child(
-                row("默认字幕").children(SubtitlePolicy::ALL.map(|(policy, label)| {
-                    ui::button(label, label, options.policy == policy).on_click(cx.listener(
-                        move |view, _, _, cx| {
-                            view.edit_options(cx, |options| options.subtitles.policy = policy);
-                        },
-                    ))
-                })),
-            )
-            .child(self.subtitle_stepper(
-                "窗口字号",
-                options.window_size,
-                2,
-                "px",
-                |style| &mut style.window_size,
-                cx,
-            ))
-            .child(self.subtitle_stepper(
-                "全屏字号",
-                options.fullscreen_size,
-                2,
-                "px",
-                |style| &mut style.fullscreen_size,
-                cx,
-            ))
-            .child(self.subtitle_stepper(
-                "字重",
-                options.weight,
-                100,
-                "",
-                |style| &mut style.weight,
-                cx,
-            ))
-            .child(self.subtitle_stepper(
-                "描边",
-                options.outline,
-                1,
-                "px",
-                |style| &mut style.outline,
-                cx,
-            ))
-            .child(self.subtitle_stepper(
-                "背景不透明度",
-                options.opacity,
-                5,
-                "%",
-                |style| &mut style.opacity,
-                cx,
-            ))
-            .child(self.subtitle_stepper(
-                "左右边距",
-                options.side_margin,
-                5,
-                "px",
-                |style| &mut style.side_margin,
-                cx,
-            ))
-            .child(self.subtitle_stepper(
-                "底部边距",
-                options.bottom_margin,
-                5,
-                "px",
-                |style| &mut style.bottom_margin,
-                cx,
-            ))
-            .child(self.playback_checkbox(
-                "drag-subtitles",
-                "允许拖拽字幕",
-                options.draggable,
-                cx.listener(|view, checked: &bool, _, cx| {
-                    view.edit_options(cx, |options| options.subtitles.draggable = *checked);
-                }),
+            .child(crate::settings_view::more_settings(
+                crate::settings_view::Section::Subtitles,
+                self.palette,
             ))
     }
 
@@ -246,42 +201,8 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> Button {
         ui::chip(id, label, active, self.palette)
+            .w_full()
+            .child(div().flex_1())
             .on_click(cx.listener(move |view, _, _, cx| view.select_subtitle(selection, cx)))
-    }
-
-    fn subtitle_stepper(
-        &self,
-        label: &'static str,
-        value: u16,
-        step: i16,
-        unit: &str,
-        field: fn(&mut SubtitleOptions) -> &mut u16,
-        cx: &Context<Self>,
-    ) -> Div {
-        let button = |sign: &'static str, delta| {
-            ui::chip(
-                SharedString::from(format!("{label}{sign}")),
-                sign,
-                false,
-                self.palette,
-            )
-            .accessibility_label(format!("{label}{sign}"))
-            .on_click(cx.listener(move |view, _, _, cx| {
-                view.edit_options(cx, |options| {
-                    let field = field(&mut options.subtitles);
-                    *field = field.saturating_add_signed(delta);
-                });
-            }))
-        };
-        row(label)
-            .child(button("−", -step))
-            .child(
-                div()
-                    .min_w(px(58.))
-                    .text_center()
-                    .text_sm()
-                    .child(format!("{value}{unit}")),
-            )
-            .child(button("+", step))
     }
 }

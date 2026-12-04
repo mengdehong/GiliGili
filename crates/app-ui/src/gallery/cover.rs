@@ -5,7 +5,7 @@ use gpui_kit::{
     ClipboardItem, Context, Div, FontWeight, MouseButton, ObjectFit, Pixels, Point, Stateful, Task,
     Window,
     base::{SelectableText, TextSelection},
-    component::{Disableable, button::Button},
+    component::{Disableable, WindowExt, button::Button},
     div,
     prelude::*,
     px, rgb, rgba,
@@ -139,7 +139,7 @@ impl Panel {
 }
 
 impl Gallery {
-    fn add_cover_to_watch_later(&mut self, cx: &mut Context<Self>) {
+    fn add_cover_to_watch_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Content::Cover(panel) = &mut self.content else {
             return;
         };
@@ -158,15 +158,22 @@ impl Gallery {
         let id = panel.cover.id.clone();
         panel.later = Later::Adding;
         cx.notify();
-        cx.spawn(async move |view, cx| {
+        cx.spawn_in(window, async move |view, cx| {
+            let submitted = id.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move { client.add_watch_later(&id) })
                 .await;
-            let _ = view.update(cx, |view, cx| {
-                if let Content::Cover(panel) = &mut view.content {
+            let _ = view.update_in(cx, |view, window, cx| {
+                if let Content::Cover(panel) = &mut view.content
+                    && panel.cover.id == submitted
+                    && matches!(panel.later, Later::Adding)
+                {
                     panel.later = match result {
-                        Ok(()) => Later::Added,
+                        Ok(()) => {
+                            window.push_notification("已加入稍后再看", cx);
+                            Later::Added
+                        }
                         Err(error) => Later::Failed(error.to_string()),
                     };
                     cx.notify();
@@ -185,7 +192,6 @@ impl Gallery {
         let link = panel.photo().still.clone();
         let open = match panel.later {
             Later::Adding => "正在添加…",
-            Later::Added => "已加入稍后再看",
             _ => "加入稍后再看",
         };
         div()
@@ -269,8 +275,8 @@ impl Gallery {
                                                 panel.later,
                                                 Later::Adding | Later::Added
                                             ))
-                                            .on_click(cx.listener(|gallery, _, _, cx| {
-                                                gallery.add_cover_to_watch_later(cx)
+                                            .on_click(cx.listener(|gallery, _, window, cx| {
+                                                gallery.add_cover_to_watch_later(window, cx)
                                             })),
                                     )
                                     .child(Button::new("close-cover").label("关闭").on_click(
