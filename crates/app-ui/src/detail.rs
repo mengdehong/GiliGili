@@ -68,11 +68,10 @@ use crate::{
     shutdown,
     ui::{
         self, Load, Palette,
-        player::{self, MediaLayout},
+        player::{self, MediaLayout, volume::VolumeControl},
         split::{HandleEdge, horizontal_split_handle},
         theme::player as player_color,
     },
-    volume_control,
 };
 pub use danmaku::DanmakuPreferences;
 use danmaku::DanmakuState;
@@ -347,7 +346,6 @@ pub struct DetailView {
     season: Option<SeasonPlayback>,
     media: MediaState,
     media_prefs: MediaPrefs,
-    volume_slider: Entity<SliderState>,
     download_panel: Option<Entity<DownloadPanel>>,
     episode_queue: EpisodeQueue,
     sidebar_tab: Option<SidebarTab>,
@@ -366,7 +364,7 @@ pub struct DetailView {
     pressed_keys: PressedKeys,
     speed_wheel: chrome::SpeedWheel,
     playback_scroll: PlaybackScroll,
-    volume_input: volume_control::VolumeInput,
+    volume: VolumeControl,
     fullscreen: Fullscreen,
     hint: ui::player::Hint,
     theater: bool,
@@ -404,7 +402,6 @@ pub struct DetailView {
     sidebar_width: Option<f32>,
     palette: Palette,
     _slider_events: Subscription,
-    _volume_events: Subscription,
     _shutdown_events: Subscription,
     _input_events: [Subscription; 3],
 }
@@ -543,8 +540,7 @@ impl DetailView {
             .zip(source.video_link())
             .map(|(anchor, link)| (link.id.clone(), anchor));
         let media_prefs = MediaPrefs::default();
-        let (volume_slider, volume_events) =
-            volume_control::attach(media_prefs.volume, window, cx, Self::adjust_volume);
+        let volume = VolumeControl::new(media_prefs.volume, window, cx, Self::on_volume_action);
         let shutdown_events = cx.observe(&timer, |_, _, cx| cx.notify());
         let mut view = Self {
             api: crate::application(cx),
@@ -556,7 +552,6 @@ impl DetailView {
             season: None,
             media: MediaState::default(),
             media_prefs,
-            volume_slider,
             download_panel: None,
             episode_queue: EpisodeQueue::new(playlist, play_now),
             sidebar_tab: None,
@@ -575,7 +570,7 @@ impl DetailView {
             pressed_keys: PressedKeys::default(),
             speed_wheel: chrome::SpeedWheel::default(),
             playback_scroll: PlaybackScroll::default(),
-            volume_input: volume_control::VolumeInput::default(),
+            volume,
             fullscreen: Fullscreen::default(),
             hint: ui::player::Hint::default(),
             theater: false,
@@ -613,7 +608,6 @@ impl DetailView {
             sidebar_width: None,
             palette: Palette::LIGHT,
             _slider_events: slider_events,
-            _volume_events: volume_events,
             _shutdown_events: shutdown_events,
             _input_events: input_events,
         };
@@ -792,7 +786,7 @@ impl DetailView {
         };
         let lookup_part = !part_candidates.is_empty();
         self.cancel_player_input(cx);
-        self.volume_input = volume_control::VolumeInput::default();
+        self.volume.reset_input();
         self.paused_while_hidden = false;
         self.fullscreen.pending = self.options.enter_fullscreen && !self.media.audio_only;
         self.cancel_segment_preview();
@@ -1183,7 +1177,7 @@ impl DetailView {
         self.play_on_load = false;
         self.download_panel = None;
         self.cancel_player_input(cx);
-        self.volume_input = volume_control::VolumeInput::default();
+        self.volume.reset_input();
         self.paused_while_hidden = false;
         self.fullscreen = Fullscreen::default();
         self.hint.clear();

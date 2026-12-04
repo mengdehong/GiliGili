@@ -1,3 +1,5 @@
+pub(crate) mod volume;
+
 use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{

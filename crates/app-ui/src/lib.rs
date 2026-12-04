@@ -32,7 +32,6 @@ mod shutdown;
 mod space_account_view;
 mod space_view;
 mod ui;
-mod volume_control;
 mod webview;
 
 use std::{

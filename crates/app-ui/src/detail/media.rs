@@ -30,7 +30,10 @@ use media_core::source::LocalMedia;
 use crate::{
     CurrentSettings,
     preferences::media::{MediaChange, MediaPrefs, StreamPrefs},
-    ui, volume_control,
+    ui::{
+        self,
+        player::volume::{VolumeAction, VolumeChange},
+    },
 };
 use media_core::{
     playback::{Command, HardwareDecode, Phase, SuperResolution},
@@ -231,10 +234,8 @@ impl DetailView {
         self.media_prefs = prefs;
         let volume = self.player_volume();
         if previous != volume {
-            self.volume_slider.update(cx, |slider, cx| {
-                slider.set_value(volume_control::fraction(volume), window, cx);
-            });
-            self.apply_player_volume(previous.level, cx);
+            self.volume.sync_slider(self.media_prefs.volume, window, cx);
+            self.apply_volume_change(VolumeChange::between(previous.level, volume.level), cx);
         }
         let super_resolution = self.super_resolution(cx);
         if previous_super_resolution != super_resolution
@@ -270,57 +271,34 @@ impl DetailView {
     }
 
     pub(super) fn player_volume(&self) -> media_core::playback::Volume {
-        self.volume_input.effective(self.media_prefs.volume)
+        self.volume.effective(self.media_prefs.volume)
     }
 
-    pub(super) fn step_player_volume(
+    pub(super) fn on_volume_action(
         &mut self,
-        delta: f32,
+        action: VolumeAction,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(fraction) = self.volume_input.stepped(self.media_prefs.volume, delta) else {
-            return;
-        };
-        self.volume_slider
-            .update(cx, |slider, cx| slider.set_value(fraction, window, cx));
-        self.adjust_volume(fraction, true, cx);
+        let change = self
+            .volume
+            .apply(action, &mut self.media_prefs.volume, window, cx);
+        self.apply_volume_change(change, cx);
     }
 
-    pub(super) fn toggle_player_mute(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let previous = self.player_volume().level;
-        self.volume_input.muted = !self.volume_input.muted;
-        let volume = self.player_volume();
-        self.volume_slider.update(cx, |slider, cx| {
-            slider.set_value(volume_control::fraction(volume), window, cx);
-        });
-        self.apply_player_volume(previous, cx);
-    }
-
-    pub(super) fn adjust_volume(&mut self, fraction: f32, commit: bool, cx: &mut Context<Self>) {
-        let previous = self.player_volume().level;
-        let limit = self.media_prefs.volume.limit;
-        let level = (fraction.clamp(0., 1.) * f32::from(limit)).round() as u16;
-        self.volume_input.muted = false;
-        self.media_prefs.volume.level = level;
-        self.apply_player_volume(previous, cx);
-        if commit {
+    fn apply_volume_change(&mut self, change: VolumeChange, cx: &mut Context<Self>) {
+        if let Some(level) = change.level {
+            if let Playback::Active { player, .. } = &self.playback {
+                player.send(Command::SetVolume(level));
+            }
+            if change.mute_changed {
+                self.sync_subtitles(cx);
+            }
+            cx.notify();
+        }
+        if let Some(level) = change.committed {
             cx.emit(MediaChange::Volume(level));
         }
-    }
-
-    fn apply_player_volume(&mut self, previous: u16, cx: &mut Context<Self>) {
-        let level = self.player_volume().level;
-        if previous == level {
-            return;
-        }
-        if let Playback::Active { player, .. } = &self.playback {
-            player.send(Command::SetVolume(level));
-        }
-        if (previous == 0) != (level == 0) {
-            self.sync_subtitles(cx);
-        }
-        cx.notify();
     }
 
     pub fn playing_vod(&self) -> bool {

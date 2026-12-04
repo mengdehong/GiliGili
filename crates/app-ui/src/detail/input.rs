@@ -11,7 +11,7 @@ use media_core::playback::NORMAL_RATE;
 
 use crate::{
     shortcuts::{Shortcut, ShortcutBindings, release_key},
-    volume_control,
+    ui::player::volume::{STEP, VolumeAction},
 };
 
 use super::{DetailView, Playback, Screenshot, fullscreen::HoldTrigger, timestamp};
@@ -119,7 +119,7 @@ impl ScrollAction {
                 Some(Self::Seek(f64::from(delta.x) * 0.75))
             }
             ScrollDelta::Lines(delta) if wheel_volume && delta.y != 0. => {
-                Some(Self::Volume(delta.y.signum() * volume_control::STEP))
+                Some(Self::Volume(delta.y.signum() * STEP))
             }
             ScrollDelta::Pixels(delta) => {
                 let [x, y] = [f32::from(delta.x), f32::from(delta.y)];
@@ -359,8 +359,8 @@ impl DetailView {
                 self.change_fullscreen(FullscreenMode::InApp, window, cx)
             }
             Shortcut::Theater if self.theater_available(window) => self.toggle_theater(window, cx),
-            Shortcut::VolumeUp => self.step_player_volume(volume_control::STEP, window, cx),
-            Shortcut::VolumeDown => self.step_player_volume(-volume_control::STEP, window, cx),
+            Shortcut::VolumeUp => self.on_volume_action(VolumeAction::Step(STEP), window, cx),
+            Shortcut::VolumeDown => self.on_volume_action(VolumeAction::Step(-STEP), window, cx),
             Shortcut::SeekBackward => self.seek(-self.settings.seek_seconds, cx),
             Shortcut::SeekForward if matches!(self.playback, Playback::Active { .. }) => {
                 match &mut self.held_key {
@@ -381,7 +381,7 @@ impl DetailView {
             Shortcut::RateNormal => self.set_shortcut_rate(NORMAL_RATE, cx),
             Shortcut::RateDouble => self.set_shortcut_rate(200, cx),
             Shortcut::Danmaku => self.toggle_danmaku(cx),
-            Shortcut::Mute => self.toggle_player_mute(window, cx),
+            Shortcut::Mute => self.on_volume_action(VolumeAction::ToggleMute, window, cx),
             Shortcut::Pip if !fullscreen => self.enter_pip(window, cx),
             Shortcut::Screenshot if !self.media.audio_only => self.take_screenshot(window, cx),
             Shortcut::Rotate if !self.media.audio_only => self.rotate_clockwise(cx),
@@ -525,7 +525,7 @@ impl DetailView {
         ) {
             ScrollDispatch::Action(ScrollAction::Volume(delta)) if !self.is_theater(window) => {
                 self.playback_scroll.seek_origin = None;
-                self.step_player_volume(delta, window, cx);
+                self.on_volume_action(VolumeAction::Step(delta), window, cx);
                 if !self.player_window.in_pip() {
                     self.player_hint(format!("音量 {}%", self.player_volume().level), window, cx);
                 }

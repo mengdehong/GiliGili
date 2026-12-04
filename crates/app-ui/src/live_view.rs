@@ -30,8 +30,13 @@ use crate::{
     media_session::{self, Command as MediaCommand},
     preferences::media::{MediaChange, MediaPrefs},
     shutdown,
-    ui::{Palette, player::MenuHover},
-    volume_control,
+    ui::{
+        Palette,
+        player::{
+            MenuHover,
+            volume::{VolumeAction, VolumeControl},
+        },
+    },
 };
 use media_core::playback::{Command, Phase, Player, Status, Update};
 
@@ -128,7 +133,7 @@ pub struct LiveView {
     fullscreen_button_focus: FocusHandle,
     fullscreen_focus: Option<FocusHandle>,
     hint: crate::ui::player::Hint,
-    volume_input: volume_control::VolumeInput,
+    volume: VolumeControl,
     screenshot: Option<Task<()>>,
     fit: PictureFit,
     streams: Option<AvailableStreams>,
@@ -143,13 +148,11 @@ pub struct LiveView {
     media_notification: Option<async_channel::Sender<()>>,
     prefs: MediaPrefs,
     accounts: LiveAccounts,
-    volume_slider: Entity<gpui_kit::component::slider::SliderState>,
     palette: Palette,
     width: f32,
     height: f32,
     chat_width: Option<f32>,
     timer: Entity<shutdown::Timer>,
-    _volume_events: Subscription,
     _timer_events: Subscription,
     _input_events: [Subscription; 2],
 }
@@ -181,8 +184,7 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (volume_slider, volume_events) =
-            volume_control::attach(prefs.volume, window, cx, Self::adjust_volume);
+        let volume = VolumeControl::new(prefs.volume, window, cx, Self::on_volume_action);
         let timer_events = cx.observe(&timer, |_, _, cx| cx.notify());
         let focus = cx.focus_handle().tab_stop(true);
         let input_events = [
@@ -211,7 +213,7 @@ impl LiveView {
             fullscreen_button_focus: cx.focus_handle().tab_stop(true),
             fullscreen_focus: None,
             hint: Default::default(),
-            volume_input: volume_control::VolumeInput::default(),
+            volume,
             screenshot: None,
             fit: PictureFit::Auto,
             streams: None,
@@ -226,13 +228,11 @@ impl LiveView {
             media_notification: None,
             prefs,
             accounts: LiveAccounts::current(cx),
-            volume_slider,
             palette: Palette::LIGHT,
             width: f32::from(window.viewport_size().width),
             height: f32::from(window.viewport_size().height),
             chat_width: None,
             timer,
-            _volume_events: volume_events,
             _timer_events: timer_events,
             _input_events: input_events,
         }
@@ -247,9 +247,7 @@ impl LiveView {
     pub fn activate(&mut self, prefs: MediaPrefs, window: &mut Window, cx: &mut Context<Self>) {
         self.prefs = prefs;
         self.accounts = LiveAccounts::current(cx);
-        self.volume_slider.update(cx, |slider, cx| {
-            slider.set_value(volume_control::fraction(self.player_volume()), window, cx);
-        });
+        self.volume.sync_slider(self.prefs.volume, window, cx);
         window.focus(&self.focus, cx);
         if matches!(self.state, State::Idle) {
             self.load(window, cx);
@@ -302,7 +300,7 @@ impl LiveView {
         self.controls_timer.take();
         self.fullscreen_focus = None;
         self.hint.clear();
-        self.volume_input = volume_control::VolumeInput::default();
+        self.volume.reset_input();
         self.screenshot.take();
         self.state = State::Idle;
         self.streams = None;
@@ -376,46 +374,26 @@ impl LiveView {
     }
 
     fn player_volume(&self) -> media_core::playback::Volume {
-        self.volume_input.effective(self.prefs.volume)
+        self.volume.effective(self.prefs.volume)
     }
 
-    fn step_player_volume(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(fraction) = self.volume_input.stepped(self.prefs.volume, delta) else {
-            return;
-        };
-        self.volume_slider
-            .update(cx, |slider, cx| slider.set_value(fraction, window, cx));
-        self.adjust_volume(fraction, true, cx);
-    }
-
-    fn toggle_player_mute(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let previous = self.player_volume().level;
-        self.volume_input.muted = !self.volume_input.muted;
-        let volume = self.player_volume();
-        self.volume_slider.update(cx, |slider, cx| {
-            slider.set_value(volume_control::fraction(volume), window, cx);
-        });
-        self.apply_player_volume(previous, cx);
-    }
-
-    fn adjust_volume(&mut self, fraction: f32, commit: bool, cx: &mut Context<Self>) {
-        let previous = self.player_volume().level;
-        self.volume_input.muted = false;
-        let level = (fraction.clamp(0., 1.) * f32::from(self.prefs.volume.limit)).round() as u16;
-        self.prefs.volume.level = level;
-        self.apply_player_volume(previous, cx);
-        if commit {
-            cx.emit(MediaChange::Volume(level));
-        }
-    }
-
-    fn apply_player_volume(&mut self, previous: u16, cx: &mut Context<Self>) {
-        let level = self.player_volume().level;
-        if previous != level {
+    fn on_volume_action(
+        &mut self,
+        action: VolumeAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let change = self
+            .volume
+            .apply(action, &mut self.prefs.volume, window, cx);
+        if let Some(level) = change.level {
             if let Some(active) = self.active() {
                 active.player.send(Command::SetVolume(level));
             }
             cx.notify();
+        }
+        if let Some(level) = change.committed {
+            cx.emit(MediaChange::Volume(level));
         }
     }
 

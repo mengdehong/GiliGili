@@ -6,7 +6,7 @@ use crate::{
         screenshot::save_png,
     },
     shortcuts::Shortcut,
-    volume_control,
+    ui::player::volume::{STEP, VolumeAction},
 };
 
 use super::LiveView;
@@ -156,10 +156,10 @@ impl LiveView {
             Shortcut::InAppFullscreen if !self.audio_only => {
                 self.change_fullscreen(FullscreenMode::InApp, window, cx)
             }
-            Shortcut::VolumeUp => self.step_player_volume(volume_control::STEP, window, cx),
-            Shortcut::VolumeDown => self.step_player_volume(-volume_control::STEP, window, cx),
+            Shortcut::VolumeUp => self.on_volume_action(VolumeAction::Step(STEP), window, cx),
+            Shortcut::VolumeDown => self.on_volume_action(VolumeAction::Step(-STEP), window, cx),
             Shortcut::Danmaku => self.toggle_danmaku(cx),
-            Shortcut::Mute => self.toggle_player_mute(window, cx),
+            Shortcut::Mute => self.on_volume_action(VolumeAction::ToggleMute, window, cx),
             Shortcut::Pip if !fullscreen && !self.audio_only => {
                 self.player_window.enter(window, cx)
             }
@@ -209,7 +209,7 @@ impl LiveView {
         if let Some(ScrollAction::Volume(delta)) =
             ScrollAction::from_event(event, self.prefs.wheel_volume, size)
         {
-            self.step_player_volume(delta, window, cx);
+            self.on_volume_action(VolumeAction::Step(delta), window, cx);
             return true;
         }
         false

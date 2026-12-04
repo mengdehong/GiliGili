@@ -26,11 +26,14 @@ use crate::{
     shortcuts::{Shortcut, ShortcutBindings},
     shutdown,
     ui::{
-        self, Palette, player,
+        self, Palette,
+        player::{
+            self,
+            volume::{MENU_WIDTH, VolumeMenu},
+        },
         split::{HandleEdge, horizontal_split_handle},
         theme::player as color,
     },
-    volume_control,
 };
 
 use super::{AvailableStreams, CdnChoice, LiveView, Panel, Phase, State, ToolPage};
@@ -817,35 +820,22 @@ impl LiveView {
         palette: Palette,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let volume = self.player_volume();
-        let label = volume_control::label(volume);
-        let open = self.panel == Some(Panel::Volume);
-        let scroll = || {
-            volume_control::scroll_listener(self.prefs.wheel_volume, Self::step_player_volume, cx)
-        };
-        let trigger = player::icon_control(
-            "player-volume-button",
-            if volume.level == 0 {
-                "sound-off"
-            } else {
-                "sound-high"
+        let (trigger, content) = self.volume.menu(
+            self.prefs.volume,
+            VolumeMenu {
+                open: self.panel == Some(Panel::Volume),
+                wheel_volume: self.prefs.wheel_volume,
+                palette,
             },
-            label.clone(),
+            |id, icon, label| {
+                player::icon_control(id, icon, label.clone(), cx)
+                    .when(self.panel.is_none(), |trigger| trigger.tooltip(label))
+            },
+            Self::on_volume_action,
             cx,
-        )
-        .when(self.panel.is_none(), |trigger| trigger.tooltip(label))
-        .when(open, |trigger| trigger.on_scroll(scroll()));
-        let content = open.then(|| {
-            Self::player_menu_scroll("live-volume-options", 180., available).child(
-                volume_control::menu(
-                    volume,
-                    &self.volume_slider,
-                    palette,
-                    Self::toggle_player_mute,
-                    cx,
-                )
-                .on_scroll(scroll()),
-            )
+        );
+        let content = content.map(|content| {
+            Self::player_menu_scroll("live-volume-options", MENU_WIDTH, available).child(content)
         });
         self.playback_popover(Panel::Volume, trigger, content, cx)
     }

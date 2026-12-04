@@ -14,8 +14,13 @@ use media_core::playback::{Phase, Status};
 use crate::{
     CurrentSettings,
     shortcuts::{PLAYER, Shortcut, display_key},
-    ui::{player, theme::player as player_color},
-    volume_control,
+    ui::{
+        player::{
+            self,
+            volume::{MENU_WIDTH, VolumeMenu},
+        },
+        theme::player as player_color,
+    },
 };
 
 use super::{DetailView, Progress};
@@ -409,41 +414,23 @@ impl DetailView {
     }
 
     fn volume_menu(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
-        let volume = self.player_volume();
-        let muted = volume.level == 0;
-        let open = self.control_panel == Some(ControlPanel::Volume);
-        let scroll = || {
-            volume_control::scroll_listener(
-                self.media_prefs.wheel_volume,
-                Self::step_player_volume,
-                cx,
-            )
-        };
-        let trigger = self
-            .control_icon(
-                "player-volume-button",
-                if muted { "sound-off" } else { "sound-high" },
-                volume_control::label(volume),
-                Some(Shortcut::Mute),
-                cx,
-            )
-            .when(open, |trigger| trigger.on_scroll(scroll()));
-        let content = open.then(|| {
-            volume_control::menu(
-                volume,
-                &self.volume_slider,
-                self.palette,
-                Self::toggle_player_mute,
-                cx,
-            )
-            .on_scroll(scroll())
-        });
+        let (trigger, content) = self.volume.menu(
+            self.media_prefs.volume,
+            VolumeMenu {
+                open: self.control_panel == Some(ControlPanel::Volume),
+                wheel_volume: self.media_prefs.wheel_volume,
+                palette: self.palette,
+            },
+            |id, icon, label| self.control_icon(id, icon, label, Some(Shortcut::Mute), cx),
+            Self::on_volume_action,
+            cx,
+        );
         self.control_popover(
             "player-volume",
             ControlPanel::Volume,
             false,
             trigger,
-            width.min(180.),
+            width.min(MENU_WIDTH),
             content,
             cx,
         )
