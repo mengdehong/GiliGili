@@ -125,3 +125,6 @@ taffy = { opt-level = 2 }
 
 [profile.release.package.giligili]
 strip = "symbols"
+
+[profile.release.package.app-ui]
+opt-level = "s"
