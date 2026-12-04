@@ -87,6 +87,10 @@ jobs:
             version=$(sed -n '/^\[workspace.package\]$/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
             test "$GITHUB_REF_NAME" = "v$version"
           fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            rustup set default-host "$RUST_TARGET"
+            export CARGO_PROFILE_RELEASE_LTO=thin
+          fi
           rustup toolchain install --profile minimal --no-self-update
           rustup target add "$RUST_TARGET"
           cargo build --locked --release --package giligili --bin giligili --target "$RUST_TARGET" \
