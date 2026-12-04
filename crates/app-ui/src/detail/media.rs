@@ -49,7 +49,7 @@ pub(super) enum ResolvedPlayback {
 pub(super) struct MediaState {
     pub(super) audio_only: bool,
     streams: Option<SelectedStreams>,
-    super_resolution: Option<SuperResolution>,
+    pub(super) super_resolution: Option<SuperResolution>,
     cdn: Option<CdnSelection>,
     translation: translation::TranslationState,
 }

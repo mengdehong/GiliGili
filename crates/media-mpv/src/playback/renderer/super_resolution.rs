@@ -1,4 +1,6 @@
-use std::{ffi::CString, fs, os::unix::ffi::OsStrExt, path::Path, ptr};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+use std::{ffi::CString, fs, path::Path, ptr};
 
 use libmpv2::Mpv;
 use libmpv2_sys as sys;
@@ -99,9 +101,17 @@ fn needs_upscaling(output: [u32; 2], source: [u32; 2], max_texture_size: u32) ->
 
 fn set_shader(mpv: &Mpv, path: Option<&Path>) -> Result<(), String> {
     let path = path
-        .map(|path| CString::new(path.as_os_str().as_bytes()))
-        .transpose()
-        .map_err(|error| error.to_string())?;
+        .map(|path| {
+            #[cfg(unix)]
+            let bytes = path.as_os_str().as_bytes();
+            #[cfg(windows)]
+            let bytes = path
+                .to_str()
+                .ok_or("播放器无法识别 shader 路径")?
+                .as_bytes();
+            CString::new(bytes).map_err(|error| error.to_string())
+        })
+        .transpose()?;
     let mut value = path.as_ref().map(|path| sys::mpv_node {
         u: sys::mpv_node__bindgen_ty_1 {
             string: path.as_ptr().cast_mut(),
