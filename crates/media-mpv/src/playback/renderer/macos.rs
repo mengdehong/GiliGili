@@ -438,7 +438,7 @@ impl Framebuffer {
 }
 
 fn render(context: &RenderContext<'_>, mut fbo: Option<sys::mpv_opengl_fbo>) -> Result<(), String> {
-    let mut block = 0;
+    let mut block_for_target_time = i32::from(fbo.is_some());
     let mut skip = 1;
     let target = match &mut fbo {
         Some(fbo) => param(
@@ -454,7 +454,7 @@ fn render(context: &RenderContext<'_>, mut fbo: Option<sys::mpv_opengl_fbo>) -> 
         target,
         param(
             sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
-            ptr::from_mut(&mut block).cast(),
+            ptr::from_mut(&mut block_for_target_time).cast(),
         ),
         end_param(),
     ])

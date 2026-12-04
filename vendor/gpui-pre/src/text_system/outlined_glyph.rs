@@ -107,20 +107,20 @@ impl TextSystem {
                         subpixel_variant: phase,
                         ..params.glyph.clone()
                     };
-                    let bounds = self.raster_bounds(&glyph)?;
+                    let mut bounds = self.raster_bounds(&glyph)?;
                     let bytes = if bounds.is_zero() {
                         Vec::new()
                     } else {
                         let (size, bytes) =
                             self.platform_text_system.rasterize_glyph(&glyph, bounds)?;
                         anyhow::ensure!(
-                            size == bounds.size
-                                && bytes.len()
-                                    == usize::from(size.width)
-                                        * usize::from(size.height)
-                                        * bytes_per_pixel,
+                            bytes.len()
+                                == usize::from(size.width)
+                                    * usize::from(size.height)
+                                    * bytes_per_pixel,
                             "unexpected outline glyph raster size"
                         );
+                        bounds.size = size;
                         bytes
                     };
                     entry.insert(GlyphMask { bounds, bytes })
