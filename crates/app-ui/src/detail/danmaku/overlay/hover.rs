@@ -1,23 +1,29 @@
 use std::{cell::RefCell, num::NonZeroU64, ops::Range, rc::Rc};
 
 use gpui_kit::{
-    App, AvailableSpace, Bounds, DispatchPhase, Hitbox, HitboxBehavior, IntoElement,
+    App, AvailableSpace, Bounds, DispatchPhase, Hitbox, HitboxBehavior, IntoElement, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Styled,
-    WeakEntity, Window, canvas, point, px, size,
+    WeakEntity, Window, black, canvas, div, fill, point, prelude::*, px, size,
 };
 
-use super::super::panel::{HOVER_HEIGHT, HOVER_WIDTH};
-use super::{DetailView, State};
+use super::super::panel::HOVER_HEIGHT;
+use super::{DetailView, Placement, State};
+
+const HOVER_GAP: Pixels = px(6.);
 
 #[derive(Clone, Copy)]
 pub(super) struct Hover {
     pub(super) id: NonZeroU64,
-    pub(super) origin: Point<Pixels>,
+    pub(super) placement: Placement,
     text: Bounds<Pixels>,
     anchor: Point<Pixels>,
 }
 
 impl Hover {
+    fn highlight(self) -> Bounds<Pixels> {
+        self.text.dilate(px(2.))
+    }
+
     fn moving_to_menu(self, position: Point<Pixels>, menu: Option<Bounds<Pixels>>) -> bool {
         let Some(menu) = menu else {
             return false;
@@ -36,25 +42,22 @@ impl Hover {
             && position.x <= right + (menu.right() - right) * fraction
     }
 
-    fn menu(self, clip: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
-        let width = px(HOVER_WIDTH);
-        let height = px(HOVER_HEIGHT);
-        if clip.size.width < width || clip.size.height < height {
-            return None;
-        }
-        let x = (self.text.center().x - width / 2.).clamp(clip.left(), clip.right() - width);
-        let y = if self.text.bottom() + height <= clip.bottom() {
-            self.text.bottom()
+    fn menu_top(self, clip: Bounds<Pixels>) -> Option<(Pixels, bool)> {
+        let text = self.highlight();
+        let height = HOVER_GAP + HOVER_HEIGHT;
+        if text.bottom() + height <= clip.bottom() {
+            Some((text.bottom(), false))
+        } else if text.top() - height >= clip.top() {
+            Some((text.top() - height, true))
         } else {
-            (self.text.top() - height).max(clip.top())
-        };
-        Some(Bounds::new(point(x, y), size(width, height)))
+            None
+        }
     }
 }
 
 struct Drawn {
     id: Option<NonZeroU64>,
-    origin: Point<Pixels>,
+    placement: Placement,
     bounds: Bounds<Pixels>,
     sprites: Range<usize>,
 }
@@ -112,10 +115,16 @@ impl Interaction {
     pub(super) fn record(
         &mut self,
         id: Option<NonZeroU64>,
-        origin: Point<Pixels>,
+        placement: Placement,
         window: &mut Window,
         paint: impl FnOnce(&mut Window),
     ) {
+        if let Some(hover) = self.hover.filter(|hover| Some(hover.id) == id) {
+            let highlight = hover.highlight();
+            window.paint_quad(
+                fill(highlight, black().opacity(0.35)).corner_radii(highlight.size.height / 2.),
+            );
+        }
         let first = self.sprites.len();
         window.with_sprite_bounds(&mut self.sprites, paint);
         let sprites = first..self.sprites.len();
@@ -126,7 +135,7 @@ impl Interaction {
         {
             self.drawn.push(Drawn {
                 id,
-                origin,
+                placement,
                 bounds,
                 sprites,
             });
@@ -141,7 +150,7 @@ impl Interaction {
             .find(|item| item.contains(position, &self.sprites, px(0.)))?;
         Some(Hover {
             id: item.id?,
-            origin: item.origin,
+            placement: item.placement,
             text: item.bounds,
             anchor: position,
         })
@@ -165,10 +174,14 @@ impl Interaction {
                 .drawn
                 .last()
                 .filter(|item| {
+                    let hover = Hover {
+                        text: item.bounds,
+                        ..previous
+                    };
                     let stays = on_menu
                         || (hitbox.is_hovered_ignoring_last_input(window)
-                            && (item.contains(position, &self.sprites, px(2.))
-                                || previous.moving_to_menu(position, menu)));
+                            && (hover.highlight().contains(&position)
+                                || hover.moving_to_menu(position, menu)));
                     held && item.id == Some(previous.id) && stays && window.is_window_hovered()
                 })
                 .map(|item| Hover {
@@ -205,9 +218,7 @@ impl Interaction {
             return false;
         }
         if on_overlay && let Some(hover) = self.hover.as_mut() {
-            if self.drawn.iter().rev().any(|item| {
-                item.id == Some(hover.id) && item.contains(position, &self.sprites, px(2.))
-            }) {
+            if hover.highlight().contains(&position) {
                 hover.anchor = position;
                 return false;
             }
@@ -265,19 +276,34 @@ pub(super) fn controls(
             state.interaction.menu = None;
             let hover = state.interaction.hover?;
             let clip = bounds.intersect(&window.content_mask().bounds);
-            let menu = hover.menu(clip)?;
+            let (top, above) = hover.menu_top(clip)?;
             let owner = owner.upgrade()?;
-            let mut element = owner
-                .read(cx)
-                .danmaku_hover_actions(hover.id, owner.downgrade())
+            let mut element = div()
+                .when_else(
+                    above,
+                    |bridge| bridge.pb(HOVER_GAP),
+                    |bridge| bridge.pt(HOVER_GAP),
+                )
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    owner
+                        .read(cx)
+                        .danmaku_hover_actions(hover.id, owner.downgrade(), cx),
+                )
                 .into_any_element();
-            state.interaction.menu = Some(window.insert_hitbox(menu, HitboxBehavior::Normal));
-            element.prepaint_as_root(
-                menu.origin,
-                menu.size.map(AvailableSpace::Definite),
+            let menu_size = element.layout_as_root(
+                size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
                 window,
                 cx,
             );
+            if menu_size.width > clip.size.width {
+                return None;
+            }
+            let left = (hover.text.center().x - menu_size.width / 2.)
+                .clamp(clip.left(), clip.right() - menu_size.width);
+            let menu = Bounds::new(point(left, top), menu_size);
+            state.interaction.menu = Some(window.insert_hitbox(menu, HitboxBehavior::Normal));
+            element.prepaint_at(menu.origin, window, cx);
             Some((hover.id, element))
         },
         move |_, controls, window, cx: &mut App| {

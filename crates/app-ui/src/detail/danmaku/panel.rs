@@ -2,17 +2,18 @@ use std::{sync::Arc, time::Duration};
 
 use app_core::danmaku::{Action, ActionResult, Danmaku, Mode, UserHash, segment_index};
 use gpui_kit::{
-    App, ClipboardItem, Context, Div, Entity, MouseButton, Pixels, WeakEntity, Window,
+    App, BoxShadow, ClipboardItem, Context, Div, Entity, Pixels, WeakEntity, Window,
     base::input::InputState,
+    black,
     component::{
-        Disableable, Selectable, Sizable, WindowExt,
+        Disableable, Icon, Selectable, Sizable, WindowExt,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         input::Input,
         menu::{ContextMenuExt, PopupMenuItem},
     },
-    div,
+    div, point,
     prelude::*,
-    px, rgb, uniform_list,
+    px, rgb, uniform_list, white,
 };
 
 use super::{DanmakuPreferences, Fetch, Id, SEGMENT_SECONDS, SegmentRequest};
@@ -41,9 +42,8 @@ const REPORT_REASONS: [(i32, &str); 13] = [
     (11, "其他"),
 ];
 
-pub(super) const HOVER_WIDTH: f32 = 238.;
-const HOVER_ROW_HEIGHT: f32 = 30.;
-pub(super) const HOVER_HEIGHT: f32 = HOVER_ROW_HEIGHT * 2.;
+pub(super) const HOVER_HEIGHT: Pixels = px(30.);
+const HOVER_BUTTON_HEIGHT: Pixels = px(24.);
 pub(super) const TOOLBAR_RADIUS: Pixels = px(6.);
 pub(super) const INACTIVE_OPACITY: f32 = 0.74;
 
@@ -616,78 +616,117 @@ impl DetailView {
         }))
     }
 
-    pub(super) fn danmaku_hover_actions(&self, id: Id, view: WeakEntity<Self>) -> Div {
+    pub(super) fn danmaku_hover_actions(&self, id: Id, view: WeakEntity<Self>, cx: &App) -> Div {
         let copy_view = view.clone();
         let like_view = view.clone();
-        let hover_button = |button: Button| button.w(px(HOVER_WIDTH / 2.)).h(px(HOVER_ROW_HEIGHT));
+        let liked = self.danmaku_liked(id);
+        let ink = rgb(0xf4f5f7);
+        let edge = white().opacity(0.12);
+        let danger = rgb(0xffaaaa);
+        let primary = ButtonCustomVariant::new(cx)
+            .foreground(ink.into())
+            .hover(ink.opacity(0.10).into())
+            .active(ink.opacity(0.16).into());
+        let secondary = ButtonCustomVariant::new(cx)
+            .foreground(ink.opacity(0.70).into())
+            .hover_foreground(danger.into())
+            .hover(danger.opacity(0.10).into())
+            .active(danger.opacity(0.16).into());
+        let hover_button = |element, label: &'static str, icon, variant| {
+            Button::new((element, id.get()))
+                .xsmall()
+                .custom(variant)
+                .h(HOVER_BUTTON_HEIGHT)
+                .px(px(6.))
+                .rounded(px(4.))
+                .accessibility_label(label)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_size(px(12.))
+                        .whitespace_nowrap()
+                        .child(
+                            Icon::empty()
+                                .path(format!("iconoir/{icon}.svg"))
+                                .with_size(px(13.)),
+                        )
+                        .child(label),
+                )
+        };
         div()
             .flex()
-            .flex_col()
-            .size_full()
-            .rounded_md()
-            .bg(rgb(self.palette.popover))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .items_center()
+            .gap(px(2.))
+            .px(px(3.))
+            .h(HOVER_HEIGHT)
+            .rounded(px(7.))
+            .bg(rgb(0x16181d).opacity(0.90))
+            .border_1()
+            .border_color(edge)
+            .shadow(vec![BoxShadow {
+                color: black().opacity(0.36),
+                offset: point(px(0.), px(2.)),
+                blur_radius: px(9.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
             .child(
-                div()
-                    .flex()
-                    .child(hover_button(
-                        self.danmaku_like_button(("danmaku-hover-like", id.get()), id)
-                            .on_click(move |_, window, cx| {
-                                cx.stop_propagation();
-                                let _ = like_view.update(cx, |view, cx| {
-                                    if view.hovered_danmaku(id, cx).is_some() {
-                                        view.toggle_danmaku_like(id, window, cx);
-                                    }
-                                });
-                            }),
-                    ))
-                    .child(hover_button(
-                        panel_button(("danmaku-hover-copy", id.get()), "复制").on_click(
-                            move |_, _, cx| {
-                                cx.stop_propagation();
-                                let _ = copy_view.update(cx, |view, cx| {
-                                    if let Some(row) = view.hovered_danmaku(id, cx) {
-                                        copy_danmaku(row.display_text(), cx);
-                                    }
-                                });
-                            },
-                        ),
-                    )),
+                hover_button(
+                    "danmaku-hover-like",
+                    if liked { "取消点赞" } else { "点赞" },
+                    "thumbs-up",
+                    primary,
+                )
+                .toggled(liked)
+                .disabled(self.danmaku.write.is_some())
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    let _ = like_view.update(cx, |view, cx| {
+                        if view.hovered_danmaku(id, cx).is_some() {
+                            view.toggle_danmaku_like(id, window, cx);
+                        }
+                    });
+                }),
             )
             .child(
-                div().flex().children(
-                    [
-                        (
-                            BlockContent::Exact,
-                            "分 P 屏蔽同文",
-                            "danmaku-hover-block-exact",
-                        ),
-                        (
-                            BlockContent::Keyword,
-                            "全局屏蔽相似",
-                            "danmaku-hover-block-keyword",
-                        ),
-                    ]
-                    .map(|(action, label, element)| {
-                        let view = view.clone();
-                        hover_button(
-                            panel_button((element, id.get()), label)
-                                .accessibility_label(action.label())
-                                .tooltip(action.label())
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    let _ = view.update(cx, |view, cx| {
-                                        if let Some(row) = view.hovered_danmaku(id, cx) {
-                                            let content = row.display_text().to_owned();
-                                            view.block_danmaku_content(
-                                                &content, action, window, cx,
-                                            );
-                                        }
-                                    });
-                                }),
-                        )
-                    }),
+                hover_button("danmaku-hover-copy", "复制", "copy", primary).on_click(
+                    move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ = copy_view.update(cx, |view, cx| {
+                            if let Some(row) = view.hovered_danmaku(id, cx) {
+                                copy_danmaku(row.display_text(), cx);
+                            }
+                        });
+                    },
                 ),
+            )
+            .child(div().mx(px(2.)).w(px(1.)).h(px(14.)).flex_none().bg(edge))
+            .children(
+                [
+                    (BlockContent::Exact, "本P同文", "danmaku-hover-block-exact"),
+                    (
+                        BlockContent::Keyword,
+                        "全局相似",
+                        "danmaku-hover-block-keyword",
+                    ),
+                ]
+                .map(|(action, label, element)| {
+                    let view = view.clone();
+                    hover_button(element, label, "ban", secondary)
+                        .accessibility_label(action.label())
+                        .tooltip(action.label())
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            let _ = view.update(cx, |view, cx| {
+                                if let Some(row) = view.hovered_danmaku(id, cx) {
+                                    let content = row.display_text().to_owned();
+                                    view.block_danmaku_content(&content, action, window, cx);
+                                }
+                            });
+                        })
+                }),
             )
     }
 

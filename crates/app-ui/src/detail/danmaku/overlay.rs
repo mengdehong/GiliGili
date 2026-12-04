@@ -254,59 +254,35 @@ impl Overlay {
                     layout.update_cues(cues);
                 }
                 layout.update(position, window);
-                let hover = interaction.hover;
+                let hover = interaction.hover.filter(|_| interactive);
                 let mut held = None;
                 if interactive {
                     interaction.begin_frame();
                 }
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    for item in &layout.active {
-                        if position < item.motion.start || position >= item.motion.end {
-                            continue;
-                        }
+                    for item in layout.draw_cues(position, bounds, stable_glyphs) {
                         if let Some(hover) = hover.filter(|hover| item.id == Some(hover.id)) {
-                            held = Some((item, hover.origin));
-                            continue;
-                        }
-                        let x = item.motion.x(position);
-                        let origin = bounds.origin + point(px(x as f32), px(item.motion.y));
-                        item.paint(
-                            origin,
-                            bounds,
-                            mask.as_ref(),
-                            stable_glyphs,
-                            interactive.then_some(&mut *interaction),
-                            window,
-                        );
-                    }
-                    for item in &layout.advanced[layout.advanced_visible.clone()] {
-                        if let Some(text) = &item.text {
-                            let elapsed = position - layout.cues[item.cue].position;
-                            let ([x, y], opacity) = item.motion.sample(elapsed);
-                            let origin = bounds.origin
-                                + point(bounds.size.width * x, bounds.size.height * y);
-                            if !mask
-                                .as_ref()
-                                .is_some_and(|mask| mask.overlaps(text.bounds(origin)))
-                            {
-                                let paint =
-                                    |window: &mut Window| text.paint(origin, opacity, window, cx);
-                                if interactive {
-                                    interaction.record(None, origin, window, paint);
-                                } else {
-                                    paint(window);
-                                }
-                            }
+                            held = Some(DrawCue {
+                                placement: hover.placement,
+                                ..item
+                            });
+                        } else {
+                            item.paint(
+                                bounds,
+                                mask.as_ref(),
+                                interactive.then_some(&mut *interaction),
+                                window,
+                                cx,
+                            );
                         }
                     }
-                    if let Some((item, origin)) = held {
+                    if let Some(item) = &held {
                         item.paint(
-                            origin,
                             bounds,
                             mask.as_ref(),
-                            stable_glyphs,
                             interactive.then_some(&mut *interaction),
                             window,
+                            cx,
                         );
                     }
                 });
@@ -414,10 +390,11 @@ impl Layout {
                 if cue.own && !self.style.massive {
                     self.active.retain(|item| !motion.overlaps(&item.motion));
                 }
-                let id = (motion.velocity != 0.)
-                    .then(|| cue.ids.first().copied())
-                    .flatten();
-                self.active.push(Item { id, text, motion });
+                self.active.push(Item {
+                    id: cue.ids.first().copied(),
+                    text,
+                    motion,
+                });
             }
         }
         self.next = self.next.max(end);
@@ -452,6 +429,48 @@ impl Layout {
         self.advanced_visible = visible;
     }
 
+    fn draw_cues(
+        &self,
+        position: f64,
+        viewport: Bounds<Pixels>,
+        stable_glyphs: bool,
+    ) -> impl Iterator<Item = DrawCue<'_>> {
+        let regular = self.active.iter().filter_map(move |item| {
+            let motion = &item.motion;
+            if position < motion.start || position >= motion.end {
+                return None;
+            }
+            Some(DrawCue {
+                id: item.id,
+                placement: Placement {
+                    origin: viewport.origin + point(px(motion.x(position) as f32), px(motion.y)),
+                    opacity: 1.,
+                },
+                text: DrawText::Regular {
+                    text: &item.text,
+                    stable_glyphs: stable_glyphs && motion.velocity != 0.,
+                },
+            })
+        });
+        let advanced = self.advanced[self.advanced_visible.clone()]
+            .iter()
+            .filter_map(move |item| {
+                let text = item.text.as_ref()?;
+                let cue = &self.cues[item.cue];
+                let ([x, y], opacity) = item.motion.sample(position - cue.position);
+                Some(DrawCue {
+                    id: cue.ids.first().copied(),
+                    placement: Placement {
+                        origin: viewport.origin
+                            + point(viewport.size.width * x, viewport.size.height * y),
+                        opacity,
+                    },
+                    text: DrawText::Advanced(text),
+                })
+            });
+        regular.chain(advanced)
+    }
+
     fn has_animation(&self) -> bool {
         self.active
             .iter()
@@ -472,32 +491,57 @@ struct Item {
     motion: Motion,
 }
 
-impl Item {
+#[derive(Clone, Copy)]
+struct Placement {
+    origin: Point<Pixels>,
+    opacity: f32,
+}
+
+struct DrawCue<'a> {
+    id: Option<NonZeroU64>,
+    placement: Placement,
+    text: DrawText<'a>,
+}
+
+enum DrawText<'a> {
+    Regular { text: &'a Text, stable_glyphs: bool },
+    Advanced(&'a AdvancedText),
+}
+
+impl DrawCue<'_> {
     fn paint(
         &self,
-        origin: Point<Pixels>,
         viewport: Bounds<Pixels>,
         mask: Option<&VisibleMask<'_>>,
-        stable_glyphs: bool,
         interaction: Option<&mut Interaction>,
         window: &mut Window,
+        cx: &App,
     ) {
-        if origin.x >= viewport.right()
-            || origin.x + px(self.motion.width as f32) <= viewport.left()
-            || mask.is_some_and(|mask| mask.overlaps(self.text.bounds(origin)))
-        {
+        let Placement { origin, opacity } = self.placement;
+        if opacity <= 0. {
             return;
         }
-        let paint = |window: &mut Window| {
-            self.text.paint(
-                origin,
-                1.,
-                stable_glyphs && self.motion.velocity != 0.,
-                window,
-            );
+        let text_bounds = match self.text {
+            DrawText::Regular { text, .. } => {
+                if origin.x >= viewport.right() || origin.x + text.width <= viewport.left() {
+                    return;
+                }
+                text.bounds(origin)
+            }
+            DrawText::Advanced(text) => text.bounds(origin),
+        };
+        if mask.is_some_and(|mask| mask.overlaps(text_bounds)) {
+            return;
+        }
+        let paint = |window: &mut Window| match self.text {
+            DrawText::Regular {
+                text,
+                stable_glyphs,
+            } => text.paint(origin, opacity, stable_glyphs, window),
+            DrawText::Advanced(text) => text.paint(origin, opacity, window, cx),
         };
         if let Some(interaction) = interaction {
-            interaction.record(self.id, origin, window, paint);
+            interaction.record(self.id, self.placement, window, paint);
         } else {
             paint(window);
         }
