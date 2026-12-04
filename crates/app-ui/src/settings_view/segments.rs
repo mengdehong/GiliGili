@@ -12,11 +12,12 @@ use gpui_kit::{
     rems,
 };
 
+use crate::ui::settings::{action_footer, form_grid, form_status};
+
 use super::{
     DataSettings, choice, choices,
     controls::{field, numeric_input},
     input_field,
-    layout::{action_footer, form_grid, form_status},
 };
 use crate::MainView;
 

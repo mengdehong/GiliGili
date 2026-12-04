@@ -22,13 +22,15 @@ use crate::{
     messages_view::badge::BadgeSource,
     preferences::MessagePrefs,
     settings_view::{OpenSettings, Section},
-    ui::{Load, Palette},
+    ui::{
+        Load, Palette,
+        settings::{
+            SECTION_GAP, SettingRow, hint, inset_input, row_inset, section, settings_switch,
+        },
+    },
 };
 
-use super::{
-    controls::{inset_input, segmented_control, settings_switch},
-    layout::{SECTION_GAP, hint, row_inset, section, setting_row},
-};
+use super::controls::segmented_control;
 
 const AUDIENCES: [(MessageAudience, &str); 3] = [
     (MessageAudience::Everyone, "所有人"),
@@ -231,18 +233,16 @@ impl MessageSettings {
             .map(|(index, source)| {
                 let mut current = prefs;
                 let checked = *source.flag(&mut current);
-                setting_row(
+                SettingRow::new(
                     source.label(),
-                    None,
                     settings_switch(("toggle-message-badge", index), source.label(), checked, cx)
                         .on_change(cx.listener(move |_, &checked, _, cx| {
                             let mut next = cx.global::<CurrentSettings>().0.messages;
                             *source.flag(&mut next) = checked;
                             cx.emit(EditMessagePrefs(next));
                         })),
-                    false,
-                    cx,
                 )
+                .render(cx)
             });
         let likes = "隐藏“收到的赞”入口";
         let root =
@@ -257,9 +257,8 @@ impl MessageSettings {
                 .child(section(
                     "消息列表",
                     None,
-                    [setting_row(
+                    [SettingRow::new(
                         likes,
-                        None,
                         settings_switch("hide-like-category", likes, prefs.hide_likes, cx)
                             .on_change(cx.listener(|_, &checked, _, cx| {
                                 cx.emit(EditMessagePrefs(MessagePrefs {
@@ -267,9 +266,8 @@ impl MessageSettings {
                                     ..cx.global::<CurrentSettings>().0.messages
                                 }));
                             })),
-                        false,
-                        cx,
-                    )],
+                    )
+                    .render(cx)],
                     cx,
                 ));
         #[cfg(target_os = "linux")]
@@ -278,9 +276,8 @@ impl MessageSettings {
             root.child(section(
                 "系统通知",
                 None,
-                [setting_row(
+                [SettingRow::new(
                     label,
-                    None,
                     settings_switch(
                         "message-notification-preview",
                         label,
@@ -293,9 +290,8 @@ impl MessageSettings {
                             ..cx.global::<CurrentSettings>().0.messages
                         }));
                     })),
-                    false,
-                    cx,
-                )],
+                )
+                .render(cx)],
                 cx,
             ))
         };
@@ -375,13 +371,9 @@ impl MessageSettings {
                         )
                         .into_any_element(),
                     };
-                    setting_row(
-                        setting.title.clone(),
-                        Some(setting.description.clone().into_any_element()),
-                        control,
-                        false,
-                        cx,
-                    )
+                    SettingRow::new(setting.title.clone(), control)
+                        .description(Some(setting.description.clone().into_any_element()))
+                        .render(cx)
                 })
                 .collect(),
         };

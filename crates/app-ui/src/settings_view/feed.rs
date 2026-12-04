@@ -17,10 +17,11 @@ use crate::{
     },
 };
 
+use crate::ui::settings::{action_footer, form_grid, form_status, inset_input};
+
 use super::{
     DataSettings, choices,
-    controls::{field, inset_input, numeric_input},
-    layout::{action_footer, form_grid, form_status},
+    controls::{field, numeric_input},
 };
 
 #[derive(Clone, Copy)]

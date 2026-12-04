@@ -26,11 +26,9 @@ use crate::{
 };
 use media_core::playback::{Buffer, HardwareDecode, SuperResolution, VideoSync, Volume};
 
-use super::{
-    Card, choice,
-    controls::{SELECT_WIDTH, control_border, inset_input},
-    segmented,
-};
+use crate::ui::settings::{control_border, inset_input};
+
+use super::{Card, choice, controls::SELECT_WIDTH, segmented};
 
 type MediaRow = (Card, &'static str, &'static str, AnyElement);
 

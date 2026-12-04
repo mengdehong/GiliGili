@@ -2,7 +2,6 @@ pub(crate) mod controls;
 mod danmaku;
 mod data;
 mod feed;
-pub(crate) mod layout;
 mod maintenance;
 mod media;
 mod messages;
@@ -38,10 +37,7 @@ use gpui_kit::{
     px, rems, rgb,
 };
 
-use controls::{choice, field, inset_input, segmented, settings_switch};
-use layout::{
-    SECTION_GAP, SECTION_PADDING, action_footer, form_status, hint, row_inset, section, setting_row,
-};
+use controls::{choice, field, segmented};
 
 use crate::{
     InterfaceFonts, MainView, PageContent, PageState,
@@ -56,6 +52,10 @@ use crate::{
     ui::{
         self, Palette, Read,
         secondary_sidebar::SCROLL_INSET,
+        settings::{
+            RowLayout, SECTION_GAP, SECTION_PADDING, SettingRow, action_footer, form_status, hint,
+            inset_input, row_inset, section, settings_switch,
+        },
         split::{HandleEdge, horizontal_split_handle},
     },
 };
@@ -311,11 +311,15 @@ impl MainView {
                                title: &'static str,
                                description: Option<AnyElement>,
                                controls: AnyElement,
-                               stacked: bool| {
+                               layout: RowLayout| {
             matches(card, title).then(|| {
                 (
                     card,
-                    setting_row(title, description, controls, stacked, cx).id(title),
+                    SettingRow::new(title, controls)
+                        .description(description)
+                        .layout(layout)
+                        .render(cx)
+                        .id(title),
                 )
             })
         };
@@ -324,13 +328,26 @@ impl MainView {
         };
         let describe = |text: &str| (!text.is_empty()).then(|| text.to_owned().into_any_element());
         let group = |card, title, description, controls| {
-            row_with_layout(card, title, describe(description), controls, true)
+            row_with_layout(
+                card,
+                title,
+                describe(description),
+                controls,
+                RowLayout::Stacked,
+            )
         };
         let custom_row = |card, title, description, controls| {
-            row_with_layout(card, title, description, controls, false)
+            row_with_layout(card, title, description, controls, RowLayout::Inline)
         };
         let row = |card, title, description, controls| {
             custom_row(card, title, describe(description), controls)
+        };
+        let json_layout = |format| {
+            if self.data_settings.editing_json(format) {
+                RowLayout::Stacked
+            } else {
+                RowLayout::Inline
+            }
         };
         let fonts = cx.global::<InterfaceFonts>();
         let system_font = format!("默认 · {}", fonts.default);
@@ -1114,7 +1131,7 @@ impl MainView {
                 describe("恢复后重启可应用全部设置"),
                 self.json_backup_controls(Format::Settings, cx)
                     .into_any_element(),
-                self.data_settings.editing_json(Format::Settings),
+                json_layout(Format::Settings),
             ),
             row_with_layout(
                 Card::Backup,
@@ -1122,7 +1139,7 @@ impl MainView {
                 describe("备份含登录凭据，请妥善保管"),
                 self.json_backup_controls(Format::Accounts, cx)
                     .into_any_element(),
-                self.data_settings.editing_json(Format::Accounts),
+                json_layout(Format::Accounts),
             ),
             panel(
                 Card::WebDav,

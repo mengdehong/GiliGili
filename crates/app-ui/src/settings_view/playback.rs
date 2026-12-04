@@ -21,9 +21,11 @@ use crate::{
     ui::{self, Palette},
 };
 
+use crate::ui::settings::settings_switch;
+
 use super::{
     Card,
-    controls::{choice, numeric_input, segmented, settings_switch, step_control},
+    controls::{choice, numeric_input, segmented, step_control},
 };
 
 type Row = (Card, &'static str, &'static str, AnyElement);

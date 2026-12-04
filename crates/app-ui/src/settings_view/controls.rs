@@ -1,10 +1,10 @@
 use gpui_kit::{
-    App, Context, Div, ElementId, Entity, FontWeight, Hsla, IntoElement, Rems, RenderOnce,
-    SharedString, Subscription, Window,
+    App, Context, Div, ElementId, Entity, FontWeight, IntoElement, Rems, RenderOnce, SharedString,
+    Subscription, Window,
     assets::IconName,
     base::{Tab, Tabs, input::InputState},
     component::{
-        ActiveTheme, Disableable, IndexPath, Sizable,
+        ActiveTheme, Disableable, IndexPath,
         button::{Button, ButtonVariants},
         input::Input,
         searchable_list::{SearchableListItem, SearchableVec},
@@ -16,25 +16,16 @@ use gpui_kit::{
     px, rems, transparent_black,
 };
 
-use super::layout::hint;
-use crate::{MainView, preferences::Settings};
+use crate::{
+    MainView,
+    preferences::Settings,
+    ui::settings::{
+        CONTROL_HEIGHT, CONTROL_RADIUS, LABEL_SIZE, control_border, hint, inset_input,
+        settings_switch,
+    },
+};
 
 pub(super) const SELECT_WIDTH: Rems = rems(11.);
-pub(super) const CONTROL_HEIGHT: Rems = rems(2.);
-pub(super) const CONTROL_RADIUS: Rems = rems(6. / 14.);
-
-pub(super) fn control_border(cx: &App) -> Hsla {
-    cx.theme().foreground.alpha(0.08)
-}
-
-pub(crate) fn inset_input(state: &Entity<InputState>, cx: &App) -> Input {
-    Input::new(state)
-        .h(CONTROL_HEIGHT)
-        .bg(cx.theme().background)
-        .border_color(control_border(cx))
-        .rounded(CONTROL_RADIUS)
-}
-
 pub(super) fn numeric_input(state: &Entity<InputState>, unit: &'static str, cx: &App) -> Input {
     inset_input(state, cx).suffix(hint(unit, cx).pr_2())
 }
@@ -50,7 +41,7 @@ pub(super) fn field(
         .flex()
         .flex_col()
         .gap_1()
-        .child(div().text_size(rems(13. / 14.)).child(label))
+        .child(div().text_size(LABEL_SIZE).child(label))
         .children(help.map(|help| hint(help, cx)))
         .child(input.w_full())
 }
@@ -139,20 +130,6 @@ pub(super) fn segmented_control(
                 .on_click(move |_, window, cx| change(&index, window, cx))
         }));
     div().flex().max_w_full().child(tabs)
-}
-
-pub(crate) fn settings_switch(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    checked: bool,
-    cx: &App,
-) -> Switch {
-    let theme = cx.theme();
-    Switch::new(id)
-        .accessibility_label(label)
-        .small()
-        .color(theme.background.blend(theme.ring.alpha(0.62)))
-        .checked(checked)
 }
 
 #[derive(Clone, PartialEq, Eq)]

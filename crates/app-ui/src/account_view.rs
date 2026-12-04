@@ -25,11 +25,11 @@ use gpui_kit::{
 };
 
 use crate::{
-    settings_view::{
-        controls::SettingsChoice,
-        layout::{SECTION_GAP, hint, row_inset, section, setting_row},
+    settings_view::controls::SettingsChoice,
+    ui::{
+        self, DialogSize, Palette,
+        settings::{SECTION_GAP, SettingRow, hint, row_inset, section},
     },
-    ui::{self, DialogSize, Palette},
 };
 use login::LoginIntent;
 
@@ -897,9 +897,8 @@ impl Render for AccountView {
                     .iter()
                     .copied()
                     .map(|(purpose, current)| {
-                        setting_row(
+                        SettingRow::new(
                             purpose.label(),
-                            Some(purpose.description().into_any_element()),
                             self.purpose_picker(
                                 purpose,
                                 snapshot.label(current),
@@ -907,9 +906,9 @@ impl Render for AccountView {
                                 current,
                                 cx,
                             ),
-                            false,
-                            cx,
                         )
+                        .description(Some(purpose.description().into_any_element()))
+                        .render(cx)
                     });
                 root.child(section(
                     "已保存账号",

@@ -16,10 +16,13 @@ use gpui_kit::{
 
 use crate::{MainView, local_data, offline_view::CachePathEditor, preferences::Settings, ui};
 
+use crate::ui::settings::{
+    action_footer, form_grid, form_status, hint, inset_input, settings_switch,
+};
+
 use super::{
     DataSettings, choices,
-    controls::{field, inset_input, numeric_input, settings_switch},
-    layout::{action_footer, form_grid, form_status, hint},
+    controls::{field, numeric_input},
     settings_input,
 };
 

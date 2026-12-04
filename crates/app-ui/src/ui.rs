@@ -31,6 +31,7 @@ pub(crate) mod icons;
 pub(crate) mod page;
 pub(crate) mod player;
 pub(crate) mod secondary_sidebar;
+pub(crate) mod settings;
 pub(crate) mod split;
 pub(crate) mod theme;
 pub(crate) mod tick_slider;

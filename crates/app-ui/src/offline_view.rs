@@ -30,10 +30,12 @@ use gpui_kit::{
     px, relative, rgb,
 };
 
+use crate::ui::settings::{hint, inset_input};
+
 use crate::{
     MainView, PageContent, downloads,
     navigation::Library,
-    settings_view::{DataSettings, controls::inset_input, layout::hint},
+    settings_view::DataSettings,
     ui::{self, Palette, page},
 };
 

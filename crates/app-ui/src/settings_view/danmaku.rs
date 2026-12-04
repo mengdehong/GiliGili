@@ -22,11 +22,9 @@ use crate::{
     ui::Palette,
 };
 
-use super::{
-    Card,
-    controls::{inset_input, step_control},
-    segmented,
-};
+use crate::ui::settings::inset_input;
+
+use super::{Card, controls::step_control, segmented};
 
 const RULE_KINDS: [RuleKind; 3] = [RuleKind::Keyword, RuleKind::Regex, RuleKind::User];
 

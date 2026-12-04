@@ -19,7 +19,7 @@ use crate::{
     ui::{Palette, icons::sidebar_icon, secondary_sidebar},
 };
 
-use super::controls::{CONTROL_HEIGHT, CONTROL_RADIUS, control_border};
+use crate::ui::settings::{CONTROL_HEIGHT, CONTROL_RADIUS, control_border};
 
 const SETTINGS_SIDEBAR_WIDTH: f32 = 220.;
 

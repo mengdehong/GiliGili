@@ -20,11 +20,9 @@ use crate::{
     preferences::Settings,
 };
 
-use super::{
-    choices, input_field,
-    layout::{action_footer, form_grid, form_status},
-    settings_input,
-};
+use crate::ui::settings::{action_footer, form_grid, form_status};
+
+use super::{choices, input_field, settings_input};
 
 const WEBDAV_FIELDS: [(&str, &str); 4] = [
     ("服务器地址", "webdav-address"),
