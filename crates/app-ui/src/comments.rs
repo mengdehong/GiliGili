@@ -27,7 +27,7 @@ use url::Url;
 
 use crate::{
     LocalHistory,
-    preferences::{CommentPrefs, contains_keyword},
+    preferences::{CommentPrefs, InteractionPrefs, contains_keyword},
     ui::{Load, Palette},
 };
 use compose::Composer;
@@ -140,6 +140,7 @@ pub struct CommentsView {
     width: f32,
     palette: Palette,
     prefs: CommentPrefs,
+    interactions: InteractionPrefs,
 }
 
 impl EventEmitter<CommentCountChanged> for CommentsView {}
@@ -233,6 +234,7 @@ impl CommentsView {
             width: f32::from(window.viewport_size().width),
             palette: Palette::LIGHT,
             prefs: CommentPrefs::default(),
+            interactions: InteractionPrefs::default(),
         };
         view.load_blocked(cx);
         view.start(cx);
@@ -251,12 +253,18 @@ impl CommentsView {
         width: f32,
         palette: Palette,
         prefs: &CommentPrefs,
+        interactions: InteractionPrefs,
         cx: &mut Context<Self>,
     ) {
-        if self.width != width || self.palette != palette || self.prefs != *prefs {
+        if self.width != width
+            || self.palette != palette
+            || self.prefs != *prefs
+            || self.interactions != interactions
+        {
             self.width = width;
             self.palette = palette;
             self.prefs = prefs.clone();
+            self.interactions = interactions;
             cx.notify();
         }
     }

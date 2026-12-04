@@ -1,54 +1,59 @@
+use std::io::Write;
+
 use semver::Version;
-use serde::{Deserialize, Serialize};
 use url::Url;
 
-#[derive(Clone, Default, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(default)]
-pub struct UpdatePrefs {
-    pub release_url: String,
-    pub check_at_startup: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackageKind {
+    AppImage,
+    Dmg,
+    WindowsInstaller,
 }
 
-pub struct ReleaseMetadata {
-    pub tag: String,
-    pub page: String,
+impl PackageKind {
+    pub fn asset_name(self) -> &'static str {
+        match self {
+            Self::AppImage => "giligili-linux-x64.AppImage",
+            Self::Dmg => "giligili-macos-arm64.dmg",
+            Self::WindowsInstaller => "giligili-windows-x64.exe",
+        }
+    }
+}
+
+pub struct Package {
+    pub url: Url,
+    pub size: u64,
+    pub sha256: [u8; 32],
 }
 
 pub struct Release {
     pub version: Version,
-    pub page: Url,
+    pub package: Option<Package>,
+}
+
+pub enum Check {
+    Unpublished,
+    Current,
+    Available(Release),
 }
 
 pub trait Updates {
-    fn latest_release(&self, endpoint: &Url) -> Result<ReleaseMetadata, String>;
-}
-
-pub fn release_url(value: &str) -> Result<Url, String> {
-    Url::parse(value.trim())
-        .ok()
-        .filter(|url| {
-            url.scheme() == "https"
-                && url.host().is_some()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.fragment().is_none()
-        })
-        .ok_or_else(|| "请输入不含登录凭据的 HTTPS 发布地址。".into())
+    fn latest_release(&self, package: Option<PackageKind>) -> Result<Option<Release>, String>;
+    fn download_update(&self, package: &Package, output: &mut dyn Write) -> Result<(), String>;
 }
 
 pub fn check_update(
-    updates: &(impl Updates + ?Sized),
-    address: &str,
+    updates: &dyn Updates,
     current: &str,
-) -> Result<Option<Release>, String> {
-    let endpoint = release_url(address)?;
-    let release = updates.latest_release(&endpoint)?;
-    let tag = release.tag.trim().trim_start_matches(['v', 'V']);
-    let version = Version::parse(tag).map_err(|_| "发布源返回了无效的版本号。".to_owned())?;
+    package: Option<PackageKind>,
+) -> Result<Check, String> {
+    let Some(release) = updates.latest_release(package)? else {
+        return Ok(Check::Unpublished);
+    };
     let current = Version::parse(current).expect("Cargo package version");
-    if version.cmp_precedence(&current).is_gt() {
-        let page = release_url(&release.page).map_err(|_| "发布页面地址无效。".to_owned())?;
-        return Ok(Some(Release { version, page }));
-    }
-    Ok(None)
+    Ok(if release.version.cmp_precedence(&current).is_gt() {
+        Check::Available(release)
+    } else {
+        Check::Current
+    })
 }

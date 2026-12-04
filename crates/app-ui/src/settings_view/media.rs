@@ -7,7 +7,7 @@ use app_core::{
     streams::{AudioQuality, LiveQuality, StreamOptions, VideoQuality, VideoQualityPreference},
 };
 use gpui_kit::{
-    AnyElement, Context, Div, Entity, SharedString, Task, Window,
+    AnyElement, Context, Div, Entity, SharedString, Stateful, Task, Window,
     assets::IconName,
     base::input::InputState,
     component::{
@@ -28,20 +28,189 @@ use media_core::playback::{Buffer, HardwareDecode, SuperResolution, VideoSync, V
 
 use crate::ui::settings::{control_border, inset_input};
 
-use super::{Card, choice, controls::SELECT_WIDTH, segmented};
+use super::{
+    Card, choice,
+    controls::{SELECT_WIDTH, step_control},
+    sections::PlaybackPanel,
+    segmented,
+};
 
 type MediaRow = (Card, &'static str, &'static str, AnyElement);
 
+const NETWORK_STRATEGY: &str = "网络策略";
+const VIDEO_QUALITY: &str = "默认画质";
+const AUDIO_QUALITY: &str = "默认音质";
+const LIVE_QUALITY: &str = "直播默认画质";
+const CODEC_ORDER: &str = "首选编码顺序";
+
+#[derive(Clone, Copy)]
+struct BufferLabels {
+    title: &'static str,
+    size: &'static str,
+    duration: &'static str,
+}
+
+const VOD_BUFFER: BufferLabels = BufferLabels {
+    title: "点播缓冲",
+    size: "点播缓冲大小",
+    duration: "点播缓冲时长",
+};
+const LIVE_BUFFER: BufferLabels = BufferLabels {
+    title: "直播缓冲",
+    size: "直播缓冲大小",
+    duration: "直播缓冲时长",
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum StreamPreset {
+    #[default]
+    Regular,
+    Cellular,
+}
+
+impl StreamPreset {
+    const ALL: [(Self, &'static str); 2] =
+        [(Self::Regular, "常规网络"), (Self::Cellular, "蜂窝网络")];
+}
+
+pub(super) fn matches_quality(title: &str, query: &str) -> bool {
+    StreamPreset::ALL
+        .iter()
+        .any(|(_, label)| label.contains(query))
+        || title == NETWORK_STRATEGY
+            && [VIDEO_QUALITY, AUDIO_QUALITY, LIVE_QUALITY, CODEC_ORDER]
+                .into_iter()
+                .any(|label| label.contains(query))
+}
+
+pub(super) fn matches_advanced(title: &str, query: &str) -> bool {
+    [VOD_BUFFER, LIVE_BUFFER].into_iter().any(|labels| {
+        title == labels.title
+            && [labels.size, labels.duration]
+                .into_iter()
+                .any(|label| label.contains(query))
+    })
+}
+
 impl MainView {
-    pub(super) fn media_rows(&self, cx: &Context<Self>) -> Vec<MediaRow> {
+    pub(super) fn audio_rows(&self, cx: &Context<Self>) -> [MediaRow; 3] {
         let prefs = &self.settings.media;
-        let mut rows = Vec::from(profile_rows(
+        [
+            (
+                Card::PlaybackBehavior,
+                "滚轮调节播放器音量",
+                "",
+                self.settings_toggle(
+                    "wheel-volume",
+                    "滚轮调节播放器音量",
+                    prefs.wheel_volume,
+                    |settings| &mut settings.media.wheel_volume,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            (
+                Card::PlaybackBehavior,
+                "最高音量",
+                "",
+                Self::stepper(
+                    "volume-limit",
+                    "最高音量",
+                    |settings| &mut settings.media.volume.limit,
+                    prefs.volume.limit,
+                    Volume::LIMIT_RANGE,
+                    "%",
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            (
+                Card::PlaybackBehavior,
+                "多窗口音频",
+                "立即生效。切换播放器时，后台画面继续播放。",
+                segmented(
+                    "window-audio",
+                    WindowAudio::ALL,
+                    prefs.window_audio,
+                    |view, value, window, cx| {
+                        view.edit_settings(window, cx, |settings| {
+                            settings.media.window_audio = value
+                        })
+                    },
+                    cx,
+                )
+                .into_any_element(),
+            ),
+        ]
+    }
+
+    pub(super) fn quality_rows(
+        &self,
+        panel: &Entity<PlaybackPanel>,
+        cx: &Context<Self>,
+    ) -> Vec<MediaRow> {
+        let prefs = &self.settings.media;
+        let preset = panel.read(cx).preset;
+        let panel = panel.clone();
+        let mut rows = vec![(
             Card::PlaybackQuality,
-            ["默认画质", "默认音质", "首选编码顺序", "直播默认画质"],
-            &prefs.regular,
-            |prefs| &mut prefs.regular,
-            cx,
-        ));
+            NETWORK_STRATEGY,
+            if cfg!(target_os = "linux") {
+                "根据 NetworkManager 报告的计量连接自动切换。"
+            } else {
+                "自动切换在此平台使用常规预设。"
+            },
+            div()
+                .min_w_0()
+                .max_w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap_2()
+                .child(
+                    choice(
+                        "media-network",
+                        NETWORK_STRATEGY,
+                        NetworkProfile::ALL,
+                        (prefs.network, prefs.network.label()),
+                        |view, value, window, cx| {
+                            view.edit_settings(window, cx, |settings| {
+                                settings.media.network = value
+                            })
+                        },
+                        cx,
+                    )
+                    .dropdown(rems(8.)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .max_w_full()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().text_sm().child("编辑预设"))
+                        .child(segmented(
+                            "media-preset",
+                            StreamPreset::ALL,
+                            preset,
+                            move |_, value, _, cx| {
+                                panel.update(cx, |panel, _| panel.preset = value);
+                                cx.notify();
+                            },
+                            cx,
+                        )),
+                )
+                .into_any_element(),
+        )];
+        let (profile, access): (&StreamPrefs, fn(&mut MediaPrefs) -> &mut StreamPrefs) =
+            match preset {
+                StreamPreset::Regular => (&prefs.regular, |prefs| &mut prefs.regular),
+                StreamPreset::Cellular => (&prefs.cellular, |prefs| &mut prefs.cellular),
+            };
+        rows.extend(profile_rows(preset, profile, access, cx));
         rows.extend([
             (
                 Card::PlaybackQuality,
@@ -73,8 +242,15 @@ impl MainView {
                 )
                 .into_any_element(),
             ),
+        ]);
+        rows
+    }
+
+    pub(super) fn advanced_rows(&self, cx: &Context<Self>) -> Vec<MediaRow> {
+        let prefs = &self.settings.media;
+        vec![
             (
-                Card::PlaybackOutput,
+                Card::PlaybackAdvanced,
                 "硬件解码模式",
                 "",
                 segmented(
@@ -89,7 +265,7 @@ impl MainView {
                 .into_any_element(),
             ),
             (
-                Card::PlaybackOutput,
+                Card::PlaybackAdvanced,
                 "音视频同步方式",
                 "",
                 segmented(
@@ -104,52 +280,7 @@ impl MainView {
                 .into_any_element(),
             ),
             (
-                Card::PlaybackOutput,
-                "多窗口音频",
-                "立即生效。切换播放器时，后台画面继续播放。",
-                segmented(
-                    "window-audio",
-                    WindowAudio::ALL,
-                    prefs.window_audio,
-                    |view, value, window, cx| {
-                        view.edit_settings(window, cx, |settings| {
-                            settings.media.window_audio = value
-                        })
-                    },
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            (
-                Card::PlaybackOutput,
-                "滚轮调节播放器音量",
-                "",
-                self.settings_toggle(
-                    "wheel-volume",
-                    "滚轮调节播放器音量",
-                    prefs.wheel_volume,
-                    |settings| &mut settings.media.wheel_volume,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            (
-                Card::PlaybackOutput,
-                "最高音量",
-                "",
-                Self::stepper(
-                    "volume-limit",
-                    "最高音量",
-                    |settings| &mut settings.media.volume.limit,
-                    prefs.volume.limit,
-                    Volume::LIMIT_RANGE,
-                    "%",
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            (
-                Card::PlaybackNetwork,
+                Card::PlaybackAdvanced,
                 "音频跟随视频 CDN",
                 "",
                 self.settings_toggle(
@@ -162,11 +293,12 @@ impl MainView {
                 .into_any_element(),
             ),
             (
-                Card::PlaybackNetwork,
+                Card::PlaybackAdvanced,
                 "首选视频 CDN",
                 "可在播放时切换线路",
                 cdn_control(
                     "reset-cdn",
+                    "恢复自动选择视频 CDN",
                     prefs.cdn_host.as_deref(),
                     |prefs| &mut prefs.cdn_host,
                     cx,
@@ -174,11 +306,12 @@ impl MainView {
                 .into_any_element(),
             ),
             (
-                Card::PlaybackNetwork,
+                Card::PlaybackAdvanced,
                 "首选直播 CDN",
                 "可在直播间将当前线路设为默认",
                 cdn_control(
                     "reset-live-cdn",
+                    "恢复自动选择直播 CDN",
                     prefs.live_cdn.as_deref(),
                     |prefs| &mut prefs.live_cdn,
                     cx,
@@ -186,107 +319,100 @@ impl MainView {
                 .into_any_element(),
             ),
             (
-                Card::PlaybackNetwork,
-                "点播缓冲大小",
+                Card::PlaybackAdvanced,
+                VOD_BUFFER.title,
                 "",
-                Self::stepper(
-                    "vod-buffer-size",
-                    "点播缓冲大小",
-                    |settings| &mut settings.media.vod_buffer.mib,
-                    prefs.vod_buffer.mib,
-                    Buffer::MIB_RANGE,
-                    " MiB",
+                buffer_control(
+                    VOD_BUFFER,
+                    prefs.vod_buffer,
+                    |prefs| &mut prefs.vod_buffer,
                     cx,
                 )
                 .into_any_element(),
             ),
             (
-                Card::PlaybackNetwork,
-                "点播缓冲时长",
+                Card::PlaybackAdvanced,
+                LIVE_BUFFER.title,
                 "",
-                Self::stepper(
-                    "vod-buffer-duration",
-                    "点播缓冲时长",
-                    |settings| &mut settings.media.vod_buffer.seconds,
-                    prefs.vod_buffer.seconds,
-                    Buffer::SECONDS_RANGE,
-                    " 秒",
+                buffer_control(
+                    LIVE_BUFFER,
+                    prefs.live_buffer,
+                    |prefs| &mut prefs.live_buffer,
                     cx,
                 )
                 .into_any_element(),
             ),
             (
-                Card::PlaybackNetwork,
-                "直播缓冲大小",
+                Card::PlaybackAdvanced,
+                "视频 CDN 测速",
                 "",
-                Self::stepper(
-                    "live-buffer-size",
-                    "直播缓冲大小",
-                    |settings| &mut settings.media.live_buffer.mib,
-                    prefs.live_buffer.mib,
-                    Buffer::MIB_RANGE,
-                    " MiB",
-                    cx,
-                )
-                .into_any_element(),
+                self.cdn_test_control(cx).into_any_element(),
             ),
-            (
-                Card::PlaybackNetwork,
-                "直播缓冲时长",
-                "",
-                Self::stepper(
-                    "live-buffer-duration",
-                    "直播缓冲时长",
-                    |settings| &mut settings.media.live_buffer.seconds,
-                    prefs.live_buffer.seconds,
-                    Buffer::SECONDS_RANGE,
-                    " 秒",
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            (
-                Card::CellularQuality,
-                "播放网络配置",
-                "自动根据系统报告的计量连接选择蜂窝配置。",
-                segmented(
-                    "media-network",
-                    NetworkProfile::ALL,
-                    prefs.network,
-                    |view, value, window, cx| {
-                        view.edit_settings(window, cx, |settings| settings.media.network = value)
-                    },
-                    cx,
-                )
-                .into_any_element(),
-            ),
-        ]);
-        if prefs.network != NetworkProfile::Regular {
-            rows.extend(profile_rows(
-                Card::CellularQuality,
-                [
-                    "蜂窝网络画质",
-                    "蜂窝网络音质",
-                    "蜂窝网络首选编码顺序",
-                    "蜂窝网络直播画质",
-                ],
-                &prefs.cellular,
-                |prefs| &mut prefs.cellular,
-                cx,
-            ));
-        }
-        rows.push((
-            Card::PlaybackNetwork,
-            "视频 CDN 测速",
-            "",
-            self.cdn_test_control(cx).into_any_element(),
-        ));
-        rows
+        ]
     }
+}
+
+fn buffer_control(
+    labels: BufferLabels,
+    buffer: Buffer,
+    access: fn(&mut MediaPrefs) -> &mut Buffer,
+    cx: &Context<MainView>,
+) -> Stateful<Div> {
+    let field = |label, control| {
+        div()
+            .max_w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(div().text_sm().child(label))
+            .child(control)
+    };
+    div()
+        .id(labels.title)
+        .min_w_0()
+        .max_w_full()
+        .flex()
+        .flex_wrap()
+        .justify_end()
+        .gap_2()
+        .child(field(
+            "大小",
+            step_control(
+                "size",
+                labels.size,
+                buffer.mib,
+                Buffer::MIB_RANGE,
+                format!("{} MiB", buffer.mib),
+                move |view, value, window, cx| {
+                    view.edit_settings(window, cx, |settings| {
+                        access(&mut settings.media).mib = value
+                    })
+                },
+                cx,
+            ),
+        ))
+        .child(field(
+            "时长",
+            step_control(
+                "duration",
+                labels.duration,
+                buffer.seconds,
+                Buffer::SECONDS_RANGE,
+                format!("{} 秒", buffer.seconds),
+                move |view, value, window, cx| {
+                    view.edit_settings(window, cx, |settings| {
+                        access(&mut settings.media).seconds = value
+                    })
+                },
+                cx,
+            ),
+        ))
 }
 
 fn cdn_control(
     reset_id: &'static str,
+    reset_label: &'static str,
     host: Option<&str>,
     access: fn(&mut MediaPrefs) -> &mut Option<String>,
     cx: &Context<MainView>,
@@ -303,18 +429,8 @@ fn cdn_control(
         .justify_end()
         .items_center()
         .min_w_0()
+        .max_w_full()
         .gap_2()
-        .child(
-            Button::new(reset_id)
-                .small()
-                .secondary()
-                .outline()
-                .flex_none()
-                .label("恢复自动")
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.edit_settings(window, cx, |settings| *access(&mut settings.media) = None)
-                })),
-        )
         .child(
             div()
                 .id("cdn-host")
@@ -335,23 +451,38 @@ fn cdn_control(
                 .child(host.clone())
                 .tooltip(move |window, cx| Tooltip::new(host.clone()).build(window, cx)),
         )
+        .child(
+            Button::new(reset_id)
+                .ghost()
+                .small()
+                .icon(IconName::RotateCcw)
+                .flex_none()
+                .tooltip(reset_label)
+                .accessibility_label(reset_label)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.edit_settings(window, cx, |settings| *access(&mut settings.media) = None)
+                })),
+        )
 }
 
 fn profile_rows(
-    card: Card,
-    labels: [&'static str; 4],
+    preset: StreamPreset,
     profile: &StreamPrefs,
     access: fn(&mut MediaPrefs) -> &mut StreamPrefs,
     cx: &Context<MainView>,
 ) -> [MediaRow; 4] {
+    let preset_id: usize = match preset {
+        StreamPreset::Regular => 0,
+        StreamPreset::Cellular => 1,
+    };
     [
         (
-            card,
-            labels[0],
+            Card::PlaybackQuality,
+            VIDEO_QUALITY,
             "",
             choice(
-                labels[0],
-                labels[0],
+                ("video-quality", preset_id),
+                VIDEO_QUALITY,
                 std::iter::once(VideoQualityPreference::Automatic)
                     .chain(
                         VideoQuality::ALL
@@ -371,12 +502,12 @@ fn profile_rows(
             .into_any_element(),
         ),
         (
-            card,
-            labels[1],
+            Card::PlaybackQuality,
+            AUDIO_QUALITY,
             "",
             choice(
-                labels[1],
-                labels[1],
+                ("audio-quality", preset_id),
+                AUDIO_QUALITY,
                 AudioQuality::ALL
                     .iter()
                     .map(|&value| (value, audio_label(value))),
@@ -391,11 +522,29 @@ fn profile_rows(
             .into_any_element(),
         ),
         (
-            card,
-            labels[2],
+            Card::PlaybackQuality,
+            LIVE_QUALITY,
+            "",
+            choice(
+                ("live-quality", preset_id),
+                LIVE_QUALITY,
+                LiveQuality::ALL.iter().map(|&value| (value, value.label())),
+                (profile.live, profile.live.label()),
+                move |view, value, window, cx| {
+                    view.edit_settings(window, cx, |settings| {
+                        access(&mut settings.media).live = value;
+                    })
+                },
+                cx,
+            )
+            .into_any_element(),
+        ),
+        (
+            Card::PlaybackQuality,
+            CODEC_ORDER,
             "优先使用排在前面的视频编码",
             div()
-                .id(labels[2])
+                .id(("codec-order", preset_id))
                 .flex()
                 .flex_col()
                 .w(SELECT_WIDTH)
@@ -408,7 +557,7 @@ fn profile_rows(
                         .items_center()
                         .gap_1()
                         .px_2()
-                        .py_0p5()
+                        .h(rems(24. / 14.))
                         .when(index > 0, |row| {
                             row.border_t_1().border_color(control_border(cx))
                         })
@@ -430,12 +579,14 @@ fn profile_rows(
                                 let target = index
                                     .checked_add_signed(step)
                                     .filter(|&target| target < size);
+                                let action = format!("{label} {}", codec.label());
                                 Button::new(label)
                                     .ghost()
                                     .icon(icon)
-                                    .size(rems(1.75))
+                                    .size(rems(22. / 14.))
                                     .disabled(target.is_none())
-                                    .accessibility_label(format!("{label} {}", codec.label()))
+                                    .tooltip(action.clone())
+                                    .accessibility_label(action)
                                     .on_click(cx.listener(move |view, _, window, cx| {
                                         if let Some(target) = target {
                                             view.edit_settings(window, cx, |settings| {
@@ -449,24 +600,6 @@ fn profile_rows(
                         )
                 }))
                 .into_any_element(),
-        ),
-        (
-            card,
-            labels[3],
-            "",
-            choice(
-                labels[3],
-                labels[3],
-                LiveQuality::ALL.iter().map(|&value| (value, value.label())),
-                (profile.live, profile.live.label()),
-                move |view, value, window, cx| {
-                    view.edit_settings(window, cx, |settings| {
-                        access(&mut settings.media).live = value;
-                    })
-                },
-                cx,
-            )
-            .into_any_element(),
         ),
     ]
 }

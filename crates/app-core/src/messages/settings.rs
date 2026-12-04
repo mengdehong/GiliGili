@@ -41,13 +41,6 @@ impl ReportReason {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct MessageSetting {
-    pub title: String,
-    pub description: String,
-    pub preference: MessagePreference,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MessagePreference {
     Toggle(MessageToggle, bool),

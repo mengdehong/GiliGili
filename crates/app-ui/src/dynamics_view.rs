@@ -27,7 +27,7 @@ use crate::{
     account_view::{AccountChanges, login_and_resume},
     comments::CommentsView,
     content::{ReadingPage, local_blocks},
-    preferences::{CommentPrefs, DynamicsPrefs, Settings, contains_keyword},
+    preferences::{CommentPrefs, DynamicsPrefs, InteractionPrefs, Settings, contains_keyword},
     ui::{Load, Palette},
 };
 
@@ -319,6 +319,7 @@ pub struct DynamicsView {
     prefs: DynamicsPrefs,
     blocked_authors: HashSet<NonZeroU64>,
     comment_prefs: CommentPrefs,
+    interactions: InteractionPrefs,
 }
 
 struct InlineComments {
@@ -423,6 +424,7 @@ impl DynamicsView {
             prefs: DynamicsPrefs::default(),
             blocked_authors: HashSet::new(),
             comment_prefs: CommentPrefs::default(),
+            interactions: InteractionPrefs::default(),
         }
     }
 
@@ -456,6 +458,7 @@ impl DynamicsView {
             && self.palette == palette
             && self.prefs == settings.dynamics
             && self.comment_prefs == settings.comments
+            && self.interactions == settings.interactions
         {
             return;
         }
@@ -464,12 +467,19 @@ impl DynamicsView {
         self.palette = palette;
         self.prefs = settings.dynamics.clone();
         self.comment_prefs = settings.comments.clone();
+        self.interactions = settings.interactions;
         if let Some((editor, _)) = &self.composer {
             editor.update(cx, |editor, cx| editor.set_palette(palette, cx));
         }
         if let Some(comments) = &self.comments {
             comments.view.update(cx, |comments, cx| {
-                comments.set_layout(self.comments_width(), palette, &self.comment_prefs, cx);
+                comments.set_layout(
+                    self.comments_width(),
+                    palette,
+                    &self.comment_prefs,
+                    self.interactions,
+                    cx,
+                );
             });
         }
         cx.notify();
@@ -944,7 +954,7 @@ impl DynamicsView {
                 self.api.clone(),
                 writer.session,
                 writer.cookie,
-                Some(self.prefs.check_after_publish),
+                Some(self.interactions.check_visibility),
                 window,
                 cx,
             )

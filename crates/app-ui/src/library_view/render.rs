@@ -20,6 +20,7 @@ use gpui_kit::{
 
 use crate::{
     gallery::{VideoCardMenu, VideoCreator},
+    settings_view::Section,
     ui::{self, Load, Read, browse::FilterBar, page::*},
 };
 
@@ -333,14 +334,14 @@ impl LibraryView {
                     LibraryList::WatchLater => "登录后查看稍后再看",
                 },
                 Some(match self.list {
-                    LibraryList::History => "请在「账号与登录」选择用于观看记录的账号。",
-                    LibraryList::WatchLater => "请在「账号与登录」选择主账号。",
+                    LibraryList::History => "请在账号设置中选择用于观看记录的账号。",
+                    LibraryList::WatchLater => "请在账号设置中选择主账号。",
                 }),
             )
             .child(
                 Button::new("sign-in-library")
                     .primary()
-                    .label("账号与登录")
+                    .label(Section::Accounts.label())
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(LibraryEvent::SignIn))),
             ),
             Read::Ready(Contents::Entries(entries)) if entries.items.is_empty() => empty_state(

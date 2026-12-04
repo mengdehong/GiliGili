@@ -866,7 +866,11 @@ impl CommentsView {
                                     .when(inline, |text| text.max_h(height * lines as f32))
                                     .when(!inline, |text| text.line_clamp(lines).text_ellipsis())
                             })
-                            .child(message.into_text(tokens, self.prefs.emote_hints, palette)),
+                            .child(message.into_text(
+                                tokens,
+                                self.interactions.emote_hints,
+                                palette,
+                            )),
                     )
                 })
                 .children(mentions)
@@ -1577,7 +1581,7 @@ impl CommentsView {
         let hint = self
             .emote_hint
             .as_ref()
-            .filter(|(id, _)| self.prefs.emote_hints && *id == target)
+            .filter(|(id, _)| self.interactions.emote_hints && *id == target)
             .map(|(_, hint)| hint.clone());
         Some(
             flow()
@@ -1587,7 +1591,7 @@ impl CommentsView {
                         .id(("comment-emote", index))
                         .size(px(30.))
                         .rounded_md()
-                        .when(self.prefs.emote_hints, |div| {
+                        .when(self.interactions.emote_hints, |div| {
                             div.cursor_pointer()
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     let open = view

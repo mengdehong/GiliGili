@@ -26,6 +26,7 @@ pub trait BackupTransfer: Send + Sync {
 pub trait BackupSettings: Default + Serialize + DeserializeOwned {
     fn normalize_backup(&mut self);
     fn retain_webdav(&mut self, current: &Self);
+    fn reset_preferences(&self) -> Self;
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -106,6 +107,8 @@ pub trait LocalData<S>: Send + Sync {
     fn run_pending_reset(&self) -> Result<bool, String>;
 
     fn record_error(&self, event: &str, detail: &str);
+
+    fn error_log_size(&self) -> io::Result<u64>;
 
     fn read_error_log(&self) -> io::Result<String>;
 

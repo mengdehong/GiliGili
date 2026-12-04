@@ -2,6 +2,7 @@ pub mod desktop;
 pub mod media_session;
 #[cfg(target_os = "linux")]
 pub mod notification;
+pub mod updates;
 pub mod web_login;
 pub mod webview;
 

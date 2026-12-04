@@ -18,10 +18,18 @@ pub enum NetworkProfile {
 
 impl NetworkProfile {
     pub const ALL: [(Self, &'static str); 3] = [
-        (Self::Automatic, "自动"),
-        (Self::Regular, "常规"),
-        (Self::Cellular, "蜂窝网络"),
+        (Self::Automatic, Self::Automatic.label()),
+        (Self::Regular, Self::Regular.label()),
+        (Self::Cellular, Self::Cellular.label()),
     ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Automatic => "自动切换",
+            Self::Regular => "仅常规",
+            Self::Cellular => "仅蜂窝",
+        }
+    }
 
     fn is_cellular(self) -> bool {
         match self {
@@ -169,10 +177,8 @@ pub enum WindowAudio {
 }
 
 impl WindowAudio {
-    pub const ALL: [(Self, &'static str); 2] = [
-        (Self::Foreground, "仅当前播放器发声"),
-        (Self::Mix, "混合播放"),
-    ];
+    pub const ALL: [(Self, &'static str); 2] =
+        [(Self::Foreground, "仅当前发声"), (Self::Mix, "混合播放")];
 }
 
 impl MediaPrefs {

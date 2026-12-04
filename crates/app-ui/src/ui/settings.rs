@@ -48,6 +48,20 @@ pub(crate) fn section(
     rows: impl IntoIterator<Item = impl IntoElement>,
     cx: &App,
 ) -> Div {
+    section_with_heading(
+        hint(title, cx).font_weight(FontWeight::MEDIUM),
+        aside,
+        Some(rows),
+        cx,
+    )
+}
+
+pub(crate) fn section_with_heading(
+    heading: impl IntoElement,
+    aside: Option<AnyElement>,
+    rows: Option<impl IntoIterator<Item = impl IntoElement>>,
+    cx: &App,
+) -> Div {
     let theme = cx.theme();
     let surface = match theme.mode {
         ThemeMode::Light => white(),
@@ -65,10 +79,10 @@ pub(crate) fn section(
                 .justify_between()
                 .gap_x_3()
                 .px_1()
-                .child(hint(title, cx).font_weight(FontWeight::MEDIUM))
+                .child(heading)
                 .children(aside),
         )
-        .child(
+        .children(rows.map(|rows| {
             div()
                 .flex()
                 .flex_col()
@@ -83,8 +97,8 @@ pub(crate) fn section(
                             row.border_t_1().border_color(control_border(cx))
                         })
                         .child(row)
-                })),
-        )
+                }))
+        }))
 }
 
 pub(crate) fn row_inset() -> Div {
@@ -104,6 +118,7 @@ pub(crate) enum RowLayout {
 pub(crate) struct SettingRow {
     title: SharedString,
     description: Option<AnyElement>,
+    inline_note: Option<&'static str>,
     control: AnyElement,
     layout: RowLayout,
 }
@@ -113,6 +128,7 @@ impl SettingRow {
         Self {
             title: title.into(),
             description: None,
+            inline_note: None,
             control: control.into_any_element(),
             layout: RowLayout::Inline,
         }
@@ -120,6 +136,11 @@ impl SettingRow {
 
     pub(crate) fn description(mut self, description: Option<AnyElement>) -> Self {
         self.description = description;
+        self
+    }
+
+    pub(crate) fn inline_note(mut self, note: Option<&'static str>) -> Self {
+        self.inline_note = note;
         self
     }
 
@@ -144,7 +165,15 @@ impl SettingRow {
                         div()
                             .text_size(LABEL_SIZE)
                             .line_height(rems(18. / 14.))
-                            .child(self.title),
+                            .child(self.title)
+                            .when_some(self.inline_note, |label, note| {
+                                label
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_baseline()
+                                    .gap_x_1()
+                                    .child(hint(format!("· {note}"), cx))
+                            }),
                     )
                     .children(
                         self.description

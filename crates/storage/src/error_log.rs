@@ -24,6 +24,14 @@ pub(crate) fn record(event: &str, detail: &str) {
     let _ = append(&line);
 }
 
+pub(crate) fn size() -> io::Result<u64> {
+    match fs::metadata(log_path()?) {
+        Ok(metadata) => Ok(metadata.len()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(error) => Err(error),
+    }
+}
+
 pub(crate) fn error_log() -> io::Result<String> {
     let _guard = LOG.lock().map_err(|_| io::Error::other("错误日志不可用"))?;
     let path = log_path()?;

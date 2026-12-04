@@ -437,7 +437,7 @@ impl CommentsView {
         };
         let api = self.api.clone();
         let record = self.prefs.record_sent;
-        let check = self.prefs.check_after_send;
+        let check = self.interactions.check_visibility;
         self.notice = Some("正在发送…".into());
         self.work = Some(cx.spawn_in(window, async move |view, cx| {
             let (submission, result) = cx
@@ -660,7 +660,7 @@ impl CommentsView {
             return;
         };
         let title = content.title.clone();
-        let footer = self.prefs.export_footer.then(|| {
+        let footer = self.interactions.image_source.then(|| {
             rows.first().map_or_else(
                 || self.url.to_string(),
                 |(row, _)| self.link_for(row).to_string(),

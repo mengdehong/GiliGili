@@ -161,29 +161,30 @@ impl MainView {
                         cx.listener(|view, _, window, cx| view.save_segment_settings(window, cx)),
                     )]),
             ))
-            .child(
-                form_grid(row_width).children(
-                    Category::ALL.map(|category| {
-                        self.segment_policy(PolicySetting::Community(category), cx)
-                    }),
-                ),
-            )
+            .child(form_grid(row_width).children(Category::ALL.map(|category| {
+                self.segment_policy(PolicySetting::Community(category), category.label(), cx)
+            })))
     }
 
     pub(super) fn pgc_segment_settings(&self, cx: &Context<Self>) -> Div {
         div()
             .flex()
-            .flex_col()
-            .gap_2()
-            .w(rems(12.))
+            .flex_wrap()
+            .gap_x_3()
+            .gap_y_2()
             .max_w_full()
             .children(
-                [PgcKind::Opening, PgcKind::Ending]
-                    .map(|kind| self.segment_policy(PolicySetting::Pgc(kind), cx)),
+                [(PgcKind::Opening, "片头"), (PgcKind::Ending, "片尾")]
+                    .map(|(kind, label)| self.segment_policy(PolicySetting::Pgc(kind), label, cx)),
             )
     }
 
-    fn segment_policy(&self, setting: PolicySetting, cx: &Context<Self>) -> Div {
+    fn segment_policy(
+        &self,
+        setting: PolicySetting,
+        visible_label: &'static str,
+        cx: &Context<Self>,
+    ) -> Div {
         let label = setting.label();
         let current = setting.get(&self.settings.segments);
         div()
@@ -192,7 +193,7 @@ impl MainView {
             .gap_2()
             .items_center()
             .min_w_0()
-            .child(div().text_sm().child(label))
+            .child(div().text_sm().child(visible_label))
             .child(div().w(rems(7.)).flex_none().child(choice(
                 format!("segment-policy-{label}"),
                 label,

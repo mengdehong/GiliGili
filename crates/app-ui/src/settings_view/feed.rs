@@ -1,5 +1,5 @@
 use gpui_kit::{
-    Context, Div, Entity, SharedString, Subscription, Window,
+    Context, Div, Entity, IntoElement, SharedString, Subscription, Window,
     base::input::{InputEvent, InputState},
     component::{
         Disableable, Sizable,
@@ -7,88 +7,112 @@ use gpui_kit::{
     },
     div,
     prelude::*,
+    rems,
 };
 
 use crate::{
     MainView,
-    preferences::{
-        feed::{Filters, TitlePattern},
-        parse_keywords,
-    },
+    preferences::feed::{Filters, TitlePattern},
+    ui::settings::{LABEL_SIZE, action_footer, form_status, inset_input},
 };
 
-use crate::ui::settings::{action_footer, form_grid, form_status, inset_input};
-
 use super::{
-    DataSettings, choices,
+    DataSettings,
     controls::{field, numeric_input},
+    keywords::{KeywordInput, append_keywords},
 };
 
 #[derive(Clone, Copy)]
-enum Field {
+enum Keyword {
     Title,
-    Pattern,
     Category,
+}
+
+impl Keyword {
+    const ALL: [Self; 2] = [Self::Title, Self::Category];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Title => "标题关键词",
+            Self::Category => "分区关键词",
+        }
+    }
+
+    fn placeholder(self) -> &'static str {
+        match self {
+            Self::Title => "输入关键词，回车添加",
+            Self::Category => "输入分区名，回车添加",
+        }
+    }
+
+    fn saved(self, filters: &Filters) -> &[String] {
+        match self {
+            Self::Title => &filters.titles,
+            Self::Category => &filters.categories,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Field {
+    Pattern,
     Duration,
     Views,
     Likes,
 }
 
 impl Field {
-    const ALL: [Self; 6] = [
-        Self::Title,
-        Self::Pattern,
-        Self::Category,
-        Self::Duration,
-        Self::Views,
-        Self::Likes,
+    const THRESHOLDS: [(Self, &'static str); 3] = [
+        (Self::Duration, "秒"),
+        (Self::Views, "次"),
+        (Self::Likes, "%"),
     ];
+    const ALL: [Self; 4] = [Self::Pattern, Self::Duration, Self::Views, Self::Likes];
 
-    fn presentation(self) -> (&'static str, &'static str, &'static str) {
+    fn label(self) -> &'static str {
         match self {
-            Self::Title => (
-                "标题关键词",
-                "推荐、热门、分区、相关视频",
-                "关键词用逗号分隔",
-            ),
-            Self::Pattern => (
-                "标题正则表达式",
-                "推荐、热门、分区、相关视频",
-                "留空时关闭正则过滤",
-            ),
-            Self::Category => ("分区关键词", "App 推荐、热门、分区", "关键词用逗号分隔"),
-            Self::Duration => ("最短时长", "推荐、相关视频", "0 表示不限"),
-            Self::Views => ("最低播放量", "推荐、热门、分区、相关视频", "0 表示不限"),
-            Self::Likes => ("最低点赞率", "Web 和桌面推荐、热门、分区", "0 至 100"),
+            Self::Pattern => "标题正则（高级）",
+            Self::Duration => "最短时长",
+            Self::Views => "最低播放量",
+            Self::Likes => "最低点赞率",
         }
     }
 
-    fn unit(self) -> Option<&'static str> {
+    fn placeholder(self) -> &'static str {
         match self {
-            Self::Duration => Some("秒"),
-            Self::Views => Some("次"),
-            Self::Likes => Some("%"),
-            _ => None,
+            Self::Pattern => "留空关闭正则过滤",
+            _ => "不限",
         }
     }
 
     fn saved(self, filters: &Filters) -> String {
-        match self {
-            Self::Title => filters.titles.join("，"),
-            Self::Pattern => filters
-                .title_pattern
-                .as_ref()
-                .map(|pattern| pattern.as_str().to_owned())
-                .unwrap_or_default(),
-            Self::Category => filters.categories.join("，"),
-            Self::Duration => filters.min_seconds.to_string(),
-            Self::Views => filters.min_views.to_string(),
-            Self::Likes => filters.min_like_percent.to_string(),
+        let value = match self {
+            Self::Pattern => {
+                return filters
+                    .title_pattern
+                    .as_ref()
+                    .map_or("", TitlePattern::as_str)
+                    .to_owned();
+            }
+            Self::Duration => filters.min_seconds,
+            Self::Views => filters.min_views,
+            Self::Likes => u64::from(filters.min_like_percent),
+        };
+        if value == 0 {
+            String::new()
+        } else {
+            value.to_string()
         }
     }
 }
 
+struct KeywordDraft {
+    editor: KeywordInput,
+    words: Vec<String>,
+}
+
 pub(crate) struct FeedSettings {
+    keywords: [KeywordDraft; Keyword::ALL.len()],
     fields: [Entity<InputState>; Field::ALL.len()],
     validation: Option<String>,
     _events: [Subscription; Field::ALL.len()],
@@ -96,15 +120,33 @@ pub(crate) struct FeedSettings {
 
 impl FeedSettings {
     pub(super) fn matches(query: &str) -> bool {
-        Field::ALL
-            .iter()
-            .any(|field| field.presentation().0.contains(query))
+        Keyword::ALL
+            .map(Keyword::label)
+            .into_iter()
+            .chain(Field::ALL.map(Field::label))
+            .any(|label| label.contains(query))
+            || "标题正则表达式".contains(query)
     }
 
     pub fn new(filters: &Filters, window: &mut Window, cx: &mut Context<MainView>) -> Self {
+        let keywords = Keyword::ALL.map(|keyword| KeywordDraft {
+            editor: KeywordInput::new(
+                keyword.placeholder(),
+                move |view, input, _, _| {
+                    append_keywords(
+                        &mut view.feed_settings.keywords[keyword as usize].words,
+                        input,
+                    );
+                    true
+                },
+                window,
+                cx,
+            ),
+            words: keyword.saved(filters).to_vec(),
+        });
         let fields = Field::ALL.map(|field| {
             cx.new(|cx| {
-                let mut input = InputState::new(window, cx).placeholder(field.presentation().2);
+                let mut input = InputState::new(window, cx).placeholder(field.placeholder());
                 input.set_value(field.saved(filters), window, cx);
                 input
             })
@@ -118,6 +160,7 @@ impl FeedSettings {
             })
         });
         Self {
+            keywords,
             fields,
             validation: None,
             _events: events,
@@ -136,17 +179,25 @@ impl FeedSettings {
         }
         input
             .parse::<u64>()
-            .map_err(|_| format!("{}需要输入非负整数。", field.presentation().0))
+            .map_err(|_| format!("{}需要输入非负整数。", field.label()))
+    }
+
+    fn words(&self, keyword: Keyword, cx: &Context<MainView>) -> Vec<String> {
+        let draft = &self.keywords[keyword as usize];
+        let mut words = draft.words.clone();
+        append_keywords(&mut words, &draft.editor.value(cx));
+        words
     }
 
     fn changed(&self, saved: &Filters, cx: &Context<MainView>) -> bool {
-        parse_keywords(&self.value(Field::Title, cx)) != saved.titles
-            || self.value(Field::Pattern, cx).trim()
-                != saved
-                    .title_pattern
-                    .as_ref()
-                    .map_or("", TitlePattern::as_str)
-            || parse_keywords(&self.value(Field::Category, cx)) != saved.categories
+        Keyword::ALL.into_iter().any(|keyword| {
+            let draft = &self.keywords[keyword as usize];
+            draft.words != keyword.saved(saved) || !draft.editor.value(cx).trim().is_empty()
+        }) || self.value(Field::Pattern, cx).trim()
+            != saved
+                .title_pattern
+                .as_ref()
+                .map_or("", TitlePattern::as_str)
             || self.integer(Field::Duration, cx) != Ok(saved.min_seconds)
             || self.integer(Field::Views, cx) != Ok(saved.min_views)
             || self.integer(Field::Likes, cx) != Ok(u64::from(saved.min_like_percent))
@@ -168,47 +219,85 @@ impl FeedSettings {
             return Err("最低点赞率应在 0 至 100 之间。".into());
         }
         Ok(Filters {
-            titles: parse_keywords(&self.value(Field::Title, cx)),
+            titles: self.words(Keyword::Title, cx),
             title_pattern,
-            categories: parse_keywords(&self.value(Field::Category, cx)),
+            categories: self.words(Keyword::Category, cx),
             min_seconds: self.integer(Field::Duration, cx)?,
             min_views: self.integer(Field::Views, cx)?,
             min_like_percent: likes as u8,
-            exempt_followed: before.exempt_followed,
-            apply_to_related: before.apply_to_related,
+            ..before.clone()
         })
+    }
+
+    fn sync(&mut self, saved: &Filters, window: &mut Window, cx: &mut Context<MainView>) {
+        for (draft, kind) in self.keywords.iter_mut().zip(Keyword::ALL) {
+            draft.words = kind.saved(saved).to_vec();
+            draft.editor.clear(window, cx);
+        }
+        for (input, field) in self.fields.iter().zip(Field::ALL) {
+            input.update(cx, |input, cx| {
+                input.set_value(field.saved(saved), window, cx)
+            });
+        }
     }
 }
 
 impl MainView {
     pub(super) fn feed_filter_controls(&self, row_width: f32, cx: &Context<Self>) -> Div {
-        let changed = self.feed_settings.changed(&self.settings.feed.filters, cx);
+        let draft = &self.feed_settings;
+        let changed = draft.changed(&self.settings.feed.filters, cx);
+        let busy = DataSettings::busy(cx);
+        let pattern = Field::Pattern;
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(form_grid(row_width).children(Field::ALL.map(|entry| {
-                let (label, scope, _) = entry.presentation();
-                let state = &self.feed_settings.fields[entry as usize];
-                let input = match entry.unit() {
-                    Some(unit) => numeric_input(state, unit, cx),
-                    None => inset_input(state, cx),
-                };
-                field(label, Some(scope), input.accessibility_id(label), cx)
-            })))
+            .children(Keyword::ALL.map(|keyword| {
+                let label = keyword.label();
+                let words = &draft.keywords[keyword as usize];
+                rule_field(
+                    label,
+                    words.editor.render(
+                        label,
+                        &words.words,
+                        move |view, word, _, cx| {
+                            view.feed_settings.keywords[keyword as usize]
+                                .words
+                                .retain(|value| value != word);
+                            cx.notify();
+                        },
+                        cx,
+                    ),
+                )
+            }))
+            .child(rule_field(
+                pattern.label(),
+                inset_input(&draft.fields[pattern as usize], cx)
+                    .accessibility_id(pattern.label())
+                    .disabled(busy),
+            ))
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(if row_width >= 350. { 3 } else { 1 })
+                    .gap_3()
+                    .children(Field::THRESHOLDS.map(|(entry, unit)| {
+                        let label = entry.label();
+                        let input = numeric_input(&draft.fields[entry as usize], unit, cx)
+                            .accessibility_id(label)
+                            .disabled(busy);
+                        field(label, None, input, cx)
+                    })),
+            )
             .child(action_footer(
-                Some(form_status(
-                    changed,
-                    self.feed_settings.validation.as_deref(),
-                    "已应用",
-                    cx,
-                )),
-                choices([Button::new("save-feed-filters")
+                (changed || draft.validation.is_some())
+                    .then(|| form_status(changed, draft.validation.as_deref(), "已应用", cx)),
+                Button::new("save-feed-filters")
                     .secondary()
                     .outline()
                     .small()
                     .label("应用过滤规则")
-                    .disabled(!changed || DataSettings::busy(cx))
+                    .disabled(!changed || busy)
                     .on_click(cx.listener(|view, _, window, cx| {
                         match view.feed_settings.filters(&view.settings.feed.filters, cx) {
                             Ok(filters) => {
@@ -216,13 +305,44 @@ impl MainView {
                                 view.edit_settings(window, cx, |settings| {
                                     settings.feed.filters = filters
                                 });
+                                if view.settings_error.is_none() {
+                                    view.feed_settings.sync(
+                                        &view.settings.feed.filters,
+                                        window,
+                                        cx,
+                                    );
+                                }
                             }
                             Err(error) => {
                                 view.feed_settings.validation = Some(error);
                                 cx.notify();
                             }
                         }
-                    }))]),
+                    })),
             ))
     }
+}
+
+fn rule_field(label: &'static str, input: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x_3()
+        .gap_y_1()
+        .child(
+            div()
+                .w(rems(10.))
+                .max_w_full()
+                .text_size(LABEL_SIZE)
+                .child(label),
+        )
+        .child(
+            div()
+                .flex_1()
+                .flex_basis(rems(13.))
+                .min_w_0()
+                .max_w_full()
+                .child(input),
+        )
 }

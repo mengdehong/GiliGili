@@ -294,6 +294,10 @@ mod tests {
         fn retain_webdav(&mut self, current: &Self) {
             self.webdav = current.webdav.clone();
         }
+
+        fn reset_preferences(&self) -> Self {
+            Self::default()
+        }
     }
 
     #[test]

@@ -61,7 +61,7 @@ use crate::{
     media_session::{self, Command as MediaCommand},
     offline_view::cache_cover,
     preferences::{
-        CommentPrefs, VideoPrefs,
+        CommentPrefs, InteractionPrefs, Settings, VideoPrefs,
         feed::Filters,
         media::{MediaChange, MediaPrefs},
     },
@@ -398,6 +398,7 @@ pub struct DetailView {
     comments: Option<Entity<CommentsView>>,
     comment_link: Option<(VideoId, CommentAnchor)>,
     comment_prefs: CommentPrefs,
+    interactions: InteractionPrefs,
     video_prefs: VideoPrefs,
     related_filters: Filters,
     tools: VideoTools,
@@ -603,6 +604,7 @@ impl DetailView {
             comments: None,
             comment_link,
             comment_prefs: CommentPrefs::default(),
+            interactions: InteractionPrefs::default(),
             video_prefs: VideoPrefs::default(),
             related_filters: Filters::default(),
             tools: VideoTools::default(),
@@ -1043,21 +1045,22 @@ impl DetailView {
         width: f32,
         height: f32,
         palette: Palette,
-        comments: &CommentPrefs,
-        video: &VideoPrefs,
+        settings: &Settings,
         cx: &mut Context<Self>,
     ) {
         if self.content_width != width
             || self.content_height != height
             || self.palette != palette
-            || self.comment_prefs != *comments
-            || self.video_prefs != *video
+            || self.comment_prefs != settings.comments
+            || self.interactions != settings.interactions
+            || self.video_prefs != settings.video
         {
             self.content_width = width;
             self.content_height = height;
             self.palette = palette;
-            self.comment_prefs = comments.clone();
-            self.video_prefs = video.clone();
+            self.comment_prefs = settings.comments.clone();
+            self.interactions = settings.interactions;
+            self.video_prefs = settings.video.clone();
             cx.notify();
         }
     }
@@ -1891,7 +1894,13 @@ impl DetailView {
         }
         let comments = self.comments.as_ref()?;
         comments.update(cx, |comments, cx| {
-            comments.set_layout(width, self.palette, &self.comment_prefs, cx);
+            comments.set_layout(
+                width,
+                self.palette,
+                &self.comment_prefs,
+                self.interactions,
+                cx,
+            );
         });
         Some(comments.clone())
     }

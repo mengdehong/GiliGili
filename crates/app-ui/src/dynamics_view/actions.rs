@@ -177,7 +177,13 @@ impl DynamicsView {
         let view = cx.new(|cx| {
             let mut comments =
                 CommentsView::inline(content, id.url(), None, self.scroll.clone(), window, cx);
-            comments.set_layout(self.comments_width(), self.palette, &self.comment_prefs, cx);
+            comments.set_layout(
+                self.comments_width(),
+                self.palette,
+                &self.comment_prefs,
+                self.interactions,
+                cx,
+            );
             if let Some(owner) = detail_owner {
                 comments.set_section_heading(move |cx| {
                     let owner = owner.upgrade()?;
@@ -708,7 +714,10 @@ impl DynamicsView {
         let prompt = cx.prompt_for_new_path(&directory, Some(&name));
         let api = self.api.clone();
         let cookie = self.cookie();
-        let footer = self.prefs.export_footer.then(|| post.id.url().to_string());
+        let footer = self
+            .interactions
+            .image_source
+            .then(|| post.id.url().to_string());
         self.notice = None;
         self.work = Some(cx.spawn_in(window, async move |view, cx| {
             let result = match prompt.await {

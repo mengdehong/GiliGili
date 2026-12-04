@@ -5,7 +5,7 @@ use gpui_kit::{
     assets::IconName,
     base::Button,
     component::{
-        ActiveTheme, IndexPath,
+        ActiveTheme, Icon, IndexPath,
         searchable_list::SearchableListItem,
         select::{Select, SelectEvent, SelectState},
     },
@@ -16,12 +16,19 @@ use gpui_kit::{
 
 use crate::{
     MainView, PageContent,
-    ui::{Palette, icons::sidebar_icon, secondary_sidebar},
+    ui::{
+        Palette,
+        icons::{sidebar_icon, sidebar_icon_asset},
+        secondary_sidebar,
+    },
 };
 
 use crate::ui::settings::{CONTROL_HEIGHT, CONTROL_RADIUS, control_border};
 
-const SETTINGS_SIDEBAR_WIDTH: f32 = 220.;
+use super::media::StreamPreset;
+
+const SETTINGS_SIDEBAR_WIDTH: f32 = 145.;
+const SETTINGS_SIDEBAR_MIN_WIDTH: f32 = 135.;
 
 #[derive(Clone, Copy, Default, Hash, PartialEq, Eq)]
 pub(crate) enum Section {
@@ -42,13 +49,10 @@ pub(crate) enum Section {
 
 impl Section {
     const GROUPS: [(&'static str, [Self; 3]); 4] = [
-        (
-            "个人与界面",
-            [Self::Accounts, Self::Appearance, Self::Navigation],
-        ),
-        ("观看体验", [Self::Playback, Self::Subtitles, Self::Danmaku]),
-        ("内容与互动", [Self::Feed, Self::Community, Self::Messages]),
-        ("应用与数据", [Self::Desktop, Self::Network, Self::Data]),
+        ("偏好", [Self::Accounts, Self::Appearance, Self::Navigation]),
+        ("观看", [Self::Playback, Self::Subtitles, Self::Danmaku]),
+        ("内容", [Self::Feed, Self::Community, Self::Messages]),
+        ("系统", [Self::Desktop, Self::Network, Self::Data]),
     ];
 
     fn all() -> impl Iterator<Item = Self> {
@@ -57,35 +61,35 @@ impl Section {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Accounts => "账号与登录",
+            Self::Accounts => "账号",
             Self::Appearance => "外观",
             Self::Navigation => "导航",
             Self::Playback => "播放",
             Self::Subtitles => "字幕",
             Self::Danmaku => "弹幕",
             Self::Feed => "推荐与过滤",
-            Self::Community => "社区与互动",
+            Self::Community => "评论与动态",
             Self::Messages => "消息",
-            Self::Desktop => "窗口与快捷键",
+            Self::Desktop => "通用与快捷键",
             Self::Network => "网络",
-            Self::Data => "数据与备份",
+            Self::Data => "存储与备份",
         }
     }
 
-    fn icon(self) -> IconName {
+    fn icon(self) -> Icon {
         match self {
-            Self::Accounts => IconName::CircleUser,
-            Self::Appearance => IconName::Palette,
-            Self::Navigation => IconName::PanelLeft,
-            Self::Playback => IconName::CirclePlay,
-            Self::Subtitles => IconName::Captions,
-            Self::Danmaku => IconName::MessagesSquare,
-            Self::Feed => IconName::SlidersHorizontal,
-            Self::Community => IconName::MessagesSquare,
-            Self::Messages => IconName::Inbox,
-            Self::Desktop => IconName::Frame,
-            Self::Network => IconName::Globe,
-            Self::Data => IconName::HardDrive,
+            Self::Accounts => sidebar_icon(IconName::CircleUser),
+            Self::Appearance => sidebar_icon(IconName::Palette),
+            Self::Navigation => sidebar_icon(IconName::PanelLeft),
+            Self::Playback => sidebar_icon(IconName::CirclePlay),
+            Self::Subtitles => sidebar_icon_asset("closed-captions-tag"),
+            Self::Danmaku => sidebar_icon_asset("menu-scale"),
+            Self::Feed => sidebar_icon(IconName::SlidersHorizontal),
+            Self::Community => sidebar_icon(IconName::MessagesSquare),
+            Self::Messages => sidebar_icon(IconName::Inbox),
+            Self::Desktop => sidebar_icon_asset("key-command"),
+            Self::Network => sidebar_icon(IconName::Globe),
+            Self::Data => sidebar_icon(IconName::HardDrive),
         }
     }
 }
@@ -122,7 +126,14 @@ impl SearchableListItem for Section {
     }
 }
 
+#[derive(Default)]
+pub(super) struct PlaybackPanel {
+    pub(super) preset: StreamPreset,
+    pub(super) advanced: bool,
+}
+
 pub(crate) struct Sections {
+    pub(super) playback: Entity<PlaybackPanel>,
     picker: Entity<SelectState<Vec<Section>>>,
     _subscription: Subscription,
     focus: HashMap<Section, FocusHandle>,
@@ -147,6 +158,7 @@ impl Sections {
             }
         });
         Self {
+            playback: cx.new(|_| PlaybackPanel::default()),
             picker,
             _subscription: subscription,
             focus: Section::all()
@@ -168,13 +180,13 @@ impl Sections {
             self.requested_sidebar_width
                 .get()
                 .or(Some(SETTINGS_SIDEBAR_WIDTH)),
-            secondary_sidebar::MIN_WIDTH,
+            SETTINGS_SIDEBAR_MIN_WIDTH,
         )
     }
 
     pub(super) fn resize_sidebar(&self, width: Option<f32>, available: f32) -> bool {
         let width = width.map(|width| {
-            secondary_sidebar::clamp_width(available, width, secondary_sidebar::MIN_WIDTH)
+            secondary_sidebar::clamp_width(available, width, SETTINGS_SIDEBAR_MIN_WIDTH)
         });
         self.requested_sidebar_width.replace(width) != width
     }
@@ -223,7 +235,6 @@ impl Sections {
                                     .accessibility_label(section.label())
                                     .track_focus(&self.focus[&section])
                                     .aria_selected(selected)
-                                    .relative()
                                     .flex()
                                     .items_center()
                                     .justify_start()
@@ -236,25 +247,16 @@ impl Sections {
                                     .border_color(transparent_black())
                                     .cursor_pointer()
                                     .text_color(rgb(palette.ink))
-                                    .hover(move |item| item.bg(hover))
+                                    .hover(move |item| {
+                                        item.bg(if selected { surface } else { hover })
+                                    })
                                     .focus_visible(move |item| item.border_color(accent))
                                     .when(selected, |item| {
-                                        item.bg(surface).font_weight(FontWeight::MEDIUM).child(
-                                            div()
-                                                .absolute()
-                                                .left_0()
-                                                .top(px(6. * scale))
-                                                .bottom(px(6. * scale))
-                                                .w(px(2. * scale))
-                                                .rounded_sm()
-                                                .bg(accent),
-                                        )
+                                        item.bg(surface).font_weight(FontWeight::MEDIUM)
                                     })
-                                    .child(
-                                        sidebar_icon(section.icon())
-                                            .size(px(15. * scale))
-                                            .text_color(rgb(palette.muted)),
-                                    )
+                                    .child(section.icon().size(px(15. * scale)).text_color(
+                                        if selected { accent } else { rgb(palette.muted) },
+                                    ))
                                     .child(div().min_w_0().truncate().child(section.label()))
                                     .on_click(cx.listener(move |view, _, window, cx| {
                                         view.select_settings_section(section, window, cx);

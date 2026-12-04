@@ -1,4 +1,3 @@
-use app_core::updates::UpdatePrefs;
 pub mod danmaku;
 pub mod feed;
 pub mod media;
@@ -7,6 +6,7 @@ use std::{collections::BTreeMap, num::NonZeroU64, path::PathBuf};
 
 use app_core::NetworkPrefs;
 use app_core::backup::{BackupSettings, WebDavPrefs};
+use chrono::{DateTime, Utc};
 use gpui_kit::{Window, component::ThemeMode};
 use serde::{Deserialize, Serialize};
 
@@ -114,29 +114,158 @@ impl NavigationPrefs {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Appearance {
-    #[default]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AppearanceMode {
     System,
     Light,
     Dark,
-    Black,
 }
 
-impl Appearance {
-    pub const ALL: [(Self, &'static str); 4] = [
+impl AppearanceMode {
+    pub(crate) const ALL: [(Self, &'static str); 3] = [
         (Self::System, "跟随系统"),
         (Self::Light, "浅色"),
         (Self::Dark, "深色"),
-        (Self::Black, "纯黑"),
     ];
+}
 
-    pub fn mode(self, window: &Window) -> ThemeMode {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LightTheme {
+    #[default]
+    #[serde(rename = "light")]
+    Default,
+    Cool,
+}
+
+impl LightTheme {
+    pub(crate) const ALL: [Self; 2] = [Self::Default, Self::Cool];
+
+    pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::System => ThemeMode::from(window.appearance()),
-            Self::Light => ThemeMode::Light,
-            Self::Dark | Self::Black => ThemeMode::Dark,
+            Self::Default => "默认浅色",
+            Self::Cool => "冷灰浅色",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DarkTheme {
+    #[default]
+    #[serde(rename = "dark")]
+    Default,
+    Black,
+}
+
+impl DarkTheme {
+    pub(crate) const ALL: [Self; 2] = [Self::Default, Self::Black];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Default => "默认深色",
+            Self::Black => "纯黑（OLED）",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ThemeSelection {
+    #[default]
+    System,
+    #[serde(untagged)]
+    Light(LightTheme),
+    #[serde(untagged)]
+    Dark(DarkTheme),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct ThemeSettings {
+    #[serde(rename = "appearance")]
+    selection: ThemeSelection,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    light_theme: Option<LightTheme>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dark_theme: Option<DarkTheme>,
+}
+
+impl ThemeSettings {
+    pub(crate) fn mode(self) -> AppearanceMode {
+        match self.selection {
+            ThemeSelection::System => AppearanceMode::System,
+            ThemeSelection::Light(_) => AppearanceMode::Light,
+            ThemeSelection::Dark(_) => AppearanceMode::Dark,
+        }
+    }
+
+    pub(crate) fn effective_mode(self, window: &Window) -> ThemeMode {
+        match self.mode() {
+            AppearanceMode::System => ThemeMode::from(window.appearance()),
+            AppearanceMode::Light => ThemeMode::Light,
+            AppearanceMode::Dark => ThemeMode::Dark,
+        }
+    }
+
+    pub(crate) fn light(self) -> LightTheme {
+        match self.selection {
+            ThemeSelection::Light(theme) => theme,
+            _ => self.light_theme.unwrap_or_default(),
+        }
+    }
+
+    pub(crate) fn dark(self) -> DarkTheme {
+        match self.selection {
+            ThemeSelection::Dark(theme) => theme,
+            _ => self.dark_theme.unwrap_or_default(),
+        }
+    }
+
+    pub(crate) fn set_mode(&mut self, mode: AppearanceMode) {
+        if self.mode() == mode {
+            return;
+        }
+        let light = self.light();
+        let dark = self.dark();
+        self.light_theme = (mode != AppearanceMode::Light).then_some(light);
+        self.dark_theme = (mode != AppearanceMode::Dark).then_some(dark);
+        self.selection = match mode {
+            AppearanceMode::System => ThemeSelection::System,
+            AppearanceMode::Light => ThemeSelection::Light(light),
+            AppearanceMode::Dark => ThemeSelection::Dark(dark),
+        };
+    }
+
+    pub(crate) fn set_light(&mut self, theme: LightTheme) {
+        match &mut self.selection {
+            ThemeSelection::Light(active) => *active = theme,
+            _ => self.light_theme = Some(theme),
+        }
+    }
+
+    pub(crate) fn set_dark(&mut self, theme: DarkTheme) {
+        match &mut self.selection {
+            ThemeSelection::Dark(active) => *active = theme,
+            _ => self.dark_theme = Some(theme),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct InteractionPrefs {
+    pub emote_hints: bool,
+    pub image_source: bool,
+    pub check_visibility: bool,
+}
+
+impl Default for InteractionPrefs {
+    fn default() -> Self {
+        Self {
+            emote_hints: true,
+            image_source: true,
+            check_visibility: false,
         }
     }
 }
@@ -148,9 +277,6 @@ pub struct CommentPrefs {
     pub show_bangumi: bool,
     pub fold_lines: u16,
     pub fold_depth: u16,
-    pub emote_hints: bool,
-    pub export_footer: bool,
-    pub check_after_send: bool,
     pub record_sent: bool,
     pub keywords: Vec<String>,
     pub hide_commercial: bool,
@@ -166,9 +292,6 @@ impl Default for CommentPrefs {
             show_bangumi: true,
             fold_lines: 6,
             fold_depth: 3,
-            emote_hints: true,
-            export_footer: true,
-            check_after_send: false,
             record_sent: true,
             keywords: Vec::new(),
             hide_commercial: false,
@@ -213,28 +336,13 @@ impl Default for MessagePrefs {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct DynamicsPrefs {
-    pub export_footer: bool,
-    pub check_after_publish: bool,
     pub keywords: Vec<String>,
     pub hide_commercial: bool,
     pub(crate) feed_width: Option<BrowseWidth>,
     pub(crate) detail_width: Option<BrowseWidth>,
-}
-
-impl Default for DynamicsPrefs {
-    fn default() -> Self {
-        Self {
-            export_footer: true,
-            check_after_publish: false,
-            keywords: Vec::new(),
-            hide_commercial: false,
-            feed_width: None,
-            detail_width: None,
-        }
-    }
 }
 
 pub fn parse_keywords(input: &str) -> Vec<String> {
@@ -293,6 +401,27 @@ impl Default for BrowseWidth {
     }
 }
 
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(crate) struct WebDavSettings {
+    #[serde(flatten)]
+    pub(crate) prefs: WebDavPrefs,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) last_backup_at: Option<DateTime<Utc>>,
+}
+
+impl WebDavSettings {
+    pub(crate) fn set_prefs(&mut self, prefs: WebDavPrefs) {
+        if self.prefs.address != prefs.address
+            || self.prefs.username != prefs.username
+            || self.prefs.directory != prefs.directory
+        {
+            self.last_backup_at = None;
+        }
+        self.prefs = prefs;
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Settings {
@@ -300,7 +429,8 @@ pub struct Settings {
     pub(crate) shortcuts: ShortcutBindings,
     pub(crate) navigation: NavigationPrefs,
     pub(crate) library: Vec<Placement<Library>>,
-    pub(crate) appearance: Appearance,
+    #[serde(flatten)]
+    pub(crate) theme: ThemeSettings,
     pub(crate) font_family: Option<String>,
     pub(crate) reduce_motion: bool,
     pub(crate) scale: u16,
@@ -311,6 +441,7 @@ pub struct Settings {
     pub(crate) home_refresh: bool,
     pub(crate) hide_top_on_scroll: bool,
     pub(crate) hide_bottom_on_scroll: bool,
+    pub(crate) interactions: InteractionPrefs,
     pub(crate) comments: CommentPrefs,
     pub(crate) dynamics: DynamicsPrefs,
     pub(crate) video: VideoPrefs,
@@ -323,9 +454,8 @@ pub struct Settings {
     pub(crate) segments: app_core::segments::Preferences,
     pub(crate) offline_cache_path: Option<PathBuf>,
     pub(crate) persistent_incognito: bool,
-    pub(crate) webdav: WebDavPrefs,
+    pub(crate) webdav: WebDavSettings,
     pub(crate) network: NetworkPrefs,
-    pub(crate) updates: UpdatePrefs,
 }
 
 impl Default for Settings {
@@ -335,7 +465,7 @@ impl Default for Settings {
             shortcuts: ShortcutBindings::default(),
             navigation: NavigationPrefs::default(),
             library: Placement::defaults(&Library::ALL),
-            appearance: Appearance::default(),
+            theme: ThemeSettings::default(),
             font_family: None,
             reduce_motion: false,
             scale: Self::DEFAULT_SCALE,
@@ -346,6 +476,7 @@ impl Default for Settings {
             home_refresh: true,
             hide_top_on_scroll: false,
             hide_bottom_on_scroll: false,
+            interactions: InteractionPrefs::default(),
             comments: CommentPrefs::default(),
             dynamics: DynamicsPrefs::default(),
             video: VideoPrefs::default(),
@@ -358,9 +489,8 @@ impl Default for Settings {
             segments: Default::default(),
             offline_cache_path: None,
             persistent_incognito: false,
-            webdav: WebDavPrefs::default(),
+            webdav: WebDavSettings::default(),
             network: NetworkPrefs::default(),
-            updates: UpdatePrefs::default(),
         }
     }
 }
@@ -377,9 +507,12 @@ impl Settings {
             .scale
             .clamp(*Self::SCALE_RANGE.start(), *Self::SCALE_RANGE.end());
         self.browse_width.normalize();
-        for width in [&mut self.dynamics.feed_width, &mut self.dynamics.detail_width]
-            .into_iter()
-            .flatten()
+        for width in [
+            &mut self.dynamics.feed_width,
+            &mut self.dynamics.detail_width,
+        ]
+        .into_iter()
+        .flatten()
         {
             width.normalize();
         }
@@ -418,5 +551,12 @@ impl BackupSettings for Settings {
 
     fn retain_webdav(&mut self, current: &Self) {
         self.webdav = current.webdav.clone();
+    }
+
+    fn reset_preferences(&self) -> Self {
+        Self {
+            offline_cache_path: self.offline_cache_path.clone(),
+            ..Self::default()
+        }
     }
 }

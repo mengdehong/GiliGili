@@ -27,10 +27,10 @@ use gpui_kit::{
     },
     div, img,
     prelude::*,
-    px, relative, rgb,
+    px, relative, rems, rgb,
 };
 
-use crate::ui::settings::{hint, inset_input};
+use crate::ui::settings::{CONTROL_RADIUS, SECTION_PADDING, control_border, hint, inset_input};
 
 use crate::{
     MainView, PageContent, downloads,
@@ -733,7 +733,7 @@ impl MainView {
         .detach();
     }
 
-    pub(crate) fn cache_path_controls(&self, cx: &Context<Self>) -> Div {
+    pub(crate) fn cache_path_controls(&self, cx: &Context<Self>) -> (Div, Div) {
         let editor = &self.maintenance.cache_path;
         let root = downloads::global(cx).read(cx).root().cloned();
         let location = root.as_ref().map_or_else(
@@ -791,26 +791,36 @@ impl MainView {
                         }),
                 )
             });
-        div()
+        let actions = flow()
+            .justify_end()
+            .child(
+                Button::new("pick-cache-path")
+                    .secondary()
+                    .outline()
+                    .small()
+                    .label("选择目录…")
+                    .disabled(DataSettings::busy(cx))
+                    .on_click(cx.listener(|view, _, window, cx| view.pick_cache_path(window, cx))),
+            )
+            .child(more);
+        let details = div()
+            .min_w_0()
+            .px(rems(SECTION_PADDING / 14.))
+            .pb_2()
             .flex()
             .flex_col()
             .gap_2()
-            .child(hint(location, cx))
             .child(
-                flow()
-                    .justify_end()
-                    .child(
-                        Button::new("pick-cache-path")
-                            .secondary()
-                            .outline()
-                            .small()
-                            .label("选择目录…")
-                            .disabled(DataSettings::busy(cx))
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.pick_cache_path(window, cx)),
-                            ),
-                    )
-                    .child(more),
+                hint(location, cx)
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .whitespace_nowrap()
+                    .text_ellipsis_middle()
+                    .bg(cx.theme().background)
+                    .border_1()
+                    .border_color(control_border(cx))
+                    .rounded(CONTROL_RADIUS)
+                    .px_2()
+                    .py_1(),
             )
             .when(editor.editing, |column| {
                 column
@@ -865,7 +875,8 @@ impl MainView {
                     .notice
                     .as_ref()
                     .map(|notice| hint(notice.clone(), cx).text_color(cx.theme().danger)),
-            )
+            );
+        (actions, details)
     }
 
     fn edit_cache_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1012,7 +1023,7 @@ fn cache_status(entry: &Entry, media: Option<MediaAvailability>, fraction: Optio
         State::Complete => {
             let status = match media {
                 Some(MediaAvailability::Available { bytes: total }) => {
-                    format!("完成 · {}", bytes(total))
+                    format!("完成 · {}", ui::format_bytes(total))
                 }
                 Some(MediaAvailability::Incomplete) => "文件缺失或不完整".into(),
                 Some(MediaAvailability::ReadError(_)) => "无法读取缓存文件".into(),
@@ -1033,8 +1044,11 @@ fn cache_status(entry: &Entry, media: Option<MediaAvailability>, fraction: Optio
     };
     let size = format!(
         "{phase} · {} / {}",
-        bytes(entry.progress.bytes),
-        entry.progress.total.map_or_else(|| "待获取".into(), bytes)
+        ui::format_bytes(entry.progress.bytes),
+        entry
+            .progress
+            .total
+            .map_or_else(|| "待获取".into(), ui::format_bytes)
     );
     match fraction {
         Some(fraction) => format!("{size} · {:.1}%", fraction * 100.),
@@ -1097,20 +1111,6 @@ fn cache_folder_label() -> &'static str {
 
 fn flow() -> Div {
     div().flex().flex_wrap().items_center().gap_2()
-}
-
-fn bytes(value: u64) -> String {
-    const MIB: u64 = 1024 * 1024;
-    const GIB: u64 = MIB * 1024;
-    if value >= GIB {
-        format!("{:.2} GiB", value as f64 / GIB as f64)
-    } else if value >= MIB {
-        format!("{:.1} MiB", value as f64 / MIB as f64)
-    } else if value >= 1024 {
-        format!("{:.1} KiB", value as f64 / 1024.)
-    } else {
-        format!("{value} B")
-    }
 }
 
 fn time(millis: u64) -> String {

@@ -46,6 +46,21 @@ pub(crate) fn abbreviated_count(count: u64) -> String {
     }
 }
 
+pub(crate) fn format_bytes(value: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = KIB * 1024;
+    const GIB: u64 = MIB * 1024;
+    if value >= GIB {
+        format!("{:.2} GiB", value as f64 / GIB as f64)
+    } else if value >= MIB {
+        format!("{:.1} MiB", value as f64 / MIB as f64)
+    } else if value >= KIB {
+        format!("{:.1} KiB", value as f64 / KIB as f64)
+    } else {
+        format!("{value} B")
+    }
+}
+
 pub(crate) fn grouped_count(count: u64) -> String {
     let digits = count.to_string();
     let mut grouped = String::with_capacity(digits.len() + (digits.len() - 1) / 3);

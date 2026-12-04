@@ -1,0 +1,179 @@
+use std::{
+    io::{Read, Write},
+    time::Duration,
+};
+
+use app_core::updates::{Package, PackageKind, Release, Updates};
+use semver::Version;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use url::Url;
+
+use super::{
+    Api,
+    network::{HttpError, ResponseRead, public_url},
+};
+
+const REPOSITORY: &str = "mengdehong/GiliGili";
+const RELEASE_LIMIT: u64 = 1024 * 1024;
+const PACKAGE_LIMIT: u64 = 1024 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct ReleaseResponse {
+    tag_name: String,
+    assets: Vec<Asset>,
+}
+
+#[derive(Deserialize)]
+struct Asset {
+    name: String,
+    state: String,
+    size: u64,
+    digest: Option<String>,
+    browser_download_url: String,
+}
+
+impl Asset {
+    fn package(self, tag: &str) -> Result<Package, String> {
+        let url = Url::parse(&self.browser_download_url).map_err(|_| "安装包下载地址无效。")?;
+        let path = format!("/{REPOSITORY}/releases/download/{tag}/{}", self.name);
+        if !public_url(&url)
+            || url.host_str() != Some("github.com")
+            || url.path() != path
+            || url.query().is_some()
+            || !(1..=PACKAGE_LIMIT).contains(&self.size)
+        {
+            return Err("发布源返回了无效的安装包信息。".into());
+        }
+        let digest = self
+            .digest
+            .as_deref()
+            .and_then(|digest| digest.strip_prefix("sha256:"))
+            .filter(|digest| digest.len() == 64)
+            .ok_or("安装包缺少有效的 SHA-256 校验值。")?;
+        let mut sha256 = [0; 32];
+        for (index, byte) in sha256.iter_mut().enumerate() {
+            *byte =
+                u8::from_str_radix(digest.get(index * 2..index * 2 + 2).unwrap_or_default(), 16)
+                    .map_err(|_| "安装包的 SHA-256 校验值无效。")?;
+        }
+        Ok(Package {
+            url,
+            size: self.size,
+            sha256,
+        })
+    }
+}
+
+impl Updates for Api {
+    fn latest_release(&self, package: Option<PackageKind>) -> Result<Option<Release>, String> {
+        let response = self
+            .transport
+            .verified_get(format!(
+                "https://api.github.com/repos/{REPOSITORY}/releases/latest"
+            ))
+            .header("Accept", "application/vnd.github+json")
+            .call();
+        let mut response = match response {
+            Ok(response) if response.status().is_success() => response,
+            Err(HttpError::StatusCode(404)) => return Ok(None),
+            Ok(response) => {
+                return Err(HttpError::StatusCode(response.status().as_u16()).to_string());
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        let release: ReleaseResponse = response
+            .read_json_limited(RELEASE_LIMIT)
+            .map_err(|error| error.to_string())?;
+        let version = Version::parse(
+            release
+                .tag_name
+                .strip_prefix('v')
+                .unwrap_or(&release.tag_name),
+        )
+        .map_err(|_| "发布源返回了无效的版本号。")?;
+        let package = package
+            .and_then(|kind| {
+                release
+                    .assets
+                    .into_iter()
+                    .find(|asset| asset.name == kind.asset_name() && asset.state == "uploaded")
+            })
+            .map(|asset| asset.package(&release.tag_name))
+            .transpose()?;
+        Ok(Some(Release { version, package }))
+    }
+
+    fn download_update(&self, package: &Package, output: &mut dyn Write) -> Result<(), String> {
+        let response = self
+            .transport
+            .verified_get(package.url.clone())
+            .call()
+            .map_err(|error| error.to_string())?;
+        let response = if response.status().is_redirection() {
+            let url = response
+                .headers()
+                .get("Location")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| Url::parse(value).ok())
+                .filter(|url| {
+                    public_url(url)
+                        && url.host_str() == Some("release-assets.githubusercontent.com")
+                })
+                .ok_or("安装包下载地址无效。")?;
+            self.transport
+                .verified_get(url)
+                .timeout(Duration::from_secs(15 * 60))
+                .call()
+                .map_err(|error| error.to_string())?
+        } else {
+            response
+        };
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(HttpError::StatusCode(response.status().as_u16()).to_string());
+        }
+        if response
+            .content_length()
+            .is_some_and(|size| size != package.size)
+        {
+            return Err("安装包大小与发布信息不符。".into());
+        }
+        copy_verified(response, package, output)
+    }
+}
+
+fn copy_verified(
+    input: impl Read,
+    package: &Package,
+    output: &mut dyn Write,
+) -> Result<(), String> {
+    let mut input = input.take(package.size + 1);
+    let mut hash = Sha256::new();
+    let mut bytes = 0;
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let count = input
+            .read(&mut buffer)
+            .map_err(|error| HttpError::from(error).to_string())?;
+        if count == 0 {
+            break;
+        }
+        bytes += count as u64;
+        if bytes > package.size {
+            return Err("安装包大小与发布信息不符。".into());
+        }
+        let chunk = &buffer[..count];
+        output
+            .write_all(chunk)
+            .map_err(|error| format!("无法写入安装包。{error}"))?;
+        hash.update(chunk);
+    }
+    if bytes != package.size {
+        return Err("安装包大小与发布信息不符。".into());
+    }
+    let digest: [u8; 32] = hash.finalize().into();
+    if digest != package.sha256 {
+        return Err("安装包 SHA-256 校验失败。".into());
+    }
+    Ok(())
+}

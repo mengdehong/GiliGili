@@ -606,7 +606,7 @@ impl DynamicsView {
                     }
                     url.clone().map(TextAction::Link)
                 }
-                Segment::Emoji { token, .. } if self.comment_prefs.emote_hints => {
+                Segment::Emoji { token, .. } if self.interactions.emote_hints => {
                     Some(TextAction::Emoji(token.clone()))
                 }
                 _ => None,

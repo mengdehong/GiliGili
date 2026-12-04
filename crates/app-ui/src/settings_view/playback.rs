@@ -1,8 +1,9 @@
 use app_core::history::PlaybackSettings;
 use gpui_kit::{
     AnyElement, Context, Div,
+    assets::IconName,
     component::{
-        Sizable,
+        ActiveTheme, Icon, Sizable,
         button::{Button, ButtonVariants},
     },
     div,
@@ -21,7 +22,7 @@ use crate::{
     ui::{self, Palette},
 };
 
-use crate::ui::settings::settings_switch;
+use crate::ui::settings::{CONTROL_HEIGHT, CONTROL_RADIUS, control_border, hint, settings_switch};
 
 use super::{
     Card,
@@ -29,12 +30,15 @@ use super::{
 };
 
 type Row = (Card, &'static str, &'static str, AnyElement);
-type Flag = (
-    Card,
-    &'static str,
-    bool,
-    fn(&mut PlayerOptions) -> &mut bool,
-);
+
+#[derive(Default)]
+pub(super) struct PlayerRows {
+    pub(super) rows: Vec<Row>,
+    pub(super) custom_rates: Option<(AnyElement, AnyElement)>,
+}
+
+type Flag = (Card, &'static str, bool, PlayerFlag);
+type PlayerFlag = fn(&mut PlayerOptions) -> &mut bool;
 type SubtitleNumber = (
     &'static str,
     u16,
@@ -45,7 +49,7 @@ type SubtitleNumber = (
 );
 
 impl MainView {
-    pub(super) fn playback_rows(&self, palette: Palette, cx: &Context<Self>) -> Vec<Row> {
+    pub(super) fn playback_rows(&self, palette: Palette, cx: &Context<Self>) -> PlayerRows {
         let store = cx.global::<LocalHistory>().store();
         let options = store
             .as_ref()
@@ -53,18 +57,19 @@ impl MainView {
             .and_then(|store| store.player_options().map_err(|error| error.to_string()));
         let gestures =
             store.and_then(|store| store.playback_settings().map_err(|error| error.to_string()));
-        let mut rows = match gestures {
-            Ok(gestures) => self.gesture_rows(gestures, cx),
-            Err(error) => vec![(
+        let gesture_row = match gestures {
+            Ok(gestures) => self.gesture_row(gestures, cx),
+            Err(error) => (
                 Card::PlaybackBehavior,
-                "双击跳转",
+                "双击画面快进 / 快退",
                 "",
                 ui::notice(palette, "无法读取双击设置", Some(&error)).into_any_element(),
-            )],
+            ),
         };
         let options = match options {
             Ok(options) => options,
             Err(error) => {
+                let mut rows = vec![gesture_row];
                 rows.extend([Card::PlaybackBehavior, Card::Subtitles].map(|card| {
                     (
                         card,
@@ -73,10 +78,13 @@ impl MainView {
                         ui::notice(palette, "无法读取播放器偏好", Some(&error)).into_any_element(),
                     )
                 }));
-                return rows;
+                return PlayerRows {
+                    rows,
+                    ..PlayerRows::default()
+                };
             }
         };
-        let flags: [Flag; 8] = [
+        let flags: [Flag; 5] = [
             (
                 Card::PlaybackBehavior,
                 "进入详情页自动播放",
@@ -107,26 +115,8 @@ impl MainView {
                 options.exit_fullscreen,
                 |o| &mut o.exit_fullscreen,
             ),
-            (
-                Card::PlaybackFullscreen,
-                "全屏显示互动按钮",
-                options.show_interactions,
-                |o| &mut o.show_interactions,
-            ),
-            (
-                Card::PlaybackFullscreen,
-                "全屏显示截图按钮",
-                options.show_screenshot,
-                |o| &mut o.show_screenshot,
-            ),
-            (
-                Card::PlaybackFullscreen,
-                "全屏控件显示时间延长至 30 秒",
-                options.long_controls,
-                |o| &mut o.long_controls,
-            ),
         ];
-        rows.extend(flags.map(|(card, label, value, field)| {
+        let mut rows = Vec::from(flags.map(|(card, label, value, field)| {
             (
                 card,
                 label,
@@ -138,25 +128,6 @@ impl MainView {
                     .into_any_element(),
             )
         }));
-        rows.push((
-            Card::PlaybackFullscreen,
-            "全屏控件收起时的进度条",
-            "",
-            segmented(
-                "fullscreen-progress-style",
-                [
-                    (ProgressStyle::Standard, "标准"),
-                    (ProgressStyle::Thin, "细线"),
-                    (ProgressStyle::Hidden, "隐藏"),
-                ],
-                options.progress_style,
-                |view, style, _, cx| {
-                    view.edit_player_options(cx, |o| o.progress_style = style);
-                },
-                cx,
-            )
-            .into_any_element(),
-        ));
         let end_behaviors = [
             (None, "按播放入口"),
             (Some(EndBehavior::Stop), "暂停"),
@@ -187,36 +158,123 @@ impl MainView {
                 .into_any_element(),
             ));
         }
+        rows.push(gesture_row);
+        rows.extend(self.fullscreen_rows(&options, palette, cx));
         rows.extend(self.speed_rows(&options, cx));
         rows.extend(self.subtitle_rows(options.subtitles, palette, cx));
-        rows
+        PlayerRows {
+            rows,
+            custom_rates: Some(self.custom_rates(&options, cx)),
+        }
     }
 
-    fn gesture_rows(&self, settings: PlaybackSettings, cx: &Context<Self>) -> Vec<Row> {
-        let label = "左侧双击快退，右侧双击快进";
-        vec![
+    fn gesture_row(&self, settings: PlaybackSettings, cx: &Context<Self>) -> Row {
+        (
+            Card::PlaybackBehavior,
+            "双击画面快进 / 快退",
+            "左侧快退，右侧快进。关闭时双击切换全屏。",
+            segmented(
+                "double-click-seek",
+                [
+                    (None, "关闭"),
+                    (Some(5), "5 秒"),
+                    (Some(10), "10 秒"),
+                    (Some(15), "15 秒"),
+                ],
+                settings.double_click_seek.then_some(settings.seek_seconds),
+                |view, duration, _, cx| {
+                    view.edit_playback_gestures(cx, |settings| {
+                        settings.double_click_seek = duration.is_some();
+                        if let Some(seconds) = duration {
+                            settings.seek_seconds = seconds;
+                        }
+                    });
+                },
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn fullscreen_rows(
+        &self,
+        options: &PlayerOptions,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> [Row; 3] {
+        let buttons: [(_, _, _, _, PlayerFlag); 2] = [
             (
-                Card::PlaybackBehavior,
-                label,
+                "fullscreen-interactions",
+                "互动",
+                "全屏显示互动按钮",
+                options.show_interactions,
+                |o| &mut o.show_interactions,
+            ),
+            (
+                "fullscreen-screenshot",
+                "截图",
+                "全屏显示截图按钮",
+                options.show_screenshot,
+                |o| &mut o.show_screenshot,
+            ),
+        ];
+        [
+            (
+                Card::PlaybackFullscreen,
+                "全屏附加按钮",
                 "",
-                settings_switch("double-click-seek", label, settings.double_click_seek, cx)
-                    .on_change(cx.listener(|view, &enabled, _, cx| {
-                        view.edit_playback_gestures(cx, |settings| {
-                            settings.double_click_seek = enabled
-                        });
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap_2()
+                    .children(buttons.map(|(id, label, name, selected, field)| {
+                        ui::chip(id, label, selected, palette)
+                            .secondary()
+                            .outline()
+                            .h(CONTROL_HEIGHT)
+                            .w(rems(5.))
+                            .accessibility_label(name)
+                            .toggled(selected)
+                            .when(selected, |button| button.icon(IconName::Check))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.edit_player_options(cx, |options| {
+                                    let enabled = field(options);
+                                    *enabled = !*enabled;
+                                });
+                            }))
                     }))
                     .into_any_element(),
             ),
             (
-                Card::PlaybackBehavior,
-                "双击跳转时长",
+                Card::PlaybackFullscreen,
+                "控件自动隐藏延迟",
                 "",
                 segmented(
-                    "double-click-seconds",
-                    [(5, "5 秒"), (10, "10 秒"), (15, "15 秒")],
-                    settings.seek_seconds,
+                    "fullscreen-controls-delay",
+                    [(false, "默认"), (true, "30 秒")],
+                    options.long_controls,
                     |view, value, _, cx| {
-                        view.edit_playback_gestures(cx, |settings| settings.seek_seconds = value)
+                        view.edit_player_options(cx, |o| o.long_controls = value);
+                    },
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            (
+                Card::PlaybackFullscreen,
+                "控件收起时的进度条",
+                "",
+                segmented(
+                    "fullscreen-progress-style",
+                    [
+                        (ProgressStyle::Standard, "标准"),
+                        (ProgressStyle::Thin, "细线"),
+                        (ProgressStyle::Hidden, "隐藏"),
+                    ],
+                    options.progress_style,
+                    |view, style, _, cx| {
+                        view.edit_player_options(cx, |o| o.progress_style = style);
                     },
                     cx,
                 )
@@ -225,7 +283,7 @@ impl MainView {
         ]
     }
 
-    fn speed_rows(&self, options: &PlayerOptions, cx: &Context<Self>) -> [Row; 3] {
+    fn speed_rows(&self, options: &PlayerOptions, cx: &Context<Self>) -> [Row; 2] {
         let hold_label = |hold| match hold {
             HoldRate::Double => "当前倍速翻倍".into(),
             HoldRate::Fixed(rate) => rate_label(rate),
@@ -252,9 +310,44 @@ impl MainView {
             },
             cx,
         );
-        let custom = div()
+        [
+            (
+                Card::PlaybackSpeed,
+                "默认倍速",
+                "",
+                default.into_any_element(),
+            ),
+            (
+                Card::PlaybackSpeed,
+                "长按画面倍速",
+                "",
+                hold.into_any_element(),
+            ),
+        ]
+    }
+
+    pub(super) fn reset_speed_list(cx: &Context<Self>) -> AnyElement {
+        Button::new("reset-speeds")
+            .secondary()
+            .outline()
+            .small()
+            .h(rems(26. / 14.))
+            .icon(IconName::RotateCcw)
+            .label("恢复默认")
+            .accessibility_label("恢复默认倍速列表")
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.edit_player_options(cx, |o| o.rates = DEFAULT_RATES.to_vec());
+            }))
+            .into_any_element()
+    }
+
+    fn custom_rates(
+        &self,
+        options: &PlayerOptions,
+        cx: &Context<Self>,
+    ) -> (AnyElement, AnyElement) {
+        let add = div()
             .flex()
-            .flex_wrap()
             .items_center()
             .gap_2()
             .child(
@@ -267,6 +360,7 @@ impl MainView {
                     .secondary()
                     .outline()
                     .small()
+                    .h(CONTROL_HEIGHT)
                     .label("添加")
                     .on_click(cx.listener(|view, _, window, cx| {
                         let value = view.player_rate_input.read(cx).value();
@@ -288,55 +382,47 @@ impl MainView {
                         }
                     })),
             )
-            .child(
-                Button::new("reset-speeds")
-                    .danger()
-                    .outline()
-                    .small()
-                    .label("恢复默认列表")
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.edit_player_options(cx, |o| o.rates = DEFAULT_RATES.to_vec());
-                    })),
-            )
-            .children(
-                options
-                    .rates
-                    .iter()
-                    .copied()
-                    .filter(|rate| !DEFAULT_RATES.contains(rate))
-                    .map(|rate| {
-                        Button::new(("remove-speed", usize::from(rate)))
-                            .danger()
-                            .outline()
-                            .small()
-                            .label(format!("删除 {}", rate_label(rate)))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.edit_player_options(cx, |o| {
-                                    o.rates.retain(|&choice| choice != rate)
-                                });
-                            }))
-                    }),
-            );
-        [
-            (
-                Card::PlaybackSpeed,
-                "默认倍速",
-                "",
-                default.into_any_element(),
-            ),
-            (
-                Card::PlaybackSpeed,
-                "长按画面倍速",
-                "",
-                hold.into_any_element(),
-            ),
-            (
-                Card::PlaybackSpeed,
-                "自定义倍速",
-                "",
-                custom.into_any_element(),
-            ),
-        ]
+            .into_any_element();
+        let rates = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(hint("当前列表", cx))
+            .children(options.rates.iter().copied().map(|rate| {
+                let label = rate_label(rate);
+                if DEFAULT_RATES.contains(&rate) {
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(CONTROL_HEIGHT)
+                        .px_2()
+                        .rounded(CONTROL_RADIUS)
+                        .border_1()
+                        .border_color(control_border(cx))
+                        .bg(cx.theme().background)
+                        .text_sm()
+                        .child(label)
+                        .into_any_element()
+                } else {
+                    Button::new(("remove-speed", usize::from(rate)))
+                        .secondary()
+                        .outline()
+                        .small()
+                        .h(CONTROL_HEIGHT)
+                        .accessibility_label(format!("移除 {label}"))
+                        .label(label)
+                        .child(Icon::new(IconName::X).size(rems(12. / 14.)))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.edit_player_options(cx, |o| {
+                                o.rates.retain(|&choice| choice != rate)
+                            });
+                        }))
+                        .into_any_element()
+                }
+            }))
+            .into_any_element();
+        (add, rates)
     }
 
     fn subtitle_rows(

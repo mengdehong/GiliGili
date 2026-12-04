@@ -89,7 +89,7 @@ use navigation::{
 use offline_view::CachePage;
 use pgc_browse::{BrowseKind, PgcBrowse};
 use pgc_reviews::PgcReviews;
-use preferences::Appearance;
+use preferences::AppearanceMode;
 pub use preferences::Settings;
 use preferences::media::MediaChange;
 use search_view::{OpenContent, SearchView};
@@ -363,8 +363,8 @@ struct MainView {
     playback_link_status: Option<String>,
     favorite_picker: settings_view::FavoritePicker,
     blacklist: mine::Blacklist,
-    comment_keywords: Entity<InputState>,
-    dynamic_keywords: Entity<InputState>,
+    comment_keywords: settings_view::PreferenceKeywords,
+    dynamic_keywords: settings_view::PreferenceKeywords,
     feed_settings: settings_view::FeedSettings,
     segment_settings: settings_view::SegmentSettings,
     timer: Entity<shutdown::Timer>,
@@ -374,6 +374,7 @@ struct MainView {
     appearance_observer: (AnyWindowHandle, Subscription),
     window_events: Option<[Subscription; 5]>,
     _shared_settings: Subscription,
+    _app_update: Subscription,
     #[cfg(any(target_os = "linux", windows))]
     _video_association: Subscription,
     _message_events: Subscription,
@@ -381,7 +382,6 @@ struct MainView {
     _account_view_events: Subscription,
     _account_events: Subscription,
     _live_input_events: Subscription,
-    _keyword_input_events: [Subscription; 2],
     _shutdown_events: Subscription,
     _quit: Subscription,
 }
@@ -423,7 +423,11 @@ impl MainView {
     ) -> Self {
         let settings = cx.global::<CurrentSettings>().0.clone();
         let shared_settings = cx.observe_global::<CurrentSettings>(|view, cx| {
-            view.settings = cx.global::<CurrentSettings>().0.clone();
+            let settings = &cx.global::<CurrentSettings>().0;
+            if view.settings.webdav.prefs != settings.webdav.prefs {
+                view.data_settings.clear_webdav_check();
+            }
+            view.settings = settings.clone();
             view.sync_recommendations(false, cx);
             view.messages.update(cx, |messages, cx| {
                 messages.set_preferences(view.settings.messages, cx)
@@ -442,23 +446,17 @@ impl MainView {
         let shutdown_events = cx.subscribe(&timer, |view, timer, event: &shutdown::Expired, cx| {
             view.on_shutdown(timer, event, cx);
         });
-        let mut keyword_input = |words: &[String]| {
-            cx.new(|cx| {
-                let mut input = InputState::new(window, cx).placeholder("关键词，用逗号分隔");
-                input.set_value(words.join("，"), window, cx);
-                input
-            })
-        };
-        let comment_keywords = keyword_input(&settings.comments.keywords);
-        let dynamic_keywords = keyword_input(&settings.dynamics.keywords);
-        let keyword_input_events = [&comment_keywords, &dynamic_keywords].map(|input| {
-            cx.subscribe(input, |_, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            })
-        });
-        let data_settings = settings_view::DataSettings::new(&settings.webdav, window, cx);
+        let comment_keywords = settings_view::PreferenceKeywords::new(
+            |settings| &mut settings.comments.keywords,
+            window,
+            cx,
+        );
+        let dynamic_keywords = settings_view::PreferenceKeywords::new(
+            |settings| &mut settings.dynamics.keywords,
+            window,
+            cx,
+        );
+        let data_settings = settings_view::DataSettings::new(&settings.webdav.prefs, window, cx);
         let maintenance = settings_view::MaintenanceSettings::new(&settings, window, cx);
         let segment_settings = settings_view::SegmentSettings::new(&settings.segments, window, cx);
         let feed_settings = settings_view::FeedSettings::new(&settings.feed.filters, window, cx);
@@ -594,6 +592,7 @@ impl MainView {
             appearance_observer: Self::observe_appearance(window, cx),
             window_events: None,
             _shared_settings: shared_settings,
+            _app_update: cx.observe_global::<settings_view::AppUpdate>(|_, cx| cx.notify()),
             #[cfg(any(target_os = "linux", windows))]
             _video_association: cx.observe_global::<desktop::VideoAssociation>(|_, cx| cx.notify()),
             _message_events: message_events,
@@ -601,15 +600,11 @@ impl MainView {
             _account_view_events: account_view_events,
             _account_events: account_events,
             _live_input_events: live_input_events,
-            _keyword_input_events: keyword_input_events,
             _shutdown_events: shutdown_events,
             _quit: quit,
         };
         view.apply_theme(window, cx);
         view.show_current(window, cx);
-        if primary && view.settings.updates.check_at_startup {
-            view.check_for_updates(true, window, cx);
-        }
         view
     }
 
@@ -618,7 +613,7 @@ impl MainView {
         cx: &Context<Self>,
     ) -> (AnyWindowHandle, Subscription) {
         let observer = cx.observe_window_appearance(window, |view, window, cx| {
-            if view.settings.appearance == Appearance::System {
+            if view.settings.theme.mode() == AppearanceMode::System {
                 view.apply_theme(window, cx);
             }
         });
@@ -630,7 +625,7 @@ impl MainView {
             .global::<InterfaceFonts>()
             .resolve(&self.settings)
             .to_owned();
-        ui::theme::apply(self.settings.appearance, window, &family, cx);
+        ui::theme::apply(self.settings.theme, window, &family, cx);
         #[cfg(target_os = "macos")]
         {
             use gpui_kit::component::{TITLE_BAR_HEIGHT, TitleBar};
@@ -644,7 +639,7 @@ impl MainView {
     }
 
     fn palette(&self, window: &Window) -> Palette {
-        Palette::for_appearance(self.settings.appearance, window)
+        Palette::for_theme(self.settings.theme, window)
     }
 
     fn edit_settings(
@@ -663,7 +658,7 @@ impl MainView {
         next.normalize();
         match local_data(cx).save_settings(&next) {
             Ok(()) => {
-                let window_style_changed = self.settings.appearance != next.appearance
+                let window_style_changed = self.settings.theme != next.theme
                     || self.settings.scale != next.scale
                     || self.settings.font_family != next.font_family;
                 Self::publish_settings(next.clone(), cx);
@@ -718,16 +713,12 @@ impl MainView {
         self.settings_error = None;
         self.danmaku_rule_editor = None;
         let settings = &self.settings;
-        self.data_settings.sync(&settings.webdav, window, cx);
+        self.data_settings.sync(&settings.webdav.prefs, window, cx);
         self.maintenance = settings_view::MaintenanceSettings::new(settings, window, cx);
         self.segment_settings = settings_view::SegmentSettings::new(&settings.segments, window, cx);
         self.feed_settings = settings_view::FeedSettings::new(&settings.feed.filters, window, cx);
-        self.comment_keywords.update(cx, |input, cx| {
-            input.set_value(settings.comments.keywords.join("，"), window, cx);
-        });
-        self.dynamic_keywords.update(cx, |input, cx| {
-            input.set_value(settings.dynamics.keywords.join("，"), window, cx);
-        });
+        self.comment_keywords.clear(window, cx);
+        self.dynamic_keywords.clear(window, cx);
         let incognito = match (
             Incognito::from_settings(settings),
             *cx.global::<Incognito>(),
@@ -1843,14 +1834,7 @@ impl Render for MainView {
             ),
             Route::Detail { view: detail, .. } => {
                 detail.update(cx, |detail, cx| {
-                    detail.set_layout(
-                        width,
-                        height,
-                        palette,
-                        &self.settings.comments,
-                        &self.settings.video,
-                        cx,
-                    )
+                    detail.set_layout(width, height, palette, &self.settings, cx)
                 });
                 (None, detail.into_any_element())
             }
@@ -1860,7 +1844,13 @@ impl Render for MainView {
             }
             Route::Comments(comments) => {
                 comments.update(cx, |comments, cx| {
-                    comments.set_layout(width, palette, &self.settings.comments, cx)
+                    comments.set_layout(
+                        width,
+                        palette,
+                        &self.settings.comments,
+                        self.settings.interactions,
+                        cx,
+                    )
                 });
                 (None, comments.into_any_element())
             }
@@ -2311,6 +2301,7 @@ pub fn run(
         ui::theme::reduce_motion(settings.reduce_motion, cx);
         let window_prefs = settings.window;
         cx.set_global(CurrentSettings(settings));
+        cx.set_global(settings_view::AppUpdate::default());
         let startup = MainView::prepare(cx);
         if let Err(error) = desktop::Desktop::open(cx, window_prefs, |window, cx| {
             cx.new(|cx| MainView::new(startup, settings_error, true, window, cx))

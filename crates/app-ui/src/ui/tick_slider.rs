@@ -15,7 +15,7 @@ use super::Palette;
 
 pub(crate) enum TickSliderEvent {
     Change(u16),
-    Release(u16),
+    Release,
     Cancel,
 }
 
@@ -60,7 +60,7 @@ impl TickSliderState {
                 let event = if adjusting {
                     TickSliderEvent::Change(stop)
                 } else {
-                    TickSliderEvent::Release(stop)
+                    TickSliderEvent::Release
                 };
                 (state.on_event)(event, window, cx);
             }

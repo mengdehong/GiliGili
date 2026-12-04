@@ -103,6 +103,10 @@ impl<S: BackupSettings + Send + 'static> LocalData<S> for LocalFiles {
         error_log::record(event, detail);
     }
 
+    fn error_log_size(&self) -> io::Result<u64> {
+        error_log::size()
+    }
+
     fn read_error_log(&self) -> io::Result<String> {
         error_log::error_log()
     }
@@ -284,7 +288,9 @@ impl<S: BackupSettings + Send> PreparedImport<S> for Import<S> {
             ImportData::Settings(_) => "将覆盖应用设置、播放和搜索偏好。".to_owned(),
             ImportData::Accounts(_) => "将覆盖本地登录信息和各用途的账号选择。".to_owned(),
             ImportData::Archive(backup) => backup.confirmation(),
-            ImportData::ResetSettings => "将重置应用设置、播放和搜索偏好。".to_owned(),
+            ImportData::ResetSettings => {
+                "将重置应用设置、播放和搜索偏好，保留登录信息与离线缓存。".to_owned()
+            }
         }
     }
 
@@ -304,7 +310,7 @@ impl<S: BackupSettings> Import<S> {
             ImportData::Archive(backup) => backup.apply(current_settings, directory, &mut report),
             ImportData::ResetSettings => {
                 let snapshot = SettingsSnapshot {
-                    settings: S::default(),
+                    settings: current_settings.reset_preferences(),
                     preferences: HistoryPreferences::default(),
                 };
                 snapshot.apply(current_settings, &history_store(directory), &mut report);

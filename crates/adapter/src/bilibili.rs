@@ -25,6 +25,7 @@ pub mod space;
 pub mod streams;
 pub mod subtitles;
 pub mod timeline;
+mod updates;
 pub mod video;
 
 use std::{
@@ -125,25 +126,6 @@ impl Api {
             wbi_keys: Arc::new(cache::CookieReads::new(signing::WBI_KEY_TTL)),
             blocklists: Arc::new(cache::CookieReads::new(Duration::from_secs(60))),
         })
-    }
-
-    pub fn public_json<T: DeserializeOwned>(&self, url: &Url, limit: u64) -> Result<T, String> {
-        if !network::public_url(url) {
-            return Err("请求地址必须是无凭据的 HTTPS URL。".into());
-        }
-        let mut response = self
-            .transport
-            .get(url.clone())
-            .no_redirect()
-            .header(header::ACCEPT, "application/json")
-            .call()
-            .map_err(|error| error.to_string())?;
-        if !response.status().is_success() {
-            return Err(HttpError::StatusCode(response.status().as_u16()).to_string());
-        }
-        response
-            .read_json_limited(limit)
-            .map_err(|error| error.to_string())
     }
 
     fn fetch_cover(&self, url: Option<Url>, size_limit: u64) -> Result<Vec<u8>, RequestError> {

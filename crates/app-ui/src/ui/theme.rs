@@ -5,7 +5,10 @@ use gpui_kit::{
     px, rgb,
 };
 
-use crate::{CurrentSettings, preferences::Appearance};
+use crate::{
+    CurrentSettings,
+    preferences::{DarkTheme, LightTheme, ThemeSettings},
+};
 
 pub const BACKGROUND: u32 = 0xfaf9f6;
 pub const INK: u32 = 0x24292d;
@@ -14,8 +17,22 @@ pub const BORDER: u32 = 0xdad9d4;
 pub const ACCENT: u32 = 0x5ab8ff;
 pub const ACCENT_INK: u32 = 0x102735;
 
-const PRIMARY_HOVER: u32 = 0x6cc4ff;
-const PRIMARY_ACTIVE: u32 = 0x489bd9;
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PrimaryColor {
+    fill: u32,
+    hover: u32,
+    active: u32,
+    on_fill: u32,
+}
+
+impl PrimaryColor {
+    const BLUE: Self = Self {
+        fill: ACCENT,
+        hover: 0x6cc4ff,
+        active: 0x489bd9,
+        on_fill: ACCENT_INK,
+    };
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct StatusColor {
@@ -50,6 +67,7 @@ pub struct Palette {
     pub warning: StatusColor,
     pub success: StatusColor,
     pub info: StatusColor,
+    primary: PrimaryColor,
     danger_hover: u32,
     danger_active: u32,
 }
@@ -74,8 +92,36 @@ impl Palette {
         warning: StatusColor::new(0x7c5117, 0xf5eddc, 0xfffaf1),
         success: StatusColor::new(0x2d634a, 0xe7efe8, 0xf7fbf7),
         info: StatusColor::new(0x2a5e83, 0xe6eff5, 0xf7fbff),
+        primary: PrimaryColor::BLUE,
         danger_hover: 0xa2444a,
         danger_active: 0x843038,
+    };
+
+    const COOL: Self = {
+        let accent = 0x4148a3;
+        Self {
+            background: 0xf3f5f8,
+            chrome: 0xe8edf3,
+            popover: 0xfcfdff,
+            surface: 0xf7f9fc,
+            input: 0x737f91,
+            ink: 0x212a38,
+            muted: 0x4f5c70,
+            meta: 0x57657b,
+            border: 0xcdd6e2,
+            accent,
+            hover: 0xe1e7ef,
+            pressed: 0xd3dce8,
+            selection: 0xdfe4fb,
+            scrollbar_hover: 0x536179,
+            primary: PrimaryColor {
+                fill: accent,
+                hover: 0x4d55b4,
+                active: 0x353c8b,
+                on_fill: 0xffffff,
+            },
+            ..Self::LIGHT
+        }
     };
 
     pub const DARK: Self = Self {
@@ -97,6 +143,7 @@ impl Palette {
         warning: StatusColor::new(0xe9bd73, 0x392f21, 0x2b2012),
         success: StatusColor::new(0x90c5a1, 0x26382f, 0x12261a),
         info: StatusColor::new(0x96bede, 0x253644, 0x142331),
+        primary: PrimaryColor::BLUE,
         danger_hover: 0xf6aeae,
         danger_active: 0xdf898e,
     };
@@ -112,16 +159,31 @@ impl Palette {
     };
 
     pub(crate) fn current(window: &Window, cx: &App) -> Self {
-        Self::for_appearance(cx.global::<CurrentSettings>().0.appearance, window)
+        Self::for_theme(cx.global::<CurrentSettings>().0.theme, window)
     }
 
-    pub(crate) fn for_appearance(appearance: Appearance, window: &Window) -> Self {
-        if appearance == Appearance::Black {
-            return Self::BLACK;
+    pub(crate) fn for_light(theme: LightTheme) -> Self {
+        match theme {
+            LightTheme::Default => Self::LIGHT,
+            LightTheme::Cool => Self::COOL,
         }
-        match appearance.mode(window) {
-            ThemeMode::Light => Self::LIGHT,
-            ThemeMode::Dark => Self::DARK,
+    }
+
+    pub(crate) fn for_dark(theme: DarkTheme) -> Self {
+        match theme {
+            DarkTheme::Default => Self::DARK,
+            DarkTheme::Black => Self::BLACK,
+        }
+    }
+
+    pub(crate) fn for_theme(theme: ThemeSettings, window: &Window) -> Self {
+        Self::for_mode(theme, theme.effective_mode(window))
+    }
+
+    fn for_mode(theme: ThemeSettings, mode: ThemeMode) -> Self {
+        match mode {
+            ThemeMode::Light => Self::for_light(theme.light()),
+            ThemeMode::Dark => Self::for_dark(theme.dark()),
         }
     }
 }
@@ -141,12 +203,12 @@ pub(crate) fn font_family(cx: &App) -> String {
     .unwrap_or_else(|| Theme::global(cx).font_family.to_string())
 }
 
-pub(crate) fn apply(appearance: Appearance, window: &Window, family: &str, cx: &mut App) {
-    let mode = appearance.mode(window);
+pub(crate) fn apply(theme: ThemeSettings, window: &Window, family: &str, cx: &mut App) {
+    let mode = theme.effective_mode(window);
+    let palette = Palette::for_mode(theme, mode);
     if Theme::global(cx).mode != mode {
         Theme::change(mode, None, cx);
     }
-    let palette = Palette::for_appearance(appearance, window);
     Theme::update(cx, |theme| {
         theme.font_family = family.to_owned().into();
         theme.font_size = px(14.);
@@ -217,10 +279,10 @@ pub(crate) fn apply(appearance: Appearance, window: &Window, family: &str, cx: &
         colors.list_highlight_foreground = accent;
         colors.ring = accent;
         colors.caret = accent;
-        colors.primary = rgb(ACCENT).into();
-        colors.primary_hover = rgb(PRIMARY_HOVER).into();
-        colors.primary_active = rgb(PRIMARY_ACTIVE).into();
-        colors.primary_foreground = rgb(ACCENT_INK).into();
+        colors.primary = rgb(palette.primary.fill).into();
+        colors.primary_hover = rgb(palette.primary.hover).into();
+        colors.primary_active = rgb(palette.primary.active).into();
+        colors.primary_foreground = rgb(palette.primary.on_fill).into();
         colors.button_primary = colors.primary;
         colors.button_primary_hover = colors.primary_hover;
         colors.button_primary_active = colors.primary_active;

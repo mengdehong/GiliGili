@@ -115,6 +115,7 @@ icons! {
     "info" => "info-circle",
     "info-circle" => "info-circle",
     "inspector" => "developer",
+    "key-command" => "key-command",
     "layout-dashboard" => "view-grid",
     "list-video" => "playlist-play",
     "loader" => "refresh",
@@ -125,6 +126,7 @@ icons! {
     "media-video" => "media-video",
     "memory-stick" => "cpu-warning",
     "menu" => "menu",
+    "menu-scale" => "menu-scale",
     "message-square" => "chat-lines",
     "messages-square" => "chat-bubble",
     "mic" => "microphone",
@@ -248,6 +250,10 @@ impl AssetSource for Icons {
 
 pub(crate) fn sidebar_icon(name: IconName) -> Icon {
     Icon::default().path(format!("{SIDEBAR_PREFIX}{}", name.path()))
+}
+
+pub(crate) fn sidebar_icon_asset(name: &str) -> Icon {
+    Icon::default().path(format!("{SIDEBAR_PREFIX}icons/{name}.svg"))
 }
 
 fn icon(name: &str) -> Option<&'static [u8]> {

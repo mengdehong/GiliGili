@@ -31,7 +31,7 @@ pub(super) fn numeric_input(state: &Entity<InputState>, unit: &'static str, cx: 
 }
 
 pub(super) fn field(
-    label: &'static str,
+    label: impl IntoElement,
     help: Option<&'static str>,
     input: Input,
     cx: &App,
@@ -161,7 +161,7 @@ type OnSelect<T> = dyn Fn(T, &mut Window, &mut App);
 #[derive(Clone, Copy)]
 enum ChoicePresentation {
     Adaptive,
-    Searchable,
+    Searchable(Rems),
     Dropdown(Rems),
 }
 
@@ -225,8 +225,8 @@ where
         }
     }
 
-    pub(super) fn searchable(mut self) -> Self {
-        self.presentation = ChoicePresentation::Searchable;
+    pub(super) fn searchable(mut self, width: Rems) -> Self {
+        self.presentation = ChoicePresentation::Searchable(width);
         self
     }
 
@@ -274,11 +274,10 @@ where
         }
         let selected = index.map(|index| self.items[index].value());
         let index = index.map(IndexPath::new);
-        let searchable = matches!(self.presentation, ChoicePresentation::Searchable);
+        let searchable = matches!(self.presentation, ChoicePresentation::Searchable(_));
         let width = match self.presentation {
             ChoicePresentation::Adaptive => SELECT_WIDTH,
-            ChoicePresentation::Searchable => rems(16.),
-            ChoicePresentation::Dropdown(width) => width,
+            ChoicePresentation::Searchable(width) | ChoicePresentation::Dropdown(width) => width,
         };
         let picker = window.use_keyed_state(self.id.clone(), cx, |window, cx| {
             let select = cx.new(|cx| {
@@ -389,6 +388,7 @@ pub(super) fn step_control(
         Button::new(name)
             .ghost()
             .size(rems(2.))
+            .flex_none()
             .icon(icon)
             .disabled(next == value)
             .accessibility_label(format!("{name}{label}"))
@@ -396,6 +396,7 @@ pub(super) fn step_control(
     };
     let control = div()
         .id(id)
+        .w(rems(124. / 14.))
         .flex()
         .items_center()
         .border_1()
@@ -405,8 +406,8 @@ pub(super) fn step_control(
         .child(adjust(false, "减小", IconName::Minus))
         .child(
             div()
-                .w(rems(5.25))
-                .px_2()
+                .flex_1()
+                .min_w_0()
                 .text_sm()
                 .text_center()
                 .whitespace_nowrap()

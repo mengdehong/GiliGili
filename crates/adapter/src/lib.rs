@@ -4,7 +4,6 @@ mod cast_relay;
 mod chromecast;
 mod dlna;
 mod offline;
-mod updates;
 
 use app_core::{NetworkPrefs, Remote, cache::ResponseCache};
 use std::sync::Arc;

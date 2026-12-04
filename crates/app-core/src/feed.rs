@@ -32,7 +32,7 @@ impl Source {
         match self {
             Self::App => "App 端",
             Self::Web => "Web 端",
-            Self::Desktop => "桌面端 / PC",
+            Self::Desktop => "桌面端",
         }
     }
 }

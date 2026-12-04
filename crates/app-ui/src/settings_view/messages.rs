@@ -1,19 +1,25 @@
 use app_core::{
     RequestError,
     accounts::{LoginTarget, Purpose},
-    messages::{MessageAudience, MessagePreference, MessageSetting, MessagesClient},
+    messages::{
+        MessageAudience, MessageAudienceSetting, MessagePreference, MessageToggle, MessagesClient,
+        NoticeKind,
+    },
 };
 use gpui_kit::{
-    Context, Div, Entity, EventEmitter, IntoElement, Subscription, Task, Window,
+    AnyElement, Context, Div, Entity, EventEmitter, IntoElement, Subscription, Task, Window,
     assets::IconName,
-    base::input::{InputEvent, InputState},
+    base::{
+        Toggle,
+        input::{InputEvent, InputState},
+    },
     component::{
-        Disableable, Sizable,
+        ActiveTheme, Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
     },
     div,
     prelude::*,
-    rgb,
+    rems, rgb,
 };
 
 use crate::{
@@ -25,12 +31,13 @@ use crate::{
     ui::{
         Load, Palette,
         settings::{
-            SECTION_GAP, SettingRow, hint, inset_input, row_inset, section, settings_switch,
+            RowLayout, SECTION_GAP, SettingRow, control_border, hint, inset_input, row_inset,
+            section, settings_switch,
         },
     },
 };
 
-use super::controls::segmented_control;
+use super::{controls::segmented_control, keywords::keyword_chip};
 
 const AUDIENCES: [(MessageAudience, &str); 3] = [
     (MessageAudience::Everyone, "所有人"),
@@ -38,11 +45,69 @@ const AUDIENCES: [(MessageAudience, &str); 3] = [
     (MessageAudience::Nobody, "不提醒"),
 ];
 
+const CLIENT_ENTRANCE: &str = "客户端消息入口";
+const UNREAD_BADGES: &str = "未读红点标记";
+const HIDE_LIKES: &str = "隐藏「收到的赞」入口";
+const ACCOUNT_SETTINGS: &str = "账号消息设置";
+const INTERACTION_REMINDERS: &str = "互动提醒";
+const DIRECT_MESSAGES: &str = "私信与拦截";
+const KEYWORDS: &str = "消息屏蔽词";
+const ACCOUNT_SYNC: &str = "同步至账号";
+#[cfg(target_os = "linux")]
+const NOTIFICATION_PREVIEW: &str = "预览消息正文";
+
+const PRIVATE_ALERTS: (MessageToggle, &str, &str) =
+    (MessageToggle::PrivateAlerts, "私信提醒", "收到新私信时提醒");
+const AUDIENCE_REMINDERS: [(MessageAudienceSetting, NoticeKind, &str); 3] = [
+    (
+        MessageAudienceSetting::Reply,
+        NoticeKind::Reply,
+        "接收谁的评论消息提醒",
+    ),
+    (
+        MessageAudienceSetting::Mention,
+        NoticeKind::Mention,
+        "接收谁的提及消息提醒",
+    ),
+    (
+        MessageAudienceSetting::Like,
+        NoticeKind::Like,
+        "接收谁的点赞消息提醒",
+    ),
+];
+const INBOX_TOGGLES: [(MessageToggle, &str, &str); 5] = [
+    (
+        MessageToggle::InterceptSuspicious,
+        "疑似不良消息拦截",
+        "将疑似不良消息移至单独的列表",
+    ),
+    (
+        MessageToggle::ReceiveGroup,
+        "接收应援团消息",
+        "接收已加入的应援团的消息",
+    ),
+    (
+        MessageToggle::FoldGroup,
+        "收起应援团消息",
+        "将应援团消息折叠到我的应援团",
+    ),
+    (
+        MessageToggle::ReceiveUnfollowed,
+        "接收未关注人消息",
+        "允许未关注的用户发送私信",
+    ),
+    (
+        MessageToggle::FoldUnfollowed,
+        "折叠未关注人消息",
+        "在单独的分组中查看未关注人消息",
+    ),
+];
+
 pub(crate) struct MessageSettings {
     client: Result<MessagesClient, RequestError>,
     revision: u64,
     started: bool,
-    options: Load<Vec<MessageSetting>>,
+    options: Load<Vec<MessagePreference>>,
     words: Load<Vec<String>>,
     input: Entity<InputState>,
     _input_events: Subscription,
@@ -58,8 +123,35 @@ pub(crate) struct EditMessagePrefs(pub(crate) MessagePrefs);
 impl EventEmitter<EditMessagePrefs> for MessageSettings {}
 
 impl MessageSettings {
+    pub(super) fn matches(query: &str) -> bool {
+        let labels = [
+            CLIENT_ENTRANCE,
+            UNREAD_BADGES,
+            HIDE_LIKES,
+            ACCOUNT_SETTINGS,
+            INTERACTION_REMINDERS,
+            DIRECT_MESSAGES,
+            KEYWORDS,
+            ACCOUNT_SYNC,
+            #[cfg(target_os = "linux")]
+            NOTIFICATION_PREVIEW,
+        ];
+        labels
+            .into_iter()
+            .chain(BadgeSource::ALL.map(BadgeSource::label))
+            .chain(
+                [PRIVATE_ALERTS]
+                    .into_iter()
+                    .chain(INBOX_TOGGLES)
+                    .flat_map(|(_, title, description)| [title, description]),
+            )
+            .chain(AUDIENCE_REMINDERS.map(|(_, _, description)| description))
+            .any(|label| label.contains(query))
+    }
+
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入消息屏蔽词"));
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("输入消息屏蔽词，回车添加"));
         let events = cx.subscribe_in(&input, window, |view, _, event, window, cx| match event {
             InputEvent::PressEnter { .. } => view.add_keyword(window, cx),
             InputEvent::Change => cx.notify(),
@@ -227,60 +319,81 @@ impl MessageSettings {
 
     fn controls(&self, cx: &Context<Self>) -> Div {
         let prefs = cx.global::<CurrentSettings>().0.messages;
-        let badges = BadgeSource::ALL
-            .into_iter()
-            .enumerate()
-            .map(|(index, source)| {
+        let theme = cx.theme();
+        let ring = theme.ring;
+        let tint = theme.foreground.alpha(0.06);
+        let border = control_border(cx);
+        let badges = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .children(BadgeSource::ALL.map(|source| {
                 let mut current = prefs;
                 let checked = *source.flag(&mut current);
+                let label = source.label();
+                let change = cx.listener(move |_, &checked: &bool, _, cx| {
+                    let mut next = cx.global::<CurrentSettings>().0.messages;
+                    *source.flag(&mut next) = checked;
+                    cx.emit(EditMessagePrefs(next));
+                });
+                Toggle::new(label)
+                    .accessibility_label(label)
+                    .pressed(checked)
+                    .cursor_pointer()
+                    .h(rems(24. / 14.))
+                    .px_2()
+                    .gap_1()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(border)
+                    .text_size(rems(12. / 14.))
+                    .text_color(theme.foreground)
+                    .styles(|styles| {
+                        styles.pressed(|style| {
+                            style.bg(ring.alpha(0.12)).border_color(ring.alpha(0.3))
+                        })
+                    })
+                    .hover(move |chip| chip.bg(if checked { ring.alpha(0.2) } else { tint }))
+                    .focus_visible(move |chip| chip.border_color(ring))
+                    .child(
+                        Icon::new(IconName::Check)
+                            .size(rems(12. / 14.))
+                            .opacity(if checked { 1. } else { 0. }),
+                    )
+                    .child(label)
+                    .on_change(move |checked, _, window, cx| change(&checked, window, cx))
+            }));
+        let root = div().flex().flex_col().gap(SECTION_GAP).child(section(
+            CLIENT_ENTRANCE,
+            None,
+            [
+                SettingRow::new(UNREAD_BADGES, badges)
+                    .layout(RowLayout::Stacked)
+                    .render(cx),
                 SettingRow::new(
-                    source.label(),
-                    settings_switch(("toggle-message-badge", index), source.label(), checked, cx)
-                        .on_change(cx.listener(move |_, &checked, _, cx| {
-                            let mut next = cx.global::<CurrentSettings>().0.messages;
-                            *source.flag(&mut next) = checked;
-                            cx.emit(EditMessagePrefs(next));
+                    HIDE_LIKES,
+                    settings_switch("hide-like-category", HIDE_LIKES, prefs.hide_likes, cx)
+                        .on_change(cx.listener(|_, &checked, _, cx| {
+                            cx.emit(EditMessagePrefs(MessagePrefs {
+                                hide_likes: checked,
+                                ..cx.global::<CurrentSettings>().0.messages
+                            }));
                         })),
                 )
-                .render(cx)
-            });
-        let likes = "隐藏“收到的赞”入口";
-        let root =
-            div()
-                .flex()
-                .flex_col()
-                .gap(SECTION_GAP)
-                .children(self.feedback.as_ref().map(|message| {
-                    hint(message.clone(), cx).text_color(rgb(self.palette.danger.ink))
-                }))
-                .child(section("消息入口的未读标记", None, badges, cx))
-                .child(section(
-                    "消息列表",
-                    None,
-                    [SettingRow::new(
-                        likes,
-                        settings_switch("hide-like-category", likes, prefs.hide_likes, cx)
-                            .on_change(cx.listener(|_, &checked, _, cx| {
-                                cx.emit(EditMessagePrefs(MessagePrefs {
-                                    hide_likes: checked,
-                                    ..cx.global::<CurrentSettings>().0.messages
-                                }));
-                            })),
-                    )
-                    .render(cx)],
-                    cx,
-                ));
+                .render(cx),
+            ],
+            cx,
+        ));
         #[cfg(target_os = "linux")]
         let root = {
-            let label = "预览消息正文";
             root.child(section(
-                "系统通知",
+                NoticeKind::System.label(),
                 None,
                 [SettingRow::new(
-                    label,
+                    NOTIFICATION_PREVIEW,
                     settings_switch(
                         "message-notification-preview",
-                        label,
+                        NOTIFICATION_PREVIEW,
                         prefs.notification_preview,
                         cx,
                     )
@@ -297,7 +410,7 @@ impl MessageSettings {
         };
         match &self.client {
             Err(error) => root.child(section(
-                "账号消息设置",
+                ACCOUNT_SETTINGS,
                 None,
                 [row_inset()
                     .flex()
@@ -308,7 +421,7 @@ impl MessageSettings {
                     .child(hint(error.to_string(), cx))
                     .child(
                         Button::new("sign-in-message-settings")
-                            .label("账号与登录")
+                            .label(Section::Accounts.label())
                             .secondary()
                             .outline()
                             .small()
@@ -320,75 +433,124 @@ impl MessageSettings {
                 cx,
             )),
             Ok(_) => root
+                .children(self.account_feedback(cx))
                 .child(self.server_settings(cx))
                 .child(self.keyword_settings(cx)),
         }
     }
 
-    fn server_settings(&self, cx: &Context<Self>) -> Div {
-        let rows = match &self.options {
-            Load::Loading => vec![row_inset().child(hint("正在加载消息设置…", cx))],
-            Load::Failed(error) => vec![row_inset().child(self.settings_failure(
-                error.to_string(),
-                "retry-message-options",
-                cx,
-            ))],
-            Load::Ready(items) if items.is_empty() => {
-                vec![row_inset().child(hint("当前账号没有可修改的消息设置", cx))]
-            }
-            Load::Ready(items) => items
-                .iter()
-                .enumerate()
-                .map(|(index, setting)| {
-                    let control = match setting.preference {
-                        MessagePreference::Toggle(key, enabled) => settings_switch(
-                            ("message-switch", index),
-                            setting.title.clone(),
-                            enabled,
-                            cx,
-                        )
-                        .disabled(self.busy())
-                        .on_change(cx.listener(move |view, &checked, window, cx| {
-                            view.edit_setting(MessagePreference::Toggle(key, checked), window, cx)
-                        }))
-                        .into_any_element(),
-                        MessagePreference::Audience(key, selected) => segmented_control(
-                            ("message-audience", index),
-                            AUDIENCES.map(|(_, label)| label),
-                            AUDIENCES.iter().position(|(option, _)| *option == selected),
-                            self.busy(),
-                            cx.listener(move |view, &index: &usize, window, cx| {
-                                let next = AUDIENCES[index].0;
-                                if next != selected {
-                                    view.edit_setting(
-                                        MessagePreference::Audience(key, next),
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            }),
-                            cx,
-                        )
-                        .into_any_element(),
-                    };
-                    SettingRow::new(setting.title.clone(), control)
-                        .description(Some(setting.description.clone().into_any_element()))
-                        .render(cx)
-                })
-                .collect(),
-        };
-        let status = if self.work.is_some() {
-            Some("正在保存…")
+    fn account_feedback(&self, cx: &Context<Self>) -> Option<Div> {
+        if let Some(message) = self.feedback.as_ref() {
+            return Some(hint(message.clone(), cx).text_color(rgb(self.palette.danger.ink)));
+        }
+        if self.work.is_some() {
+            Some(hint("正在保存…", cx))
         } else if self.request.is_some() && matches!(self.options, Load::Ready(_)) {
-            Some("正在同步…")
+            Some(hint("正在同步…", cx))
         } else {
             None
+        }
+    }
+
+    fn account_aside(cx: &Context<Self>) -> Option<AnyElement> {
+        Some(hint(ACCOUNT_SYNC, cx).into_any_element())
+    }
+
+    fn server_settings(&self, cx: &Context<Self>) -> Div {
+        let status = match &self.options {
+            Load::Loading => hint("正在加载消息设置…", cx),
+            Load::Failed(error) => {
+                self.settings_failure(error.to_string(), "retry-message-options", cx)
+            }
+            Load::Ready(items) if items.is_empty() => hint("当前账号没有可修改的消息设置", cx),
+            Load::Ready(items) => {
+                let reminders =
+                    self.toggle_row(items, PRIVATE_ALERTS, cx)
+                        .into_iter()
+                        .chain(AUDIENCE_REMINDERS.into_iter().filter_map(
+                            |(key, kind, description)| {
+                                self.audience_row(items, key, kind.label(), description, cx)
+                            },
+                        ))
+                        .collect::<Vec<_>>();
+                let inbox = INBOX_TOGGLES
+                    .into_iter()
+                    .filter_map(|option| self.toggle_row(items, option, cx))
+                    .collect::<Vec<_>>();
+                return div().flex().flex_col().gap(SECTION_GAP).children(
+                    [(INTERACTION_REMINDERS, reminders), (DIRECT_MESSAGES, inbox)]
+                        .into_iter()
+                        .filter(|(_, rows)| !rows.is_empty())
+                        .map(|(title, rows)| section(title, Self::account_aside(cx), rows, cx)),
+                );
+            }
         };
         section(
-            "账号消息设置",
-            status.map(|status| hint(status, cx).into_any_element()),
-            rows,
+            ACCOUNT_SETTINGS,
+            Self::account_aside(cx),
+            [row_inset().child(status)],
             cx,
+        )
+    }
+
+    fn toggle_row(
+        &self,
+        items: &[MessagePreference],
+        (key, title, description): (MessageToggle, &'static str, &'static str),
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let enabled = items.iter().find_map(|item| match item {
+            MessagePreference::Toggle(setting, enabled) if *setting == key => Some(*enabled),
+            _ => None,
+        })?;
+        let receive = match key {
+            MessageToggle::FoldGroup => Some(MessageToggle::ReceiveGroup),
+            MessageToggle::FoldUnfollowed => Some(MessageToggle::ReceiveUnfollowed),
+            _ => None,
+        };
+        let disabled = self.busy()
+            || receive.is_some_and(|key| items.contains(&MessagePreference::Toggle(key, false)));
+        let control = settings_switch(("message-switch", key as usize), title, enabled, cx)
+            .disabled(disabled)
+            .on_change(cx.listener(move |view, &checked, window, cx| {
+                view.edit_setting(MessagePreference::Toggle(key, checked), window, cx);
+            }));
+        Some(
+            SettingRow::new(title, control)
+                .description(Some(description.into_any_element()))
+                .render(cx),
+        )
+    }
+
+    fn audience_row(
+        &self,
+        items: &[MessagePreference],
+        key: MessageAudienceSetting,
+        title: &'static str,
+        description: &'static str,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let selected = items.iter().find_map(|item| match item {
+            MessagePreference::Audience(setting, audience) if *setting == key => Some(*audience),
+            _ => None,
+        })?;
+        let control = segmented_control(
+            ("message-audience", key as usize),
+            AUDIENCES.map(|(_, label)| label),
+            AUDIENCES.iter().position(|(option, _)| *option == selected),
+            self.busy(),
+            cx.listener(move |view, &index: &usize, window, cx| {
+                let next = AUDIENCES[index].0;
+                if next != selected {
+                    view.edit_setting(MessagePreference::Audience(key, next), window, cx);
+                }
+            }),
+            cx,
+        );
+        Some(
+            SettingRow::new(title, control)
+                .description(Some(description.into_any_element()))
+                .render(cx),
         )
     }
 
@@ -404,20 +566,13 @@ impl MessageSettings {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .children(words.iter().enumerate().map(|(index, word)| {
-                        let label = format!("移除 {word}");
+                    .children(words.iter().map(|word| {
                         let word = word.clone();
-                        Button::new(("remove-keyword", index))
-                            .label(word.clone())
-                            .accessibility_label(label)
-                            .secondary()
-                            .outline()
-                            .small()
-                            .disabled(self.busy())
-                            .icon(IconName::X)
-                            .on_click(cx.listener(move |view, _, window, cx| {
+                        keyword_chip(format!("remove-keyword-{word}"), &word, self.busy()).on_click(
+                            cx.listener(move |view, _, window, cx| {
                                 view.remove_keyword(word.clone(), window, cx)
-                            }))
+                            }),
+                        )
                     }))
             }
         };
@@ -440,7 +595,12 @@ impl MessageSettings {
                     .disabled(self.input.read(cx).value().trim().is_empty() || self.busy())
                     .on_click(cx.listener(|view, _, window, cx| view.add_keyword(window, cx))),
             );
-        section("消息屏蔽词", None, [entry, row_inset().child(words)], cx)
+        section(
+            KEYWORDS,
+            Self::account_aside(cx),
+            [entry, row_inset().child(words)],
+            cx,
+        )
     }
 
     fn settings_failure(&self, message: String, id: &'static str, cx: &Context<Self>) -> Div {
@@ -457,6 +617,7 @@ impl MessageSettings {
                     .secondary()
                     .outline()
                     .small()
+                    .disabled(self.busy())
                     .on_click(cx.listener(|view, _, _, cx| view.load_settings(cx))),
             )
     }

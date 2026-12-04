@@ -690,7 +690,7 @@ impl MessagesSession for MessagesClient {
         Self::report(self, id, message, reason, description)
     }
 
-    fn settings(&self) -> Result<Vec<MessageSetting>, RequestError> {
+    fn settings(&self) -> Result<Vec<MessagePreference>, RequestError> {
         Self::settings(self)
     }
 

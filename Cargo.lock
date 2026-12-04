@@ -193,6 +193,7 @@ dependencies = [
  "resvg",
  "roxmltree 0.21.2",
  "rsa",
+ "semver",
  "serde",
  "serde_json",
  "sha1",

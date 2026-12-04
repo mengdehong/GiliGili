@@ -29,10 +29,6 @@ pub(crate) enum SidebarSlot {
     Toolbar,
 }
 
-impl SidebarSlot {
-    pub(crate) const ALL: [Self; 4] = [Self::Main, Self::Utilities, Self::Profile, Self::Toolbar];
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PrimaryNavigationPosition {
     First,
