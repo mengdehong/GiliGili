@@ -503,6 +503,7 @@ impl DetailView {
     }
 
     pub(in crate::detail) fn related_videos(&self, cx: &Context<Self>) -> Option<Div> {
+        self.video()?;
         let data = self.tools.related.as_ref()?;
         Some(
             div()
