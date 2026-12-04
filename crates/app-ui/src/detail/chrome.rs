@@ -159,7 +159,7 @@ impl DetailView {
         let stacked = self.stacks_controls(width);
         let danmaku = self
             .has_danmaku_toolbar()
-            .then(|| self.danmaku_toolbar(popup_width, stacked, fullscreen, cx));
+            .then(|| self.danmaku_toolbar(popup_width, stacked, fullscreen, window, cx));
         let (middle, lower) = if stacked {
             (None, danmaku)
         } else {
@@ -411,14 +411,24 @@ impl DetailView {
     fn volume_menu(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
         let volume = self.player_volume();
         let muted = volume.level == 0;
-        let trigger = self.control_icon(
-            "player-volume-button",
-            if muted { "sound-off" } else { "sound-high" },
-            volume_control::label(volume),
-            Some(Shortcut::Mute),
-            cx,
-        );
-        let content = (self.control_panel == Some(ControlPanel::Volume)).then(|| {
+        let open = self.control_panel == Some(ControlPanel::Volume);
+        let scroll = || {
+            volume_control::scroll_listener(
+                self.media_prefs.wheel_volume,
+                Self::step_player_volume,
+                cx,
+            )
+        };
+        let trigger = self
+            .control_icon(
+                "player-volume-button",
+                if muted { "sound-off" } else { "sound-high" },
+                volume_control::label(volume),
+                Some(Shortcut::Mute),
+                cx,
+            )
+            .when(open, |trigger| trigger.on_scroll(scroll()));
+        let content = open.then(|| {
             volume_control::menu(
                 volume,
                 &self.volume_slider,
@@ -426,6 +436,7 @@ impl DetailView {
                 Self::toggle_player_mute,
                 cx,
             )
+            .on_scroll(scroll())
         });
         self.control_popover(
             "player-volume",

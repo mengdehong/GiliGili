@@ -1,5 +1,8 @@
 use app_core::messages::MessagesSession;
-use app_core::messages::{ChatSettings, MessageSetting, ReportReason, SettingKey, SettingOption};
+use app_core::messages::{
+    ChatSettings, MessageAudience, MessageAudienceSetting, MessagePreference, MessageSetting,
+    MessageToggle, ReportReason,
+};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -13,72 +16,109 @@ use app_core::space::relations::{RelationEdit, RelationshipChange};
 const LINK_SETTINGS: &str = "/link_setting/v1/link_setting";
 const FILTER_PATH: &str = "/x/im/link_setting";
 
-const PEOPLE: [(u64, &str); 3] = [(0, "所有人"), (1, "关注的人"), (2, "不提醒")];
-const SWITCH: [(u64, &str); 2] = [(1, "开启"), (0, "关闭")];
-const NOTIFY: [(u64, &str); 2] = [(1, "开启"), (3, "关闭")];
-const MESSAGES: [(SettingKey, &str, &str, &str, &[(u64, &str)]); 9] = [
+const AUDIENCES: [(u64, MessageAudience); 3] = [
+    (0, MessageAudience::Everyone),
+    (1, MessageAudience::Followed),
+    (2, MessageAudience::Nobody),
+];
+
+#[derive(Clone, Copy)]
+enum WireSetting {
+    Toggle(MessageToggle, u64),
+    Audience(MessageAudienceSetting),
+}
+
+impl WireSetting {
+    fn decode(self, value: &Value) -> Option<MessagePreference> {
+        let number = number(value);
+        match self {
+            Self::Toggle(key, off) => {
+                let enabled = match number {
+                    Some(1) => true,
+                    Some(number) if number == off => false,
+                    _ => value.as_bool()?,
+                };
+                Some(MessagePreference::Toggle(key, enabled))
+            }
+            Self::Audience(key) => AUDIENCES.iter().find_map(|&(code, audience)| {
+                (Some(code) == number).then_some(MessagePreference::Audience(key, audience))
+            }),
+        }
+    }
+
+    fn encode(self, value: MessagePreference) -> Option<u64> {
+        match (self, value) {
+            (Self::Toggle(key, off), MessagePreference::Toggle(setting, enabled))
+                if key == setting =>
+            {
+                Some(if enabled { 1 } else { off })
+            }
+            (Self::Audience(key), MessagePreference::Audience(setting, audience))
+                if key == setting =>
+            {
+                AUDIENCES
+                    .iter()
+                    .find_map(|&(code, option)| (option == audience).then_some(code))
+            }
+            _ => None,
+        }
+    }
+}
+
+const MESSAGES: [(WireSetting, &str, &str, &str); 9] = [
     (
-        SettingKey::PrivateAlerts,
+        WireSetting::Toggle(MessageToggle::PrivateAlerts, 3),
         "msg_notify",
         "私信提醒",
         "设置私信未读消息的提醒方式",
-        &NOTIFY,
     ),
     (
-        SettingKey::ReplyAlerts,
+        WireSetting::Audience(MessageAudienceSetting::Reply),
         "set_comment",
         "回复我的消息提醒",
         "接收谁的评论消息提醒",
-        &PEOPLE,
     ),
     (
-        SettingKey::MentionAlerts,
+        WireSetting::Audience(MessageAudienceSetting::Mention),
         "set_at",
         "@我的消息提醒",
         "接收谁的提及消息提醒",
-        &PEOPLE,
     ),
     (
-        SettingKey::LikeAlerts,
+        WireSetting::Audience(MessageAudienceSetting::Like),
         "set_like",
         "收到的赞提醒",
         "接收谁的点赞消息提醒",
-        &PEOPLE,
     ),
     (
-        SettingKey::InterceptSuspicious,
+        WireSetting::Toggle(MessageToggle::InterceptSuspicious, 0),
         "ai_intercept",
         "疑似不良消息拦截",
         "将疑似不良消息移至单独的列表",
-        &SWITCH,
     ),
     (
-        SettingKey::ReceiveGroup,
+        WireSetting::Toggle(MessageToggle::ReceiveGroup, 0),
         "should_receive_group",
         "接收应援团消息",
         "接收已加入的应援团的消息",
-        &SWITCH,
     ),
     (
-        SettingKey::FoldGroup,
+        WireSetting::Toggle(MessageToggle::FoldGroup, 0),
         "is_group_fold",
         "收起应援团消息",
         "将应援团消息折叠到我的应援团",
-        &SWITCH,
     ),
     (
-        SettingKey::ReceiveUnfollowed,
+        WireSetting::Toggle(MessageToggle::ReceiveUnfollowed, 0),
         "receive_unfollow_msg",
         "接收未关注人消息",
         "允许未关注的用户发送私信",
-        &SWITCH,
     ),
     (
-        SettingKey::FoldUnfollowed,
+        WireSetting::Toggle(MessageToggle::FoldUnfollowed, 0),
         "show_unfollowed_msg",
         "折叠未关注人消息",
         "在单独的分组中查看未关注人消息",
-        &SWITCH,
     ),
 ];
 
@@ -241,48 +281,36 @@ impl MessagesClient {
 
     pub fn settings(&self) -> Result<Vec<MessageSetting>, RequestError> {
         let wire = self.link_settings()?;
-        Ok(MESSAGES
+        let fields = wire
+            .as_object()
+            .ok_or_else(|| RequestError::InvalidResponse("无法读取账号消息设置。".into()))?;
+        MESSAGES
             .iter()
-            .filter_map(|&(key, field, title, description, options)| {
-                let selected =
-                    number(&wire[field]).or_else(|| wire[field].as_bool().map(u64::from))?;
-                Some(MessageSetting {
-                    title: title.into(),
-                    description: description.into(),
-                    key,
-                    options: options
-                        .iter()
-                        .enumerate()
-                        .map(|(choice, &(value, label))| SettingOption {
-                            label: label.into(),
-                            selected: selected == value,
-                            key,
-                            choice,
+            .filter_map(|&(setting, field, title, description)| {
+                let value = fields.get(field).filter(|value| !value.is_null())?;
+                Some(
+                    setting
+                        .decode(value)
+                        .map(|preference| MessageSetting {
+                            title: title.into(),
+                            description: description.into(),
+                            preference,
                         })
-                        .collect(),
-                })
+                        .ok_or_else(|| {
+                            RequestError::InvalidResponse(format!("无法读取「{title}」的当前值。"))
+                        }),
+                )
             })
-            .collect())
+            .collect()
     }
 
-    pub fn set_setting(
-        &self,
-        setting: &MessageSetting,
-        option: &SettingOption,
-    ) -> Result<(), RequestError> {
-        if setting.key != option.key
-            || !setting
-                .options
-                .iter()
-                .any(|item| item.choice == option.choice)
-        {
-            return Err(unavailable("这个选项不属于该消息设置。"));
-        }
+    pub fn set_setting(&self, preference: MessagePreference) -> Result<(), RequestError> {
         let (field, value) = MESSAGES
             .iter()
-            .find(|(key, ..)| *key == setting.key)
-            .and_then(|(_, field, _, _, options)| Some((*field, options.get(option.choice)?.0)))
-            .ok_or_else(|| unavailable("这个选项不属于该消息设置。"))?;
+            .find_map(|&(setting, field, _, _)| {
+                setting.encode(preference).map(|value| (field, value))
+            })
+            .ok_or_else(|| unavailable("无法更改这项消息设置。"))?;
         self.post(
             VC,
             &format!("{LINK_SETTINGS}/set"),

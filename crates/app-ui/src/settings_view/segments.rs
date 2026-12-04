@@ -3,17 +3,22 @@ use gpui_kit::{
     Context, Div, Entity, Subscription, Window,
     base::input::{InputEvent, InputState},
     component::{
-        Disableable,
+        Disableable, Sizable,
         button::{Button, ButtonVariants},
         switch::Switch,
     },
     div,
     prelude::*,
-    px, rems, rgb,
+    rems,
 };
 
-use super::{dropdown, input_field};
-use crate::{MainView, ui::Palette};
+use super::{
+    DataSettings, choice, choices,
+    controls::{field, numeric_input},
+    input_field,
+    layout::{action_footer, form_grid, form_status},
+};
+use crate::MainView;
 
 pub(crate) struct SegmentSettings {
     server: Entity<InputState>,
@@ -117,76 +122,50 @@ impl MainView {
         )
     }
 
-    pub(super) fn segment_settings(
-        &self,
-        row_width: f32,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Div {
+    pub(super) fn segment_settings(&self, row_width: f32, cx: &Context<Self>) -> Div {
         let fields = &self.segment_settings;
         let prefs = &self.settings.segments;
-        let unchanged = fields.server.read(cx).value().trim() == prefs.server
-            && fields.user_id.read(cx).value().trim() == prefs.user_id
-            && fields.min_duration(cx) == Some(prefs.min_duration);
+        let changed = fields.server.read(cx).value().trim() != prefs.server
+            || fields.user_id.read(cx).value().trim() != prefs.user_id
+            || fields.min_duration(cx) != Some(prefs.min_duration);
 
         div()
             .flex()
             .flex_col()
             .gap_3()
+            .child(input_field("服务器地址", "sponsor-block-server", &fields.server, cx).w_full())
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_3()
-                    .child(input_field(
-                        "服务器地址",
-                        "sponsor-block-server",
-                        &fields.server,
-                        cx,
-                    ))
-                    .child(input_field(
-                        "私人用户 ID",
-                        "sponsor-block-user-id",
-                        &fields.user_id,
-                        cx,
-                    ))
-                    .child(input_field(
-                        "最短片段时长（秒）",
-                        "sponsor-block-min-duration",
-                        &fields.min_duration,
+                form_grid(row_width)
+                    .child(
+                        input_field("私人用户 ID", "sponsor-block-user-id", &fields.user_id, cx)
+                            .w_full(),
+                    )
+                    .child(field(
+                        "最短片段时长",
+                        None,
+                        numeric_input(&fields.min_duration, "秒", cx)
+                            .accessibility_id("sponsor-block-min-duration"),
                         cx,
                     )),
             )
+            .child(action_footer(
+                Some(form_status(changed, fields.error, "已应用", cx)),
+                choices([Button::new("save-sponsor-block")
+                    .secondary()
+                    .outline()
+                    .small()
+                    .disabled(!changed || DataSettings::busy(cx))
+                    .label("应用设置")
+                    .on_click(
+                        cx.listener(|view, _, window, cx| view.save_segment_settings(window, cx)),
+                    )]),
+            ))
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new("save-sponsor-block")
-                            .secondary()
-                            .disabled(unchanged)
-                            .label("保存空降助手设置")
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.save_segment_settings(window, cx)
-                            })),
-                    )
-                    .children(
-                        fields.error.map(|error| {
-                            div().text_sm().text_color(rgb(palette.accent)).child(error)
-                        }),
-                    ),
-            )
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(if row_width >= 520. { 2 } else { 1 })
-                    .gap_x(px(24. * self.settings.scale()))
-                    .gap_y_2()
-                    .children(Category::ALL.map(|category| {
+                form_grid(row_width).children(
+                    Category::ALL.map(|category| {
                         self.segment_policy(PolicySetting::Community(category), cx)
-                    })),
+                    }),
+                ),
             )
     }
 
@@ -213,7 +192,7 @@ impl MainView {
             .items_center()
             .min_w_0()
             .child(div().text_sm().child(label))
-            .child(div().w(rems(7.)).flex_none().child(dropdown(
+            .child(div().w(rems(7.)).flex_none().child(choice(
                 format!("segment-policy-{label}"),
                 label,
                 Policy::ALL.map(|policy| (policy, policy.label())),

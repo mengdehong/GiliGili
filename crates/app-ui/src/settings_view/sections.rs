@@ -1,8 +1,9 @@
 use std::{cell::Cell, collections::HashMap};
 
 use gpui_kit::{
-    Context, Div, Entity, FocusHandle, Focusable, IntoElement, Subscription, Window,
+    Context, Div, Entity, FocusHandle, Focusable, FontWeight, IntoElement, Subscription, Window,
     assets::IconName,
+    base::Button,
     component::{
         ActiveTheme, IndexPath,
         searchable_list::SearchableListItem,
@@ -10,17 +11,17 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rems, rgb,
+    px, rgb, transparent_black,
 };
 
 use crate::{
     MainView, PageContent,
-    ui::{Palette, secondary_sidebar},
+    ui::{Palette, icons::sidebar_icon, secondary_sidebar},
 };
 
-use super::controls::control_border;
+use super::controls::{CONTROL_HEIGHT, CONTROL_RADIUS, control_border};
 
-const MIN_SETTINGS_SIDEBAR_WIDTH: f32 = secondary_sidebar::MIN_WIDTH * 0.8;
+const SETTINGS_SIDEBAR_WIDTH: f32 = 220.;
 
 #[derive(Clone, Copy, Default, Hash, PartialEq, Eq)]
 pub(crate) enum Section {
@@ -164,14 +165,16 @@ impl Sections {
     pub(super) fn sidebar_width(&self, available: f32) -> Option<f32> {
         secondary_sidebar::width(
             available,
-            self.requested_sidebar_width.get(),
-            MIN_SETTINGS_SIDEBAR_WIDTH,
+            self.requested_sidebar_width
+                .get()
+                .or(Some(SETTINGS_SIDEBAR_WIDTH)),
+            secondary_sidebar::MIN_WIDTH,
         )
     }
 
     pub(super) fn resize_sidebar(&self, width: Option<f32>, available: f32) -> bool {
         let width = width.map(|width| {
-            secondary_sidebar::clamp_width(available, width, MIN_SETTINGS_SIDEBAR_WIDTH)
+            secondary_sidebar::clamp_width(available, width, secondary_sidebar::MIN_WIDTH)
         });
         self.requested_sidebar_width.replace(width) != width
     }
@@ -184,9 +187,11 @@ impl Sections {
         scale: f32,
         cx: &Context<MainView>,
     ) -> Div {
-        let narrow = width < secondary_sidebar::MIN_WIDTH;
+        let accent = rgb(palette.accent);
+        let surface = cx.theme().foreground.alpha(0.075);
+        let hover = cx.theme().foreground.alpha(0.05);
         secondary_sidebar::panel(width, scale, cx)
-            .when(narrow, |sidebar| sidebar.pr(px(6. * scale)))
+            .border_color(control_border(cx))
             .child(div().flex_none().child(search))
             .child(
                 div()
@@ -196,51 +201,65 @@ impl Sections {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .gap(px(12. * scale))
+                    .gap(px(14. * scale))
                     .children(Section::GROUPS.map(|(heading, sections)| {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(4. * scale))
+                            .gap(px(2. * scale))
                             .flex_none()
                             .child(
                                 div()
-                                    .px(px(9. * scale))
-                                    .text_size(px(12. * scale))
-                                    .line_height(px(17. * scale))
+                                    .px(px(10. * scale))
+                                    .pb(px(3. * scale))
+                                    .text_size(px(11. * scale))
+                                    .line_height(px(16. * scale))
                                     .text_color(rgb(palette.muted))
                                     .child(heading),
                             )
-                            .child(
-                                div()
+                            .children(sections.map(|section| {
+                                let selected = self.selected.get() == section;
+                                Button::new(("settings-section", section as usize))
+                                    .accessibility_label(section.label())
+                                    .track_focus(&self.focus[&section])
+                                    .aria_selected(selected)
+                                    .relative()
                                     .flex()
-                                    .flex_col()
-                                    .rounded(px(8. * scale))
-                                    .p(px(2. * scale))
-                                    .bg(cx.theme().foreground.alpha(0.025))
-                                    .children(sections.map(|section| {
-                                        let selected = self.selected.get() == section;
-                                        let focus = self.focus[&section].clone();
-                                        secondary_sidebar::item(
-                                            ("settings-section", section as usize),
-                                            section.icon(),
-                                            section.label(),
-                                            selected,
-                                            palette,
-                                            scale,
-                                            cx,
+                                    .items_center()
+                                    .justify_start()
+                                    .gap(px(9. * scale))
+                                    .h(px(30. * scale))
+                                    .px(px(10. * scale))
+                                    .text_size(px(13. * scale))
+                                    .rounded(CONTROL_RADIUS)
+                                    .border_1()
+                                    .border_color(transparent_black())
+                                    .cursor_pointer()
+                                    .text_color(rgb(palette.ink))
+                                    .hover(move |item| item.bg(hover))
+                                    .focus_visible(move |item| item.border_color(accent))
+                                    .when(selected, |item| {
+                                        item.bg(surface).font_weight(FontWeight::MEDIUM).child(
+                                            div()
+                                                .absolute()
+                                                .left_0()
+                                                .top(px(6. * scale))
+                                                .bottom(px(6. * scale))
+                                                .w(px(2. * scale))
+                                                .rounded_sm()
+                                                .bg(accent),
                                         )
-                                        .h(px(30. * scale))
-                                        .when(narrow, |item| item.px(px(4. * scale)))
-                                        .track_focus(&focus)
-                                        .on_click(
-                                            cx.listener(move |view, _, window, cx| {
-                                                window.focus(&focus, cx);
-                                                view.select_settings_section(section, window, cx);
-                                            }),
-                                        )
-                                    })),
-                            )
+                                    })
+                                    .child(
+                                        sidebar_icon(section.icon())
+                                            .size(px(15. * scale))
+                                            .text_color(rgb(palette.muted)),
+                                    )
+                                    .child(div().min_w_0().truncate().child(section.label()))
+                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                        view.select_settings_section(section, window, cx);
+                                    }))
+                            }))
                     })),
             )
     }
@@ -250,7 +269,8 @@ impl Sections {
             .w_full()
             .bg(cx.theme().background)
             .border_color(control_border(cx))
-            .rounded(rems(0.45))
+            .rounded(CONTROL_RADIUS)
+            .h(CONTROL_HEIGHT)
             .accessibility_label("设置分类")
     }
 

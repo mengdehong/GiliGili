@@ -2,11 +2,11 @@ use std::{sync::Arc, time::Duration};
 
 use app_core::danmaku::{Action, ActionResult, Danmaku, Mode, UserHash, segment_index};
 use gpui_kit::{
-    App, ClipboardItem, Context, Div, Entity, MouseButton, WeakEntity, Window,
+    App, ClipboardItem, Context, Div, Entity, MouseButton, Pixels, WeakEntity, Window,
     base::input::InputState,
     component::{
         Disableable, Selectable, Sizable, WindowExt,
-        button::{Button, ButtonVariants},
+        button::{Button, ButtonCustomVariant, ButtonVariants},
         input::Input,
         menu::{ContextMenuExt, PopupMenuItem},
     },
@@ -22,7 +22,7 @@ use crate::{
         timestamp,
     },
     shortcuts::Shortcut,
-    ui::{Load, player},
+    ui::{ACCENT, Load, player, theme::player as color},
 };
 
 const REPORT_REASONS: [(i32, &str); 13] = [
@@ -44,6 +44,8 @@ const REPORT_REASONS: [(i32, &str); 13] = [
 pub(super) const HOVER_WIDTH: f32 = 238.;
 const HOVER_ROW_HEIGHT: f32 = 30.;
 pub(super) const HOVER_HEIGHT: f32 = HOVER_ROW_HEIGHT * 2.;
+pub(super) const TOOLBAR_RADIUS: Pixels = px(6.);
+pub(super) const INACTIVE_OPACITY: f32 = 0.74;
 
 #[derive(Clone, Copy)]
 enum BlockContent {
@@ -87,9 +89,22 @@ impl DetailView {
         width: f32,
         stacked: bool,
         fullscreen: bool,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let state = &self.danmaku;
+        let enabled = self.danmaku.prefs.enabled;
+        let ink = rgb(color::INK);
+        let accent = rgb(ACCENT);
+        let toggle_style = if enabled {
+            ButtonCustomVariant::new(cx)
+                .foreground(accent.into())
+                .active(accent.opacity(0.14).into())
+        } else {
+            ButtonCustomVariant::new(cx)
+                .foreground(ink.opacity(0.52).into())
+                .hover(ink.opacity(0.08).into())
+                .active(ink.opacity(0.12).into())
+        };
         let settings = (self.control_panel == Some(ControlPanel::DanmakuSettings))
             .then(|| self.render_danmaku_settings(fullscreen, cx));
         div()
@@ -102,31 +117,43 @@ impl DetailView {
             .child(
                 self.control_icon(
                     "danmaku-toggle",
-                    "chat-lines",
+                    if enabled {
+                        "chat-lines"
+                    } else {
+                        "chat-lines-off"
+                    },
                     self.danmaku_toggle_label(),
                     Some(Shortcut::Danmaku),
                     cx,
                 )
-                .selected(state.prefs.enabled)
-                .toggled(state.prefs.enabled)
+                .size(px(28.))
+                .rounded(TOOLBAR_RADIUS)
+                .custom(toggle_style)
+                .selected(enabled)
+                .toggled(enabled)
                 .on_click(cx.listener(|view, _, _, cx| view.toggle_danmaku(cx))),
             )
-            .child(self.control_popover(
-                "danmaku-settings-popover",
-                ControlPanel::DanmakuSettings,
-                stacked,
-                self.control_icon(
-                    "danmaku-settings",
-                    "sliders-horizontal",
-                    "弹幕设置",
-                    None,
+            .child(
+                self.control_popover(
+                    "danmaku-settings-popover",
+                    ControlPanel::DanmakuSettings,
+                    stacked,
+                    self.control_icon(
+                        "danmaku-settings",
+                        "sliders-horizontal",
+                        "弹幕设置",
+                        None,
+                        cx,
+                    )
+                    .when(!enabled && settings.is_none(), |button| {
+                        button.opacity(INACTIVE_OPACITY)
+                    }),
+                    width.min(540.),
+                    settings,
                     cx,
                 ),
-                width.min(540.),
-                settings,
-                cx,
-            ))
-            .children(self.inline_danmaku(width, stacked, cx))
+            )
+            .children(self.inline_danmaku(width, stacked, window, cx))
     }
 
     pub(in crate::detail) fn danmaku_list_button(&self, cx: &Context<Self>) -> Button {

@@ -2,12 +2,14 @@ use std::{fmt::Display, future::Future, path::PathBuf};
 
 use app_core::backup::{BackupInput, FontChange, Format, PreparedImport, WebDavPrefs};
 use gpui_kit::{
-    App, ClipboardItem, Context, Div, ElementId, Entity, Global, PathPromptOptions, Window,
-    base::input::{InputState, TextareaState},
+    Anchor, App, ClipboardItem, Context, Div, ElementId, Entity, Focusable, Global,
+    PathPromptOptions, Subscription, Window,
+    base::input::{InputEvent, InputState, TextareaState},
     component::{
-        Disableable, WindowExt,
+        Disableable, Sizable, WindowExt,
         button::{Button, ButtonVariant, ButtonVariants},
         input::Textarea,
+        menu::{DropdownMenu, PopupMenuItem},
     },
     div,
     prelude::*,
@@ -18,7 +20,11 @@ use crate::{
     preferences::Settings,
 };
 
-use super::{choices, input_field, settings_input};
+use super::{
+    choices, input_field,
+    layout::{action_footer, form_grid, form_status},
+    settings_input,
+};
 
 const WEBDAV_FIELDS: [(&str, &str); 4] = [
     ("服务器地址", "webdav-address"),
@@ -43,6 +49,7 @@ pub(crate) struct DataSettings {
     webdav: [Entity<InputState>; WEBDAV_FIELDS.len()],
     manual: Option<(Format, Entity<TextareaState>)>,
     notice: Option<String>,
+    _webdav_events: [Subscription; WEBDAV_FIELDS.len()],
 }
 
 impl DataSettings {
@@ -57,10 +64,18 @@ impl DataSettings {
             settings_input(&prefs.password, "", true, window, cx),
             settings_input(&prefs.directory, "/", false, window, cx),
         ];
+        let events = webdav.each_ref().map(|input| {
+            cx.subscribe(input, |_, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            })
+        });
         Self {
             webdav,
             manual: None,
             notice: None,
+            _webdav_events: events,
         }
     }
 
@@ -70,6 +85,25 @@ impl DataSettings {
 
     pub(super) fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
+    }
+
+    pub(super) fn editing_json(&self, format: Format) -> bool {
+        self.manual
+            .as_ref()
+            .is_some_and(|(target, _)| *target == format)
+    }
+
+    fn webdav_draft(&self, cx: &App) -> WebDavPrefs {
+        let [address, username, password, directory] = self
+            .webdav
+            .each_ref()
+            .map(|input| input.read(cx).value().to_string());
+        WebDavPrefs {
+            address: address.trim().to_owned(),
+            username,
+            password,
+            directory: directory.trim().to_owned(),
+        }
     }
 
     pub(crate) fn sync(
@@ -90,76 +124,45 @@ impl DataSettings {
     }
 }
 
+type BackupAction = fn(&mut MainView, Format, &mut Window, &mut Context<MainView>);
+
 impl MainView {
     pub(super) fn json_backup_controls(
         &self,
         format: Format,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let group = match format {
-            Format::Settings => "settings-backup",
-            Format::Accounts => "accounts-backup",
-            Format::Archive => unreachable!(),
-        };
         let manual = self
             .data_settings
             .manual
             .as_ref()
             .filter(|(target, _)| *target == format);
         div()
-            .id(group)
             .flex()
             .flex_col()
             .gap_2()
             .child(choices([
-                self.data_button("copy-json", "复制 JSON", cx, move |view, window, cx| {
-                    view.copy_backup(format, window, cx);
-                })
-                .secondary()
-                .outline(),
-                self.data_button(
-                    "save-json",
-                    "导出 JSON 文件",
+                self.json_backup_menu(
+                    "export-json",
+                    "导出",
+                    format,
+                    &[
+                        ("复制 JSON", Self::copy_backup),
+                        ("导出到 JSON 文件…", Self::save_backup),
+                    ],
                     cx,
-                    move |view, window, cx| {
-                        view.save_backup(format, window, cx);
-                    },
-                )
-                .secondary()
-                .outline(),
-                self.data_button(
-                    "paste-json",
-                    "从剪贴板导入",
+                ),
+                self.json_backup_menu(
+                    "import-json",
+                    "导入",
+                    format,
+                    &[
+                        ("从剪贴板导入", Self::paste_backup),
+                        ("从 JSON 文件导入…", Self::open_backup),
+                        ("手动输入 JSON", Self::edit_backup_text),
+                    ],
                     cx,
-                    move |view, window, cx| {
-                        let text = cx.read_from_clipboard().and_then(|item| item.text());
-                        view.read_backup_text(format, text, window, cx);
-                    },
-                )
-                .secondary()
-                .outline(),
-                self.data_button(
-                    "open-json",
-                    "从 JSON 文件导入",
-                    cx,
-                    move |view, window, cx| {
-                        view.open_backup(format, window, cx);
-                    },
-                )
-                .secondary()
-                .outline(),
-                self.data_button(
-                    "manual-json",
-                    "手动输入 JSON",
-                    cx,
-                    move |view, window, cx| {
-                        let input = cx.new(|cx| TextareaState::new(window, cx).rows(5));
-                        view.data_settings.manual = Some((format, input));
-                        cx.notify();
-                    },
-                )
-                .secondary()
-                .outline(),
+                ),
             ]))
             .children(manual.map(|(_, input)| {
                 div()
@@ -168,22 +171,74 @@ impl MainView {
                     .gap_2()
                     .child(Textarea::new(input).accessibility_id("backup-import-json"))
                     .child(choices([
-                        self.data_button("parse-json", "导入", cx, move |view, window, cx| {
-                            let text = view
-                                .data_settings
-                                .manual
-                                .as_ref()
-                                .map(|(_, input)| input.read(cx).value().to_string());
-                            view.read_backup_text(format, text, window, cx);
-                        })
-                        .primary(),
                         self.data_button("dismiss-json", "取消", cx, |view, _, cx| {
                             view.data_settings.manual = None;
                             cx.notify();
                         })
-                        .ghost(),
+                        .secondary()
+                        .outline(),
+                        self.data_button(
+                            "parse-json",
+                            "导入 JSON",
+                            cx,
+                            move |view, window, cx| {
+                                let text = view
+                                    .data_settings
+                                    .manual
+                                    .as_ref()
+                                    .map(|(_, input)| input.read(cx).value().to_string());
+                                view.read_backup_text(format, text, window, cx);
+                            },
+                        )
+                        .secondary()
+                        .outline(),
                     ]))
             }))
+    }
+
+    fn json_backup_menu(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        format: Format,
+        actions: &'static [(&'static str, BackupAction)],
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let view = cx.weak_entity();
+        Button::new(id)
+            .secondary()
+            .outline()
+            .small()
+            .label(label)
+            .dropdown_caret(true)
+            .disabled(DataSettings::busy(cx))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                actions.iter().fold(menu, |menu, &(label, action)| {
+                    let view = view.clone();
+                    menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        if !DataSettings::busy(cx) {
+                            let _ = view.update(cx, |view, cx| action(view, format, window, cx));
+                        }
+                    }))
+                })
+            })
+    }
+
+    fn paste_backup(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
+        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        self.read_backup_text(format, text, window, cx);
+    }
+
+    fn edit_backup_text(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.data_settings.editing_json(format) {
+            let input = cx.new(|cx| TextareaState::new(window, cx).rows(5));
+            self.data_settings.manual = Some((format, input));
+        }
+        if let Some((_, input)) = &self.data_settings.manual {
+            let focus = input.read(cx).focus_handle(cx);
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
+        cx.notify();
     }
 
     pub(super) fn archive_controls(&self, cx: &Context<Self>) -> Div {
@@ -207,27 +262,44 @@ impl MainView {
     }
 
     pub(super) fn webdav_controls(&self, row_width: f32, cx: &Context<Self>) -> Div {
-        let unconfigured = self.settings.webdav.address.is_empty();
+        let prefs = &self.settings.webdav;
+        let unconfigured = prefs.address.is_empty();
+        let changed = self.data_settings.webdav_draft(cx) != *prefs;
+        let save_label = if changed {
+            "保存并检查连接"
+        } else {
+            "检查连接"
+        };
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_3()
             .child(
-                div()
-                    .grid()
-                    .grid_cols(if row_width >= 400. { 2 } else { 1 })
-                    .gap_x_6()
-                    .gap_y_2()
-                    .children(
-                        WEBDAV_FIELDS.iter().zip(&self.data_settings.webdav).map(
-                            |(&(label, id), input)| input_field(label, id, input, cx).w_full(),
-                        ),
-                    ),
+                form_grid(row_width).children(
+                    WEBDAV_FIELDS
+                        .iter()
+                        .zip(&self.data_settings.webdav)
+                        .map(|(&(label, id), input)| input_field(label, id, input, cx).w_full()),
+                ),
             )
-            .child(choices([
-                self.data_button("check-webdav", "保存并检查连接", cx, Self::save_webdav)
+            .child(action_footer(
+                Some(form_status(
+                    changed,
+                    None,
+                    if unconfigured {
+                        "未配置"
+                    } else {
+                        "已保存"
+                    },
+                    cx,
+                )),
+                choices([self
+                    .data_button("check-webdav", save_label, cx, Self::save_webdav)
                     .secondary()
-                    .outline(),
+                    .outline()
+                    .disabled(!changed && unconfigured || DataSettings::busy(cx))]),
+            ))
+            .child(choices([
                 self.data_button("put-webdav", "备份至 WebDAV", cx, |view, window, cx| {
                     let prefs = view.settings.webdav.clone();
                     let settings = cx.global::<CurrentSettings>().0.clone();
@@ -312,6 +384,7 @@ impl MainView {
         run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> Button {
         Button::new(id)
+            .small()
             .label(label)
             .disabled(DataSettings::busy(cx))
             .on_click(cx.listener(move |view, _, window, cx| {
@@ -374,19 +447,13 @@ impl MainView {
     }
 
     fn save_webdav(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let [address, username, password, directory] = self
-            .data_settings
-            .webdav
-            .each_ref()
-            .map(|input| input.read(cx).value().to_string());
-        let prefs = WebDavPrefs {
-            address: address.trim().to_owned(),
-            username,
-            password,
-            directory: directory.trim().to_owned(),
-        };
+        let prefs = self.data_settings.webdav_draft(cx);
         self.edit_settings(window, cx, |settings| settings.webdav = prefs.clone());
         if self.settings_error.is_none() {
+            if prefs.address.is_empty() {
+                self.data_settings.notice = Some("已停用 WebDAV。".into());
+                return;
+            }
             let application = crate::application(cx);
             self.run_data(window, cx, move || {
                 application
@@ -397,7 +464,7 @@ impl MainView {
         }
     }
 
-    fn copy_backup(&mut self, format: Format, window: &Window, cx: &mut Context<Self>) {
+    fn copy_backup(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
         let settings = cx.global::<CurrentSettings>().0.clone();
         let local = local_data(cx);
         let worker = cx.background_executor().clone();
@@ -420,7 +487,7 @@ impl MainView {
         );
     }
 
-    fn save_backup(&mut self, format: Format, window: &Window, cx: &mut Context<Self>) {
+    fn save_backup(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
         let directory = dirs::download_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_else(std::env::temp_dir);
@@ -448,7 +515,7 @@ impl MainView {
         );
     }
 
-    fn open_backup(&mut self, format: Format, window: &Window, cx: &mut Context<Self>) {
+    fn open_backup(&mut self, format: Format, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = cx.prompt_for_paths(file_picker("选择备份文件"));
         let local = local_data(cx);
         let worker = cx.background_executor().clone();

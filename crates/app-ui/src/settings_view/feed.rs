@@ -1,10 +1,12 @@
 use gpui_kit::{
-    Context, Div, Entity, FontWeight, SharedString, Subscription, Window,
+    Context, Div, Entity, SharedString, Subscription, Window,
     base::input::{InputEvent, InputState},
-    component::{Disableable, Sizable, button::Button},
+    component::{
+        Disableable, Sizable,
+        button::{Button, ButtonVariants},
+    },
     div,
     prelude::*,
-    px, rgb,
 };
 
 use crate::{
@@ -13,7 +15,12 @@ use crate::{
         feed::{Filters, TitlePattern},
         parse_keywords,
     },
-    ui::Palette,
+};
+
+use super::{
+    DataSettings, choices,
+    controls::{field, inset_input, numeric_input},
+    layout::{action_footer, form_grid, form_status},
 };
 
 #[derive(Clone, Copy)]
@@ -49,9 +56,18 @@ impl Field {
                 "留空时关闭正则过滤",
             ),
             Self::Category => ("分区关键词", "App 推荐、热门、分区", "关键词用逗号分隔"),
-            Self::Duration => ("最短时长（秒）", "推荐、相关视频", "0 表示不限"),
+            Self::Duration => ("最短时长", "推荐、相关视频", "0 表示不限"),
             Self::Views => ("最低播放量", "推荐、热门、分区、相关视频", "0 表示不限"),
-            Self::Likes => ("最低点赞率（%）", "Web 和桌面推荐、热门、分区", "0 至 100"),
+            Self::Likes => ("最低点赞率", "Web 和桌面推荐、热门、分区", "0 至 100"),
+        }
+    }
+
+    fn unit(self) -> Option<&'static str> {
+        match self {
+            Self::Duration => Some("秒"),
+            Self::Views => Some("次"),
+            Self::Likes => Some("%"),
+            _ => None,
         }
     }
 
@@ -78,6 +94,12 @@ pub(crate) struct FeedSettings {
 }
 
 impl FeedSettings {
+    pub(super) fn matches(query: &str) -> bool {
+        Field::ALL
+            .iter()
+            .any(|field| field.presentation().0.contains(query))
+    }
+
     pub fn new(filters: &Filters, window: &mut Window, cx: &mut Context<MainView>) -> Self {
         let fields = Field::ALL.map(|field| {
             cx.new(|cx| {
@@ -158,71 +180,48 @@ impl FeedSettings {
 }
 
 impl MainView {
-    pub(super) fn feed_filter_controls(
-        &self,
-        row_width: f32,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Div {
-        let scale = self.settings.scale();
-        let columns = if row_width < 400. { 1 } else { 2 };
-        let field_control = |&field: &Field| {
-            let (label, scope, _) = field.presentation();
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .min_w_0()
-                .flex_1()
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label))
-                .child(div().text_xs().text_color(rgb(palette.muted)).child(scope))
-                .child(
-                    super::inset_input(&self.feed_settings.fields[field as usize], cx)
-                        .accessibility_id(label)
-                        .cleanable(true),
-                )
-        };
+    pub(super) fn feed_filter_controls(&self, row_width: f32, cx: &Context<Self>) -> Div {
+        let changed = self.feed_settings.changed(&self.settings.feed.filters, cx);
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .children(Field::ALL.chunks(columns).map(|fields| {
-                div()
-                    .flex()
-                    .gap(px(24. * scale))
-                    .children(fields.iter().map(field_control))
-            }))
-            .children(self.feed_settings.validation.as_ref().map(|error| {
-                div()
-                    .text_sm()
-                    .text_color(rgb(palette.accent))
-                    .child(error.clone())
-            }))
-            .child(
-                div().flex().justify_end().child(
-                    Button::new("save-feed-filters")
-                        .outline()
-                        .small()
-                        .label("应用过滤规则")
-                        .disabled(
-                            super::DataSettings::busy(cx)
-                                || !self.feed_settings.changed(&self.settings.feed.filters, cx),
-                        )
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            match view.feed_settings.filters(&view.settings.feed.filters, cx) {
-                                Ok(filters) => {
-                                    view.feed_settings.validation = None;
-                                    view.edit_settings(window, cx, |settings| {
-                                        settings.feed.filters = filters
-                                    });
-                                }
-                                Err(error) => {
-                                    view.feed_settings.validation = Some(error);
-                                    cx.notify();
-                                }
+            .child(form_grid(row_width).children(Field::ALL.map(|entry| {
+                let (label, scope, _) = entry.presentation();
+                let state = &self.feed_settings.fields[entry as usize];
+                let input = match entry.unit() {
+                    Some(unit) => numeric_input(state, unit, cx),
+                    None => inset_input(state, cx),
+                };
+                field(label, Some(scope), input.accessibility_id(label), cx)
+            })))
+            .child(action_footer(
+                Some(form_status(
+                    changed,
+                    self.feed_settings.validation.as_deref(),
+                    "已应用",
+                    cx,
+                )),
+                choices([Button::new("save-feed-filters")
+                    .secondary()
+                    .outline()
+                    .small()
+                    .label("应用过滤规则")
+                    .disabled(!changed || DataSettings::busy(cx))
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        match view.feed_settings.filters(&view.settings.feed.filters, cx) {
+                            Ok(filters) => {
+                                view.feed_settings.validation = None;
+                                view.edit_settings(window, cx, |settings| {
+                                    settings.feed.filters = filters
+                                });
                             }
-                        })),
-                ),
-            )
+                            Err(error) => {
+                                view.feed_settings.validation = Some(error);
+                                cx.notify();
+                            }
+                        }
+                    }))]),
+            ))
     }
 }

@@ -1,5 +1,14 @@
 use app_core::history::PlaybackSettings;
-use gpui_kit::{AnyElement, Context, Div, component::switch::Switch, div, prelude::*, px, rgb};
+use gpui_kit::{
+    AnyElement, Context, Div,
+    component::{
+        Sizable,
+        button::{Button, ButtonVariants},
+    },
+    div,
+    prelude::*,
+    px, rems, rgb,
+};
 use media_core::playback::{
     DEFAULT_RATES, HoldRate, PlayerOptions, ProgressStyle, SubtitleOptions, SubtitlePolicy,
 };
@@ -14,7 +23,7 @@ use crate::{
 
 use super::{
     Card,
-    controls::{dropdown, inset_input, segmented, step_control},
+    controls::{choice, numeric_input, segmented, settings_switch, step_control},
 };
 
 type Row = (Card, &'static str, &'static str, AnyElement);
@@ -120,9 +129,7 @@ impl MainView {
                 card,
                 label,
                 "",
-                Switch::new(label)
-                    .accessibility_label(label)
-                    .checked(value)
+                settings_switch(label, label, value, cx)
                     .on_change(cx.listener(move |view, &checked, _, cx| {
                         view.edit_player_options(cx, |options| *field(options) = checked);
                     }))
@@ -165,7 +172,7 @@ impl MainView {
                 Card::PlaybackBehavior,
                 "播完后",
                 "",
-                dropdown(
+                choice(
                     "playback-end-behavior",
                     "播完后",
                     end_behaviors,
@@ -178,7 +185,7 @@ impl MainView {
                 .into_any_element(),
             ));
         }
-        rows.extend(self.speed_rows(&options, palette, cx));
+        rows.extend(self.speed_rows(&options, cx));
         rows.extend(self.subtitle_rows(options.subtitles, palette, cx));
         rows
     }
@@ -190,9 +197,7 @@ impl MainView {
                 Card::PlaybackBehavior,
                 label,
                 "",
-                Switch::new("double-click-seek")
-                    .accessibility_label(label)
-                    .checked(settings.double_click_seek)
+                settings_switch("double-click-seek", label, settings.double_click_seek, cx)
                     .on_change(cx.listener(|view, &enabled, _, cx| {
                         view.edit_playback_gestures(cx, |settings| {
                             settings.double_click_seek = enabled
@@ -218,17 +223,12 @@ impl MainView {
         ]
     }
 
-    fn speed_rows(
-        &self,
-        options: &PlayerOptions,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> [Row; 3] {
+    fn speed_rows(&self, options: &PlayerOptions, cx: &Context<Self>) -> [Row; 3] {
         let hold_label = |hold| match hold {
             HoldRate::Double => "当前倍速翻倍".into(),
             HoldRate::Fixed(rate) => rate_label(rate),
         };
-        let default = dropdown(
+        let default = choice(
             "default-player-rate",
             "默认倍速",
             options.rates.iter().map(|&rate| (rate, rate_label(rate))),
@@ -238,7 +238,7 @@ impl MainView {
             },
             cx,
         );
-        let hold = dropdown(
+        let hold = choice(
             "player-hold-rate",
             "长按画面倍速",
             std::iter::once(HoldRate::Double)
@@ -256,13 +256,17 @@ impl MainView {
             .items_center()
             .gap_2()
             .child(
-                inset_input(&self.player_rate_input, cx)
-                    .w(px(96.))
+                numeric_input(&self.player_rate_input, "×", cx)
+                    .w(rems(7.))
                     .accessibility_id("custom-player-rate"),
             )
             .child(
-                ui::chip("add-speed", "添加", false, palette).on_click(cx.listener(
-                    |view, _, window, cx| {
+                Button::new("add-speed")
+                    .secondary()
+                    .outline()
+                    .small()
+                    .label("添加")
+                    .on_click(cx.listener(|view, _, window, cx| {
                         let value = view.player_rate_input.read(cx).value();
                         let Some(rate) = value
                             .trim()
@@ -280,15 +284,17 @@ impl MainView {
                             view.player_rate_input
                                 .update(cx, |input, cx| input.set_value("", window, cx));
                         }
-                    },
-                )),
+                    })),
             )
             .child(
-                ui::chip("reset-speeds", "恢复默认列表", false, palette).on_click(cx.listener(
-                    |view, _, _, cx| {
+                Button::new("reset-speeds")
+                    .danger()
+                    .outline()
+                    .small()
+                    .label("恢复默认列表")
+                    .on_click(cx.listener(|view, _, _, cx| {
                         view.edit_player_options(cx, |o| o.rates = DEFAULT_RATES.to_vec());
-                    },
-                )),
+                    })),
             )
             .children(
                 options
@@ -297,17 +303,16 @@ impl MainView {
                     .copied()
                     .filter(|rate| !DEFAULT_RATES.contains(rate))
                     .map(|rate| {
-                        ui::chip(
-                            ("remove-speed", usize::from(rate)),
-                            format!("删除 {}", rate_label(rate)),
-                            false,
-                            palette,
-                        )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit_player_options(cx, |o| {
-                                o.rates.retain(|&choice| choice != rate)
-                            });
-                        }))
+                        Button::new(("remove-speed", usize::from(rate)))
+                            .danger()
+                            .outline()
+                            .small()
+                            .label(format!("删除 {}", rate_label(rate)))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.edit_player_options(cx, |o| {
+                                    o.rates.retain(|&choice| choice != rate)
+                                });
+                            }))
                     }),
             );
         [
@@ -348,9 +353,7 @@ impl MainView {
             },
             cx,
         );
-        let draggable = Switch::new("drag-subtitles")
-            .accessibility_label("允许拖拽字幕")
-            .checked(options.draggable)
+        let draggable = settings_switch("drag-subtitles", "允许拖拽字幕", options.draggable, cx)
             .on_change(cx.listener(|view, &value, _, cx| {
                 view.edit_player_options(cx, |player| player.subtitles.draggable = value);
             }));

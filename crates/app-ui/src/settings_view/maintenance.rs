@@ -1,7 +1,7 @@
 use app_core::NetworkPrefs;
 use app_core::updates::{Release, check_update, release_url};
 use gpui_kit::{
-    Context, Div, Entity, Subscription, Task, Window,
+    Context, Div, Entity, IntoElement, Subscription, Task, Window,
     base::input::{InputEvent, InputState, TextareaState},
     component::{
         ActiveTheme, Disableable, Sizable, WindowExt,
@@ -16,9 +16,17 @@ use gpui_kit::{
 
 use crate::{MainView, local_data, offline_view::CachePathEditor, preferences::Settings, ui};
 
-use super::{DataSettings, choices, input_field, settings_input};
+use super::{
+    DataSettings, choices,
+    controls::{field, inset_input, numeric_input, settings_switch},
+    layout::{action_footer, form_grid, form_status, hint},
+    settings_input,
+};
 
 const MIB: u64 = 1024 * 1024;
+const PROXY: &str = "代理地址与端口";
+const RETRIES: &str = "连接重试次数";
+const RETRY_DELAY: &str = "重试间隔";
 
 pub(crate) struct MaintenanceSettings {
     pub(crate) cache_path: CachePathEditor,
@@ -30,14 +38,21 @@ pub(crate) struct MaintenanceSettings {
     release: Option<Release>,
     update_request: Option<Task<()>>,
     update_notice: Option<String>,
-    network_notice: Option<String>,
-    cache_notice: Option<String>,
+    network_error: Option<String>,
+    cache_error: Option<String>,
+    release_error: Option<String>,
     log: Option<Entity<TextareaState>>,
     log_error: Option<String>,
     _draft_events: [Subscription; 5],
 }
 
 impl MaintenanceSettings {
+    pub(super) fn connection_matches(query: &str) -> bool {
+        [PROXY, RETRIES, RETRY_DELAY]
+            .iter()
+            .any(|label| label.contains(query))
+    }
+
     pub(crate) fn new(
         settings: &Settings,
         window: &mut Window,
@@ -67,14 +82,34 @@ impl MaintenanceSettings {
             window,
             cx,
         );
-        let draft_events =
-            [&proxy, &retries, &retry_delay, &cache_limit, &release_url].map(|input| {
-                cx.subscribe(input, |_, _, event, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        cx.notify();
-                    }
-                })
-            });
+        let network_events = [&proxy, &retries, &retry_delay].map(|input| {
+            cx.subscribe(input, |view, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    view.maintenance.network_error = None;
+                    cx.notify();
+                }
+            })
+        });
+        let cache_events = cx.subscribe(&cache_limit, |view, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                view.maintenance.cache_error = None;
+                cx.notify();
+            }
+        });
+        let release_events = cx.subscribe(&release_url, |view, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                view.maintenance.release_error = None;
+                cx.notify();
+            }
+        });
+        let [proxy_events, retries_events, retry_delay_events] = network_events;
+        let draft_events = [
+            proxy_events,
+            retries_events,
+            retry_delay_events,
+            cache_events,
+            release_events,
+        ];
         Self {
             cache_path: CachePathEditor::new(window, cx),
             proxy,
@@ -85,8 +120,9 @@ impl MaintenanceSettings {
             release: None,
             update_request: None,
             update_notice: None,
-            network_notice: None,
-            cache_notice: None,
+            network_error: None,
+            cache_error: None,
+            release_error: None,
             log: None,
             log_error: None,
             _draft_events: draft_events,
@@ -101,164 +137,193 @@ impl MainView {
         let changed = opts.proxy.read(cx).value().trim() != proxy_address(network)
             || opts.retries.read(cx).value().trim() != network.retry_count.to_string()
             || opts.retry_delay.read(cx).value().trim() != network.retry_delay_ms.to_string();
-        let stacked = row_width < 440.;
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(field(
+                PROXY,
+                Some("留空时直连"),
+                inset_input(&opts.proxy, cx).accessibility_id("network-proxy"),
+                cx,
+            ))
+            .child(
+                form_grid(row_width)
+                    .child(field(
+                        RETRIES,
+                        None,
+                        numeric_input(&opts.retries, "次", cx).accessibility_id("network-retries"),
+                        cx,
+                    ))
+                    .child(field(
+                        RETRY_DELAY,
+                        None,
+                        numeric_input(&opts.retry_delay, "ms", cx)
+                            .accessibility_id("network-retry-delay"),
+                        cx,
+                    )),
+            )
+            .child(action_footer(
+                Some(form_status(
+                    changed,
+                    opts.network_error.as_deref(),
+                    "已保存",
+                    cx,
+                )),
+                choices([Button::new("save-network")
+                    .secondary()
+                    .outline()
+                    .small()
+                    .label("保存网络配置")
+                    .disabled(!changed || DataSettings::busy(cx))
+                    .on_click(cx.listener(|view, _, window, cx| view.save_network(window, cx)))]),
+            ))
+    }
+
+    pub(super) fn request_cache_usage(&self, cx: &Context<Self>) -> (String, Div) {
+        let stats = crate::application(cx).catalog().cache_stats();
+        let mib = |bytes: u64| bytes as f64 / MIB as f64;
+        let usage = format!(
+            "图片 {:.2} MiB · 网络响应 {:.2} MiB · 共用上限 {:.0} MiB",
+            mib(stats.image_bytes),
+            mib(stats.network_bytes),
+            mib(stats.max_bytes),
+        );
+        let actions = choices([
+            Button::new("refresh-request-cache")
+                .secondary()
+                .outline()
+                .small()
+                .label("刷新占用")
+                .on_click(cx.listener(|_, _, _, cx| cx.notify())),
+            Button::new("clear-request-cache")
+                .danger()
+                .outline()
+                .small()
+                .label("清除缓存")
+                .on_click(cx.listener(|_, _, window, cx| {
+                    crate::application(cx).catalog().clear_cache();
+                    ui::clear_cover_assets(window, cx);
+                    window.push_notification("已清除图片与网络请求缓存。", cx);
+                    cx.notify();
+                })),
+        ]);
+        (usage, actions)
+    }
+
+    pub(super) fn request_cache_limit(&self, cx: &Context<Self>) -> (Div, Div) {
+        let limit = self.settings.network.cache_max_bytes / MIB;
+        let input = &self.maintenance.cache_limit;
+        let changed = input.read(cx).value().trim() != limit.to_string();
+        let status = form_status(
+            changed,
+            self.maintenance.cache_error.as_deref(),
+            "已应用 · 设为 0 可关闭缓存",
+            cx,
+        );
+        let apply = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                numeric_input(input, "MiB", cx)
+                    .w(rems(9.))
+                    .max_w_full()
+                    .accessibility_id("request-cache-limit"),
+            )
+            .child(
+                Button::new("save-request-cache-limit")
+                    .secondary()
+                    .outline()
+                    .small()
+                    .label("应用上限")
+                    .disabled(!changed || DataSettings::busy(cx))
+                    .on_click(cx.listener(|view, _, window, cx| view.save_cache_limit(window, cx))),
+            );
+        (status, apply)
+    }
+
+    pub(super) fn update_startup_switch(&self, cx: &Context<Self>) -> Switch {
+        settings_switch(
+            "startup-update-check",
+            "启动时检查更新",
+            self.settings.updates.check_at_startup,
+            cx,
+        )
+        .disabled(
+            self.settings.updates.release_url.is_empty()
+                || self.maintenance.update_request.is_some()
+                || DataSettings::busy(cx),
+        )
+        .on_change(cx.listener(|view, checked: &bool, window, cx| {
+            view.edit_settings(window, cx, |settings| {
+                settings.updates.check_at_startup = *checked
+            });
+        }))
+    }
+
+    pub(super) fn release_url_controls(&self, cx: &Context<Self>) -> Div {
+        let opts = &self.maintenance;
+        let changed = opts.release_url.read(cx).value().trim() != self.settings.updates.release_url;
         div()
             .flex()
             .flex_col()
             .gap_2()
             .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .when(stacked, |fields| fields.flex_col())
-                    .children(
-                        [
-                            ("代理地址与端口", "network-proxy", &opts.proxy),
-                            ("连接重试次数", "network-retries", &opts.retries),
-                            ("重试间隔（毫秒）", "network-retry-delay", &opts.retry_delay),
-                        ]
-                        .map(|(label, id, input)| {
-                            input_field(label, id, input, cx)
-                                .min_w_0()
-                                .when(stacked, |field| field.w_full())
-                                .when(!stacked, |field| field.flex_1())
-                        }),
-                    ),
+                inset_input(&opts.release_url, cx)
+                    .w_full()
+                    .accessibility_id("update-release-url"),
             )
             .child(action_footer(
-                opts.network_notice.as_deref(),
-                [Button::new("save-network")
+                Some(form_status(
+                    changed,
+                    opts.release_error.as_deref(),
+                    "已保存",
+                    cx,
+                )),
+                choices([Button::new("save-release-url")
                     .secondary()
                     .outline()
-                    .label("保存网络配置")
-                    .disabled(!changed || DataSettings::busy(cx))
-                    .on_click(cx.listener(|view, _, window, cx| view.save_network(window, cx)))],
-                cx,
-            ))
-    }
-
-    pub(super) fn request_cache_controls(&self, cx: &Context<Self>) -> Div {
-        let stats = crate::application(cx).catalog().cache_stats();
-        let mib = |bytes: u64| bytes as f64 / MIB as f64;
-        let limit = self.settings.network.cache_max_bytes / MIB;
-        let changed = self.maintenance.cache_limit.read(cx).value().trim() != limit.to_string();
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(maintenance_text(
-                format!(
-                    "图片请求 {:.2} MiB · 网络响应 {:.2} MiB · 共用上限 {:.0} MiB",
-                    mib(stats.image_bytes),
-                    mib(stats.network_bytes),
-                    mib(stats.max_bytes),
-                ),
-                cx,
-            ))
-            .child(input_field(
-                "内存缓存上限（MiB，0 为关闭）",
-                "request-cache-limit",
-                &self.maintenance.cache_limit,
-                cx,
-            ))
-            .child(action_footer(
-                self.maintenance.cache_notice.as_deref(),
-                [
-                    Button::new("refresh-request-cache")
-                        .ghost()
-                        .label("刷新占用")
-                        .on_click(cx.listener(|_, _, _, cx| cx.notify())),
-                    Button::new("clear-request-cache")
-                        .danger()
-                        .outline()
-                        .label("清除缓存")
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            crate::application(cx).catalog().clear_cache();
-                            ui::clear_cover_assets(window, cx);
-                            view.maintenance.cache_notice = None;
-                            window.push_notification("已清除图片与网络请求缓存。", cx);
-                            cx.notify();
-                        })),
-                    Button::new("save-request-cache-limit")
-                        .secondary()
-                        .outline()
-                        .label("保存缓存上限")
-                        .disabled(!changed || DataSettings::busy(cx))
-                        .on_click(
-                            cx.listener(|view, _, window, cx| view.save_cache_limit(window, cx)),
-                        ),
-                ],
-                cx,
+                    .small()
+                    .label("保存发布地址")
+                    .disabled(!changed || opts.update_request.is_some() || DataSettings::busy(cx))
+                    .on_click(
+                        cx.listener(|view, _, window, cx| view.save_release_url(window, cx)),
+                    )]),
             ))
     }
 
     pub(super) fn update_controls(&self, cx: &Context<Self>) -> Div {
         let opts = &self.maintenance;
-        let busy = opts.update_request.is_some();
-        let address = &self.settings.updates.release_url;
-        let missing = address.is_empty();
-        let changed = opts.release_url.read(cx).value().trim() != address.as_str();
-        let settings_busy = DataSettings::busy(cx);
-        let open_release = opts.release.as_ref().map(|release| {
+        let check = Button::new("check-update-now")
+            .secondary()
+            .outline()
+            .small()
+            .label("立即检查更新")
+            .disabled(opts.update_request.is_some() || self.settings.updates.release_url.is_empty())
+            .on_click(cx.listener(|view, _, window, cx| view.check_for_updates(false, window, cx)));
+        let open = opts.release.as_ref().map(|release| {
             let url = release.page.clone();
             Button::new("open-update-release")
-                .ghost()
+                .secondary()
+                .outline()
+                .small()
                 .label(format!("打开 {} 的发布页面", release.version))
                 .on_click(cx.listener(move |_, _, _, cx| cx.open_url(url.as_str())))
         });
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(div().text_sm().child("启动时检查更新"))
-                    .child(
-                        Switch::new("startup-update-check")
-                            .accessibility_label("启动时检查更新")
-                            .checked(self.settings.updates.check_at_startup)
-                            .disabled(busy || missing || settings_busy)
-                            .on_change(cx.listener(|view, checked: &bool, window, cx| {
-                                view.edit_settings(window, cx, |settings| {
-                                    settings.updates.check_at_startup = *checked
-                                });
-                            })),
-                    ),
-            )
-            .child(
-                input_field(
-                    "发布地址（GitHub Releases JSON）",
-                    "update-release-url",
-                    &opts.release_url,
-                    cx,
-                )
-                .w_full(),
-            )
-            .child(action_footer(
-                opts.update_notice.as_deref(),
-                open_release.into_iter().chain([
-                    Button::new("check-update-now")
-                        .ghost()
-                        .label("立即检查更新")
-                        .disabled(busy || missing)
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.check_for_updates(false, window, cx)
-                        })),
-                    Button::new("save-release-url")
-                        .secondary()
-                        .outline()
-                        .label("保存发布地址")
-                        .disabled(!changed || busy || settings_busy)
-                        .on_click(
-                            cx.listener(|view, _, window, cx| view.save_release_url(window, cx)),
-                        ),
-                ]),
-                cx,
-            ))
+        choices(std::iter::once(check).chain(open))
+    }
+
+    pub(super) fn update_description(&self, cx: &Context<Self>) -> Option<gpui_kit::AnyElement> {
+        if self.settings.updates.release_url.is_empty() {
+            Some("保存发布地址后可检查更新".into_any_element())
+        } else {
+            self.maintenance
+                .update_notice
+                .as_ref()
+                .map(|notice| hint(notice.clone(), cx).into_any_element())
+        }
     }
 
     pub(super) fn log_controls(&self, cx: &Context<Self>) -> Div {
@@ -268,10 +333,14 @@ impl MainView {
             .flex_col()
             .gap_2()
             .child(action_footer(
-                opts.log_error.as_deref(),
-                [
+                opts.log_error
+                    .as_ref()
+                    .map(|error| hint(error.clone(), cx).text_color(cx.theme().danger)),
+                choices([
                     Button::new("read-error-log")
-                        .ghost()
+                        .secondary()
+                        .outline()
+                        .small()
                         .label("查看日志")
                         .on_click(
                             cx.listener(|view, _, window, cx| view.show_error_log(window, cx)),
@@ -279,6 +348,7 @@ impl MainView {
                     Button::new("clear-error-log")
                         .danger()
                         .outline()
+                        .small()
                         .label("清理日志")
                         .on_click(cx.listener(|view, _, window, cx| {
                             match local_data(cx).clear_error_log() {
@@ -290,8 +360,7 @@ impl MainView {
                             }
                             cx.notify();
                         })),
-                ],
-                cx,
+                ]),
             ))
             .children(opts.log.as_ref().map(|input| {
                 Textarea::new(input)
@@ -393,7 +462,7 @@ impl MainView {
                 })?;
             Ok::<_, String>((proxy, retry_count, retry_delay_ms))
         })();
-        self.maintenance.network_notice = match parsed {
+        self.maintenance.network_error = match parsed {
             Ok((proxy, retry_count, retry_delay_ms)) => {
                 self.edit_settings(window, cx, |settings| {
                     settings.network.proxy = proxy;
@@ -421,7 +490,7 @@ impl MainView {
     fn save_cache_limit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let max = NetworkPrefs::MAX_CACHE_BYTES / MIB;
         let value = self.maintenance.cache_limit.read(cx).value();
-        self.maintenance.cache_notice = match value.trim().parse::<u64>() {
+        self.maintenance.cache_error = match value.trim().parse::<u64>() {
             Ok(limit) if limit <= max => {
                 self.edit_settings(window, cx, |settings| {
                     settings.network.cache_max_bytes = limit * MIB
@@ -447,7 +516,7 @@ impl MainView {
         if !address.is_empty()
             && let Err(error) = release_url(address)
         {
-            self.maintenance.update_notice = Some(error);
+            self.maintenance.release_error = Some(error);
             cx.notify();
             return;
         }
@@ -466,6 +535,7 @@ impl MainView {
             );
             self.maintenance.release = None;
             self.maintenance.update_notice = None;
+            self.maintenance.release_error = None;
         }
         cx.notify();
     }
@@ -483,31 +553,6 @@ impl MainView {
         }
         cx.notify();
     }
-}
-
-fn maintenance_text(text: String, cx: &Context<MainView>) -> Div {
-    div()
-        .text_sm()
-        .text_color(cx.theme().foreground.alpha(0.6))
-        .child(text)
-}
-
-fn action_footer(
-    notice: Option<&str>,
-    buttons: impl IntoIterator<Item = Button>,
-    cx: &Context<MainView>,
-) -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_2()
-        .children(notice.map(|notice| maintenance_text(notice.to_owned(), cx)))
-        .child(
-            choices(buttons.into_iter().map(|button| button.small()))
-                .ml_auto()
-                .justify_end(),
-        )
 }
 
 fn set_draft(

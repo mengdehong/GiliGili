@@ -819,6 +819,10 @@ impl LiveView {
     ) -> Stateful<Div> {
         let volume = self.player_volume();
         let label = volume_control::label(volume);
+        let open = self.panel == Some(Panel::Volume);
+        let scroll = || {
+            volume_control::scroll_listener(self.prefs.wheel_volume, Self::step_player_volume, cx)
+        };
         let trigger = player::icon_control(
             "player-volume-button",
             if volume.level == 0 {
@@ -829,8 +833,9 @@ impl LiveView {
             label.clone(),
             cx,
         )
-        .when(self.panel.is_none(), |trigger| trigger.tooltip(label));
-        let content = (self.panel == Some(Panel::Volume)).then(|| {
+        .when(self.panel.is_none(), |trigger| trigger.tooltip(label))
+        .when(open, |trigger| trigger.on_scroll(scroll()));
+        let content = open.then(|| {
             Self::player_menu_scroll("live-volume-options", 180., available).child(
                 volume_control::menu(
                     volume,
@@ -838,7 +843,8 @@ impl LiveView {
                     palette,
                     Self::toggle_player_mute,
                     cx,
-                ),
+                )
+                .on_scroll(scroll()),
             )
         });
         self.playback_popover(Panel::Volume, trigger, content, cx)

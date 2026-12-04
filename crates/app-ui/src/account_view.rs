@@ -8,23 +8,32 @@ use app_core::{
     space::account::ProfileSummary,
 };
 use gpui_kit::{
-    Anchor, App, Context, Div, ElementId, Entity, FontWeight, Global, Pixels, PromptLevel,
-    Subscription, Task, Window,
+    Anchor, AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Global, Hsla, Pixels,
+    PromptLevel, SharedString, Subscription, Task, Window,
     assets::IconName,
     base::input::InputState,
     component::{
-        Disableable, Icon, WindowExt,
-        button::{Button, ButtonVariants},
+        Disableable, Icon, Sizable, WindowExt,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
         input::Input,
         menu::{DropdownMenu, PopupMenuItem},
+        searchable_list::SearchableListItem,
     },
     div,
     prelude::*,
-    px, rgb,
+    px, rems, rgb,
 };
 
-use crate::ui::{self, DialogSize, Palette};
+use crate::{
+    settings_view::{
+        controls::SettingsChoice,
+        layout::{SECTION_GAP, hint, row_inset, section, setting_row},
+    },
+    ui::{self, DialogSize, Palette},
+};
 use login::LoginIntent;
+
+const ANONYMOUS: &str = "匿名";
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct AccountChanges {
@@ -104,7 +113,7 @@ impl SavedAccounts {
 
     pub(crate) fn label(&self, identity: Identity) -> String {
         match identity {
-            Identity::Guest => "匿名".into(),
+            Identity::Guest => ANONYMOUS.into(),
             Identity::Saved(uid) => self
                 .accounts
                 .iter()
@@ -114,12 +123,45 @@ impl SavedAccounts {
     }
 }
 
-fn identity_options(accounts: &[Account]) -> impl Iterator<Item = (Identity, String)> {
-    std::iter::once((Identity::Guest, "匿名".to_owned())).chain(
-        accounts
-            .iter()
-            .map(|account| (Identity::Saved(account.mid), account.name.clone())),
-    )
+#[derive(Clone, PartialEq, Eq)]
+struct AccountOption {
+    identity: Identity,
+    name: SharedString,
+    avatar_url: Option<String>,
+    palette: Palette,
+}
+
+impl AccountOption {
+    fn content(&self) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .min_w_0()
+            .text_size(rems(12. / 14.))
+            .child(avatar(self.avatar_url.as_ref(), px(16.), self.palette))
+            .child(div().min_w_0().flex_1().truncate().child(self.name.clone()))
+    }
+}
+
+impl SearchableListItem for AccountOption {
+    type Value = Identity;
+
+    fn title(&self) -> SharedString {
+        self.name.clone()
+    }
+
+    fn value(&self) -> &Identity {
+        &self.identity
+    }
+
+    fn display_title(&self) -> Option<AnyElement> {
+        Some(self.content().into_any_element())
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.content()
+    }
 }
 
 pub(crate) fn avatar(url: Option<&String>, diameter: Pixels, palette: Palette) -> Div {
@@ -241,7 +283,6 @@ pub(crate) struct AccountView {
     saved: Result<SavedAccounts, String>,
     profiles: BTreeMap<NonZeroU64, AccountProfile>,
     profiles_revision: u64,
-    width: f32,
     palette: Palette,
     row_notice: Option<(NonZeroU64, String, bool)>,
     device_input: Entity<InputState>,
@@ -257,7 +298,6 @@ impl AccountView {
             saved: Self::read_saved(cx),
             profiles: BTreeMap::new(),
             profiles_revision: Self::profiles_revision(cx),
-            width: window.viewport_size().width.into(),
             palette: Palette::current(window, cx),
             row_notice: None,
             device_input: cx.new(|cx| InputState::new(window, cx).placeholder("buvid3")),
@@ -270,9 +310,8 @@ impl AccountView {
         view
     }
 
-    pub(crate) fn set_layout(&mut self, width: f32, palette: Palette, cx: &mut Context<Self>) {
-        if self.width != width || self.palette != palette {
-            self.width = width;
+    pub(crate) fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
+        if self.palette != palette {
             self.palette = palette;
             cx.notify();
         }
@@ -604,8 +643,22 @@ impl AccountView {
         let summary = self.summary(identity);
         let url = summary.and_then(|summary| summary.avatar.as_ref());
         let name = account
-            .map_or("匿名", |account| account.name.as_str())
+            .map_or(ANONYMOUS, |account| account.name.as_str())
             .to_owned();
+        let details = match account {
+            Some(account) => {
+                let uid = account.mid;
+                let session = match account.method {
+                    LoginMethod::App => "App 会话",
+                    LoginMethod::Cookie => "Web 会话",
+                };
+                match summary.and_then(|profile| profile.level) {
+                    Some(level) => format!("UID {uid} · Lv.{level} · {session}"),
+                    None => format!("UID {uid} · {session}"),
+                }
+            }
+            None => "未登录 · 浏览公开内容".to_owned(),
+        };
         let busy = self.pending.is_some();
         let weak = cx.weak_entity();
         let more = Button::new("account-actions")
@@ -671,11 +724,10 @@ impl AccountView {
                     )
                 }
             });
-        div()
+        row_inset()
             .flex()
             .flex_col()
             .gap_2()
-            .py_3()
             .child(
                 div()
                     .flex()
@@ -686,6 +738,7 @@ impl AccountView {
                     .child(
                         div()
                             .flex()
+                            .flex_1()
                             .items_center()
                             .gap_3()
                             .min_w_0()
@@ -701,25 +754,8 @@ impl AccountView {
                                             .font_weight(FontWeight::MEDIUM)
                                             .child(name),
                                     )
-                                    .children(account.map(|account| {
-                                        let uid = account.mid;
-                                        let details =
-                                            summary.and_then(|summary| summary.level).map_or_else(
-                                                || format!("UID {uid}"),
-                                                |level| format!("UID {uid} · Lv.{level}"),
-                                            );
-                                        muted(palette, details)
-                                    })),
-                            )
-                            .child(ui::badge(
-                                palette,
-                                account.map_or("游客", |account| match account.method {
-                                    LoginMethod::App => "App 会话",
-                                    LoginMethod::Cookie => "Web 会话",
-                                }),
-                                None,
-                                true,
-                            )),
+                                    .child(hint(details, cx).truncate()),
+                            ),
                     )
                     .child(
                         div()
@@ -782,170 +818,106 @@ impl AccountView {
         &self,
         purpose: Purpose,
         label: String,
-        accounts: &[Account],
+        options: Vec<AccountOption>,
         current: Identity,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let weak = cx.weak_entity();
-        let options = identity_options(accounts).collect::<Vec<_>>();
-        Button::new(("purpose-identity", purpose as usize))
-            .label(label)
-            .dropdown_caret(true)
-            .min_w(px(128.))
-            .max_w(px(240.))
-            .disabled(self.pending.is_some())
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                for &(identity, ref name) in &options {
-                    let weak = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(name.clone())
-                            .checked(current == identity)
-                            .on_click(move |_, _, cx| {
-                                let _ =
-                                    weak.update(cx, |view, cx| view.switch(purpose, identity, cx));
-                            }),
-                    );
-                }
-                menu
-            })
+        SettingsChoice::new(
+            ("purpose-identity", purpose as usize),
+            purpose.label(),
+            options,
+            (current, label),
+            move |view, identity, _, cx| view.switch(purpose, identity, cx),
+            cx,
+        )
+        .dropdown(rems(180. / 14.))
+        .disabled(self.pending.is_some())
     }
 }
 
 impl Render for AccountView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
-        let padding = 16.;
-        let narrow = self.width - 2. * padding < 568.;
-        let card = || {
-            div()
-                .flex()
-                .flex_col()
-                .p(px(padding))
-                .rounded_lg()
-                .border_1()
-                .border_color(rgb(palette.border))
-                .bg(rgb(palette.popover).alpha(0.3))
-        };
         let root = div()
             .w_full()
             .flex()
             .flex_col()
-            .gap(px(16.))
-            .children(
-                self.pending
-                    .as_ref()
-                    .map(|(label, _)| muted(palette, *label)),
-            )
-            .children(
-                self.notice
-                    .as_ref()
-                    .map(|notice| muted(palette, notice.clone())),
-            );
+            .gap(SECTION_GAP)
+            .children(self.pending.as_ref().map(|(label, _)| hint(*label, cx)))
+            .children(self.notice.as_ref().map(|notice| hint(notice.clone(), cx)));
         match self.snapshot() {
             Ok(snapshot) => {
                 let main = snapshot.selected(Purpose::Main);
                 let accounts = &snapshot.accounts;
-                let busy = self.pending.is_some();
-                let heading = |name: &'static str| {
+                let accent: Hsla = rgb(palette.accent).into();
+                let add_account = Button::new("open-login")
+                    .custom(
+                        ButtonCustomVariant::new(cx)
+                            .color(accent.alpha(0.65))
+                            .foreground(accent)
+                            .hover(accent.alpha(0.20))
+                            .active(accent.alpha(0.27)),
+                    )
+                    .small()
+                    .h(rems(26. / 14.))
+                    .icon(IconName::Plus)
+                    .accessibility_label("添加账号")
+                    .child(div().text_size(rems(12. / 14.)).child("添加账号"))
+                    .disabled(self.pending.is_some())
+                    .on_click(|_, window, cx| open_add_account(window, cx));
+                let account_rows = accounts.iter().map(Some).chain([None]).map(|account| {
+                    let id = account.map_or_else(
+                        || ElementId::from("guest-account"),
+                        |account| ("saved-account", account.mid.get()).into(),
+                    );
                     div()
-                        .text_size(px(16.))
-                        .line_height(px(24.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(name)
-                };
-                root.gap(px(24.))
-                    .child(
-                        card()
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_between()
-                                    .items_center()
-                                    .gap_3()
-                                    .child(heading("已保存账号"))
-                                    .when(!accounts.is_empty(), |heading| {
-                                        heading.child(
-                                            Button::new("open-login")
-                                                .primary()
-                                                .icon(IconName::Plus)
-                                                .label("添加账号")
-                                                .disabled(busy)
-                                                .on_click(|_, window, cx| {
-                                                    open_add_account(window, cx)
-                                                }),
-                                        )
-                                    }),
-                            )
-                            .when(accounts.is_empty(), |group| {
-                                group.child(
-                                    ui::status(
-                                        palette,
-                                        ui::Notice::SignIn,
-                                        "暂无已保存账号",
-                                        Some("登录后可同步收藏与观看记录。"),
-                                    )
-                                    .child(
-                                        Button::new("add-first-account")
-                                            .primary()
-                                            .label("登录 B 站")
-                                            .disabled(busy)
-                                            .on_click(|_, window, cx| open_add_account(window, cx)),
-                                    ),
-                                )
-                            })
-                            .children(accounts.iter().enumerate().map(|(index, account)| {
-                                div()
-                                    .id(("saved-account", account.mid.get()))
-                                    .when(index + 1 < accounts.len(), |row| {
-                                        row.border_b_1().border_color(rgb(palette.border))
-                                    })
-                                    .child(self.account_row(Some(account), main, palette, cx))
-                            }))
-                            .child(
-                                div()
-                                    .id("guest-account")
-                                    .border_t_1()
-                                    .border_color(rgb(palette.border))
-                                    .child(self.account_row(None, main, palette, cx)),
+                        .id(id)
+                        .child(self.account_row(account, main, palette, cx))
+                });
+                let options = std::iter::once(AccountOption {
+                    identity: Identity::Guest,
+                    name: ANONYMOUS.into(),
+                    avatar_url: None,
+                    palette,
+                })
+                .chain(accounts.iter().map(|account| {
+                    let identity = Identity::Saved(account.mid);
+                    AccountOption {
+                        identity,
+                        name: account.name.clone().into(),
+                        avatar_url: self
+                            .summary(identity)
+                            .and_then(|profile| profile.avatar.clone()),
+                        palette,
+                    }
+                }))
+                .collect::<Vec<_>>();
+                let purposes = snapshot
+                    .assignments
+                    .iter()
+                    .copied()
+                    .map(|(purpose, current)| {
+                        setting_row(
+                            purpose.label(),
+                            Some(purpose.description().into_any_element()),
+                            self.purpose_picker(
+                                purpose,
+                                snapshot.label(current),
+                                options.clone(),
+                                current,
+                                cx,
                             ),
-                    )
-                    .child(
-                        card()
-                            .child(div().pb_2().child(heading("账号用途")))
-                            .children(snapshot.assignments.iter().copied().enumerate().map(
-                                |(index, (purpose, current))| {
-                                    let label =
-                                        if purpose == Purpose::Main && current == Identity::Guest {
-                                            "游客".to_owned()
-                                        } else {
-                                            snapshot.label(current)
-                                        };
-                                    div()
-                                        .flex()
-                                        .min_h(px(48.))
-                                        .gap_3()
-                                        .py_2()
-                                        .when(narrow, |row| row.flex_col())
-                                        .when(!narrow, |row| row.justify_between().items_center())
-                                        .when(index + 1 < Purpose::ALL.len(), |row| {
-                                            row.border_b_1().border_color(rgb(palette.border))
-                                        })
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .min_w_0()
-                                                .flex_col()
-                                                .child(purpose.label())
-                                                .child(muted(palette, purpose.description())),
-                                        )
-                                        .child(
-                                            self.purpose_picker(
-                                                purpose, label, accounts, current, cx,
-                                            ),
-                                        )
-                                },
-                            )),
-                    )
+                            false,
+                            cx,
+                        )
+                    });
+                root.child(section(
+                    "已保存账号",
+                    Some(add_account.into_any_element()),
+                    account_rows,
+                    cx,
+                ))
+                .child(section("账号用途", None, purposes, cx))
             }
             Err(error) => root.child(ui::status(
                 palette,
@@ -957,7 +929,7 @@ impl Render for AccountView {
     }
 }
 
-fn muted(palette: Palette, text: impl Into<gpui_kit::SharedString>) -> Div {
+fn muted(palette: Palette, text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.))
         .line_height(px(18.))

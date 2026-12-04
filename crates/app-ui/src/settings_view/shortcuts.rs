@@ -1,7 +1,7 @@
 use gpui_kit::{
     Context, Div, FocusHandle, FontWeight, Subscription, Window,
     component::{
-        Disableable,
+        Disableable, Sizable,
         button::{Button, ButtonVariants},
     },
     div,
@@ -34,8 +34,9 @@ impl MainView {
     pub(super) fn shortcut_actions(&self, cx: &Context<Self>) -> Div {
         let expanded = self.shortcut_editor.expanded;
         let reset = Button::new("reset-shortcuts")
-            .secondary()
+            .danger()
             .outline()
+            .small()
             .label("恢复默认设置")
             .disabled(self.settings.shortcuts.is_default())
             .on_click(cx.listener(|view, _, window, cx| {
@@ -51,6 +52,7 @@ impl MainView {
                 .chain([Button::new("toggle-shortcuts")
                     .secondary()
                     .outline()
+                    .small()
                     .label(if expanded {
                         "收起"
                     } else {

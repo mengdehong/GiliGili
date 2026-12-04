@@ -27,9 +27,9 @@ use crate::{
 use media_core::playback::{Buffer, HardwareDecode, SuperResolution, VideoSync, Volume};
 
 use super::{
-    Card,
+    Card, choice,
     controls::{SELECT_WIDTH, control_border, inset_input},
-    dropdown, segmented,
+    segmented,
 };
 
 type MediaRow = (Card, &'static str, &'static str, AnyElement);
@@ -351,7 +351,7 @@ fn profile_rows(
             card,
             labels[0],
             "",
-            dropdown(
+            choice(
                 labels[0],
                 labels[0],
                 std::iter::once(VideoQualityPreference::Automatic)
@@ -376,7 +376,7 @@ fn profile_rows(
             card,
             labels[1],
             "",
-            dropdown(
+            choice(
                 labels[1],
                 labels[1],
                 AudioQuality::ALL
@@ -402,10 +402,6 @@ fn profile_rows(
                 .flex_col()
                 .w(SELECT_WIDTH)
                 .max_w_full()
-                .rounded_md()
-                .border_1()
-                .border_color(control_border(cx))
-                .bg(cx.theme().background)
                 .children(profile.codecs.iter().enumerate().map(|(index, &codec)| {
                     let size = profile.codecs.len();
                     div()
@@ -460,7 +456,7 @@ fn profile_rows(
             card,
             labels[3],
             "",
-            dropdown(
+            choice(
                 labels[3],
                 labels[3],
                 LiveQuality::ALL.iter().map(|&value| (value, value.label())),

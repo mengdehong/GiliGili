@@ -7,7 +7,6 @@ mod notice;
 mod rpc;
 mod settings;
 
-
 use std::{
     num::NonZeroU64,
     path::Path,
@@ -695,12 +694,8 @@ impl MessagesSession for MessagesClient {
         Self::settings(self)
     }
 
-    fn set_setting(
-        &self,
-        setting: &MessageSetting,
-        option: &SettingOption,
-    ) -> Result<(), RequestError> {
-        Self::set_setting(self, setting, option)
+    fn set_setting(&self, preference: MessagePreference) -> Result<(), RequestError> {
+        Self::set_setting(self, preference)
     }
 
     fn keywords(&self) -> Result<Vec<String>, RequestError> {

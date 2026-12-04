@@ -210,7 +210,8 @@ impl MainView {
             .child(
                 Button::new(("edit-danmaku-rule", index))
                     .small()
-                    .ghost()
+                    .secondary()
+                    .outline()
                     .label("编辑")
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.open_danmaku_rule(Some((index, original.clone())), window, cx);
@@ -219,7 +220,8 @@ impl MainView {
             .child(
                 Button::new(("remove-danmaku-rule", index))
                     .small()
-                    .ghost()
+                    .danger()
+                    .outline()
                     .label("删除")
                     .on_click(cx.listener(move |view, _, window, cx| {
                         view.remove_danmaku_rule(index, &removed, window, cx);
@@ -264,7 +266,8 @@ impl MainView {
                     .child(
                         Button::new("save-danmaku-rule")
                             .small()
-                            .primary()
+                            .secondary()
+                            .outline()
                             .label("保存规则")
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.save_danmaku_rule(window, cx)
@@ -273,7 +276,8 @@ impl MainView {
                     .child(
                         Button::new("cancel-danmaku-rule")
                             .small()
-                            .ghost()
+                            .secondary()
+                            .outline()
                             .label("取消")
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.danmaku_rule_editor = None;

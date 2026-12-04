@@ -23,13 +23,7 @@ impl DetailView {
         width: f32,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let trigger = ui::player::text_button("subtitles", "CC", cx)
-            .w(px(34.))
-            .px_0()
-            .accessibility_label("字幕 (CC)")
-            .when(self.control_panel.is_none(), |button| {
-                button.tooltip("字幕")
-            });
+        let trigger = self.control_icon("subtitles", "closed-captions-tag", "字幕 (CC)", None, cx);
         self.control_popover(
             "player-subtitle-popover",
             ControlPanel::Subtitles,

@@ -15,15 +15,14 @@ use app_core::{
     offline::{Entry, Key, Kind, MediaAvailability, Metadata, State, UpdateKind},
 };
 use gpui_kit::{
-    Anchor, AnyElement, ClipboardItem, Context, Div, ElementId, Entity, FontWeight, ObjectFit,
-    PathPromptOptions, PromptLevel, ScrollHandle, Subscription, Window,
+    Anchor, AnyElement, ClipboardItem, Context, Div, ElementId, Entity, Focusable, FontWeight,
+    ObjectFit, PathPromptOptions, PromptLevel, ScrollHandle, Subscription, Window,
     assets::IconName,
     base::input::{InputEvent, InputState},
     component::{
-        Disableable, Selectable, Sizable, WindowExt,
+        ActiveTheme, Disableable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
-        input::Input,
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     },
     div, img,
@@ -34,6 +33,7 @@ use gpui_kit::{
 use crate::{
     MainView, PageContent, downloads,
     navigation::Library,
+    settings_view::{DataSettings, controls::inset_input, layout::hint},
     ui::{self, Palette, page},
 };
 
@@ -731,106 +731,157 @@ impl MainView {
         .detach();
     }
 
-    pub fn cache_path_controls(&self, palette: Palette, cx: &Context<Self>) -> Div {
+    pub(crate) fn cache_path_controls(&self, cx: &Context<Self>) -> Div {
         let editor = &self.maintenance.cache_path;
-        let queue = downloads::global(cx);
-        let root = queue.read(cx).root().cloned();
+        let root = downloads::global(cx).read(cx).root().cloned();
         let location = root.as_ref().map_or_else(
             |error| (*error).to_owned(),
             |path| path.display().to_string(),
         );
+        let root = root.ok();
+        let weak = cx.weak_entity();
+        let customized = self.settings.offline_cache_path.is_some();
+        let more = Button::new("cache-path-options")
+            .secondary()
+            .outline()
+            .small()
+            .label("目录操作")
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                let edit = weak.clone();
+                let reset = weak.clone();
+                menu.item(
+                    PopupMenuItem::new("手动输入路径").on_click(move |_, window, cx| {
+                        let _ = edit.update(cx, |view, cx| view.edit_cache_path(window, cx));
+                    }),
+                )
+                .when_some(root.as_ref(), |menu, path| {
+                    let open = path.clone();
+                    let copy = path.clone();
+                    let view = weak.clone();
+                    menu.item(PopupMenuItem::new("打开路径").on_click(move |_, _, cx| {
+                        match fs::create_dir_all(&open) {
+                            Ok(()) => cx.open_with_system(&open),
+                            Err(error) => {
+                                let _ = view.update(cx, |view, cx| {
+                                    view.maintenance.cache_path.notice = Some(error.to_string());
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    }))
+                    .item(
+                        PopupMenuItem::new("复制路径").on_click(move |_, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                copy.display().to_string(),
+                            ));
+                            window.push_notification("已复制缓存路径。", cx);
+                        }),
+                    )
+                })
+                .item(
+                    PopupMenuItem::new("恢复默认目录")
+                        .danger()
+                        .disabled(!customized || DataSettings::busy(cx))
+                        .on_click(move |_, window, cx| {
+                            let _ =
+                                reset.update(cx, |view, cx| view.set_cache_path(None, window, cx));
+                        }),
+                )
+            });
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .child(location),
-            )
+            .child(hint(location, cx))
             .child(
                 flow()
                     .justify_end()
-                    .child(Button::new("pick-cache-path").label("选择目录").on_click(
-                        cx.listener(|view, _, window, cx| view.pick_cache_path(window, cx)),
-                    ))
                     .child(
-                        Button::new("edit-cache-path")
-                            .label("输入路径")
-                            .selected(editor.editing)
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                let editor = &mut view.maintenance.cache_path;
-                                editor.editing = !editor.editing;
-                                if editor.editing
-                                    && let Ok(path) = downloads::global(cx).read(cx).root()
-                                {
-                                    let value = path.display().to_string();
-                                    editor
-                                        .input
-                                        .update(cx, |input, cx| input.set_value(value, window, cx));
-                                }
-                                cx.notify();
-                            })),
+                        Button::new("pick-cache-path")
+                            .secondary()
+                            .outline()
+                            .small()
+                            .label("选择目录…")
+                            .disabled(DataSettings::busy(cx))
+                            .on_click(
+                                cx.listener(|view, _, window, cx| view.pick_cache_path(window, cx)),
+                            ),
                     )
-                    .child(
-                        Button::new("reset-cache-path")
-                            .label("恢复默认")
-                            .disabled(self.settings.offline_cache_path.is_none())
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.set_cache_path(None, window, cx)
-                            })),
-                    )
-                    .children(root.ok().map(|path| {
-                        let open = path.clone();
-                        flow()
-                            .child(Button::new("open-cache-path").label("打开路径").on_click(
-                                cx.listener(move |view, _, _, cx| {
-                                    match fs::create_dir_all(&open) {
-                                        Ok(()) => cx.open_with_system(&open),
-                                        Err(error) => {
-                                            view.maintenance.cache_path.notice =
-                                                Some(error.to_string())
-                                        }
-                                    }
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(Button::new("copy-cache-path").label("复制路径").on_click(
-                                cx.listener(move |_, _, window, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        path.display().to_string(),
-                                    ));
-                                    window.push_notification("已复制缓存路径。", cx);
-                                }),
-                            ))
-                    })),
+                    .child(more),
             )
             .when(editor.editing, |column| {
-                column.child(
-                    flow()
-                        .justify_end()
-                        .child(Input::new(&editor.input).w(px(360.)).max_w_full())
-                        .child(
-                            Button::new("apply-cache-path")
-                                .secondary()
-                                .outline()
-                                .label("应用路径")
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    let path = PathBuf::from(
-                                        view.maintenance.cache_path.input.read(cx).value().trim(),
-                                    );
-                                    view.set_cache_path(Some(path), window, cx);
-                                })),
-                        ),
-                )
+                column
+                    .child(
+                        inset_input(&editor.input, cx)
+                            .w_full()
+                            .accessibility_id("cache-path-input"),
+                    )
+                    .child(
+                        flow()
+                            .items_center()
+                            .justify_between()
+                            .child(hint("应用后切换缓存目录", cx))
+                            .child(
+                                flow()
+                                    .child(
+                                        Button::new("cancel-cache-path")
+                                            .secondary()
+                                            .outline()
+                                            .small()
+                                            .label("取消")
+                                            .on_click(cx.listener(|view, _, _, cx| {
+                                                view.maintenance.cache_path.editing = false;
+                                                view.maintenance.cache_path.notice = None;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("apply-cache-path")
+                                            .secondary()
+                                            .outline()
+                                            .small()
+                                            .label("应用路径")
+                                            .disabled(DataSettings::busy(cx))
+                                            .on_click(cx.listener(|view, _, window, cx| {
+                                                let path = PathBuf::from(
+                                                    view.maintenance
+                                                        .cache_path
+                                                        .input
+                                                        .read(cx)
+                                                        .value()
+                                                        .trim(),
+                                                );
+                                                view.set_cache_path(Some(path), window, cx);
+                                            })),
+                                    ),
+                            ),
+                    )
             })
-            .children(editor.notice.as_ref().map(|notice| {
-                div()
-                    .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .child(notice.clone())
-            }))
+            .children(
+                editor
+                    .notice
+                    .as_ref()
+                    .map(|notice| hint(notice.clone(), cx).text_color(cx.theme().danger)),
+            )
+    }
+
+    fn edit_cache_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let location = downloads::global(cx)
+            .read(cx)
+            .root()
+            .as_ref()
+            .map_or_else(|_| String::new(), |path| path.display().to_string());
+        let editor = &mut self.maintenance.cache_path;
+        if !editor.editing {
+            editor.editing = true;
+            editor
+                .input
+                .update(cx, |input, cx| input.set_value(location, window, cx));
+        }
+        let focus = editor.input.read(cx).focus_handle(cx);
+        window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        cx.notify();
     }
 
     fn pick_cache_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {

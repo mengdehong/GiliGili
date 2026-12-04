@@ -1,5 +1,6 @@
 use gpui_kit::{
-    AppContext, Context, Div, Entity, Subscription, Window,
+    App, AppContext, Context, Div, Entity, ScrollDelta, ScrollEvent, ScrollSource, Subscription,
+    TouchPhase, Window,
     component::slider::{Slider, SliderEvent, SliderState, SliderValue},
     div,
     prelude::*,
@@ -32,6 +33,39 @@ pub fn attach<T: 'static>(
 
 pub fn fraction(volume: Volume) -> f32 {
     f32::from(volume.level) / f32::from(volume.limit)
+}
+
+pub(crate) fn scroll_listener<T: 'static>(
+    wheel_volume: bool,
+    adjust: fn(&mut T, f32, &mut Window, &mut Context<T>),
+    cx: &Context<T>,
+) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static {
+    const PIXELS_PER_STEP: f32 = 32.;
+
+    cx.listener(move |view, event: &ScrollEvent, window, cx| {
+        if event.source == ScrollSource::Touch || event.modifiers.modified() {
+            return;
+        }
+        if event.source.is_trackpad() {
+            window.prevent_default();
+        }
+        cx.stop_propagation();
+        if event.source == ScrollSource::TrackpadMomentum
+            || event.touch_phase == TouchPhase::Cancelled
+        {
+            return;
+        }
+        let delta = match event.delta {
+            ScrollDelta::Lines(delta) if wheel_volume && delta.y.abs() > delta.x.abs() => {
+                delta.y.signum() * STEP
+            }
+            ScrollDelta::Pixels(delta) if delta.y.abs() > delta.x.abs() => {
+                f32::from(delta.y) / PIXELS_PER_STEP * STEP
+            }
+            _ => return,
+        };
+        adjust(view, delta, window, cx);
+    })
 }
 
 #[derive(Default)]

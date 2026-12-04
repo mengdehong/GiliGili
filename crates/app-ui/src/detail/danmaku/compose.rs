@@ -8,11 +8,11 @@ use app_core::danmaku::{
     Danmaku, Draft, Mode, SendColor, SendMode, SendSize, UserHash, segment_index,
 };
 use gpui_kit::{
-    Context, Div, Entity, IntoElement, Subscription, Window,
+    Context, Div, Entity, Focusable, IntoElement, Subscription, Window,
     base::input::{InputEvent, InputState},
     component::{
-        Sizable,
-        button::Button,
+        Disableable, Sizable,
+        button::{Button, ButtonVariants},
         color_picker::{ColorPickerState, ColorSelect},
         input::Input,
     },
@@ -24,9 +24,10 @@ use gpui_kit::{
 use crate::{
     detail::DetailView,
     detail::chrome::ControlPanel,
-    ui::{Load, theme::player as color},
+    ui::{ACCENT, Load, theme::player as color},
 };
 
+use super::panel::{INACTIVE_OPACITY, TOOLBAR_RADIUS};
 use super::{Account, Id, Phase, Playback};
 
 const COLORS: [u32; 8] = [
@@ -102,6 +103,7 @@ impl DetailView {
         &self,
         width: f32,
         stacked: bool,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
         let composer = self.danmaku.composer.as_ref()?;
@@ -122,6 +124,12 @@ impl DetailView {
                 cx,
             ));
         let unavailable = self.danmaku_unavailable();
+        let focused =
+            unavailable.is_none() && composer.input.read(cx).focus_handle(cx).is_focused(window);
+        let dimmed = !self.danmaku.prefs.enabled
+            && !focused
+            && self.control_panel != Some(ControlPanel::DanmakuStyle);
+        let ink = rgb(color::INK);
         let input = if let Some(message) = unavailable {
             div()
                 .px_1()
@@ -132,19 +140,23 @@ impl DetailView {
         } else {
             Input::new(&composer.input)
                 .accessibility_id("danmaku-input")
+                .appearance(false)
                 .small()
                 .w_full()
-                .bg(rgb(color::STRIP))
-                .border_color(rgb(color::STRIP))
-                .text_color(rgb(color::INK))
+                .text_color(ink)
                 .disabled(self.danmaku.write.is_some())
                 .into_any_element()
         };
         Some(
-            row.rounded(px(5.))
+            row.rounded(TOOLBAR_RADIUS)
                 .border_1()
-                .border_color(rgb(color::TRACK))
-                .bg(rgb(color::STRIP))
+                .border_color(if focused {
+                    rgb(ACCENT).into()
+                } else {
+                    ink.opacity(0.10)
+                })
+                .bg(ink.opacity(0.05))
+                .when(dimmed, |row| row.opacity(INACTIVE_OPACITY))
                 .pr_1()
                 .gap_1()
                 .child(div().flex_1().min_w_0().child(input))
@@ -219,14 +231,13 @@ impl DetailView {
 
     fn danmaku_send_button(&self, unavailable: bool, cx: &Context<Self>) -> Button {
         let busy = self.danmaku.write.is_some();
-        crate::ui::submit_button(
-            "send-danmaku",
-            if busy { "发送中…" } else { "发送" },
-            unavailable || busy,
-        )
-        .small()
-        .flex_none()
-        .on_click(cx.listener(|view, _, window, cx| view.send_danmaku(window, cx)))
+        Button::new("send-danmaku")
+            .label(if busy { "发送中…" } else { "发送" })
+            .primary()
+            .disabled(unavailable || busy)
+            .small()
+            .flex_none()
+            .on_click(cx.listener(|view, _, window, cx| view.send_danmaku(window, cx)))
     }
 
     pub(super) fn render_danmaku_styles(&self, composer: &Composer, cx: &Context<Self>) -> Div {

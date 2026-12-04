@@ -382,6 +382,7 @@ struct MainView {
     _account_view_events: Subscription,
     _account_events: Subscription,
     _live_input_events: Subscription,
+    _keyword_input_events: [Subscription; 2],
     _shutdown_events: Subscription,
     _quit: Subscription,
 }
@@ -451,6 +452,13 @@ impl MainView {
         };
         let comment_keywords = keyword_input(&settings.comments.keywords);
         let dynamic_keywords = keyword_input(&settings.dynamics.keywords);
+        let keyword_input_events = [&comment_keywords, &dynamic_keywords].map(|input| {
+            cx.subscribe(input, |_, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            })
+        });
         let data_settings = settings_view::DataSettings::new(&settings.webdav, window, cx);
         let maintenance = settings_view::MaintenanceSettings::new(&settings, window, cx);
         let segment_settings = settings_view::SegmentSettings::new(&settings.segments, window, cx);
@@ -594,6 +602,7 @@ impl MainView {
             _account_view_events: account_view_events,
             _account_events: account_events,
             _live_input_events: live_input_events,
+            _keyword_input_events: keyword_input_events,
             _shutdown_events: shutdown_events,
             _quit: quit,
         };

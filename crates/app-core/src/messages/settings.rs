@@ -45,27 +45,35 @@ impl ReportReason {
 pub struct MessageSetting {
     pub title: String,
     pub description: String,
-    pub options: Vec<SettingOption>,
-    pub key: SettingKey,
-}
-
-#[derive(Clone, Debug)]
-pub struct SettingOption {
-    pub label: String,
-    pub selected: bool,
-    pub key: SettingKey,
-    pub choice: usize,
+    pub preference: MessagePreference,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SettingKey {
+pub enum MessagePreference {
+    Toggle(MessageToggle, bool),
+    Audience(MessageAudienceSetting, MessageAudience),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageToggle {
     PrivateAlerts,
-    ReplyAlerts,
-    MentionAlerts,
-    LikeAlerts,
     InterceptSuspicious,
     ReceiveGroup,
     FoldGroup,
     ReceiveUnfollowed,
     FoldUnfollowed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageAudienceSetting {
+    Reply,
+    Mention,
+    Like,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageAudience {
+    Everyone,
+    Followed,
+    Nobody,
 }

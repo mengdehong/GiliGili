@@ -1,16 +1,15 @@
 use app_core::{
     RequestError,
     accounts::{LoginTarget, Purpose},
-    messages::{MessageSetting, MessagesClient, SettingOption},
+    messages::{MessageAudience, MessagePreference, MessageSetting, MessagesClient},
 };
 use gpui_kit::{
-    Context, Div, Entity, EventEmitter, FontWeight, SharedString, Subscription, Task, Window,
+    Context, Div, Entity, EventEmitter, IntoElement, Subscription, Task, Window,
     assets::IconName,
     base::input::{InputEvent, InputState},
     component::{
-        Disableable, Selectable,
+        Disableable, Sizable,
         button::{Button, ButtonVariants},
-        input::Input,
     },
     div,
     prelude::*,
@@ -25,6 +24,17 @@ use crate::{
     settings_view::{OpenSettings, Section},
     ui::{Load, Palette},
 };
+
+use super::{
+    controls::{inset_input, segmented_control, settings_switch},
+    layout::{SECTION_GAP, hint, row_inset, section, setting_row},
+};
+
+const AUDIENCES: [(MessageAudience, &str); 3] = [
+    (MessageAudience::Everyone, "所有人"),
+    (MessageAudience::Followed, "关注的人"),
+    (MessageAudience::Nobody, "不提醒"),
+];
 
 pub(crate) struct MessageSettings {
     client: Result<MessagesClient, RequestError>,
@@ -84,6 +94,8 @@ impl MessageSettings {
         self.revision = revision;
         self.client = crate::application(cx).messages_client();
         self.started = false;
+        self.options = Load::Loading;
+        self.words = Load::Loading;
         self.request = None;
         self.work = None;
         self.feedback = None;
@@ -97,8 +109,12 @@ impl MessageSettings {
         let Ok(client) = self.client.as_ref().cloned() else {
             return;
         };
-        self.options = Load::Loading;
-        self.words = Load::Loading;
+        if !matches!(self.options, Load::Ready(_)) {
+            self.options = Load::Loading;
+        }
+        if !matches!(self.words, Load::Ready(_)) {
+            self.words = Load::Loading;
+        }
         self.request = Some(cx.spawn(async move |view, cx| {
             let (options, words) = cx
                 .background_executor()
@@ -122,7 +138,7 @@ impl MessageSettings {
         finish: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         self.refresh_account(window, cx);
-        if self.work.is_some() {
+        if self.busy() {
             return;
         }
         let Ok(client) = self.client.as_ref().cloned() else {
@@ -162,15 +178,14 @@ impl MessageSettings {
 
     fn edit_setting(
         &mut self,
-        setting: MessageSetting,
-        option: SettingOption,
+        preference: MessagePreference,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.run(
             window,
             cx,
-            move |client| client.set_setting(&setting, &option),
+            move |client| client.set_setting(preference),
             |view, _, cx| view.load_settings(cx),
         );
     }
@@ -204,171 +219,194 @@ impl MessageSettings {
         );
     }
 
+    fn busy(&self) -> bool {
+        self.work.is_some() || self.request.is_some()
+    }
+
     fn controls(&self, cx: &Context<Self>) -> Div {
         let prefs = cx.global::<CurrentSettings>().0.messages;
-        let local = div()
-            .p_4()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(self.palette.border))
-            .bg(rgb(self.palette.surface))
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(self.title("消息入口的未读标记"))
-            .child(
-                div().flex().flex_wrap().gap_2().children(
-                    BadgeSource::ALL
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, source)| {
-                            let mut next = prefs;
-                            let flag = source.flag(&mut next);
-                            let selected = *flag;
-                            *flag = !selected;
-                            Button::new(("toggle-message-badge", index))
-                                .label(source.label())
-                                .selected(selected)
-                                .on_click(
-                                    cx.listener(move |_, _, _, cx| cx.emit(EditMessagePrefs(next))),
-                                )
-                        }),
-                ),
-            )
-            .child(
-                Button::new("hide-like-category")
-                    .label("隐藏“收到的赞”入口")
-                    .selected(prefs.hide_likes)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(EditMessagePrefs(MessagePrefs {
-                            hide_likes: !prefs.hide_likes,
-                            ..prefs
-                        }));
-                    })),
-            );
+        let badges = BadgeSource::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(index, source)| {
+                let mut current = prefs;
+                let checked = *source.flag(&mut current);
+                setting_row(
+                    source.label(),
+                    None,
+                    settings_switch(("toggle-message-badge", index), source.label(), checked, cx)
+                        .on_change(cx.listener(move |_, &checked, _, cx| {
+                            let mut next = cx.global::<CurrentSettings>().0.messages;
+                            *source.flag(&mut next) = checked;
+                            cx.emit(EditMessagePrefs(next));
+                        })),
+                    false,
+                    cx,
+                )
+            });
+        let likes = "隐藏“收到的赞”入口";
+        let root =
+            div()
+                .flex()
+                .flex_col()
+                .gap(SECTION_GAP)
+                .children(self.feedback.as_ref().map(|message| {
+                    hint(message.clone(), cx).text_color(rgb(self.palette.danger.ink))
+                }))
+                .child(section("消息入口的未读标记", None, badges, cx))
+                .child(section(
+                    "消息列表",
+                    None,
+                    [setting_row(
+                        likes,
+                        None,
+                        settings_switch("hide-like-category", likes, prefs.hide_likes, cx)
+                            .on_change(cx.listener(|_, &checked, _, cx| {
+                                cx.emit(EditMessagePrefs(MessagePrefs {
+                                    hide_likes: checked,
+                                    ..cx.global::<CurrentSettings>().0.messages
+                                }));
+                            })),
+                        false,
+                        cx,
+                    )],
+                    cx,
+                ));
         #[cfg(target_os = "linux")]
-        let local = local
-            .child(div().border_b_1().border_color(rgb(self.palette.border)))
-            .child(self.title("系统通知"))
-            .child(
-                gpui_kit::component::checkbox::Checkbox::new("message-notification-preview")
-                    .label("预览消息正文")
-                    .checked(prefs.notification_preview)
-                    .on_click(cx.listener(|_, checked: &bool, _, cx| {
+        let root = {
+            let label = "预览消息正文";
+            root.child(section(
+                "系统通知",
+                None,
+                [setting_row(
+                    label,
+                    None,
+                    settings_switch(
+                        "message-notification-preview",
+                        label,
+                        prefs.notification_preview,
+                        cx,
+                    )
+                    .on_change(cx.listener(|_, &checked, _, cx| {
                         cx.emit(EditMessagePrefs(MessagePrefs {
-                            notification_preview: *checked,
+                            notification_preview: checked,
                             ..cx.global::<CurrentSettings>().0.messages
                         }));
                     })),
-            );
-        let remote = if let Err(error) = &self.client {
-            div()
-                .p_4()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(self.caption(error.to_string()))
-                .child(
-                    Button::new("sign-in-message-settings")
-                        .label("账号与登录")
-                        .icon(IconName::User)
-                        .ghost()
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(OpenSettings(Section::Accounts)), cx)
-                        }),
-                )
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(self.server_settings(cx))
-                .child(self.keyword_settings(cx))
+                    false,
+                    cx,
+                )],
+                cx,
+            ))
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .children(self.feedback.as_ref().map(|message| {
-                div()
-                    .text_sm()
-                    .text_color(rgb(self.palette.danger.ink))
-                    .child(message.clone())
-            }))
-            .child(local)
-            .child(remote)
+        match &self.client {
+            Err(error) => root.child(section(
+                "账号消息设置",
+                None,
+                [row_inset()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(hint(error.to_string(), cx))
+                    .child(
+                        Button::new("sign-in-message-settings")
+                            .label("账号与登录")
+                            .secondary()
+                            .outline()
+                            .small()
+                            .on_click(|_, window, cx| {
+                                window
+                                    .dispatch_action(Box::new(OpenSettings(Section::Accounts)), cx)
+                            }),
+                    )],
+                cx,
+            )),
+            Ok(_) => root
+                .child(self.server_settings(cx))
+                .child(self.keyword_settings(cx)),
+        }
     }
 
     fn server_settings(&self, cx: &Context<Self>) -> Div {
-        let options = match &self.options {
-            Load::Loading => self.caption("正在加载消息设置…"),
-            Load::Failed(error) => {
-                self.settings_failure(error.to_string(), "retry-message-options", cx)
+        let rows = match &self.options {
+            Load::Loading => vec![row_inset().child(hint("正在加载消息设置…", cx))],
+            Load::Failed(error) => vec![row_inset().child(self.settings_failure(
+                error.to_string(),
+                "retry-message-options",
+                cx,
+            ))],
+            Load::Ready(items) if items.is_empty() => {
+                vec![row_inset().child(hint("当前账号没有可修改的消息设置", cx))]
             }
-            Load::Ready(items) if items.is_empty() => self.caption("当前账号没有可修改的消息设置"),
-            Load::Ready(items) => {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .children(items.iter().enumerate().map(|(index, setting)| {
-                        div()
-                            .id(("message-setting", index))
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .child(self.title(setting.title.clone()))
-                                    .children(
-                                        (!setting.description.is_empty())
-                                            .then(|| self.caption(setting.description.clone())),
-                                    ),
-                            )
-                            .child(div().flex().flex_wrap().gap_1().children(
-                                setting.options.iter().enumerate().map(|(index, option)| {
-                                    let setting = setting.clone();
-                                    let option = option.clone();
-                                    Button::new(("message-option", index))
-                                        .label(option.label.clone())
-                                        .selected(option.selected)
-                                        .disabled(option.selected || self.work.is_some())
-                                        .on_click(cx.listener(move |view, _, window, cx| {
-                                            view.edit_setting(
-                                                setting.clone(),
-                                                option.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        }))
-                                }),
-                            ))
-                    }))
-            }
+            Load::Ready(items) => items
+                .iter()
+                .enumerate()
+                .map(|(index, setting)| {
+                    let control = match setting.preference {
+                        MessagePreference::Toggle(key, enabled) => settings_switch(
+                            ("message-switch", index),
+                            setting.title.clone(),
+                            enabled,
+                            cx,
+                        )
+                        .disabled(self.busy())
+                        .on_change(cx.listener(move |view, &checked, window, cx| {
+                            view.edit_setting(MessagePreference::Toggle(key, checked), window, cx)
+                        }))
+                        .into_any_element(),
+                        MessagePreference::Audience(key, selected) => segmented_control(
+                            ("message-audience", index),
+                            AUDIENCES.map(|(_, label)| label),
+                            AUDIENCES.iter().position(|(option, _)| *option == selected),
+                            self.busy(),
+                            cx.listener(move |view, &index: &usize, window, cx| {
+                                let next = AUDIENCES[index].0;
+                                if next != selected {
+                                    view.edit_setting(
+                                        MessagePreference::Audience(key, next),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }),
+                            cx,
+                        )
+                        .into_any_element(),
+                    };
+                    setting_row(
+                        setting.title.clone(),
+                        Some(setting.description.clone().into_any_element()),
+                        control,
+                        false,
+                        cx,
+                    )
+                })
+                .collect(),
         };
-        div()
-            .p_4()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(self.palette.border))
-            .bg(rgb(self.palette.surface))
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(self.title("账号消息设置"))
-            .child(options)
+        let status = if self.work.is_some() {
+            Some("正在保存…")
+        } else if self.request.is_some() && matches!(self.options, Load::Ready(_)) {
+            Some("正在同步…")
+        } else {
+            None
+        };
+        section(
+            "账号消息设置",
+            status.map(|status| hint(status, cx).into_any_element()),
+            rows,
+            cx,
+        )
     }
 
     fn keyword_settings(&self, cx: &Context<Self>) -> Div {
         let words = match &self.words {
-            Load::Loading => self.caption("正在加载消息屏蔽词…"),
+            Load::Loading => hint("正在加载消息屏蔽词…", cx),
             Load::Failed(error) => {
                 self.settings_failure(error.to_string(), "retry-message-words", cx)
             }
-            Load::Ready(words) if words.is_empty() => self.caption("暂无消息屏蔽词"),
+            Load::Ready(words) if words.is_empty() => hint("暂无消息屏蔽词", cx),
             Load::Ready(words) => {
                 div()
                     .flex()
@@ -378,8 +416,12 @@ impl MessageSettings {
                         let label = format!("移除 {word}");
                         let word = word.clone();
                         Button::new(("remove-keyword", index))
-                            .label(label)
-                            .disabled(self.work.is_some())
+                            .label(word.clone())
+                            .accessibility_label(label)
+                            .secondary()
+                            .outline()
+                            .small()
+                            .disabled(self.busy())
                             .icon(IconName::X)
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.remove_keyword(word.clone(), window, cx)
@@ -387,60 +429,42 @@ impl MessageSettings {
                     }))
             }
         };
-        div()
-            .p_4()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(self.palette.border))
-            .bg(rgb(self.palette.surface))
+        let entry = row_inset()
             .flex()
-            .flex_col()
-            .gap_3()
-            .child(self.title("消息屏蔽词"))
+            .items_center()
+            .gap_2()
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.input)))
-                    .child(
-                        Button::new("add-keyword")
-                            .label("添加")
-                            .primary()
-                            .disabled(
-                                self.input.read(cx).value().trim().is_empty()
-                                    || self.work.is_some(),
-                            )
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.add_keyword(window, cx)),
-                            ),
-                    ),
+                    .flex_1()
+                    .min_w_0()
+                    .child(inset_input(&self.input, cx).accessibility_id("message-keyword")),
             )
-            .child(words)
-    }
-
-    fn caption(&self, text: impl Into<SharedString>) -> Div {
-        div()
-            .text_sm()
-            .text_color(rgb(self.palette.muted))
-            .child(text.into())
-    }
-
-    fn title(&self, text: impl Into<SharedString>) -> Div {
-        div().font_weight(FontWeight::SEMIBOLD).child(text.into())
+            .child(
+                Button::new("add-keyword")
+                    .label("添加")
+                    .secondary()
+                    .outline()
+                    .small()
+                    .disabled(self.input.read(cx).value().trim().is_empty() || self.busy())
+                    .on_click(cx.listener(|view, _, window, cx| view.add_keyword(window, cx))),
+            );
+        section("消息屏蔽词", None, [entry, row_inset().child(words)], cx)
     }
 
     fn settings_failure(&self, message: String, id: &'static str, cx: &Context<Self>) -> Div {
         div()
             .flex()
+            .flex_wrap()
             .items_center()
+            .justify_between()
             .gap_2()
-            .child(self.caption(message))
+            .child(hint(message, cx))
             .child(
                 Button::new(id)
                     .label("重试")
-                    .icon(IconName::RefreshCw)
-                    .ghost()
+                    .secondary()
+                    .outline()
+                    .small()
                     .on_click(cx.listener(|view, _, _, cx| view.load_settings(cx))),
             )
     }

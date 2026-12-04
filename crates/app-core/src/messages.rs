@@ -353,11 +353,7 @@ pub trait MessagesSession: Send + Sync {
         description: &str,
     ) -> Result<(), RequestError>;
     fn settings(&self) -> Result<Vec<MessageSetting>, RequestError>;
-    fn set_setting(
-        &self,
-        setting: &MessageSetting,
-        option: &SettingOption,
-    ) -> Result<(), RequestError>;
+    fn set_setting(&self, preference: MessagePreference) -> Result<(), RequestError>;
     fn keywords(&self) -> Result<Vec<String>, RequestError>;
     fn add_keyword(&self, keyword: &str) -> Result<(), RequestError>;
     fn delete_keyword(&self, keyword: &str) -> Result<(), RequestError>;

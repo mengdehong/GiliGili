@@ -1,58 +1,162 @@
 use gpui_kit::{
-    App, Context, Div, ElementId, Entity, Hsla, IntoElement, Rems, RenderOnce, SharedString,
-    Subscription, WeakEntity, Window,
+    App, Context, Div, ElementId, Entity, FontWeight, Hsla, IntoElement, Rems, RenderOnce,
+    SharedString, Subscription, Window,
     assets::IconName,
-    base::input::InputState,
+    base::{Tab, Tabs, input::InputState},
     component::{
-        ActiveTheme, Disableable, IndexPath,
+        ActiveTheme, Disableable, IndexPath, Sizable,
         button::{Button, ButtonVariants},
         input::Input,
         searchable_list::{SearchableListItem, SearchableVec},
         select::{Select, SelectEvent, SelectState},
         switch::Switch,
-        tab::TabBar,
     },
     div,
     prelude::*,
-    rems,
+    px, rems, transparent_black,
 };
 
-use super::typography::{CONTROL_HEIGHT, CONTROL_RADIUS};
+use super::layout::hint;
 use crate::{MainView, preferences::Settings};
 
 pub(super) const SELECT_WIDTH: Rems = rems(11.);
+pub(super) const CONTROL_HEIGHT: Rems = rems(2.);
+pub(super) const CONTROL_RADIUS: Rems = rems(6. / 14.);
 
 pub(super) fn control_border(cx: &App) -> Hsla {
     cx.theme().foreground.alpha(0.08)
 }
 
-pub(super) fn inset_input(state: &Entity<InputState>, cx: &App) -> Input {
+pub(crate) fn inset_input(state: &Entity<InputState>, cx: &App) -> Input {
     Input::new(state)
+        .h(CONTROL_HEIGHT)
         .bg(cx.theme().background)
         .border_color(control_border(cx))
-        .rounded(rems(0.45))
+        .rounded(CONTROL_RADIUS)
 }
 
-pub(crate) fn segmented<T: Copy + Eq + 'static, const N: usize>(
+pub(super) fn numeric_input(state: &Entity<InputState>, unit: &'static str, cx: &App) -> Input {
+    inset_input(state, cx).suffix(hint(unit, cx).pr_2())
+}
+
+pub(super) fn field(
+    label: &'static str,
+    help: Option<&'static str>,
+    input: Input,
+    cx: &App,
+) -> Div {
+    div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().text_size(rems(13. / 14.)).child(label))
+        .children(help.map(|help| hint(help, cx)))
+        .child(input.w_full())
+}
+
+pub(super) fn segmented<T: Copy + Eq + 'static, const N: usize>(
     id: &'static str,
     options: [(T, &'static str); N],
     current: T,
     change: impl Fn(&mut MainView, T, &mut Window, &mut Context<MainView>) + 'static,
     cx: &Context<MainView>,
-) -> TabBar {
-    crate::ui::page::segmented_filter(id, cx)
-        .children(options.map(|(_, label)| label))
-        .when_some(
-            options.iter().position(|(value, _)| *value == current),
-            TabBar::selected_index,
-        )
-        .on_click(cx.listener(move |view, &index: &usize, window, cx| {
-            change(view, options[index].0, window, cx);
-        }))
+) -> Div {
+    segmented_control(
+        id,
+        options.map(|(_, label)| label),
+        options.iter().position(|(value, _)| *value == current),
+        false,
+        cx.listener(move |view, index: &usize, window, cx| {
+            let value = options[*index].0;
+            if value != current {
+                change(view, value, window, cx);
+            }
+        }),
+        cx,
+    )
+}
+
+pub(super) fn segmented_control(
+    id: impl Into<ElementId>,
+    labels: impl IntoIterator<Item = impl Into<SharedString>>,
+    selected: Option<usize>,
+    disabled: bool,
+    change: impl Fn(&usize, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let (foreground, muted, raised, hover, ring) = (
+        theme.foreground,
+        theme.muted_foreground,
+        theme.popover.blend(theme.foreground.alpha(0.06)),
+        theme.foreground.alpha(0.06),
+        theme.ring,
+    );
+    let change = std::rc::Rc::new(change);
+    let tabs = Tabs::new(id)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .max_w_full()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(CONTROL_RADIUS)
+        .bg(theme.background)
+        .border_1()
+        .border_color(control_border(cx))
+        .children(labels.into_iter().enumerate().map(|(index, label)| {
+            let label = label.into();
+            let change = change.clone();
+            Tab::new(("choice", index))
+                .accessibility_label(label.clone())
+                .selected(selected == Some(index))
+                .disabled(disabled)
+                .flex()
+                .items_center()
+                .justify_center()
+                .max_w_full()
+                .whitespace_nowrap()
+                .h(rems(24. / 14.))
+                .px_2()
+                .text_size(rems(12. / 14.))
+                .text_color(muted)
+                .rounded(rems(4. / 14.))
+                .border_1()
+                .border_color(transparent_black())
+                .hover(move |tab| tab.bg(hover).text_color(foreground))
+                .focus_visible(move |tab| tab.border_color(ring))
+                .styles(|styles| {
+                    styles
+                        .selected(|tab| {
+                            tab.bg(raised)
+                                .text_color(foreground)
+                                .font_weight(FontWeight::MEDIUM)
+                        })
+                        .disabled(|tab| tab.opacity(0.55))
+                })
+                .child(div().min_w_0().truncate().child(label))
+                .on_click(move |_, window, cx| change(&index, window, cx))
+        }));
+    div().flex().max_w_full().child(tabs)
+}
+
+pub(crate) fn settings_switch(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    checked: bool,
+    cx: &App,
+) -> Switch {
+    let theme = cx.theme();
+    Switch::new(id)
+        .accessibility_label(label)
+        .small()
+        .color(theme.background.blend(theme.ring.alpha(0.62)))
+        .checked(checked)
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Choice<T> {
+pub(super) struct Choice<T> {
     value: T,
     label: SharedString,
 }
@@ -69,78 +173,145 @@ impl<T: Clone + Eq + 'static> SearchableListItem for Choice<T> {
     }
 }
 
-struct Picker<T: Clone + Eq + 'static> {
-    items: Vec<Choice<T>>,
-    select: Entity<SelectState<SearchableVec<Choice<T>>>>,
+struct Picker<I: SearchableListItem + 'static> {
+    items: Vec<I>,
+    select: Entity<SelectState<SearchableVec<I>>>,
     _subscription: Subscription,
 }
 
-type OnSelect<T> = dyn Fn(&mut MainView, T, &mut Window, &mut Context<MainView>);
+type OnSelect<T> = dyn Fn(T, &mut Window, &mut App);
 
-#[derive(IntoElement)]
-pub(super) struct SettingsSelect<T: Clone + Eq + 'static> {
-    id: ElementId,
-    title: &'static str,
-    items: Vec<Choice<T>>,
-    current: Choice<T>,
-    searchable: bool,
-    view: WeakEntity<MainView>,
-    change: Box<OnSelect<T>>,
+#[derive(Clone, Copy)]
+enum ChoicePresentation {
+    Adaptive,
+    Searchable,
+    Dropdown(Rems),
 }
 
-pub(super) fn dropdown<T: Clone + Eq + 'static>(
+#[derive(IntoElement)]
+pub(crate) struct SettingsChoice<I: SearchableListItem + PartialEq + 'static> {
+    id: ElementId,
+    title: &'static str,
+    items: Vec<I>,
+    current: I::Value,
+    placeholder: SharedString,
+    presentation: ChoicePresentation,
+    disabled: bool,
+    change: Box<OnSelect<I::Value>>,
+}
+
+pub(super) fn choice<T: Clone + Eq + 'static, V: 'static>(
     id: impl Into<ElementId>,
     title: &'static str,
     options: impl IntoIterator<Item = (T, impl Into<SharedString>)>,
     current: (T, impl Into<SharedString>),
-    change: impl Fn(&mut MainView, T, &mut Window, &mut Context<MainView>) + 'static,
-    cx: &Context<MainView>,
-) -> SettingsSelect<T> {
-    SettingsSelect {
-        id: id.into(),
+    change: impl Fn(&mut V, T, &mut Window, &mut Context<V>) + 'static,
+    cx: &Context<V>,
+) -> SettingsChoice<Choice<T>> {
+    SettingsChoice::new(
+        id,
         title,
-        items: options
-            .into_iter()
-            .map(|(value, label)| Choice {
-                value,
-                label: label.into(),
-            })
-            .collect(),
-        current: Choice {
-            value: current.0,
-            label: current.1.into(),
-        },
-        searchable: false,
-        view: cx.weak_entity(),
-        change: Box::new(change),
-    }
+        options.into_iter().map(|(value, label)| Choice {
+            value,
+            label: label.into(),
+        }),
+        current,
+        change,
+        cx,
+    )
 }
 
-impl<T: Clone + Eq + 'static> SettingsSelect<T> {
+impl<I: SearchableListItem + PartialEq + 'static> SettingsChoice<I>
+where
+    I::Value: 'static,
+{
+    pub(crate) fn new<V: 'static>(
+        id: impl Into<ElementId>,
+        title: &'static str,
+        items: impl IntoIterator<Item = I>,
+        current: (I::Value, impl Into<SharedString>),
+        change: impl Fn(&mut V, I::Value, &mut Window, &mut Context<V>) + 'static,
+        cx: &Context<V>,
+    ) -> Self {
+        let view = cx.weak_entity();
+        Self {
+            id: id.into(),
+            title,
+            items: items.into_iter().collect(),
+            current: current.0,
+            placeholder: current.1.into(),
+            presentation: ChoicePresentation::Adaptive,
+            disabled: false,
+            change: Box::new(move |value, window, cx| {
+                let _ = view.update(cx, |view, cx| change(view, value, window, cx));
+            }),
+        }
+    }
+
     pub(super) fn searchable(mut self) -> Self {
-        self.searchable = true;
+        self.presentation = ChoicePresentation::Searchable;
+        self
+    }
+
+    pub(crate) fn dropdown(mut self, width: Rems) -> Self {
+        self.presentation = ChoicePresentation::Dropdown(width);
+        self
+    }
+
+    pub(crate) fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 }
 
-impl<T: Clone + Eq + 'static> RenderOnce for SettingsSelect<T> {
+impl<I: SearchableListItem + PartialEq + 'static> RenderOnce for SettingsChoice<I>
+where
+    I::Value: 'static,
+{
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let index = self
             .items
             .iter()
-            .position(|item| item.value == self.current.value);
-        let selected = index.map(|index| &self.items[index].value);
+            .position(|item| item.value() == &self.current);
+        if matches!(self.presentation, ChoicePresentation::Adaptive)
+            && (2..=4).contains(&self.items.len())
+        {
+            let labels = self
+                .items
+                .iter()
+                .map(SearchableListItem::title)
+                .collect::<Vec<_>>();
+            return segmented_control(
+                self.id,
+                labels,
+                index,
+                self.disabled,
+                move |&position, window, cx| {
+                    if Some(position) != index {
+                        (self.change)(self.items[position].value().clone(), window, cx);
+                    }
+                },
+                cx,
+            )
+            .into_any_element();
+        }
+        let selected = index.map(|index| self.items[index].value());
         let index = index.map(IndexPath::new);
+        let searchable = matches!(self.presentation, ChoicePresentation::Searchable);
+        let width = match self.presentation {
+            ChoicePresentation::Adaptive => SELECT_WIDTH,
+            ChoicePresentation::Searchable => rems(16.),
+            ChoicePresentation::Dropdown(width) => width,
+        };
         let picker = window.use_keyed_state(self.id.clone(), cx, |window, cx| {
             let select = cx.new(|cx| {
                 SelectState::new(SearchableVec::new(self.items.clone()), index, window, cx)
-                    .searchable(self.searchable)
+                    .searchable(searchable)
             });
-            let view = self.view;
             let change = self.change;
             let subscription = window.subscribe(&select, cx, move |_, event, window, cx| {
                 if let SelectEvent::Confirm(Some(value)) = event {
-                    let _ = view.update(cx, |view, cx| change(view, value.clone(), window, cx));
+                    change(value.clone(), window, cx);
                 }
             });
             Picker {
@@ -158,32 +329,26 @@ impl<T: Clone + Eq + 'static> RenderOnce for SettingsSelect<T> {
         }
         if select.read(cx).selected_value() != selected {
             select.update(cx, |select, cx| {
-                select.set_selected_value(&self.current.value, window, cx)
+                select.set_selected_value(&self.current, window, cx)
             });
         }
         div()
-            .w(if self.searchable {
-                rems(16.)
-            } else {
-                SELECT_WIDTH
-            })
+            .w(width)
             .max_w_full()
             .child(
                 Select::new(&select)
                     .id(self.id)
                     .accessibility_label(self.title)
-                    .placeholder(self.current.label)
-                    .when(self.searchable, |select| {
-                        select
-                            .search_placeholder("搜索字体")
-                            .h(CONTROL_HEIGHT)
-                            .rounded(CONTROL_RADIUS)
-                    })
+                    .placeholder(self.placeholder)
+                    .when(searchable, |select| select.search_placeholder("搜索字体"))
                     .bg(cx.theme().background)
                     .border_color(control_border(cx))
-                    .when(!self.searchable, |select| select.rounded(rems(0.45)))
+                    .h(CONTROL_HEIGHT)
+                    .rounded(CONTROL_RADIUS)
+                    .disabled(self.disabled || self.items.len() <= 1)
                     .w_full(),
             )
+            .into_any_element()
     }
 }
 
@@ -196,12 +361,11 @@ impl MainView {
         value: fn(&mut Settings) -> &mut bool,
         cx: &Context<Self>,
     ) -> Switch {
-        Switch::new(id)
-            .accessibility_label(label)
-            .checked(enabled)
-            .on_change(cx.listener(move |view, &checked, window, cx| {
+        settings_switch(id, label, enabled, cx).on_change(cx.listener(
+            move |view, &checked, window, cx| {
                 view.edit_settings(window, cx, |settings| *value(settings) = checked);
-            }))
+            },
+        ))
     }
 
     pub(super) fn stepper(
@@ -259,7 +423,7 @@ pub(super) fn step_control(
         .items_center()
         .border_1()
         .border_color(control_border(cx))
-        .rounded_md()
+        .rounded(CONTROL_RADIUS)
         .bg(cx.theme().background)
         .child(adjust(false, "减小", IconName::Minus))
         .child(

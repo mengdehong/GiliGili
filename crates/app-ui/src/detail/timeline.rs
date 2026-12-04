@@ -207,6 +207,7 @@ impl DetailView {
     pub(super) fn timeline(&self, status: &Status, window: &Window, cx: &Context<Self>) -> Div {
         let duration = status.duration;
         use crate::ui::theme::player as color;
+        let accent = rgb(crate::ui::ACCENT);
         let disabled = duration <= 0. || !status.seekable;
         let percent = self.slider.read(cx).percentage().end.clamp(0., 1.);
         let focused = self.progress_focus.is_focused(window);
@@ -235,7 +236,7 @@ impl DetailView {
                                     .w(relative(percent))
                                     .h_full()
                                     .rounded(px(2.))
-                                    .bg(rgb(color::INK)),
+                                    .bg(accent),
                             )
                             .when(!disabled, |track| {
                                 track.child(
@@ -246,7 +247,7 @@ impl DetailView {
                                         .ml(px(-5.))
                                         .size(px(10.))
                                         .rounded_full()
-                                        .bg(rgb(color::INK))
+                                        .bg(accent)
                                         .when(focused, |thumb| {
                                             thumb.child(
                                                 div()
@@ -300,7 +301,6 @@ impl DetailView {
         let heat = self.timeline.heat.clone();
         let chapters = self.timeline.chapters.clone();
         let segments = self.segment_markers(duration).collect::<Vec<_>>();
-        let accent = rgb(crate::ui::ACCENT);
         let skip = rgb(crate::ui::Palette::DARK.success.ink);
         let mute = rgb(crate::ui::Palette::DARK.info.ink);
         let marker = rgb(color::INK);
