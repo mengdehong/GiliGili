@@ -22,7 +22,6 @@ use crate::{
     MainView, PageContent, PlaybackLink,
     account_view::AccountChanges,
     navigation::Library,
-    settings_view::Section,
     ui::{Palette, Read},
 };
 
@@ -63,7 +62,6 @@ enum LibraryEvent {
         play_now: bool,
     },
     Playlist(Playlist<Episode>),
-    SignIn,
 }
 
 #[derive(Clone)]
@@ -74,7 +72,7 @@ struct LibraryAccount {
 }
 
 enum Contents {
-    SignIn,
+    Guest,
     Entries(Entries),
 }
 
@@ -275,7 +273,7 @@ impl LibraryView {
                     result => {
                         view.account = None;
                         view.actions = actions::Actions::default();
-                        result.map(|_| Contents::SignIn).into()
+                        result.map(|_| Contents::Guest).into()
                     }
                 };
                 cx.notify();
@@ -357,12 +355,14 @@ impl LibraryView {
 }
 
 fn account(api: &Application, purpose: Purpose) -> Result<Option<LibraryAccount>, RequestError> {
-    let selected = api
+    let (session, buvid) = api
         .read_account(purpose, app_core::accounts::AccountScope::SavedOnly)
-        .map_err(|reason| RequestError::Retryable(format!("无法读取列表账号。{reason}")))?;
-    Ok(selected.session.map(|session| LibraryAccount {
+        .map_err(|reason| purpose.read_error(reason))?
+        .require_saved("请重新登录此账号。")
+        .map_err(RequestError::SignIn)?;
+    Ok(session.map(|session| LibraryAccount {
         uid: session.account().mid,
-        cookie: session.cookie_header(selected.buvid.as_ref()),
+        cookie: session.cookie_header(buvid.as_ref()),
         csrf: session.csrf().map(str::to_owned),
     }))
 }
@@ -380,7 +380,6 @@ impl MainView {
                 return;
             }
             match event {
-                LibraryEvent::SignIn => view.open_settings_section(Section::Accounts, window, cx),
                 LibraryEvent::Playlist(playlist) => {
                     let link = playlist.current().playback_link(true);
                     view.open_detail(link, None, Some(playlist.clone()), None, true, window, cx);

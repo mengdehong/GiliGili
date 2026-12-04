@@ -233,11 +233,11 @@ pub(crate) fn login_and_resume<T: 'static>(
 ) {
     let view = cx.weak_entity();
     login::open(
-        LoginIntent::Resume(
+        LoginIntent::ForPurpose(
             target,
-            Box::new(move |window, cx| {
+            Some(Box::new(move |window, cx| {
                 let _ = view.update(cx, |view, cx| resume(view, window, cx));
-            }),
+            })),
         ),
         window,
         cx,
@@ -271,6 +271,14 @@ pub(crate) fn login_button<T: 'static>(
 
 pub(crate) fn open_add_account(window: &mut Window, cx: &mut App) {
     login::open(LoginIntent::Add, window, cx);
+}
+
+pub(crate) fn open_guest_login(purpose: Purpose, window: &mut Window, cx: &mut App) {
+    login::open(
+        LoginIntent::ForPurpose(LoginTarget::for_account(purpose, None), None),
+        window,
+        cx,
+    );
 }
 
 #[derive(Default)]

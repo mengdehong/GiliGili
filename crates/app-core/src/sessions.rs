@@ -20,19 +20,28 @@ pub trait Sessions: Send + Sync {
 
 impl Application {
     pub fn messages_client(&self) -> Result<MessagesClient, RequestError> {
+        self.selected_messages_client()
+            .map_err(|error| match error {
+                RequestError::SignIn(message) => RequestError::Unavailable(message),
+                error => error,
+            })?
+            .ok_or_else(|| RequestError::Unavailable("请先登录主账号。".into()))
+    }
+
+    pub fn selected_messages_client(&self) -> Result<Option<MessagesClient>, RequestError> {
         let accounts = self.accounts().map_err(main_account_error)?;
         let identity = accounts
             .selected(Purpose::Main)
             .map_err(main_account_error)?;
         let Identity::Saved(owner) = identity else {
-            return Err(RequestError::Unavailable("请先登录主账号。".into()));
+            return Ok(None);
         };
         let session = accounts
             .session(owner)
             .map_err(main_account_error)?
-            .ok_or_else(|| RequestError::Unavailable("请重新登录主账号。".into()))?;
+            .ok_or_else(|| RequestError::SignIn("请重新登录主账号。".into()))?;
         let buvid = accounts.buvid(identity).map_err(main_account_error)?;
-        Ok(self.remote.messages(session, buvid))
+        Ok(Some(self.remote.messages(session, buvid)))
     }
 
     pub fn space_client(&self) -> Result<SpaceClient, RequestError> {

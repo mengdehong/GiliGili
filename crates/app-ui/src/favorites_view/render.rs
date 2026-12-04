@@ -36,7 +36,7 @@ use crate::{
     gallery::{VideoCardMenu, VideoCreator},
     navigation::Library,
     ui::{
-        self, Read,
+        self, AuthGateEmptyState, Read,
         page::{
             PageHeader, PageLayout, RowActions, empty_state, icon_button, interactive_row,
             more_button, search_input, segmented_filter, selection_count, underline_tab,
@@ -1047,12 +1047,11 @@ impl FavoritesView {
                         .on_click(cx.listener(|view, _, _, cx| view.load(cx))),
                 )
             }
-            Read::Ready(Page::SignIn) => ui::notice(self.palette, "请登录主账号", None).child(
-                Button::new("favorites-sign-in")
-                    .primary()
-                    .label("账号与登录")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::SignIn))),
-            ),
+            Read::Ready(Page::Guest) => match self.location {
+                Location::Subscriptions => AuthGateEmptyState::Subscriptions,
+                _ => AuthGateEmptyState::Favorites,
+            }
+            .render(self.palette, cx),
             Read::Ready(Page::Resources(resources)) => self.resource_rows(resources, window, cx),
             Read::Ready(Page::Entries(page)) if !page.items.is_empty() => {
                 div().flex().flex_col().gap_2().children(
@@ -1324,6 +1323,9 @@ impl FavoritesView {
 
 impl Render for FavoritesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if matches!(self.data, Read::Ready(Page::Guest)) {
+            return self.body(window, cx);
+        }
         let reveal = match self.panel.as_mut() {
             Some(Panel::FolderOrder(order)) => order.take_reveal(),
             Some(Panel::ResourceOrder { order, .. }) => order.take_reveal(),

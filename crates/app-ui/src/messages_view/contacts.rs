@@ -106,7 +106,7 @@ impl MessagesView {
     }
 
     pub(super) fn load_contacts(&mut self, reset: bool, cx: &mut Context<Self>) {
-        let (Screen::Contacts(contacts), Ok(client)) =
+        let (Screen::Contacts(contacts), Ok(Some(client))) =
             (&mut self.screen, self.client.as_ref().cloned())
         else {
             return;
@@ -205,11 +205,7 @@ impl MessagesView {
             .trim()
             .parse::<NonZeroU64>()
             .ok()
-            .filter(|uid| {
-                self.client
-                    .as_ref()
-                    .is_ok_and(|client| client.owner() != *uid)
-            });
+            .filter(|uid| matches!(&self.client, Ok(Some(client)) if client.owner() != *uid));
         div()
             .flex_1()
             .min_h_0()

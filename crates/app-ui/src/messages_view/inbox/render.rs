@@ -511,6 +511,8 @@ impl MessagesView {
         let account = self
             .client
             .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
             .expect("chat requires an account")
             .account();
         let own_avatar = self

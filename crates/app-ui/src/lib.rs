@@ -865,9 +865,6 @@ impl MainView {
                             }
                         }
                         _ if view.current_messages() != Some(&messages) => {}
-                        MessageEvent::SignIn => {
-                            view.open_settings_section(settings_view::Section::Accounts, window, cx)
-                        }
                         MessageEvent::Open(url) => {
                             view.open_content_url(url, webview::BrowserMode::External, window, cx)
                         }

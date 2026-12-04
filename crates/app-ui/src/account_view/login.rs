@@ -58,7 +58,7 @@ impl Method {
 pub(super) enum LoginIntent {
     Add,
     Refresh(NonZeroU64),
-    Resume(LoginTarget, Resume),
+    ForPurpose(LoginTarget, Option<Resume>),
 }
 
 pub(super) fn open(intent: LoginIntent, window: &mut Window, cx: &mut App) {
@@ -175,7 +175,7 @@ impl Login {
                 }
                 store.save(session)
             }
-            LoginIntent::Resume(target, _) => {
+            LoginIntent::ForPurpose(target, _) => {
                 if target.renew(store.as_ref(), session)? {
                     Ok(())
                 } else {
@@ -199,7 +199,10 @@ impl Login {
             Some(LoginIntent::Refresh(_)) => {
                 window.push_notification(format!("已刷新 {} 的会话", session.account().name), cx);
             }
-            Some(LoginIntent::Resume(_, resume)) => window.defer(cx, resume),
+            Some(LoginIntent::ForPurpose(_, Some(resume))) => window.defer(cx, resume),
+            Some(LoginIntent::ForPurpose(_, None)) => {
+                window.push_notification(format!("已登录 {}", session.account().name), cx);
+            }
             None => {}
         }
     }
@@ -470,14 +473,15 @@ impl Render for Login {
                 LoginIntent::Refresh(uid) => {
                     Some(muted(palette, format!("请重新登录 UID {uid}。")))
                 }
-                LoginIntent::Resume(target, _) => {
+                LoginIntent::ForPurpose(target, resume) => {
                     let purpose = target.purpose.label();
                     Some(muted(
                         palette,
                         match target.identity {
-                            Identity::Guest => {
+                            Identity::Guest if resume.is_some() => {
                                 format!("登录后将此账号用于「{purpose}」，并继续原操作。")
                             }
+                            Identity::Guest => format!("登录后将此账号用于「{purpose}」。"),
                             Identity::Saved(uid) => {
                                 format!("请为「{purpose}」重新登录 UID {uid}，以继续原操作。")
                             }

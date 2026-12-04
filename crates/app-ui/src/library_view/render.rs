@@ -20,8 +20,7 @@ use gpui_kit::{
 
 use crate::{
     gallery::{VideoCardMenu, VideoCreator},
-    settings_view::Section,
-    ui::{self, Load, Read, browse::FilterBar, page::*},
+    ui::{self, AuthGateEmptyState, Load, Read, browse::FilterBar, page::*},
 };
 
 use super::{Append, Contents, LibraryEvent, LibraryList, LibraryView, actions::Change};
@@ -326,24 +325,11 @@ impl LibraryView {
                     .disabled(self.actions.working())
                     .on_click(cx.listener(|view, _, _, cx| view.first_page(&[], cx))),
             ),
-            Read::Ready(Contents::SignIn) => ui::status(
-                self.palette,
-                ui::Notice::SignIn,
-                match self.list {
-                    LibraryList::History => "登录后查看观看记录",
-                    LibraryList::WatchLater => "登录后查看稍后再看",
-                },
-                Some(match self.list {
-                    LibraryList::History => "请在账号设置中选择用于观看记录的账号。",
-                    LibraryList::WatchLater => "请在账号设置中选择主账号。",
-                }),
-            )
-            .child(
-                Button::new("sign-in-library")
-                    .primary()
-                    .label(Section::Accounts.label())
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(LibraryEvent::SignIn))),
-            ),
+            Read::Ready(Contents::Guest) => match self.list {
+                LibraryList::History => AuthGateEmptyState::History,
+                LibraryList::WatchLater => AuthGateEmptyState::WatchLater,
+            }
+            .render(self.palette, cx),
             Read::Ready(Contents::Entries(entries)) if entries.items.is_empty() => empty_state(
                 icon,
                 if self.keyword.is_empty() {
@@ -666,6 +652,10 @@ impl Render for LibraryView {
             self.width - 2. * f32::from(window.rem_size()),
             cx.global::<crate::CurrentSettings>().0.scale(),
         );
+        let body = self.body(metrics, cx);
+        if matches!(self.contents, Read::Ready(Contents::Guest)) {
+            return body;
+        }
         let mut header = PageHeader::new(self.list.label(), self.palette);
         if self.account.is_some() {
             header = header.tool(self.filters(cx));
@@ -746,7 +736,7 @@ impl Render for LibraryView {
                         .child("正在处理…"),
                 )
             })
-            .child(self.body(metrics, cx))
+            .child(body)
             .children(self.append_status(cx));
         PageLayout::new(&self.scroll, header, list)
             .footer(self.selection_bar(cx))

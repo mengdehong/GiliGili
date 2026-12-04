@@ -132,7 +132,7 @@ enum ChatAction {
 
 impl MessagesView {
     pub(super) fn load_inbox(&mut self, reset: bool, cx: &mut Context<Self>) {
-        let Ok(client) = self.client.as_ref().cloned() else {
+        let Ok(Some(client)) = self.client.as_ref().cloned() else {
             return;
         };
         if !reset && self.inbox.request.is_some() {
@@ -240,8 +240,9 @@ impl MessagesView {
         self.load_history(true, cx);
     }
 
-    fn load_history(&mut self, reset: bool, cx: &mut Context<Self>) {
-        let (Some(chat), Ok(client)) = (self.inbox.chat.as_mut(), self.client.as_ref().cloned())
+    pub(super) fn load_history(&mut self, reset: bool, cx: &mut Context<Self>) {
+        let (Some(chat), Ok(Some(client))) =
+            (self.inbox.chat.as_mut(), self.client.as_ref().cloned())
         else {
             return;
         };
@@ -293,7 +294,7 @@ impl MessagesView {
     }
 
     pub(super) fn acknowledge_displayed_chat(&mut self, cx: &mut Context<Self>) {
-        let (Some(chat), Ok(client), None) = (
+        let (Some(chat), Ok(Some(client)), None) = (
             &mut self.inbox.chat,
             self.client.as_ref(),
             &self.inbox.read_request,
@@ -386,7 +387,8 @@ impl MessagesView {
     }
 
     fn load_emotes(&mut self, cx: &mut Context<Self>) {
-        let (Some(chat), Ok(client)) = (self.inbox.chat.as_mut(), self.client.as_ref().cloned())
+        let (Some(chat), Ok(Some(client))) =
+            (self.inbox.chat.as_mut(), self.client.as_ref().cloned())
         else {
             return;
         };
@@ -525,7 +527,8 @@ impl MessagesView {
     }
 
     fn load_chat_settings(&mut self, cx: &mut Context<Self>) {
-        let (Some(chat), Ok(client)) = (self.inbox.chat.as_mut(), self.client.as_ref().cloned())
+        let (Some(chat), Ok(Some(client))) =
+            (self.inbox.chat.as_mut(), self.client.as_ref().cloned())
         else {
             return;
         };

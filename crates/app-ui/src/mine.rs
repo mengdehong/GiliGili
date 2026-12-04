@@ -28,10 +28,9 @@ use crate::{
     },
     offline_view::CachePage,
     relations_view::{OwnRelationsTab, RelationsEvent, RelationsView},
-    settings_view::Section,
     space_view::SpaceView,
     ui::{
-        self, Notice, Palette,
+        self, AuthGateEmptyState, Palette,
         page::{PageHeader, PageLayout},
         secondary_sidebar,
     },
@@ -266,15 +265,11 @@ impl MainView {
                         view.update(cx, |view, cx| view.set_palette(palette, cx));
                         return view.clone().into_any_element();
                     }
-                    Some(Ok(None)) => ui::status(palette, Notice::SignIn, "请先登录主账号", None)
-                        .child(
-                            Button::new("mine-sign-in")
-                                .primary()
-                                .label("账号与登录")
-                                .on_click(cx.listener(|view, _, window, cx| {
-                                    view.open_settings_section(Section::Accounts, window, cx);
-                                })),
-                        ),
+                    Some(Ok(None)) => {
+                        return AuthGateEmptyState::Mine
+                            .render(palette, cx)
+                            .into_any_element();
+                    }
                     Some(Err(error)) => {
                         ui::notice(palette, "无法读取主账号", Some(&error.to_string())).child(
                             Button::new("mine-retry-account")

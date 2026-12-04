@@ -114,7 +114,8 @@ impl MessagesView {
     }
 
     fn load_notices(&mut self, reset: bool, cx: &mut Context<Self>) {
-        let (Screen::Notices(page), Ok(client)) = (&mut self.screen, self.client.as_ref().cloned())
+        let (Screen::Notices(page), Ok(Some(client))) =
+            (&mut self.screen, self.client.as_ref().cloned())
         else {
             return;
         };
@@ -196,7 +197,7 @@ impl MessagesView {
             Screen::Notices(Notices {
                 likes: Some(likes), ..
             }),
-            Ok(client),
+            Ok(Some(client)),
         ) = (&mut self.screen, self.client.as_ref().cloned())
         else {
             return;
@@ -378,6 +379,7 @@ impl MessagesView {
             .client
             .as_ref()
             .ok()
+            .and_then(Option::as_ref)
             .map(|client| client.account().name.as_str());
         let message = if notice.kind == NoticeKind::Reply {
             reply_message(&notice.content, owner)

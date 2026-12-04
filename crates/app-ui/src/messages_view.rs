@@ -50,7 +50,6 @@ const NOTICE_TABS: [(NoticeKind, &str, IconName); 4] = [
 const UNREAD_FRESHNESS: Duration = Duration::from_secs(30);
 
 pub(crate) enum MessageEvent {
-    SignIn,
     Open(String),
     UnreadChanged,
 }
@@ -163,7 +162,7 @@ impl MessageLayout {
 }
 
 pub(crate) struct MessagesView {
-    client: Result<MessagesClient, RequestError>,
+    client: Result<Option<MessagesClient>, RequestError>,
     accounts: Entity<AccountView>,
     _account_profiles: Subscription,
     revision: u64,
@@ -194,8 +193,24 @@ impl MessagesView {
         accounts: Entity<AccountView>,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::with_client(
+            Self::read_client(cx),
+            prefs,
+            notifications_enabled,
+            accounts,
+            cx,
+        )
+    }
+
+    fn with_client(
+        client: Result<Option<MessagesClient>, RequestError>,
+        prefs: MessagePrefs,
+        notifications_enabled: bool,
+        accounts: Entity<AccountView>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut view = Self {
-            client: Self::client(cx),
+            client,
             _account_profiles: cx.observe(&accounts, |_, _, cx| cx.notify()),
             accounts,
             revision: AccountChanges::revision(cx, Purpose::Main),
@@ -227,7 +242,7 @@ impl MessagesView {
         {
             self.notification_poll.take();
             if self.notifications_enabled
-                && let Ok(client) = &self.client
+                && let Ok(Some(client)) = &self.client
             {
                 self.notification_poll = Some(notification::poll(client.clone(), cx));
                 return;
@@ -236,8 +251,25 @@ impl MessagesView {
         self.refresh_unread(cx);
     }
 
-    fn client(cx: &Context<Self>) -> Result<MessagesClient, RequestError> {
-        crate::application(cx).messages_client()
+    fn read_client(cx: &Context<Self>) -> Result<Option<MessagesClient>, RequestError> {
+        crate::application(cx).selected_messages_client()
+    }
+
+    fn retry_client(&mut self, cx: &mut Context<Self>) {
+        if self.client.is_ok() {
+            return;
+        }
+        self.client = Self::read_client(cx);
+        self.start_unread(cx);
+        match self.screen {
+            Screen::Inbox => {
+                self.load_inbox(true, cx);
+                self.load_history(true, cx);
+            }
+            Screen::Notices(_) => self.refresh_notices(cx),
+            Screen::Contacts(_) => self.load_contacts(true, cx),
+        }
+        cx.notify();
     }
 
     pub(crate) fn account_changed(
@@ -250,8 +282,8 @@ impl MessagesView {
         if revision == self.revision {
             return;
         }
-        let client = Self::client(cx);
-        if let (Ok(previous), Ok(current)) = (&self.client, &client)
+        let client = Self::read_client(cx);
+        if let (Ok(Some(previous)), Ok(Some(current))) = (&self.client, &client)
             && previous.owner() == current.owner()
         {
             self.client = client;
@@ -268,7 +300,8 @@ impl MessagesView {
         *self = Self {
             layout: self.layout,
             palette: self.palette,
-            ..Self::new(
+            ..Self::with_client(
+                client,
                 self.prefs,
                 self.notifications_enabled,
                 self.accounts.clone(),
@@ -287,6 +320,9 @@ impl MessagesView {
     }
 
     pub(crate) fn activate(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.client, Ok(Some(_))) {
+            return;
+        }
         if self.inbox.needs_load() && matches!(self.screen, Screen::Inbox) {
             self.load_inbox(true, cx);
         }
@@ -344,7 +380,7 @@ impl MessagesView {
     }
 
     fn refresh_unread(&mut self, cx: &mut Context<Self>) {
-        if let Ok(client) = self.client.as_ref() {
+        if let Ok(Some(client)) = self.client.as_ref() {
             self.unread_request = Some(Self::fetch(
                 cx,
                 client.clone(),
@@ -394,7 +430,7 @@ impl MessagesView {
         if self.work.is_some() {
             return;
         }
-        let Ok(client) = self.client.as_ref().cloned() else {
+        let Ok(Some(client)) = self.client.as_ref().cloned() else {
             return;
         };
         let target = LoginTarget::for_account(Purpose::Main, Some(client.owner()));
@@ -563,6 +599,32 @@ impl MessagesView {
 
 impl Render for MessagesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match &self.client {
+            Ok(None) => return ui::AuthGateEmptyState::Messages.render(self.palette, cx),
+            Err(error) => {
+                let action = if error.needs_sign_in() {
+                    crate::account_view::login_button(
+                        "messages-sign-in",
+                        Purpose::Main,
+                        cx,
+                        |view, _, cx| view.retry_client(cx),
+                    )
+                } else {
+                    self.refresh_button("retry-messages-client", "重试")
+                        .on_click(cx.listener(|view, _, _, cx| view.retry_client(cx)))
+                };
+                return div().flex_1().p_4().child(
+                    ui::status(
+                        self.palette,
+                        ui::Notice::Error,
+                        "暂时无法查看消息",
+                        Some(&error.to_string()),
+                    )
+                    .child(action),
+                );
+            }
+            Ok(Some(_)) => {}
+        }
         if matches!(self.screen, Screen::Inbox) {
             self.acknowledge_displayed_chat(cx);
         }
@@ -610,7 +672,7 @@ impl Render for MessagesView {
             .flex_wrap()
             .gap_1()
             .items_center()
-            .children(self.client.is_ok().then(|| {
+            .child(
                 div()
                     .flex()
                     .items_center()
@@ -626,9 +688,9 @@ impl Render for MessagesView {
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.open_contacts(None, window, cx)
                             })),
-                    )
-            }))
-            .children(self.client.is_ok().then(|| {
+                    ),
+            )
+            .child(
                 self.refresh_button("refresh-messages", "刷新")
                     .on_click(cx.listener(|view, _, _, cx| match view.screen {
                         Screen::Inbox => {
@@ -637,8 +699,8 @@ impl Render for MessagesView {
                         }
                         Screen::Notices(_) => view.refresh_notices(cx),
                         Screen::Contacts(_) => view.load_contacts(true, cx),
-                    }))
-            }))
+                    })),
+            )
             .child(
                 self.header_button("messages-settings", "消息设置", IconName::Settings)
                     .on_click(|_, window, cx| {
@@ -646,16 +708,10 @@ impl Render for MessagesView {
                         window.dispatch_action(Box::new(OpenSettings(Section::Messages)), cx)
                     }),
             );
-        let body = match (&self.client, &self.screen) {
-            (Ok(_), Screen::Inbox) => self.inbox_view(window, cx),
-            (Ok(_), Screen::Notices(page)) => self.notices_view(page, cx),
-            (Ok(_), Screen::Contacts(page)) => self.contacts_view(page, cx),
-            (Err(error), _) => div().flex_1().p_4().child(
-                ui::notice(self.palette, "暂时无法查看消息", Some(&error.to_string())).child(
-                    self.write_button("messages-sign-in", "账号与登录")
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(MessageEvent::SignIn))),
-                ),
-            ),
+        let body = match &self.screen {
+            Screen::Inbox => self.inbox_view(window, cx),
+            Screen::Notices(page) => self.notices_view(page, cx),
+            Screen::Contacts(page) => self.contacts_view(page, cx),
         };
         div()
             .flex_1()

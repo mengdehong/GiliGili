@@ -131,7 +131,7 @@ struct Resources {
 }
 
 enum Page {
-    SignIn,
+    Guest,
     Resources(Resources),
     Entries(FavoriteEntryPage),
     Subscriptions(SubscriptionPage),
@@ -140,7 +140,7 @@ enum Page {
 impl Page {
     fn has_more(&self) -> bool {
         match self {
-            Self::SignIn => false,
+            Self::Guest => false,
             Self::Resources(page) => page.has_more,
             Self::Entries(page) => page.has_more,
             Self::Subscriptions(page) => page.has_more,
@@ -527,7 +527,7 @@ impl FavoritesView {
                     let mut folders = Vec::new();
                     let mut last = last;
                     let loaded = match (&location, account.as_ref()) {
-                        (_, None) if !location.public() => Page::SignIn,
+                        (_, None) if !location.public() => Page::Guest,
                         (Location::Subscriptions, Some(account)) => {
                             Page::Subscriptions(api.favorites().favorite_subscriptions(
                                 account.mid,

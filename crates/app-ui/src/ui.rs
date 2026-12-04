@@ -25,6 +25,7 @@ use smallvec::smallvec;
 
 use app_core::RequestError;
 
+mod auth_gate;
 pub(crate) mod browse;
 mod feed_cover;
 pub(crate) mod icons;
@@ -35,6 +36,7 @@ pub(crate) mod settings;
 pub(crate) mod split;
 pub(crate) mod theme;
 pub(crate) mod tick_slider;
+pub(crate) use auth_gate::AuthGateEmptyState;
 pub(crate) use feed_cover::{begin_feed_cover_frame, feed_cover};
 pub use theme::{ACCENT, ACCENT_INK, Palette};
 

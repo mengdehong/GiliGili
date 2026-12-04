@@ -490,7 +490,7 @@ impl DynamicsView {
             return None;
         }
         let page = match self.body {
-            Body::Feed { .. } => ReadingPage::DynamicsFeed,
+            Body::Feed { .. } if self.signed_in().is_some() => ReadingPage::DynamicsFeed,
             Body::Post(..) => ReadingPage::DynamicDetail,
             _ => return None,
         };
