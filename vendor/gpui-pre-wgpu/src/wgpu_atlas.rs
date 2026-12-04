@@ -47,6 +47,8 @@ pub struct WgpuTextureInfo {
     pub view: wgpu::TextureView,
     /// Distinguishes new textures that reuse an [`AtlasTextureId`].
     pub generation: u64,
+    #[cfg(target_os = "linux")]
+    pub(crate) shared_frame: Option<Arc<video_frame::linux::Frame>>,
 }
 
 impl WgpuAtlas {
@@ -100,16 +102,28 @@ impl WgpuAtlas {
         let lock = self.0.lock();
         #[cfg(target_os = "linux")]
         if id.kind == AtlasTextureKind::Video {
+            let (view, shared_frame) = lock.backend.video.as_ref()?.texture(id)?;
             return Some(WgpuTextureInfo {
-                view: lock.backend.video.as_ref()?.view(id)?,
+                view,
                 generation: u64::from(id.index),
+                shared_frame,
             });
         }
         let texture = lock.backend.storage.get(id)?;
         Some(WgpuTextureInfo {
             view: texture.view.clone(),
             generation: texture.generation,
+            #[cfg(target_os = "linux")]
+            shared_frame: None,
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn retain_video_frames(&self, frames: impl Send + 'static) {
+        let lock = self.0.lock();
+        if let Some(video) = &lock.backend.video {
+            video.retain_until_complete(&lock.backend.queue, frames);
+        }
     }
 
     /// Clears all cached textures and tiles, forcing them to be recreated.

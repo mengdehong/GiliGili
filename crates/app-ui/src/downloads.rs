@@ -32,9 +32,30 @@ pub struct Refreshed {
     pub kind: UpdateKind,
 }
 
+enum Queue {
+    Opening {
+        _task: Task<()>,
+        check_media: bool,
+    },
+    Ready(Box<dyn QueueStore>),
+    Failed(String),
+}
+
+impl Queue {
+    const OPENING: &str = "正在打开离线缓存…";
+
+    fn as_mut(&mut self) -> Result<&mut dyn QueueStore, &str> {
+        match self {
+            Self::Opening { .. } => Err(Self::OPENING),
+            Self::Ready(queue) => Ok(queue.as_mut()),
+            Self::Failed(error) => Err(error),
+        }
+    }
+}
+
 pub struct Downloads {
     root: Result<PathBuf, String>,
-    queue: Result<Box<dyn QueueStore>, String>,
+    queue: Queue,
     scheduler: Scheduler,
     transfer: Option<Task<()>>,
     refresh: Option<Task<()>>,
@@ -47,18 +68,44 @@ impl EventEmitter<Refreshed> for Downloads {}
 
 impl Downloads {
     fn open(root: Result<PathBuf, String>, cx: &mut Context<Self>) -> Self {
-        let mut downloads = Self {
+        let api = crate::application(cx);
+        let open = cx
+            .background_executor()
+            .spawn(async move { api.offline().open_queue() });
+        let task = cx.spawn(async move |this, cx| {
+            let result = open.await;
+            let _ = this.update(cx, |downloads, cx| {
+                let check_media = matches!(
+                    downloads.queue,
+                    Queue::Opening {
+                        check_media: true,
+                        ..
+                    }
+                );
+                downloads.queue = match result {
+                    Ok(queue) => Queue::Ready(queue),
+                    Err(error) => Queue::Failed(error),
+                };
+                downloads.start_next(cx);
+                if check_media {
+                    downloads.check_pending_media(cx);
+                }
+                cx.notify();
+            });
+        });
+        Self {
             root,
-            queue: crate::application(cx).offline().open_queue(),
+            queue: Queue::Opening {
+                _task: task,
+                check_media: false,
+            },
             scheduler: Scheduler::default(),
             transfer: None,
             refresh: None,
             media: BTreeMap::new(),
             media_check: None,
             notice: None,
-        };
-        downloads.start_next(cx);
-        downloads
+        }
     }
 
     pub fn root(&self) -> Result<&PathBuf, &str> {
@@ -71,14 +118,22 @@ impl Downloads {
     }
 
     pub fn entries(&self) -> Result<&[Entry], &str> {
-        self.queue
-            .as_deref()
-            .map(QueueStore::entries)
-            .map_err(String::as_str)
+        match &self.queue {
+            Queue::Opening { .. } => Err(Queue::OPENING),
+            Queue::Ready(queue) => Ok(queue.entries()),
+            Queue::Failed(error) => Err(error),
+        }
+    }
+
+    pub fn opening(&self) -> bool {
+        matches!(self.queue, Queue::Opening { .. })
     }
 
     pub fn get(&self, key: &Key) -> Option<&Entry> {
-        self.queue.as_deref().ok()?.get(key)
+        let Queue::Ready(queue) = &self.queue else {
+            return None;
+        };
+        queue.get(key)
     }
 
     pub fn media_availability(&self, key: &Key) -> Option<MediaAvailability> {
@@ -90,6 +145,10 @@ impl Downloads {
     }
 
     pub fn check_media(&mut self, cx: &mut Context<Self>) {
+        if let Queue::Opening { check_media, .. } = &mut self.queue {
+            *check_media = true;
+            return;
+        }
         self.media_check.take();
         self.media.clear();
         self.check_pending_media(cx);
@@ -155,7 +214,7 @@ impl Downloads {
         cx: &mut Context<Self>,
     ) -> Result<usize, String> {
         let root = self.root.as_ref().map_err(String::clone)?;
-        let queue = self.queue.as_deref_mut().map_err(|error| error.clone())?;
+        let queue = self.queue.as_mut().map_err(str::to_owned)?;
         let added = queue.enqueue(episodes, options, root)?;
         self.start_next(cx);
         cx.notify();
@@ -163,7 +222,7 @@ impl Downloads {
     }
 
     pub fn activate(&mut self, key: &Key, cx: &mut Context<Self>) {
-        let Ok(queue) = self.queue.as_deref_mut() else {
+        let Ok(queue) = self.queue.as_mut() else {
             return;
         };
         match self.scheduler.activate(queue, key) {
@@ -179,7 +238,7 @@ impl Downloads {
         if self.refresh.is_some() {
             return;
         }
-        let Ok(queue) = self.queue.as_deref_mut() else {
+        let Ok(queue) = self.queue.as_mut() else {
             return;
         };
         let mut removed_complete = false;
@@ -205,7 +264,7 @@ impl Downloads {
         {
             return;
         }
-        let Ok(queue) = self.queue.as_deref_mut() else {
+        let Ok(queue) = self.queue.as_mut() else {
             return;
         };
         match self.scheduler.retry_cached(queue, key) {
@@ -225,7 +284,7 @@ impl Downloads {
         position_ms: u64,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let queue = self.queue.as_deref_mut().map_err(|error| error.clone())?;
+        let queue = self.queue.as_mut().map_err(str::to_owned)?;
         if Scheduler::save_position(queue, key, position_ms)? {
             cx.notify();
         }
@@ -233,7 +292,7 @@ impl Downloads {
     }
 
     fn start_next(&mut self, cx: &mut Context<Self>) {
-        let Ok(queue) = self.queue.as_deref_mut() else {
+        let Ok(queue) = self.queue.as_mut() else {
             return;
         };
         let (entry, cancelled) = match self.scheduler.start(queue) {
@@ -281,7 +340,7 @@ impl Downloads {
     }
 
     fn transfer_event(&mut self, key: &Key, event: TransferEvent, cx: &mut Context<Self>) {
-        let Ok(queue) = self.queue.as_deref_mut() else {
+        let Ok(queue) = self.queue.as_mut() else {
             return;
         };
         let finished = matches!(event, TransferEvent::Finished(_));
@@ -311,10 +370,10 @@ impl Downloads {
         if self.refreshing() {
             return;
         }
-        let Ok(queue) = self.queue.as_deref() else {
+        let Queue::Ready(queue) = &self.queue else {
             return;
         };
-        let items = Scheduler::refresh_entries(queue, keys);
+        let items = Scheduler::refresh_entries(queue.as_ref(), keys);
         if items.is_empty() {
             return;
         }
@@ -379,7 +438,7 @@ impl Downloads {
         result: Result<RefreshChange, String>,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let queue = self.queue.as_deref_mut().map_err(|error| error.clone())?;
+        let queue = self.queue.as_mut().map_err(str::to_owned)?;
         Scheduler::record_refresh(queue, key, result?)?;
         cx.emit(Refreshed {
             key: key.clone(),

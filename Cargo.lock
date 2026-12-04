@@ -336,6 +336,7 @@ dependencies = [
  "cosmic-text",
  "dirs 5.0.1",
  "gpui-kit",
+ "gpui-pre-linux",
  "http",
  "image",
  "media-core",

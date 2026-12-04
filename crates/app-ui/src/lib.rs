@@ -93,7 +93,7 @@ use pgc_reviews::PgcReviews;
 use preferences::Appearance;
 pub use preferences::Settings;
 use preferences::media::MediaChange;
-use search_view::{BrowseHints, OpenContent, SearchView};
+use search_view::{OpenContent, SearchView};
 use space_view::{SpaceEvent, SpaceView};
 use ui::Palette;
 
@@ -291,10 +291,33 @@ enum PageContent {
 }
 
 impl PageState {
+    fn list(page: Page, scroll: ScrollHandle, content: PageContent) -> Route {
+        Route::List(
+            page,
+            Rc::new(Self {
+                scroll,
+                chrome_hidden: Cell::default(),
+                resume_focus: RefCell::default(),
+                content,
+            }),
+        )
+    }
+
     fn reset_scroll(&self) {
         self.scroll.set_offset(Default::default());
         self.chrome_hidden.set(false);
     }
+}
+
+enum StartupRoute {
+    Prepared(Route),
+    Page(Page),
+}
+
+struct WindowStartup {
+    home_tab: HomeTab,
+    home_feeds: HomeFeeds,
+    route: StartupRoute,
 }
 
 struct MainView {
@@ -349,7 +372,35 @@ struct MainView {
 }
 
 impl MainView {
+    fn prepare(cx: &gpui_kit::App) -> WindowStartup {
+        let settings = &cx.global::<CurrentSettings>().0;
+        let home_tab = settings.navigation.first_home_tab();
+        let home_feeds = HomeFeeds::new(cx);
+        let page = Self::root_page(settings.navigation.startup, home_tab, settings);
+        let route = match page {
+            Page::Home(tab) if tab.has_feed() => {
+                let feed = content::HomeFeed::prepare(
+                    tab,
+                    home_feeds.recommendation_source(&settings.feed),
+                    cx,
+                );
+                StartupRoute::Prepared(PageState::list(
+                    page,
+                    ScrollHandle::new(),
+                    PageContent::HomeFeed(RefCell::new(feed)),
+                ))
+            }
+            _ => StartupRoute::Page(page),
+        };
+        WindowStartup {
+            home_tab,
+            home_feeds,
+            route,
+        }
+    }
+
     fn new(
+        startup: WindowStartup,
         settings_error: Option<String>,
         primary: bool,
         window: &mut Window,
@@ -472,12 +523,12 @@ impl MainView {
                 backend.wait_for_stopped_players();
             })
         });
-        let last_home_tab = settings.navigation.first_home_tab();
-        let initial_page = Self::root_page(settings.navigation.startup, last_home_tab, &settings);
-        let initial_route = if initial_page == Page::Section(Destination::Dynamics) {
-            Self::dynamics_route(DynamicsScreen::Feed, window, cx)
-        } else {
-            Self::list_route(initial_page, &settings, &account_view, window, cx)
+        let initial_route = match startup.route {
+            StartupRoute::Prepared(route) => route,
+            StartupRoute::Page(Page::Section(Destination::Dynamics)) => {
+                Self::dynamics_route(DynamicsScreen::Feed, window, cx)
+            }
+            StartupRoute::Page(page) => Self::list_route(page, &settings, &account_view, window, cx),
         };
         let mut view = Self {
             focus,
@@ -490,8 +541,8 @@ impl MainView {
             history_swipe: HistorySwipe::default(),
             swipe_cue: cx.new(|_| SwipeCue::default()),
             buffered_detail: None,
-            last_home_tab,
-            home_feeds: HomeFeeds::new(cx),
+            last_home_tab: startup.home_tab,
+            home_feeds: startup.home_feeds,
             browse_resize: content::BrowseResize::default(),
             messages,
             message_settings,
@@ -829,15 +880,7 @@ impl MainView {
             Page::Mine(tab) => Self::mine_content(tab, window, cx),
             _ => PageContent::Plain,
         };
-        Route::List(
-            page,
-            Rc::new(PageState {
-                scroll,
-                chrome_hidden: Cell::default(),
-                resume_focus: RefCell::default(),
-                content,
-            }),
-        )
+        PageState::list(page, scroll, content)
     }
 
     fn current_page(&self) -> Option<&Rc<PageState>> {
@@ -1618,6 +1661,8 @@ impl MainView {
                     _ => {}
                 }
                 if page == Page::Section(Destination::Settings) {
+                    #[cfg(any(target_os = "linux", windows))]
+                    desktop::VideoAssociation::ensure_loaded(cx);
                     self.refresh_local_blocks(cx);
                 }
                 if let Some(messages) = self.current_messages() {
@@ -1675,6 +1720,7 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        ui::begin_feed_cover_frame(window, cx);
         let viewport = f32::from(window.viewport_size().width);
         let (player_fullscreen, theater) = match self.history.current() {
             Route::Detail { view, .. } => {
@@ -2090,7 +2136,7 @@ fn register_local_font(
 pub fn run(
     local: impl LocalData<Settings> + 'static,
     playback_backend: impl Backend + 'static,
-    connect: impl FnOnce(&app_core::NetworkPrefs) -> Result<Application, String> + 'static,
+    connect: impl FnOnce(&app_core::NetworkPrefs) -> Result<Application, String> + Send + 'static,
 ) {
     if let Some(entry) = web_login::window_entry() {
         std::process::exit(web_login::run_window(entry));
@@ -2122,7 +2168,34 @@ pub fn run(
         local.record_error("应用数据重置未完成", &error);
         format!("应用数据重置未完成。{error}")
     });
-    let app = gpui_kit::application()
+    let prepare = {
+        let local = local.clone();
+        move || {
+            let (settings, settings_error) = match local.load_settings() {
+                Ok(mut settings) => {
+                    settings.normalize();
+                    (settings, reset_error)
+                }
+                Err(error) => {
+                    local.record_error("无法读取设置", &error.kind().to_string());
+                    (Settings::default(), Some(format!("无法读取设置：{error}")))
+                }
+            };
+            let api = connect(&settings.network)?;
+            let history = LocalHistory::open(&api, local.as_ref());
+            Ok((settings, settings_error, api, history))
+        }
+    };
+    #[cfg(target_os = "linux")]
+    let (app, prepare) = {
+        let (platform, prepare) = gpui_linux::current_platform_with_startup(false, || {
+            std::thread::spawn(prepare)
+        });
+        (gpui_kit::Application::with_platform(platform), prepare)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (app, prepare) = (gpui_kit::application(), std::thread::spawn(prepare));
+    let app = app
         .with_assets(ui::icons::Icons)
         .with_quit_mode(QuitMode::Explicit);
     app.on_reopen(desktop::Desktop::show);
@@ -2146,33 +2219,21 @@ pub fn run(
     };
     app.run(move |cx| {
         gpui_kit::init(cx);
-        #[cfg(any(target_os = "linux", windows))]
-        desktop::VideoAssociation::load(cx);
         ui::icons::install(cx);
-        let (settings, mut settings_error) = match local.load_settings() {
-            Ok(mut settings) => {
-                settings.normalize();
-                (settings, reset_error)
-            }
-            Err(error) => {
-                local.record_error("无法读取设置", &error.kind().to_string());
-                (Settings::default(), Some(format!("无法读取设置：{error}")))
-            }
-        };
-        let api = match connect(&settings.network) {
-            Ok(api) => api,
-            Err(error) => {
+        let (settings, mut settings_error, api, history) = prepare
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            .unwrap_or_else(|error: String| {
                 local.record_error("无法初始化网络", &error);
                 eprintln!("无法初始化网络。{error}");
                 std::process::exit(1);
-            }
-        };
+            });
         if let Err(error) = register_local_font(local.as_ref(), cx) {
             local.record_error("自定义字体加载失败", &error);
             settings_error.get_or_insert(error);
             cx.set_global(InterfaceFonts::new(ui::theme::font_family(cx), cx));
         }
-        cx.set_global(LocalHistory::open(&api, local.as_ref()));
+        cx.set_global(history);
         cx.set_global(Services {
             application: api,
             local_data: local.clone(),
@@ -2180,7 +2241,6 @@ pub fn run(
         });
         media_session::init(settings.media.window_audio, cx);
         cx.set_global(Incognito::from_settings(&settings));
-        BrowseHints::init(cx);
         downloads::init(
             downloads::cache_path(settings.offline_cache_path.as_ref(), cx),
             cx,
@@ -2188,8 +2248,9 @@ pub fn run(
         ui::theme::reduce_motion(settings.reduce_motion, cx);
         let window_prefs = settings.window;
         cx.set_global(CurrentSettings(settings));
+        let startup = MainView::prepare(cx);
         if let Err(error) = desktop::Desktop::open(cx, window_prefs, |window, cx| {
-            cx.new(|cx| MainView::new(settings_error, true, window, cx))
+            cx.new(|cx| MainView::new(startup, settings_error, true, window, cx))
         }) {
             local.record_error("无法打开主窗口", &error.to_string());
             eprintln!("Could not open the {APP_NAME} window: {error:#}");

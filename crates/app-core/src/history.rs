@@ -163,6 +163,6 @@ pub trait MessageHistory {
 }
 
 pub trait History:
-    CommentHistory + PlayerPreferences + PlaybackHistory + SearchRecords + MessageHistory
+    CommentHistory + PlayerPreferences + PlaybackHistory + SearchRecords + MessageHistory + Send
 {
 }

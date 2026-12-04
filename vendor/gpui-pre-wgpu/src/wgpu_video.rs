@@ -26,7 +26,7 @@ const IDLE_TEXTURE_LIMIT: usize = 2;
 
 pub(crate) struct VideoAtlas {
     backend: VideoBackend,
-    textures: FxHashMap<u32, VideoTexture>,
+    textures: FxHashMap<u32, VideoTile>,
     idle_textures: Vec<VideoTexture>,
     next_id: u32,
     completions: Option<VideoCompletions>,
@@ -35,6 +35,14 @@ pub(crate) struct VideoAtlas {
 enum VideoBackend {
     Vulkan(VulkanVideo),
     Gles(GlesVideo),
+}
+
+enum VideoTile {
+    Shared {
+        view: wgpu::TextureView,
+        frame: Arc<Frame>,
+    },
+    Copied(VideoTexture),
 }
 
 struct VideoImports<T>(VecDeque<(Weak<Buffer>, T)>);
@@ -73,8 +81,20 @@ impl VideoAtlas {
         }
     }
 
-    pub(crate) fn view(&self, id: AtlasTextureId) -> Option<wgpu::TextureView> {
-        Some(self.textures.get(&id.index)?.view.clone())
+    pub(crate) fn texture(
+        &self,
+        id: AtlasTextureId,
+    ) -> Option<(wgpu::TextureView, Option<Arc<Frame>>)> {
+        Some(match self.textures.get(&id.index)? {
+            VideoTile::Shared { view, frame } => (view.clone(), Some(frame.clone())),
+            VideoTile::Copied(texture) => (texture.view.clone(), None),
+        })
+    }
+
+    pub(crate) fn retain_until_complete(&self, queue: &wgpu::Queue, frames: impl Send + 'static) {
+        if let Some(completions) = &self.completions {
+            completions.register(queue, frames);
+        }
     }
 
     pub(crate) fn clear(&mut self) {
@@ -97,7 +117,7 @@ impl VideoAtlas {
     }
 
     pub(crate) fn remove(&mut self, tile: AtlasTile) {
-        if let Some(texture) = self.textures.remove(&tile.texture_id.index) {
+        if let Some(VideoTile::Copied(texture)) = self.textures.remove(&tile.texture_id.index) {
             if self.idle_textures.len() == IDLE_TEXTURE_LIMIT {
                 self.idle_textures.remove(0);
             }
@@ -120,35 +140,37 @@ impl VideoAtlas {
             extent.height,
         );
 
-        let Some(gpu_use) = frame.try_gpu_use() else {
-            return Ok(None);
-        };
         let index = self.next_id;
         let next_id = index.checked_add(1).context("共享视频纹理编号耗尽")?;
         let completions = match &mut self.completions {
             Some(completions) => completions,
             None => self.completions.insert(VideoCompletions::new(device)?),
         };
-        let mut destination = if let Some(index) = self
-            .idle_textures
-            .iter()
-            .position(|texture| texture.texture.size() == extent)
-        {
-            self.idle_textures.swap_remove(index)
-        } else {
-            VideoTexture::new(device, extent)
-        };
-        match &mut self.backend {
+        let texture = match &mut self.backend {
             VideoBackend::Vulkan(backend) => {
-                backend.copy_frame(device, queue, &destination, gpu_use, completions)
+                let Some(gpu_use) = frame.try_gpu_use() else {
+                    return Ok(None);
+                };
+                let mut destination = if let Some(index) = self
+                    .idle_textures
+                    .iter()
+                    .position(|texture| texture.texture.size() == extent)
+                {
+                    self.idle_textures.swap_remove(index)
+                } else {
+                    VideoTexture::new(device, extent)
+                };
+                backend.copy_frame(device, queue, &destination, gpu_use, completions)?;
+                destination.initialized = true;
+                VideoTile::Copied(destination)
             }
             VideoBackend::Gles(backend) => {
-                backend.copy_frame(device, queue, &destination, gpu_use, completions)
+                let view = backend.import_frame(device, &frame)?;
+                VideoTile::Shared { view, frame }
             }
-        }?;
-        destination.initialized = true;
+        };
         self.next_id = next_id;
-        self.textures.insert(index, destination);
+        self.textures.insert(index, texture);
 
         Ok(Some(AtlasTile {
             texture_id: AtlasTextureId {

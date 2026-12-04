@@ -24,12 +24,14 @@ use smallvec::smallvec;
 
 use app_core::RequestError;
 
+mod feed_cover;
 pub(crate) mod icons;
 pub(crate) mod page;
 pub(crate) mod player;
 pub(crate) mod secondary_sidebar;
 pub(crate) mod split;
 pub(crate) mod theme;
+pub(crate) use feed_cover::{begin_feed_cover_frame, feed_cover};
 pub use theme::{ACCENT, ACCENT_INK, Palette};
 
 pub(crate) fn abbreviated_count(count: u64) -> String {
@@ -205,10 +207,14 @@ struct CoverAssets(HashSet<CoverSource>);
 
 impl Global for CoverAssets {}
 
-pub(crate) fn clear_cover_assets(cx: &mut App) {
+pub(crate) fn clear_cover_assets(window: &mut Window, cx: &mut App) {
+    feed_cover::clear(window, cx);
     if cx.has_global::<CoverAssets>() {
         let assets = cx.remove_global::<CoverAssets>();
         for source in assets.0 {
+            if let Some(Some(image)) = cx.fetch_asset::<CoverImage>(&source) {
+                cx.drop_image(image, Some(window));
+            }
             cx.remove_asset::<CoverImage>(&source);
         }
     }
@@ -230,15 +236,17 @@ impl Asset for CoverImage {
                 CoverSource::Original(url) => app.catalog().original_cover(&url),
             }
             .ok()?;
-            let mut picture = image::load_from_memory(&bytes).ok()?.into_rgba8();
-            for pixel in picture.pixels_mut() {
-                pixel.0.swap(0, 2);
-            }
-            Some(Arc::new(RenderImage::new(smallvec![image::Frame::new(
-                picture
-            )])))
+            Some(render_cover(image::load_from_memory(&bytes).ok()?))
         }
     }
+}
+
+fn render_cover(picture: image::DynamicImage) -> Arc<RenderImage> {
+    let mut picture = picture.into_rgba8();
+    for pixel in picture.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Arc::new(RenderImage::new(smallvec![image::Frame::new(picture)]))
 }
 
 pub fn cover(url: Option<&String>, fit: ObjectFit) -> Div {

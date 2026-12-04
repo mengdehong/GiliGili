@@ -162,6 +162,9 @@ impl MainView {
         let queue = entity.read(cx);
         let entries = match queue.entries() {
             Ok(entries) => entries,
+            Err(message) if queue.opening() => {
+                return ui::notice(palette, message, None).into_any_element();
+            }
             Err(error) => {
                 return header
                     .layout(

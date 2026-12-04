@@ -53,6 +53,16 @@ impl Feed {
         }
     }
 
+    fn start(self, operation: LoadKind, cx: &gpui_kit::App) -> FeedRequest {
+        let api = crate::application(cx);
+        FeedRequest {
+            started: Instant::now(),
+            task: cx
+                .background_executor()
+                .spawn(async move { self.fetch(&api, operation) }),
+        }
+    }
+
     fn fetch(self, api: &Application, operation: LoadKind) -> Result<CardPage, RequestError> {
         let unpaged = |cards| CardPage { cards, next: None };
         let page = match operation {
@@ -95,6 +105,11 @@ enum LoadKind {
     Initial,
     Refresh(u32),
     More(u32),
+}
+
+struct FeedRequest {
+    started: Instant,
+    task: Task<Result<CardPage, RequestError>>,
 }
 
 enum AppendTrigger {
@@ -220,6 +235,7 @@ pub(crate) struct HomeFeed {
     popular: Popular,
     weekly: Read<Weekly>,
     source: Source,
+    initial: Option<(Feed, FeedRequest)>,
 }
 
 impl HomeFeed {
@@ -232,7 +248,16 @@ impl HomeFeed {
             popular: Popular::default(),
             weekly: Read::Idle,
             source,
+            initial: None,
         }
+    }
+
+    pub(crate) fn prepare(tab: HomeTab, source: Source, cx: &gpui_kit::App) -> Self {
+        let mut state = Self::new(source);
+        state.initial = state
+            .current(tab)
+            .map(|feed| (feed, feed.start(LoadKind::Initial, cx)));
+        state
     }
 
     fn current(&self, tab: HomeTab) -> Option<Feed> {
@@ -277,6 +302,12 @@ impl HomeFeeds {
             actions: CardActions::default(),
             preview: None,
         }
+    }
+
+    pub(crate) fn recommendation_source(&self, prefs: &FeedPrefs) -> Source {
+        prefs.source.unwrap_or_else(|| {
+            Source::for_account(self.recommendation_account.as_ref().map(|account| account.method))
+        })
     }
 
     fn allows(&self, prefs: &FeedPrefs, feed: Feed, card: &Card) -> bool {
@@ -325,6 +356,7 @@ impl PageState {
     fn reset_feed(&self, source: Source) {
         let mut feed = self.feed().borrow_mut();
         feed.source = source;
+        feed.initial = None;
         feed.lists.clear();
         feed.focus.get_mut().clear();
         self.resume_focus.take();
@@ -450,14 +482,7 @@ impl MainView {
         let Some(page) = self.history.home_page(HomeTab::Recommend) else {
             return;
         };
-        let source = self.settings.feed.source.unwrap_or_else(|| {
-            Source::for_account(
-                self.home_feeds
-                    .recommendation_account
-                    .as_ref()
-                    .map(|account| account.method),
-            )
-        });
+        let source = self.home_feeds.recommendation_source(&self.settings.feed);
         if account_changed || page.feed().borrow().source != source {
             page.reset_feed(source);
         }
@@ -589,14 +614,19 @@ impl MainView {
             return;
         }
         let target = Rc::downgrade(page);
-        let api = crate::application(cx);
+        let FeedRequest {
+            started: request_started,
+            task: request,
+        } = match state.initial.take() {
+            Some((initial, request)) if initial == feed && matches!(operation, LoadKind::Initial) => {
+                request
+            }
+            _ => feed.start(operation, cx),
+        };
         state.next_request += 1;
         let id = state.next_request;
         let task = cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { feed.fetch(&api, operation) })
-                .await;
+            let result = request.await;
             let Some(target) = target.upgrade() else {
                 return;
             };
@@ -649,7 +679,6 @@ impl MainView {
             _request: task,
             _delay: delay,
         };
-        let request_started = Instant::now();
         if let Some(state) = state.lists.get_mut(&feed) {
             state.status = status;
             state.request_started = request_started;

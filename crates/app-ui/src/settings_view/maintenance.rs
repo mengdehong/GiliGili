@@ -172,9 +172,9 @@ impl MainView {
                         .danger()
                         .outline()
                         .label("清除缓存")
-                        .on_click(cx.listener(|view, _, _, cx| {
+                        .on_click(cx.listener(|view, _, window, cx| {
                             crate::application(cx).catalog().clear_cache();
-                            ui::clear_cover_assets(cx);
+                            ui::clear_cover_assets(window, cx);
                             view.maintenance.cache_notice =
                                 Some("已清除图片与网络请求缓存。".into());
                             cx.notify();

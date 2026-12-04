@@ -27,7 +27,7 @@ use crate::{
     Incognito, LocalHistory, account_view::AccountChanges, content::CardGrid, ui::Palette,
 };
 use filters::SearchFilters;
-pub(crate) use hints::BrowseHints;
+use hints::BrowseHints;
 
 const PLACEHOLDER: &str = "搜索视频、番剧、UP主...";
 const HISTORY_LIMIT: u32 = 30;
@@ -274,7 +274,7 @@ impl SearchView {
             .and_then(|store| History::read(store).map_err(|error| error.to_string()));
         BrowseHints::entity(cx)
             .clone()
-            .update(cx, BrowseHints::open);
+            .update(cx, BrowseHints::refresh);
         self.refresh_account(cx);
         self.input.update(cx, |input, cx| input.focus(window, cx));
     }
