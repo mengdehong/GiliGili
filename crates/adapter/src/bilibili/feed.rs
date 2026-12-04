@@ -316,14 +316,18 @@ impl Feeds for Api {
         })
     }
 
-    fn ranking_cards(&self, category: RankCategory) -> Result<Vec<Card>, RequestError> {
+    fn ranking_cards(
+        &self,
+        category: RankCategory,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Vec<Card>, RequestError> {
         match rank_id(category) {
             RankId::Region(id) => {
                 let data = self.wbi_feed(
                     "/x/web-interface/ranking/v2",
                     [("rid", id.to_string()), ("type", "all".into())],
                     SITE,
-                    None,
+                    cookie,
                 )?;
                 Ok(array(&data["list"])?
                     .iter()
@@ -340,7 +344,7 @@ impl Feeds for Api {
                     endpoint,
                     [("season_type", kind.to_string()), ("day", "3".into())],
                     SITE,
-                    None,
+                    cookie,
                 )?;
                 Ok(array(&data["list"])?
                     .iter()

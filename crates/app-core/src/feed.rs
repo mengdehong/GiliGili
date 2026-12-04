@@ -217,7 +217,11 @@ pub trait Feeds {
 
     fn classics(&self, page: u32) -> Result<Page, RequestError>;
 
-    fn ranking_cards(&self, category: RankCategory) -> Result<Vec<Card>, RequestError>;
+    fn ranking_cards(
+        &self,
+        category: RankCategory,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Vec<Card>, RequestError>;
 
     fn weekly_issues(&self) -> Result<Vec<WeeklyIssue>, RequestError>;
 

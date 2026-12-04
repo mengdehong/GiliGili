@@ -78,7 +78,12 @@ impl Feed {
                 )
             }
             Self::Popular => api.feeds().popular_page(page),
-            Self::Ranking(category) => api.feeds().ranking_cards(category).map(unpaged),
+            Self::Ranking(category) => {
+                let reader = Reader::selected(api, Purpose::Recommendations)?;
+                api.feeds()
+                    .ranking_cards(category, reader.cookie().as_ref())
+                    .map(unpaged)
+            }
             Self::Weekly(number) => api.feeds().weekly(number).map(unpaged),
             Self::Classics => api.feeds().classics(page),
         }
@@ -353,6 +358,13 @@ impl MainView {
         if previous.recommendations != revision.recommendations {
             self.home_feeds.recommendation_account = recommendation_account(cx);
             self.sync_recommendations(true, cx);
+            if let Some(page) = self.history.home_page(HomeTab::Ranking) {
+                let source = page.feed().borrow().source;
+                page.reset_feed(source);
+                if tab == Some(HomeTab::Ranking) {
+                    Self::ensure_home_feed(page, HomeTab::Ranking, cx);
+                }
+            }
         }
         cx.notify();
     }
