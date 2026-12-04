@@ -1,0 +1,30 @@
+pkgname=giligili
+pkgver=@version@
+pkgrel=1
+pkgdesc='A native Bilibili desktop client'
+arch=(x86_64)
+url='@url@'
+license=('LicenseRef-Unlicensed')
+depends=(cairo gcc-libs gdk-pixbuf2 glib2 glibc gtk3 libglvnd libsoup3 libxcb libxkbcommon libxkbcommon-x11 mesa mpv openssl wayland webkit2gtk-4.1)
+makedepends=(fontconfig git rust)
+options=(!debug !lto !strip)
+source=("$pkgname::git+$url.git#commit=@commit@")
+sha256sums=(SKIP)
+
+prepare() {
+    cd "$srcdir/$pkgname"
+    cargo fetch --locked --target x86_64-unknown-linux-gnu
+}
+
+build() {
+    cd "$srcdir/$pkgname"
+    cargo build --frozen --release --package giligili --bin giligili
+}
+
+package() {
+    cd "$srcdir/$pkgname"
+    install -Dm755 target/release/giligili "$pkgdir/usr/bin/giligili"
+    install -Dm644 scripts/linux/giligili.desktop "$pkgdir/usr/share/applications/giligili.desktop"
+    install -Dm644 crates/app-ui/assets/iconoir/tv.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/giligili.svg"
+    install -Dm644 crates/app-ui/assets/iconoir/LICENSE "$pkgdir/usr/share/licenses/$pkgname/iconoir"
+}
