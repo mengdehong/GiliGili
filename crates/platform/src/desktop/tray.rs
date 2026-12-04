@@ -5,6 +5,10 @@ use std::sync::{
 
 use async_channel::Sender;
 use gpui_kit::{App, Task};
+use resvg::{
+    tiny_skia::{Pixmap, Transform},
+    usvg,
+};
 
 use super::{Desktop, DesktopView};
 use crate::APP_NAME;
@@ -56,15 +60,20 @@ pub(super) fn start<T: DesktopView>(cx: &App) -> Task<()> {
 }
 
 fn icon_rgba(size: u32) -> Vec<u8> {
-    let mut pixels = Vec::with_capacity((size * size * 4) as usize);
-    let ink = if cfg!(target_os = "macos") { [0, 0, 0, 255] } else { [131, 139, 149, 255] };
-    for y in 0..size as i32 {
-        for x in 0..size as i32 {
-            let dx = (2 * x + 1 - size as i32) * 32 / size as i32;
-            let dy = (2 * y + 1 - size as i32) * 32 / size as i32;
-            let inside = dx * dx + dy * dy <= 29 * 29;
-            let play = dx >= -9 && dx + 2 * dy.abs() <= 13;
-            pixels.extend(if inside && !play { ink } else { [0; 4] });
+    let svg = include_bytes!("../../assets/logo-tray.svg");
+    let tree = usvg::Tree::from_data(svg, &usvg::Options::default())
+        .expect("embedded tray logo must be valid SVG");
+    let mut pixmap = Pixmap::new(size, size).expect("tray icon dimensions must be valid");
+    let view = tree.size();
+    let transform = Transform::from_scale(size as f32 / view.width(), size as f32 / view.height());
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+    let mut pixels = pixmap.take();
+    if !cfg!(target_os = "macos") {
+        for pixel in pixels.chunks_exact_mut(4) {
+            if pixel[3] != 0 {
+                pixel[..3].copy_from_slice(&[131, 139, 149]);
+            }
         }
     }
     pixels

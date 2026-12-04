@@ -13,6 +13,7 @@ dirs.workspace = true
 futures-util = { workspace = true, features = ["io"] }
 gpui-kit.workspace = true
 media-core.workspace = true
+resvg.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tao.workspace = true
