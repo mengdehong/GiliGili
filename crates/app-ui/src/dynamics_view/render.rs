@@ -235,24 +235,21 @@ impl DynamicsView {
             return Vec::new();
         }
         let followed = *picker || matches!(listing.source, Source::Followed(_));
-        let mut tabs = [
-            (FeedTab::All, "全部"),
-            (FeedTab::Video, "投稿"),
-            (FeedTab::Pgc, "番剧"),
-        ]
-        .into_iter()
-        .map(|(target, label)| {
+        let feed_tab = |target, label| {
             let entity = entity.downgrade();
             ToolbarTab::new(label, !followed && target == *tab, move |_, _, cx| {
                 let _ = entity.update(cx, |_, cx| cx.emit(DynamicsEvent::SelectFeed(target)));
             })
-        })
-        .collect::<Vec<_>>();
-        let entity = entity.downgrade();
-        tabs.push(ToolbarTab::new("关注UP", followed, move |_, _, cx| {
-            let _ = entity.update(cx, |view, cx| view.toggle_followed(cx));
-        }));
-        tabs
+        };
+        let followed_entity = entity.downgrade();
+        vec![
+            feed_tab(FeedTab::All, "全部"),
+            ToolbarTab::new("关注UP", followed, move |_, _, cx| {
+                let _ = followed_entity.update(cx, |view, cx| view.toggle_followed(cx));
+            }),
+            feed_tab(FeedTab::Video, "投稿"),
+            feed_tab(FeedTab::Pgc, "番剧"),
+        ]
     }
 
     pub(crate) fn toolbar_actions(&self, entity: &Entity<Self>) -> Vec<ToolbarButton> {
