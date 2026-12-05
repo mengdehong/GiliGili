@@ -55,7 +55,7 @@ impl DetailView {
     }
 
     pub(super) fn player_window_notice(&self) -> Option<Div> {
-        self.player_window.notice(self.palette)
+        self.player_window.notice(self.palette.player())
     }
 
     pub(super) fn stop_player_window(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {

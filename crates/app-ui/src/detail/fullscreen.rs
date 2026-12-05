@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    ClipboardItem, Context, Div, FocusHandle, Hsla, Task, Window, WindowVisibility,
-    component::ActiveTheme, div, prelude::*, px, relative, rgb, rgba,
+    ClipboardItem, Context, Div, FocusHandle, Task, Window, WindowVisibility, div, prelude::*, px,
+    relative, rgb, rgba,
 };
 
 use media_core::playback::{HoldRate, ProgressStyle};
@@ -315,14 +315,9 @@ impl DetailView {
                             || self.reaction_popover_open(ActionSite::Fullscreen))
                             && self.source.video_link().is_some(),
                         |overlay| {
-                            let background: Hsla = if cx.theme().is_dark() {
-                                rgba(color::OVERLAY).into()
-                            } else {
-                                rgb(self.palette.chrome).into()
-                            };
                             overlay.child(
                                 div()
-                                    .bg(background)
+                                    .bg(rgba(color::OVERLAY))
                                     .px_3()
                                     .py_1()
                                     .child(self.interaction_buttons(cx)),
@@ -458,7 +453,7 @@ impl DetailView {
             .px_4()
             .py_3()
             .border_t_1()
-            .border_color(rgb(self.palette.border))
+            .border_color(rgb(self.palette.player().border))
             .child(
                 div()
                     .flex()

@@ -7,8 +7,7 @@ use app_core::{
     pgc::FollowStatus,
 };
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Div, ElementId, FontWeight, ObjectFit, Pixels, Stateful,
-    Window,
+    AnyElement, ClipboardItem, Context, Div, ElementId, FontWeight, Pixels, Stateful, Window,
     accesskit::Role,
     assets::IconName,
     base::{Tabs, input::InputState},
@@ -78,7 +77,7 @@ impl FavoritesView {
         Some(match self.tab {
             Tab::Anime | Tab::Films => {
                 let options = FollowStatus::FOLLOWING;
-                segmented_filter("favorite-follow-filters", cx)
+                segmented_filter("favorite-follow-filters")
                     .children(options.map(|status| {
                         Segment::new()
                             .label(follow_label(status))
@@ -101,7 +100,7 @@ impl FavoritesView {
                     (NoteKind::Private, "未发布笔记"),
                     (NoteKind::Published, "公开笔记"),
                 ];
-                segmented_filter("favorite-note-filters", cx)
+                segmented_filter("favorite-note-filters")
                     .children(
                         options.map(|(_, label)| Segment::new().label(label).disabled(disabled)),
                     )
@@ -659,7 +658,7 @@ impl FavoritesView {
                     crate::navigation::chrome::content_width(self.width, scale),
                     scale,
                 );
-                metrics.thumbnail(ui::cover(Some(cover), ObjectFit::Cover))
+                metrics.thumbnail(ui::video_cover(Some(cover)))
             }))
             .child(
                 div()
@@ -716,7 +715,7 @@ impl FavoritesView {
         let accent = rgb(self.palette.accent);
         let hover = rgb(self.palette.hover);
         let cover = match &folder.cover {
-            Some(cover) => ui::cover(Some(cover), ObjectFit::Cover),
+            Some(cover) => ui::video_cover(Some(cover)),
             None => div()
                 .size_full()
                 .flex()

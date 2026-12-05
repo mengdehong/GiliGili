@@ -370,7 +370,12 @@ impl LiveView {
         }
     }
 
-    fn media_command(&mut self, command: TrackCommand, window: &mut Window, cx: &mut Context<Self>) {
+    fn media_command(
+        &mut self,
+        command: TrackCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let command = match command {
             TrackCommand::System(command) => command,
             TrackCommand::Menu(MenuAction::PlayPause) => MediaCommand::Toggle,
@@ -395,7 +400,9 @@ impl LiveView {
             TrackCommand::Menu(MenuAction::Pin) => {
                 self.player_window.toggle_parent_pin(window, cx);
                 if let State::Active(active) = &self.state {
-                    active.media_track.update_menu_controls(|controls| controls.pinned = self.player_window.is_pinned());
+                    active.media_track.update_menu_controls(|controls| {
+                        controls.pinned = self.player_window.is_pinned()
+                    });
                 }
                 cx.notify();
                 return;
@@ -451,7 +458,9 @@ impl LiveView {
         if let Some(level) = change.level {
             if let Some(active) = self.active() {
                 active.player.send(Command::SetVolume(level));
-                active.media_track.update_menu_controls(|controls| controls.muted = level == 0);
+                active
+                    .media_track
+                    .update_menu_controls(|controls| controls.muted = level == 0);
             }
             cx.notify();
         }
@@ -656,15 +665,16 @@ impl LiveView {
     }
 
     fn menu_pip(&self, window: &Window, cx: &App) -> Option<bool> {
-        self.player_window.menu_state(
-            self.can_open_pip(window) && self.frame.read(cx).current.is_some(),
-        )
+        self.player_window
+            .menu_state(self.can_open_pip(window) && self.frame.read(cx).current.is_some())
     }
 
     fn sync_pip_menu(&self, window: &Window, cx: &App) {
         if let Some(active) = self.active() {
             let pip = self.menu_pip(window, cx);
-            active.media_track.update_menu_controls(|controls| controls.pip = pip);
+            active
+                .media_track
+                .update_menu_controls(|controls| controls.pip = pip);
         }
     }
 
@@ -715,7 +725,9 @@ impl LiveView {
             active.status = status;
             self.sync_trace(window, cx);
         } else if first_frame {
-            active.media_track.update_menu_controls(|controls| controls.pip = pip);
+            active
+                .media_track
+                .update_menu_controls(|controls| controls.pip = pip);
         }
         cx.notify();
         true

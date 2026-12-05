@@ -2,7 +2,7 @@ use std::{num::NonZeroU32, rc::Rc};
 
 use app_core::live_browse::LiveArea;
 use gpui_kit::{
-    App, Context, Entity, Focusable, SharedString, Subscription, Task, Window,
+    Anchor, App, Context, Entity, Focusable, SharedString, Subscription, Task, Window,
     assets::IconName,
     component::{
         ActiveTheme, IndexPath, Sizable,
@@ -127,11 +127,12 @@ impl MainView {
         let view = cx.weak_entity();
         let visit = Rc::downgrade(page);
         Popover::new(("live-subareas-popover", parent.get()))
+            .anchor(Anchor::TopRight)
             .p_1()
             .trigger(filter_select(
                 "live-subareas",
-                FilterSelection::Value {
-                    name: "子分区",
+                FilterSelection::ValueOnly {
+                    placeholder: "子分区",
                     selected,
                 },
                 palette,

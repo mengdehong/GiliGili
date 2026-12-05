@@ -10,6 +10,19 @@ use gpui::{
 };
 use gpui_base::LogicalStyledExt as _;
 
+pub fn light_segment_thumb<E: Styled>(element: E) -> E {
+    element.bg(gpui::white()).shadow(vec![
+        gpui::BoxShadow::new(px(0.), px(1.), gpui::black().opacity(0.08)).blur_radius(px(1.)),
+        gpui::BoxShadow {
+            color: gpui::black().opacity(0.06),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(1.),
+            inset: true,
+        },
+    ])
+}
+
 /// Room between two [`TabVariant::Folder`] tabs, holding their separator.
 pub(super) const FOLDER_TAB_GAP: Pixels = px(4.);
 
@@ -244,7 +257,11 @@ impl TabVariant {
                 fg: cx.theme().tab_active_foreground,
                 bg: cx.theme().transparent.into(),
                 inner_bg: if selected {
-                    cx.theme().tokens.background.into()
+                    if cx.theme().is_dark() {
+                        cx.theme().tokens.background.into()
+                    } else {
+                        gpui::white().into()
+                    }
                 } else {
                     cx.theme().transparent.into()
                 },
@@ -298,7 +315,11 @@ impl TabVariant {
             TabVariant::Segmented => TabStyle {
                 fg: cx.theme().tab_active_foreground,
                 bg: cx.theme().transparent.into(),
-                inner_bg: cx.theme().tokens.background.into(),
+                inner_bg: if cx.theme().is_dark() {
+                    cx.theme().tokens.background.into()
+                } else {
+                    gpui::white().into()
+                },
                 shadow: true,
                 ..Default::default()
             },
@@ -914,6 +935,10 @@ impl RenderOnce for Tab {
             .bg(inner_bg)
             .rounded(inner_radius)
             .when(inner_shadow, |this| this.shadow_xs())
+            .when(
+                has_inline_inner_bg && !cx.theme().is_dark(),
+                light_segment_thumb,
+            )
             .hover(|this| this.bg(hover_inner_bg).rounded(inner_radius));
 
         let inner_element = if animate_fg {

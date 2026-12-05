@@ -184,7 +184,7 @@ impl RelationsView {
             (FollowOrder::Recent, "最近关注"),
             (FollowOrder::Frequent, "最常访问"),
         ];
-        segmented_filter("my-following-order", cx)
+        segmented_filter("my-following-order")
             .children(
                 orders.map(|(_, label)| Tab::new().label(label).disabled(self.pending.is_some())),
             )

@@ -285,7 +285,7 @@ impl CommentsView {
         let controls = if show_main {
             flow()
                 .child(
-                    ui::page::segmented_filter("comments-sort", cx)
+                    ui::page::segmented_filter("comments-sort")
                         .last_empty_space(div())
                         .child(Tab::from("热门").disabled(busy))
                         .child(Tab::from("最新").disabled(busy))
@@ -602,7 +602,7 @@ impl CommentsView {
                     )),
             )
             .child(
-                ui::page::segmented_filter("thread-sort", cx)
+                ui::page::segmented_filter("thread-sort")
                     .last_empty_space(div())
                     .child(Tab::from("热度").disabled(busy))
                     .child(Tab::from("时间").disabled(busy))
@@ -612,7 +612,7 @@ impl CommentsView {
                     })),
             )
             .child(
-                ui::page::segmented_filter("thread-mode", cx)
+                ui::page::segmented_filter("thread-mode")
                     .last_empty_space(div())
                     .child(Tab::from("平铺").icon(Icon::new(IconName::List).size(px(12.))))
                     .child(

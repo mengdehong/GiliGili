@@ -39,7 +39,7 @@ pub(crate) mod theme;
 pub(crate) mod tick_slider;
 pub(crate) use auth_gate::AuthGateEmptyState;
 pub(crate) use feed_cover::{begin_feed_cover_frame, feed_cover};
-pub use theme::{ACCENT, ACCENT_INK, Palette};
+pub use theme::Palette;
 
 pub(crate) fn abbreviated_count(count: u64) -> String {
     match count {
@@ -318,8 +318,33 @@ fn render_cover(picture: image::DynamicImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(smallvec![image::Frame::new(picture)]))
 }
 
+pub(crate) const COVER_RADIUS: Pixels = px(4.);
+
+#[derive(IntoElement)]
+pub(crate) struct CoverOutline(pub(crate) Pixels);
+
+impl RenderOnce for CoverOutline {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        div()
+            .absolute()
+            .inset_0()
+            .rounded(self.0)
+            .when(!cx.theme().is_dark(), |outline| {
+                outline
+                    .border_1()
+                    .border_color(gpui_kit::black().opacity(0.06))
+            })
+    }
+}
+
+pub(crate) fn video_cover(url: Option<&String>) -> Div {
+    cover(url, ObjectFit::Cover)
+        .relative()
+        .child(CoverOutline(COVER_RADIUS))
+}
+
 pub fn cover(url: Option<&String>, fit: ObjectFit) -> Div {
-    cover_image(url.cloned().map(CoverSource::Thumbnail), fit, px(4.))
+    cover_image(url.cloned().map(CoverSource::Thumbnail), fit, COVER_RADIUS)
 }
 
 pub(crate) fn load_original_image(
@@ -431,9 +456,6 @@ pub(crate) fn submit_button(id: &'static str, label: &str, disabled: bool) -> Bu
         .label(label.to_owned())
         .primary()
         .disabled(disabled)
-        .when(!disabled, |button| {
-            button.bg(rgb(0x22679e)).text_color(rgb(0xffffff))
-        })
 }
 
 pub fn badge(

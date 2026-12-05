@@ -430,7 +430,7 @@ impl Theme {
 
     /// This theme projected onto the Base layer, which owns the scrollbar and
     /// resize handles and reads the semantic tokens.
-    fn base_theme(&self) -> gpui_base::Theme {
+    pub fn base_theme(&self) -> gpui_base::Theme {
         let mut theme = gpui_base::Theme::default();
         theme.appearance = if self.mode.is_dark() {
             gpui_base::ThemeAppearance::Dark

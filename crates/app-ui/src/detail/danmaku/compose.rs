@@ -25,7 +25,7 @@ use crate::{
     detail::DetailView,
     detail::chrome::ControlPanel,
     shortcuts::ShowDanmakuStyle,
-    ui::{ACCENT, Load, theme::player as color},
+    ui::{Load, theme::player as color},
 };
 
 use super::panel::{INACTIVE_OPACITY, TOOLBAR_RADIUS};
@@ -176,7 +176,7 @@ impl DetailView {
             row.rounded(TOOLBAR_RADIUS)
                 .border_1()
                 .border_color(if focused {
-                    rgb(ACCENT).into()
+                    rgb(self.palette.player().accent).into()
                 } else {
                     ink.opacity(0.10)
                 })
@@ -385,7 +385,7 @@ impl DetailView {
                                         .size(px(10.))
                                         .rounded_full()
                                         .border_1()
-                                        .border_color(rgb(self.palette.border))
+                                        .border_color(rgb(self.palette.player().border))
                                         .bg(rgb(value)),
                                 ),
                                 _ => None,
@@ -403,7 +403,7 @@ impl DetailView {
                     "danmaku-vip-color",
                     "会员彩色",
                     composer.vip_color,
-                    self.palette,
+                    self.palette.player(),
                 )
                 .on_click(cx.listener(|view, _, _, cx| {
                     if let Some(composer) = &mut view.danmaku.composer {
@@ -416,7 +416,7 @@ impl DetailView {
             Some(Load::Failed(error)) => Some(
                 div()
                     .text_sm()
-                    .text_color(rgb(self.palette.muted))
+                    .text_color(rgb(self.palette.player().muted))
                     .child(format!("无法确认会员状态。{error}"))
                     .into_any_element(),
             ),
@@ -429,24 +429,22 @@ impl DetailView {
                 .items_center()
                 .gap_2()
                 .children(MODES.map(|(mode, label)| {
-                    crate::ui::chip(label, label, composer.mode == mode, self.palette).on_click(
-                        cx.listener(move |view, _, _, cx| {
+                    crate::ui::chip(label, label, composer.mode == mode, self.palette.player())
+                        .on_click(cx.listener(move |view, _, _, cx| {
                             if let Some(composer) = &mut view.danmaku.composer {
                                 composer.mode = mode;
                             }
                             cx.notify();
-                        }),
-                    )
+                        }))
                 }))
                 .children(SIZES.map(|(size, label)| {
-                    crate::ui::chip(label, label, composer.size == size, self.palette).on_click(
-                        cx.listener(move |view, _, _, cx| {
+                    crate::ui::chip(label, label, composer.size == size, self.palette.player())
+                        .on_click(cx.listener(move |view, _, _, cx| {
                             if let Some(composer) = &mut view.danmaku.composer {
                                 composer.size = size;
                             }
                             cx.notify();
-                        }),
-                    )
+                        }))
                 }))
                 .child(
                     ColorSelect::new(&composer.color)

@@ -868,6 +868,7 @@ impl MainView {
             .overflow_hidden()
             .child(ui::feed_cover(card.cover.as_deref()))
             .children(preview.map(|frame| div().absolute().inset_0().child(frame)))
+            .child(ui::CoverOutline(ui::COVER_RADIUS))
             .children(card.duration.map(|time| {
                 div()
                     .absolute()

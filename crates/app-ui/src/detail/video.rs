@@ -274,8 +274,10 @@ impl DetailView {
                                 )
                                 .track_focus(&buttons.details)
                                 .on_click(cx.listener(move |view, _, window, cx| {
-                                    let origin =
-                                        PanelOrigin::new(site, &view.action_buttons(site, cx).details);
+                                    let origin = PanelOrigin::new(
+                                        site,
+                                        &view.action_buttons(site, cx).details,
+                                    );
                                     view.toggle_video_details(origin, window, cx);
                                 })),
                         ),

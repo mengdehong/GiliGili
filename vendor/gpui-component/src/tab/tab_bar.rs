@@ -12,7 +12,7 @@ use smallvec::SmallVec;
 
 use super::{
     Tab, TabVariant,
-    tab::{FOLDER_TAB_GAP, FolderTabMetrics},
+    tab::{FOLDER_TAB_GAP, FolderTabMetrics, light_segment_thumb},
 };
 use crate::button::{Button, ButtonVariants as _};
 use crate::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
@@ -294,9 +294,16 @@ impl TabBar {
                     div()
                         .w_full()
                         .h(inner_height)
-                        .bg(cx.theme().tokens.background)
                         .rounded(inner_radius)
-                        .shadow(raised_shadow()),
+                        .map(|thumb| {
+                            if cx.theme().is_dark() {
+                                thumb
+                                    .bg(cx.theme().tokens.background)
+                                    .shadow(raised_shadow())
+                            } else {
+                                light_segment_thumb(thumb)
+                            }
+                        }),
                 ),
                 TabVariant::Pill => el.flex().items_center().child(
                     div()

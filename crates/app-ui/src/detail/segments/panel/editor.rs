@@ -185,7 +185,7 @@ impl DetailView {
             .id(("segment-draft", id))
             .p_2()
             .rounded_md()
-            .bg(rgb(self.palette.background))
+            .bg(rgb(self.palette.player().background))
             .flex()
             .flex_col()
             .gap_2()

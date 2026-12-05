@@ -859,7 +859,9 @@ impl DetailView {
         }
         match self.playback {
             Playback::Idle | Playback::Failed { .. } => self.toggle(window, cx),
-            Playback::Active { .. } => self.media_command(super::TrackCommand::System(MediaCommand::Play), window, cx),
+            Playback::Active { .. } => {
+                self.media_command(super::TrackCommand::System(MediaCommand::Play), window, cx)
+            }
             Playback::Resolving => {}
         }
     }

@@ -12,7 +12,7 @@ use app_core::{
     live_browse::{LiveArea, LiveRoomCard, LiveRoomPage},
 };
 use gpui_kit::{
-    App, ClickEvent, Context, Div, FontWeight, ObjectFit, Window,
+    App, ClickEvent, Context, Div, FontWeight, Window,
     assets::IconName,
     component::{
         WindowExt,
@@ -39,7 +39,7 @@ use crate::{
     shortcuts::GridCommand,
     ui::{
         self, AppendPage, DialogSize, Palette, Read,
-        browse::{FilterBar, ScrollArrows, SubTabAlignment, reset_filters, sub_tab, sub_tab_bar},
+        browse::{ScrollArrows, SubTabAlignment, sub_tab, sub_tab_bar},
     },
 };
 
@@ -470,14 +470,8 @@ impl MainView {
     ) -> Div {
         let page = self.live_page();
         let scope = page.live().borrow().scope;
-        let controls = matches!(scope, Scope::Area(_)).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(Self::live_area_tabs(page, palette, cx))
-                .children(Self::live_area_filters(page, palette, cx))
-        });
+        let controls =
+            matches!(scope, Scope::Area(_)).then(|| Self::live_area_controls(page, palette, cx));
         browse_sections(controls, self.settings.scale()).when(scope != Scope::Area(None), |body| {
             body.child(self.live_room_cards(page, grid, palette, window, cx))
         })
@@ -530,7 +524,7 @@ impl MainView {
         }
     }
 
-    fn live_area_tabs(page: &Rc<PageState>, palette: Palette, cx: &Context<Self>) -> Div {
+    fn live_area_controls(page: &Rc<PageState>, palette: Palette, cx: &Context<Self>) -> Div {
         let state = page.live().borrow();
         let retry = || {
             ui::button("live-areas-retry", "重新加载分区", false).on_click(Self::live_click(
@@ -539,49 +533,36 @@ impl MainView {
                 |_, page, _, cx| Self::load_live_areas(page, cx),
             ))
         };
-        match &state.areas {
-            Read::Idle | Read::Loading { .. } => ui::notice(palette, "正在加载分区…", None),
+        let areas = match &state.areas {
+            Read::Idle | Read::Loading { .. } => {
+                return ui::notice(palette, "正在加载分区…", None);
+            }
             Read::Failed(error) => {
-                ui::notice(palette, "分区加载失败", Some(&error.to_string())).child(retry())
+                return ui::notice(palette, "分区加载失败", Some(&error.to_string()))
+                    .child(retry());
             }
             Read::Ready(areas) if areas.is_empty() => {
-                ui::notice(palette, "暂无直播分区", None).child(retry())
+                return ui::notice(palette, "暂无直播分区", None).child(retry());
             }
-            Read::Ready(areas) => div().flex().child(sub_tab_bar(
-                "live-area-tabs",
-                areas.iter().map(|area| {
-                    let parent = area.id;
-                    let selected = matches!(state.scope, Scope::Area(Some(selection)) if selection.parent == parent);
-                    sub_tab(("live-area", parent.get()), area.name.clone(), None, selected, palette)
-                        .on_click(Self::live_click(page, cx, move |_, page, _, cx| {
-                            Self::select_live_scope(page, Scope::Area(Some(AreaSelection { parent, child: None })), cx);
-                        }))
-                }),
-                ScrollArrows::OnOverflow(palette),
-                SubTabAlignment::Center,
-            )),
-        }
-    }
-
-    fn live_area_filters(
-        page: &Rc<PageState>,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Option<FilterBar> {
-        let state = page.live().borrow();
-        let Scope::Area(Some(AreaSelection { parent, child })) = state.scope else {
-            return None;
+            Read::Ready(areas) => areas,
         };
-        let Read::Ready(areas) = &state.areas else {
-            return None;
+        let selection = match state.scope {
+            Scope::Area(selection) => selection,
+            _ => None,
         };
-        let area = areas.iter().find(|area| area.id == parent)?;
-        let subareas = Self::live_subarea_picker(page, area, child, palette, cx);
-        let reset = child.map(|_| {
-            reset_filters("live-reset-filters", palette, cx).on_click(Self::live_click(
-                page,
-                cx,
-                move |_, page, _, cx| {
+        let tabs = sub_tab_bar(
+            "live-area-tabs",
+            areas.iter().map(|area| {
+                let parent = area.id;
+                let selected = selection.is_some_and(|selection| selection.parent == parent);
+                sub_tab(
+                    ("live-area", parent.get()),
+                    area.name.clone(),
+                    None,
+                    selected,
+                    palette,
+                )
+                .on_click(Self::live_click(page, cx, move |_, page, _, cx| {
                     Self::select_live_scope(
                         page,
                         Scope::Area(Some(AreaSelection {
@@ -590,31 +571,45 @@ impl MainView {
                         })),
                         cx,
                     );
-                },
-            ))
-        });
-        let visit = Rc::downgrade(page);
-        let preview = ui::page::segmented_filter("live-preview", cx)
-            .children(Preview::ALL.map(Preview::label))
-            .when_some(
-                Preview::ALL.iter().position(|mode| *mode == state.preview),
-                |bar, index| bar.selected_index(index),
+                }))
+            }),
+            ScrollArrows::OnOverflow(palette),
+            SubTabAlignment::Start,
+        );
+        let tools = selection.and_then(|selection| {
+            let area = areas.iter().find(|area| area.id == selection.parent)?;
+            let subareas = Self::live_subarea_picker(page, area, selection.child, palette, cx);
+            let visit = Rc::downgrade(page);
+            let preview = ui::page::segmented_filter("live-preview")
+                .children(Preview::ALL.map(Preview::label))
+                .when_some(
+                    Preview::ALL.iter().position(|mode| *mode == state.preview),
+                    |bar, index| bar.selected_index(index),
+                )
+                .on_click(cx.listener(move |view, &index, _, cx| {
+                    if let Some(page) = view.active_page(&visit) {
+                        page.live().borrow_mut().preview = Preview::ALL[index];
+                        cx.notify();
+                    }
+                }));
+            Some(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(1.)).h_4().bg(rgb(palette.border)))
+                    .child(subareas)
+                    .child(preview),
             )
-            .on_click(cx.listener(move |view, &index, _, cx| {
-                if let Some(page) = view.active_page(&visit) {
-                    page.live().borrow_mut().preview = Preview::ALL[index];
-                    cx.notify();
-                }
-            }));
-        let actions = reset
-            .into_iter()
-            .map(IntoElement::into_any_element)
-            .chain([preview.into_any_element()]);
-        Some(
-            FilterBar::scrolling("live-area-controls", palette)
-                .filter(subareas)
-                .actions(actions),
-        )
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(div().flex().flex_1().min_w_0().child(tabs))
+            .children(tools)
     }
 
     fn live_room_cards(
@@ -785,7 +780,7 @@ impl MainView {
                             .relative()
                             .w_full()
                             .h(layout.cover)
-                            .child(ui::cover(preview.image(card), ObjectFit::Cover))
+                            .child(ui::video_cover(preview.image(card)))
                             .when(show_status, |cover| {
                                 cover.child(div().absolute().top_2().left_2().child(ui::badge(
                                     palette,

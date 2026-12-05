@@ -113,9 +113,7 @@ pub(super) fn segmented_control_with_clicks(
         .gap(px(2.))
         .p(px(2.))
         .rounded(CONTROL_RADIUS)
-        .bg(theme.background)
-        .border_1()
-        .border_color(control_border(cx))
+        .bg(theme.tab_bar_segmented)
         .children(options.enumerate().map(|(index, (label, tooltip))| {
             let label = label.into();
             let click = click.clone();
@@ -140,9 +138,12 @@ pub(super) fn segmented_control_with_clicks(
                 .styles(|styles| {
                     styles
                         .selected(|tab| {
-                            tab.bg(raised)
-                                .text_color(foreground)
-                                .font_weight(FontWeight::MEDIUM)
+                            let tab = if theme.is_dark() {
+                                tab.bg(raised)
+                            } else {
+                                gpui_kit::component::tab::light_segment_thumb(tab)
+                            };
+                            tab.text_color(foreground).font_weight(FontWeight::MEDIUM)
                         })
                         .disabled(|tab| tab.opacity(0.55))
                 })

@@ -565,7 +565,7 @@ impl SpaceView {
         if tab == SpaceTab::Uploads {
             let sections = sections.to_vec();
             let selected = sections.iter().position(|&section| section == kind);
-            let filter = segmented_filter("space-upload-sections", cx)
+            let filter = segmented_filter("space-upload-sections")
                 .flex_none()
                 .children(sections.iter().map(|&section| {
                     Tab::new().label(if section == ContentKind::Collections {

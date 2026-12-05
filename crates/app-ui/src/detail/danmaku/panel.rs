@@ -24,7 +24,7 @@ use crate::{
         timestamp,
     },
     shortcuts::{Shortcut, SidebarCommand},
-    ui::{ACCENT, Load, player, theme::player as color},
+    ui::{Load, player, theme::player as color},
 };
 
 const REPORT_REASONS: [(i32, &str); 13] = [
@@ -120,7 +120,7 @@ impl DetailView {
     ) -> Div {
         let enabled = self.danmaku.prefs.enabled;
         let ink = rgb(color::INK);
-        let accent = rgb(ACCENT);
+        let accent = rgb(self.palette.player().accent);
         let toggle_style = if enabled {
             ButtonCustomVariant::new(cx)
                 .foreground(accent.into())
@@ -318,9 +318,9 @@ impl DetailView {
                 .pl_2()
                 .when(error.is_none(), |feedback| feedback.pr_2().py_1())
                 .rounded_md()
-                .bg(rgb(self.palette.popover))
+                .bg(rgb(self.palette.player().popover))
                 .text_sm()
-                .text_color(rgb(self.palette.ink))
+                .text_color(rgb(self.palette.player().ink))
                 .child(notice.to_owned())
                 .when(error.is_some(), |feedback| {
                     feedback.child(
@@ -435,7 +435,10 @@ impl DetailView {
         };
         let weak = cx.weak_entity();
         let video = state.video.clone();
-        let palette = self.palette;
+        let palette = match surface {
+            ListSurface::Popover => self.palette.player(),
+            ListSurface::Sidebar { .. } => self.palette,
+        };
         let rows_panel = (!rows.is_empty()).then(|| {
             let rows = rows.clone();
             let count = rows.len();
@@ -576,7 +579,7 @@ impl DetailView {
                 panel.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(self.palette.muted))
+                        .text_color(rgb(palette.muted))
                         .child(caption),
                 )
             })
@@ -584,7 +587,7 @@ impl DetailView {
                 Some(Load::Failed(error)) => Some(
                     div()
                         .text_sm()
-                        .text_color(rgb(self.palette.muted))
+                        .text_color(rgb(palette.muted))
                         .child(format!("无法读取弹幕分段。{error}")),
                 ),
                 _ => None,

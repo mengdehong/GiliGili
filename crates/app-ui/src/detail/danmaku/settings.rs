@@ -47,7 +47,7 @@ impl DetailView {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(self.palette.muted))
+                            .text_color(rgb(self.palette.player().muted))
                             .child("当前分 P 弹幕过滤"),
                     )
                     .child(div().flex().flex_wrap().items_center().gap_1().children(
@@ -57,7 +57,7 @@ impl DetailView {
                                 ("block-danmaku", kind as usize),
                                 label,
                                 blocked,
-                                self.palette,
+                                self.palette.player(),
                             )
                             .accessibility_label(format!("屏蔽{label}弹幕"))
                             .on_click(cx.listener(
@@ -106,11 +106,11 @@ impl DetailView {
                         };
                         div()
                             .text_sm()
-                            .text_color(rgb(self.palette.muted))
+                            .text_color(rgb(self.palette.player().muted))
                             .child(status)
                     })),
             )
-            .child(more_settings(Section::Danmaku, self.palette))
+            .child(more_settings(Section::Danmaku, self.palette.player()))
     }
 
     fn danmaku_filter_toggle(
@@ -120,7 +120,7 @@ impl DetailView {
         field: fn(&mut QuickSettings) -> &mut Option<bool>,
         cx: &Context<Self>,
     ) -> gpui_kit::component::button::Button {
-        crate::ui::chip(label, label, enabled, self.palette).on_click(cx.listener(
+        crate::ui::chip(label, label, enabled, self.palette.player()).on_click(cx.listener(
             move |view, _, _, cx| {
                 let previous_merge = view.danmaku.merge();
                 let previous_avoidance = view.danmaku.avoid_subjects();
@@ -183,12 +183,12 @@ impl DetailView {
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(rgb(self.palette.surface))
+            .bg(rgb(self.palette.player().surface))
             .child(
                 div()
                     .flex_1()
                     .text_sm()
-                    .text_color(rgb(self.palette.muted))
+                    .text_color(rgb(self.palette.player().muted))
                     .child(label),
             )
             .child(
@@ -212,7 +212,7 @@ impl DetailView {
                                 ("danmaku-area-preset", usize::from(preset)),
                                 format!("{preset}%"),
                                 value == preset,
-                                self.palette,
+                                self.palette.player(),
                             )
                             .accessibility_label(format!("显示区域设为{preset}%"))
                             .on_click(cx.listener(

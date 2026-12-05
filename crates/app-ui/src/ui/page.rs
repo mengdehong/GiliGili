@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use app_core::list::Progress;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, Entity, FontWeight, ObjectFit, RenderOnce, ScrollHandle,
-    SharedString, Stateful, Window,
+    AnyElement, App, Div, ElementId, Entity, FontWeight, RenderOnce, ScrollHandle, SharedString,
+    Stateful, Window,
     assets::IconName,
     base::{Tab, Tabs, input::InputState},
     black,
@@ -317,17 +317,8 @@ pub(crate) fn underline_tab(
         .child(label)
 }
 
-pub(crate) fn segmented_filter(id: impl Into<ElementId>, cx: &App) -> TabBar {
-    TabBar::new(id)
-        .segmented()
-        .small()
-        .max_w_full()
-        .border_1()
-        .border_color(cx.theme().foreground.alpha(0.08))
-        .bg(cx
-            .theme()
-            .background
-            .blend(cx.theme().foreground.alpha(0.025)))
+pub(crate) fn segmented_filter(id: impl Into<ElementId>) -> TabBar {
+    TabBar::new(id).segmented().small().max_w_full()
 }
 
 pub(crate) fn empty_state(
@@ -433,6 +424,7 @@ pub(crate) fn thumbnail(
         .rounded_md()
         .overflow_hidden()
         .child(image)
+        .child(super::CoverOutline(super::COVER_RADIUS))
         .children(duration.filter(|time| !time.is_zero()).map(DurationBadge))
         .children(played.filter(|&played| played > 0.).map(|played| {
             div()
@@ -490,7 +482,7 @@ pub(crate) fn attachment_cover(url: &String, badge: Option<AttachmentBadge>) -> 
         .flex_none()
         .rounded_md()
         .overflow_hidden()
-        .child(super::cover(Some(url), ObjectFit::Cover))
+        .child(super::video_cover(Some(url)))
         .children(badge.map(|badge| {
             div()
                 .absolute()

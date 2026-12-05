@@ -144,7 +144,7 @@ impl DetailView {
             .flex_col()
             .gap_2()
             .border_t_1()
-            .border_color(rgb(self.palette.border))
+            .border_color(rgb(self.palette.player().border))
             .child(
                 buttons()
                     .justify_between()
@@ -175,7 +175,7 @@ impl DetailView {
             layout = layout.child(
                 div()
                     .text_sm()
-                    .text_color(rgb(self.palette.accent))
+                    .text_color(rgb(self.palette.player().accent))
                     .child(error.to_string()),
             );
         }
@@ -239,7 +239,7 @@ impl DetailView {
             .children(self.segments.error.as_ref().map(|error| {
                 div()
                     .text_sm()
-                    .text_color(rgb(self.palette.accent))
+                    .text_color(rgb(self.palette.player().accent))
                     .child(error.to_string())
             }))
             .when(
@@ -250,7 +250,7 @@ impl DetailView {
                     panel.child(
                         div()
                             .text_sm()
-                            .text_color(rgb(self.palette.muted))
+                            .text_color(rgb(self.palette.player().muted))
                             .child("当前分 P 没有可显示的片段。"),
                     )
                 },
@@ -294,7 +294,7 @@ impl DetailView {
             .px_2()
             .py_2()
             .rounded_md()
-            .bg(rgb(self.palette.background))
+            .bg(rgb(self.palette.player().background))
             .child(
                 div()
                     .text_sm()
@@ -306,7 +306,7 @@ impl DetailView {
                     .map(|description| {
                         div()
                             .text_sm()
-                            .text_color(rgb(self.palette.muted))
+                            .text_color(rgb(self.palette.player().muted))
                             .child(description.clone())
                     }),
             )

@@ -30,8 +30,9 @@ use std::{
 };
 
 use gpui_kit::{
-    App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, MouseButton, ObjectFit,
-    ScrollAnchor, ScrollEvent, ScrollHandle, Subscription, Task, Window, WindowVisibility,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, MouseButton,
+    ObjectFit, ScrollAnchor, ScrollEvent, ScrollHandle, Subscription, Task, Window,
+    WindowVisibility,
     base::{SelectableText, TextSelection},
     component::{
         menu::{ContextMenuExt, PopupMenuItem},
@@ -59,7 +60,9 @@ use crate::{
     Incognito, LocalHistory,
     comments::CommentsView,
     download_panel::DownloadPanel,
-    media_session::{self, Command as MediaCommand, MenuAction, MenuControls, MenuItemState, TrackCommand},
+    media_session::{
+        self, Command as MediaCommand, MenuAction, MenuControls, MenuItemState, TrackCommand,
+    },
     offline_view::cache_cover,
     preferences::{
         CommentPrefs, InteractionPrefs, Settings, VideoPrefs,
@@ -79,8 +82,8 @@ use crate::{
         theme::player as player_color,
     },
 };
-pub use danmaku::DanmakuPreferences;
 pub(crate) use commands::VideoCommand;
+pub use danmaku::DanmakuPreferences;
 use danmaku::DanmakuState;
 use episodes::{EpisodeQueue, SidebarRow, SidebarTab};
 use fullscreen::{Fullscreen, HoldTrigger, SpeedHold};
@@ -561,7 +564,9 @@ impl DetailView {
                     view.player_focus_lost(cx);
                 }
             }),
-            cx.observe_window_bounds(window, |view, window, cx| view.sync_menu_controls(window, cx)),
+            cx.observe_window_bounds(window, |view, window, cx| {
+                view.sync_menu_controls(window, cx)
+            }),
         ];
         let comment_link = anchor
             .zip(source.video_link())
@@ -1170,7 +1175,11 @@ impl DetailView {
         cx.notify();
     }
 
-    pub(crate) fn deactivate(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Deactivation {
+    pub(crate) fn deactivate(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Deactivation {
         self.page_visible = false;
         self.close_control_panel();
         self.sync_online_viewers(false, cx);
@@ -1623,7 +1632,9 @@ impl DetailView {
         let video = !self.media.audio_only;
         MenuControls {
             muted: self.player_volume().level == 0,
-            pip: self.player_window.menu_state(video && frame_ready && !self.is_player_fullscreen(window)),
+            pip: self
+                .player_window
+                .menu_state(video && frame_ready && !self.is_player_fullscreen(window)),
             danmaku: (self.source.video_link().is_some() && video)
                 .then_some(self.danmaku.is_enabled()),
             captions: self.captions_menu_state(),
@@ -1658,8 +1669,12 @@ impl DetailView {
             return;
         }
         match action {
-            MenuAction::Mute => self.on_volume_action(player::volume::VolumeAction::ToggleMute, window, cx),
-            MenuAction::PictureInPicture if self.player_window.in_pip() => self.player_window.leave(cx),
+            MenuAction::Mute => {
+                self.on_volume_action(player::volume::VolumeAction::ToggleMute, window, cx)
+            }
+            MenuAction::PictureInPicture if self.player_window.in_pip() => {
+                self.player_window.leave(cx)
+            }
             MenuAction::PictureInPicture => self.enter_pip(window, cx),
             #[cfg(target_os = "macos")]
             MenuAction::Danmaku => self.toggle_danmaku(cx),
@@ -1769,15 +1784,14 @@ impl Render for DetailView {
         if fullscreen {
             let viewport = window.viewport_size();
             let size = [f32::from(viewport.width), f32::from(viewport.height)];
-            let player = match (&self.source, &self.detail) {
-                (DetailSource::File(_), _) => Some(self.player(None, size, None, window, cx)),
-                (_, Load::Ready(video)) => video
-                    .start
-                    .as_ref()
-                    .ok()
-                    .map(|start| self.player(Some(*start), size, self.player_cover(), window, cx)),
-                _ => None,
-            };
+            let player =
+                match (&self.source, &self.detail) {
+                    (DetailSource::File(_), _) => Some(self.player(None, size, None, window, cx)),
+                    (_, Load::Ready(video)) => video.start.as_ref().ok().map(|start| {
+                        self.player(Some(*start), size, self.player_cover(), window, cx)
+                    }),
+                    _ => None,
+                };
             let pane = div()
                 .id("fullscreen-video-content")
                 .size_full()
@@ -2039,7 +2053,9 @@ impl DetailView {
         div()
             .id("player-controls-pane")
             .key_context("PlayerControls")
-            .when(!self.player_window.in_pip(), |pane| pane.track_focus(&self.focus))
+            .when(!self.player_window.in_pip(), |pane| {
+                pane.track_focus(&self.focus)
+            })
     }
 
     fn comments_enabled(&self) -> bool {
@@ -2216,17 +2232,17 @@ impl DetailView {
         cover: Option<&String>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> AnyElement {
         let fullscreen = self.is_player_fullscreen(window);
         let theater = self.is_theater(window);
         let embedded = !fullscreen && !theater;
         let card = if embedded {
-            player::frame(self.palette).w(px(size[0]))
+            player::frame(self.palette.player()).w(px(size[0]))
         } else {
             div().relative().bg(rgb(if fullscreen {
                 player_color::CANVAS
             } else {
-                self.palette.background
+                player_color::STRIP
             }))
         };
         let card = card
@@ -2242,13 +2258,18 @@ impl DetailView {
                 cx.listener(|view, _, _, cx| view.finish_subtitle_drag(cx)),
             );
         if self.player_window.in_pip() {
-            return card.child(self.pip_placeholder(cx));
+            return ui::theme::PlayerTheme::scope(card.child(self.pip_placeholder(cx)), cx);
         }
         let stage = player::stage(size[1], embedded)
             .id("player-stage")
-            .when(window.last_input_was_keyboard() && self.focus.is_focused(window), |stage| {
-                stage.border_1().border_color(rgb(self.palette.accent).opacity(0.7))
-            })
+            .when(
+                window.last_input_was_keyboard() && self.focus.is_focused(window),
+                |stage| {
+                    stage
+                        .border_1()
+                        .border_color(rgb(self.palette.accent).opacity(0.7))
+                },
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, _, window, cx| window.focus(&view.focus, cx)),
@@ -2321,7 +2342,7 @@ impl DetailView {
                 };
                 stage
                     .child(player::audio_card(
-                        self.palette,
+                        self.palette.player(),
                         self.player_cover_image(cover),
                         label,
                         match &self.detail {
@@ -2528,7 +2549,7 @@ impl DetailView {
                 .child(badge.bg(gpui_kit::rgba(player_color::OVERLAY)))
         }));
         if fullscreen {
-            return card
+            let content = card
                 .size_full()
                 .child(self.fullscreen_overlay(window, cx))
                 .children(self.hint.render(window, cx))
@@ -2536,6 +2557,7 @@ impl DetailView {
                 .children(self.interaction_controls(cx))
                 .children(self.cast_panel(cx))
                 .children(self.screenshot_overlay(cx));
+            return ui::theme::PlayerTheme::scope(content, cx);
         }
         let active = match &self.playback {
             Playback::Active {
@@ -2543,13 +2565,15 @@ impl DetailView {
             } => Some((status, progress)),
             _ => None,
         };
-        card.children(self.hint.render(window, cx))
+        let content = card
+            .children(self.hint.render(window, cx))
             .children(self.interaction_controls(cx))
             .child(self.controls(active, size[0], false, window, cx))
             .children(self.danmaku_feedback(cx))
             .children(self.player_window_notice())
             .children(self.cast_panel(cx))
-            .children(self.screenshot_overlay(cx))
+            .children(self.screenshot_overlay(cx));
+        ui::theme::PlayerTheme::scope(content, cx)
     }
 }
 

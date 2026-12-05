@@ -166,7 +166,7 @@ impl DetailView {
                         "frame",
                         None,
                     ))
-                    .child(div().h(px(1.)).bg(rgb(self.palette.border)))
+                    .child(div().h(px(1.)).bg(rgb(self.palette.player().border)))
             })
             .child(
                 row(
@@ -246,7 +246,7 @@ impl DetailView {
                 div()
                     .pt_1()
                     .border_t_1()
-                    .border_color(rgb(self.palette.border))
+                    .border_color(rgb(self.palette.player().border))
                     .child(footer),
             )
     }
@@ -334,7 +334,7 @@ impl DetailView {
                     .mt_1()
                     .pt_1()
                     .border_t_1()
-                    .border_color(rgb(self.palette.border))
+                    .border_color(rgb(self.palette.player().border))
                     .when(theater_available, |group| {
                         let label = if self.theater {
                             "退出影院模式"
@@ -376,7 +376,7 @@ impl DetailView {
                         .mt_1()
                         .pt_1()
                         .border_t_1()
-                        .border_color(rgb(self.palette.border))
+                        .border_color(rgb(self.palette.player().border))
                         .children(
                             self.cast_buttons(cx)
                                 .map(|button| row(button, "media-video", None)),

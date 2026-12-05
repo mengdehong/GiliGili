@@ -8,7 +8,7 @@ use app_core::{
     pgc::{FollowStatus, PlaybackEpisode, Season, SeasonEpisode, SeasonKind, SeasonLink},
 };
 use gpui_kit::{
-    Anchor, AnyElement, Context, Div, ObjectFit, ScrollHandle, Task, Window,
+    Anchor, AnyElement, Context, Div, ScrollHandle, Task, Window,
     assets::IconName,
     component::{
         Disableable, Icon,
@@ -549,7 +549,7 @@ impl DetailView {
                         .flex_none()
                         .rounded_sm()
                         .overflow_hidden()
-                        .child(ui::cover(item.cover.as_ref(), ObjectFit::Cover))
+                        .child(ui::video_cover(item.cover.as_ref()))
                         .children(item.badge.as_ref().map(|badge| {
                             div()
                                 .absolute()

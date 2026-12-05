@@ -70,11 +70,12 @@ impl KeyboardPicker {
         player::menu_choice(
             ("keyboard-picker-choice", index),
             selected,
-            view.palette,
+            view.palette.player(),
             content,
         )
         .when(index == self.index, |row| {
-            row.border_1().border_color(rgb(view.palette.accent))
+            row.border_1()
+                .border_color(rgb(view.palette.player().accent))
         })
         .on_click(
             cx.listener(move |view, _, window, cx| view.confirm_keyboard_picker(index, window, cx)),
@@ -260,7 +261,12 @@ impl DetailView {
                             .children(self.stream_menu(popup_width, cx))
                             .child(self.speed_menu(popup_width, cx))
                             .when(video, |row| row.child(self.subtitle_menu(popup_width, cx)))
-                            .child(div().w(px(1.)).h(px(16.)).bg(rgb(self.palette.border)))
+                            .child(
+                                div()
+                                    .w(px(1.))
+                                    .h(px(16.))
+                                    .bg(rgb(self.palette.player().border)),
+                            )
                             .child(self.volume_menu(popup_width, cx))
                             .child(self.tools_menu(
                                 active.map(|(status, _)| status),
@@ -338,8 +344,9 @@ impl DetailView {
             self.start_cdn_probe(cx);
         }
         if panel == ControlPanel::Timer {
-            self.timer
-                .update(cx, |timer, cx| timer.set_layout(self.palette, false, cx));
+            self.timer.update(cx, |timer, cx| {
+                timer.set_layout(self.palette.player(), false, cx)
+            });
         }
         self.show_controls(window, cx);
         cx.notify();
@@ -605,7 +612,7 @@ impl DetailView {
             VolumeMenu {
                 open: self.control_menu.active() == Some(ControlPanel::Volume),
                 wheel_volume: self.media_prefs.wheel_volume,
-                palette: self.palette,
+                palette: self.palette.player(),
             },
             |id, icon, label| self.control_icon(id, icon, label, Some(Shortcut::Mute), cx),
             Self::on_volume_action,

@@ -179,6 +179,10 @@ pub(crate) enum FilterSelection<'a> {
         name: &'a str,
         selected: Option<&'a str>,
     },
+    ValueOnly {
+        placeholder: &'a str,
+        selected: Option<&'a str>,
+    },
     More(usize),
 }
 
@@ -193,6 +197,10 @@ impl FilterSelection<'_> {
                 name,
                 selected: None,
             } => name.to_owned(),
+            Self::ValueOnly {
+                placeholder,
+                selected,
+            } => selected.unwrap_or(placeholder).to_owned(),
             Self::More(0) => "更多筛选".to_owned(),
             Self::More(count) => format!("更多筛选 ({count})"),
         }
@@ -200,7 +208,7 @@ impl FilterSelection<'_> {
 
     pub(crate) fn active(self) -> bool {
         match self {
-            Self::Value { selected, .. } => selected.is_some(),
+            Self::Value { selected, .. } | Self::ValueOnly { selected, .. } => selected.is_some(),
             Self::More(count) => count > 0,
         }
     }

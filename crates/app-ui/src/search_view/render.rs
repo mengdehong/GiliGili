@@ -1,6 +1,6 @@
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, IntoElement, ObjectFit,
-    SharedString, Window,
+    AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, IntoElement, SharedString,
+    Window,
     accesskit::Role,
     assets::IconName,
     component::{
@@ -588,7 +588,7 @@ impl SearchView {
                     .when(!stacked, |cover| cover.w(px(108.)).h(px(64.)))
                     .rounded_md()
                     .overflow_hidden()
-                    .child(ui::cover(Some(cover), ObjectFit::Cover))
+                    .child(ui::video_cover(Some(cover)))
             }))
             .child(
                 div()

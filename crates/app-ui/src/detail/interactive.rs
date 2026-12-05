@@ -250,7 +250,9 @@ impl DetailView {
             let (graph, result) = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = api.interactive().interaction_node(&graph, Some(destination.edge));
+                    let result = api
+                        .interactive()
+                        .interaction_node(&graph, Some(destination.edge));
                     (graph, result)
                 })
                 .await;
@@ -295,8 +297,8 @@ impl DetailView {
             .gap_2()
             .rounded_md()
             .p_3()
-            .bg(rgb(self.palette.surface))
-            .text_color(rgb(self.palette.ink));
+            .bg(rgb(self.palette.player().surface))
+            .text_color(rgb(self.palette.player().ink));
         if self.interaction.request.is_some() {
             return Some(wrap.child(panel.child("正在加载剧情分支…")));
         }
@@ -355,7 +357,7 @@ impl DetailView {
                     .children(current.failure.as_ref().map(|(_, error)| {
                         div()
                             .text_sm()
-                            .text_color(rgb(self.palette.muted))
+                            .text_color(rgb(self.palette.player().muted))
                             .child(error.to_string())
                     }))
                     .child(choices),

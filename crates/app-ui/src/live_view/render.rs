@@ -55,7 +55,7 @@ impl Render for LiveView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let fullscreen = self.is_player_fullscreen(window);
         let palette = if fullscreen {
-            Palette::DARK
+            self.palette.player()
         } else {
             self.palette
         };
@@ -108,7 +108,7 @@ impl Render for LiveView {
             let keyboard = window.last_input_was_keyboard()
                 && window.focused(cx).is_some_and(|focus| focus != self.focus);
             let fade = player::presence("live-controls", show, keyboard, window, cx);
-            return root
+            let content = root
                 .relative()
                 .overflow_hidden()
                 .bg(rgb(color::CANVAS))
@@ -159,6 +159,7 @@ impl Render for LiveView {
                     )
                 })
                 .into_any_element();
+            return ui::theme::PlayerTheme::scope(content, cx);
         }
 
         let scale = cx.global::<crate::CurrentSettings>().0.scale();
@@ -186,18 +187,24 @@ impl Render for LiveView {
             .flex_col()
             .gap_2()
             .child(self.room_header())
-            .child(
-                player::frame(palette)
+            .child(ui::theme::PlayerTheme::scope(
+                player::frame(palette.player())
                     .when(pip, |content| {
                         content.child(self.player_window.placeholder(cx))
                     })
                     .when(!pip, |content| {
                         content
                             .child(self.interactive_stage(available, false, window, cx))
-                            .child(self.controls([player_width, self.height], false, palette, cx))
+                            .child(self.controls(
+                                [player_width, self.height],
+                                false,
+                                palette.player(),
+                                cx,
+                            ))
                     })
-                    .children(self.player_window.notice(palette)),
-            )
+                    .children(self.player_window.notice(palette.player())),
+                cx,
+            ))
             .child(self.room_actions(cx))
             .children(self.anchor_intro());
         let chat = self.keyboard_chat_region(cx);
@@ -595,7 +602,7 @@ impl LiveView {
                 _ => "正在播放直播音频",
             };
             return stage.child(player::audio_card(
-                self.palette,
+                self.palette.player(),
                 ui::cover(cover, ObjectFit::Cover),
                 label,
                 Some(self.title()),

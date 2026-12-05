@@ -355,7 +355,11 @@ impl MessageSettings {
                     .text_color(theme.foreground)
                     .styles(|styles| {
                         styles.pressed(|style| {
-                            style.bg(ring.alpha(0.12)).border_color(ring.alpha(0.3))
+                            style.bg(ring.alpha(0.12)).border_color(if theme.is_dark() {
+                                ring.alpha(0.3)
+                            } else {
+                                border
+                            })
                         })
                     })
                     .hover(move |chip| chip.bg(if checked { ring.alpha(0.2) } else { tint }))

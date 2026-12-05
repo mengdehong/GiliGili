@@ -9,7 +9,7 @@ use std::{
 use app_core::CoverSize;
 use gpui_kit::{
     App, Div, EntityId, Global, ObjectFit, RenderImage, RenderOnce, Task, Window, WindowId, canvas,
-    component::ActiveTheme, div, prelude::*, px,
+    component::ActiveTheme, div, prelude::*,
 };
 use image::{DynamicImage, imageops::FilterType};
 
@@ -202,7 +202,7 @@ struct FeedCover(Option<Arc<str>>);
 
 impl RenderOnce for FeedCover {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let radius = px(4.);
+        let radius = super::COVER_RADIUS;
         div()
             .size_full()
             .rounded(radius)

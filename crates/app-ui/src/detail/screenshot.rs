@@ -131,7 +131,7 @@ impl DetailView {
                         .max_w(px(336.))
                         .rounded_md()
                         .p_2()
-                        .bg(rgb(self.palette.surface))
+                        .bg(rgb(self.palette.player().surface))
                         .child(
                             div()
                                 .id("screenshot-preview")

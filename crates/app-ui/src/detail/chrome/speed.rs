@@ -131,7 +131,7 @@ impl DetailView {
                             stops: self.options.rates.clone(),
                             selected,
                             normal: NORMAL_RATE,
-                            palette: self.palette,
+                            palette: self.palette.player(),
                             accessibility_label: format!("播放倍速 · {label}").into(),
                             tick_caption: Some(|rate, endpoint| {
                                 (endpoint || rate == NORMAL_RATE || rate == 200)
@@ -149,7 +149,7 @@ impl DetailView {
                 .children(self.settings_error.as_deref().map(|error| {
                     div()
                         .text_xs()
-                        .text_color(rgb(self.palette.muted))
+                        .text_color(rgb(self.palette.player().muted))
                         .child(error.to_owned())
                 }));
             div().child(panel)
@@ -179,14 +179,14 @@ impl DetailView {
     }
 
     fn speed_footer(&self, selected: u16, cx: &Context<Self>) -> Div {
-        let muted = rgb(self.palette.muted);
+        let muted = rgb(self.palette.player().muted);
         div()
             .flex()
             .justify_between()
             .items_center()
             .gap_1()
             .border_t_1()
-            .border_color(rgb(self.palette.border))
+            .border_color(rgb(self.palette.player().border))
             .pt_1()
             .when_else(
                 self.options.video.rate == selected,

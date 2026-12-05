@@ -207,7 +207,7 @@ impl DetailView {
     pub(super) fn timeline(&self, status: &Status, window: &Window, cx: &Context<Self>) -> Div {
         let duration = status.duration;
         use crate::ui::theme::player as color;
-        let accent = rgb(crate::ui::ACCENT);
+        let accent = rgb(self.palette.player().accent);
         let disabled = duration <= 0. || !status.seekable;
         let percent = self.slider.read(cx).percentage().end.clamp(0., 1.);
         let focused = self.progress_focus.is_focused(window);
@@ -486,8 +486,8 @@ impl DetailView {
                 .overflow_hidden()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(self.palette.border))
-                .bg(rgb(self.palette.surface))
+                .border_color(rgb(self.palette.player().border))
+                .bg(rgb(self.palette.player().surface))
                 .shadow_md()
                 .children(picture)
                 .child(
@@ -495,7 +495,7 @@ impl DetailView {
                         .px_2()
                         .py_1()
                         .text_xs()
-                        .text_color(rgb(self.palette.ink))
+                        .text_color(rgb(self.palette.player().ink))
                         .truncate()
                         .child(caption),
                 ),

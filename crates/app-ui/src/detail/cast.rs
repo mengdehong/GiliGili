@@ -233,7 +233,7 @@ impl DetailView {
     }
 
     pub(super) fn cast_panel(&self, cx: &Context<Self>) -> Option<Div> {
-        let palette = self.palette;
+        let palette = self.palette.player();
         let busy = self.cast.pending.is_some();
         let (protocol, discovery) = self.cast.discovery.as_ref()?;
         let protocol = *protocol;

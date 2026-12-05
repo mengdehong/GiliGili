@@ -16,8 +16,8 @@ use app_core::{
     video::{AiSummary, CoinAmount, NotePage, Vote},
 };
 use gpui_kit::{
-    Anchor, AnyElement, Context, Div, Entity, FocusHandle, Focusable, FontWeight, ObjectFit,
-    Pixels, RenderImage, Stateful, Subscription, Window,
+    Anchor, AnyElement, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Pixels,
+    RenderImage, Stateful, Subscription, Window,
     assets::IconName,
     base::Button as SurfaceButton,
     canvas,
@@ -583,10 +583,7 @@ impl DetailView {
                                             .h(px(cover_height))
                                             .rounded_md()
                                             .overflow_hidden()
-                                            .child(ui::cover(
-                                                card.cover.as_ref(),
-                                                ObjectFit::Cover,
-                                            )),
+                                            .child(ui::video_cover(card.cover.as_ref())),
                                     )
                                     .child(
                                         div()
@@ -728,7 +725,7 @@ impl DetailView {
                             .flex_none()
                             .rounded_md()
                             .overflow_hidden()
-                            .child(ui::cover(card.cover.as_ref(), ObjectFit::Cover)),
+                            .child(ui::video_cover(card.cover.as_ref())),
                     )
                     .child(
                         div()

@@ -683,7 +683,7 @@ impl<T: PipSource> Render for MiniPlayer<T> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
         if viewport.width <= Pixels::ZERO || viewport.height <= Pixels::ZERO {
-            return div();
+            return div().into_any_element();
         }
         let rect = if let Some(overlay) = &mut self.overlay {
             let rect = fit(overlay.rect, Bounds::new(Point::default(), viewport));
@@ -696,11 +696,11 @@ impl<T: PipSource> Render for MiniPlayer<T> {
         } else {
             Bounds::new(Point::default(), viewport)
         };
-        let palette = Palette::DARK;
+        let palette = Palette::current(window, cx).player();
         let available = [f32::from(rect.size.width), f32::from(rect.size.height)];
         let Some(source) = self.source.upgrade() else {
             window.remove_window();
-            return div();
+            return div().into_any_element();
         };
         let PipContent { stage, controls } = source.read(cx).pip_content(available, window, cx);
         let (playback, danmaku) = match controls {
@@ -728,7 +728,7 @@ impl<T: PipSource> Render for MiniPlayer<T> {
                 .bg(rgba(ui::theme::player::OVERLAY))
                 .when(!show_tools, |controls| controls.opacity(0.))
         };
-        div()
+        let content = div()
             .size_full()
             .relative()
             .track_focus(&self.focus)
@@ -959,7 +959,8 @@ impl<T: PipSource> Render for MiniPlayer<T> {
                                 }),
                             ),
                     ),
-            )
+            );
+        ui::theme::PlayerTheme::scope(content, cx)
     }
 }
 

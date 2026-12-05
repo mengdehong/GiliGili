@@ -620,7 +620,12 @@ impl MainView {
             .child(button)
             .children((selected && bottom).then(|| bottom_marker(scale, palette)))
             .children((unread > 0).then(|| {
-                Self::message_badge(unread, compact_badge, if bottom { 1. } else { scale })
+                Self::message_badge(
+                    unread,
+                    compact_badge,
+                    if bottom { 1. } else { scale },
+                    palette,
+                )
             }))
     }
 
@@ -931,7 +936,7 @@ impl MainView {
                         .p(px(SEGMENT_INSET * scale))
                         .gap(px(SEGMENT_INSET * scale))
                         .rounded(px(8. * scale))
-                        .bg(rgb(palette.hover))
+                        .bg(cx.theme().tab_bar_segmented)
                         .children(tabs.into_iter().map(|tab| tab.segment(scale, palette, cx)))
                         .into_any_element()
                 })
@@ -1014,7 +1019,7 @@ impl MainView {
             .accessibility_label(label)
     }
 
-    fn message_badge(count: u64, compact: bool, scale: f32) -> Div {
+    fn message_badge(count: u64, compact: bool, scale: f32, palette: Palette) -> Div {
         let max_count = if compact { 9 } else { 99 };
         let height = if compact { 12. } else { 16. };
         div()
@@ -1024,11 +1029,11 @@ impl MainView {
             .min_w(px(height * scale))
             .px(px(if compact { 2. } else { 4. } * scale))
             .rounded(px(4.))
-            .bg(rgb(ui::ACCENT))
+            .bg(rgb(palette.accent))
             .text_size(px(if compact { 9. } else { 11. } * scale))
             .line_height(px(height * scale))
             .text_center()
-            .text_color(rgb(ui::ACCENT_INK))
+            .text_color(rgb(palette.on_accent()))
             .child(if count > max_count {
                 format!("{max_count}+")
             } else {
@@ -1149,8 +1154,12 @@ impl ToolbarTab {
             .text_color(rgb(palette.muted))
             .styles(|styles| {
                 styles.selected(|tab| {
-                    tab.bg(rgb(palette.pressed))
-                        .text_color(rgb(palette.ink))
+                    let tab = if palette.is_dark() {
+                        tab.bg(rgb(palette.pressed))
+                    } else {
+                        gpui_kit::component::tab::light_segment_thumb(tab)
+                    };
+                    tab.text_color(rgb(palette.ink))
                         .font_weight(FontWeight::MEDIUM)
                 })
             })

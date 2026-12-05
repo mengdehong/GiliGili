@@ -293,7 +293,12 @@ impl DetailView {
 
     fn apply_volume_change(&mut self, change: VolumeChange, cx: &mut Context<Self>) {
         if let Some(level) = change.level {
-            if let Playback::Active { player, media_track, .. } = &self.playback {
+            if let Playback::Active {
+                player,
+                media_track,
+                ..
+            } = &self.playback
+            {
                 player.send(Command::SetVolume(level));
                 media_track.update_menu_controls(|controls| controls.muted = level == 0);
             }
@@ -781,7 +786,9 @@ impl DetailView {
         let selection = streams.selection;
         let current = &streams.catalog.video[selection.video];
         let cdn_hosts = streams.catalog.cdn_hosts(selection);
-        let muted = rgb(self.palette.muted);
+        let palette = self.palette.player();
+        let ink = rgb(palette.ink);
+        let muted = rgb(palette.muted);
         let heading = |label| div().text_size(rems(0.85)).text_color(muted).child(label);
         div()
             .flex()
@@ -791,11 +798,7 @@ impl DetailView {
             .when(!self.media.audio_only, |panel| {
                 panel
                     .child(heading("画质"))
-                    .child(quality_select::QualitySelect::new(
-                        streams,
-                        self.palette,
-                        cx,
-                    ))
+                    .child(quality_select::QualitySelect::new(streams, palette, cx))
             })
             .child(
                 div()
@@ -804,7 +807,7 @@ impl DetailView {
                     .gap_1()
                     .pt_1()
                     .when(!self.media.audio_only, |row| {
-                        row.border_t_1().border_color(rgb(self.palette.border))
+                        row.border_t_1().border_color(rgb(palette.border))
                     })
                     .map(|row| {
                         if !streams.catalog.audio.is_empty()
@@ -826,14 +829,14 @@ impl DetailView {
                             .child(self.audio_quality_control(streams, cx))
                         } else {
                             row.child(heading("音质")).child(
-                                stream_track(div(), self.palette).child(
+                                stream_track(div(), palette).child(
                                     div()
                                         .flex()
                                         .items_center()
                                         .h_6()
                                         .px_2()
                                         .text_sm()
-                                        .text_color(muted)
+                                        .text_color(ink)
                                         .child("随视频流"),
                                 ),
                             )
@@ -845,7 +848,7 @@ impl DetailView {
                     div()
                         .pt_1()
                         .border_t_1()
-                        .border_color(rgb(self.palette.border))
+                        .border_color(rgb(palette.border))
                         .child(self.super_resolution_options(cx)),
                 )
             })
@@ -858,7 +861,7 @@ impl DetailView {
                     div()
                         .pt_1()
                         .border_t_1()
-                        .border_color(rgb(self.palette.border))
+                        .border_color(rgb(palette.border))
                         .child(
                             Button::new("quality-cdn")
                                 .ghost()
@@ -875,7 +878,7 @@ impl DetailView {
                                         .min_w_0()
                                         .truncate()
                                         .text_xs()
-                                        .text_color(muted)
+                                        .text_color(ink)
                                         .child(name),
                                 )
                                 .child(
@@ -927,7 +930,7 @@ impl DetailView {
     }
 
     fn quality_segments(&self, id: &'static str) -> Tabs {
-        stream_track(Tabs::new(id).flex().gap(px(2.)), self.palette)
+        stream_track(Tabs::new(id).flex().gap(px(2.)), self.palette.player())
     }
 
     fn quality_segment(
@@ -937,13 +940,8 @@ impl DetailView {
         selected: bool,
         cx: &Context<Self>,
     ) -> Tab {
-        let palette = self.palette;
+        let palette = self.palette.player();
         let ring = cx.theme().ring;
-        let hover = rgb(if selected {
-            palette.accent
-        } else {
-            palette.ink
-        });
         Tab::new(id)
             .selected(selected)
             .flex_1()
@@ -953,15 +951,20 @@ impl DetailView {
             .border_1()
             .border_color(transparent_black())
             .text_sm()
-            .text_color(rgb(palette.muted))
+            .text_color(rgb(palette.ink))
             .styles(|styles| {
                 styles.selected(|tab| {
                     tab.bg(rgb(palette.popover))
                         .border_color(rgb(palette.border).opacity(0.75))
-                        .text_color(rgb(palette.accent))
                 })
             })
-            .hover(move |tab| tab.text_color(hover))
+            .hover(move |tab| {
+                if selected {
+                    tab
+                } else {
+                    tab.bg(rgb(palette.ink).opacity(0.08))
+                }
+            })
             .focus_visible(move |tab| tab.border_color(ring))
             .child(div().min_w_0().truncate().child(label.to_owned()))
     }
@@ -983,7 +986,7 @@ impl DetailView {
         let preferred = CdnKind::Video.preferred(&cx.global::<CurrentSettings>().0.media);
         let lines =
             CdnLines::new(hosts.iter().map(String::as_str), &self.media.cdn_probe).compact();
-        let muted = rgb(self.palette.muted);
+        let muted = rgb(self.palette.player().muted);
         div()
             .flex()
             .flex_col()
@@ -992,7 +995,7 @@ impl DetailView {
                 div()
                     .pb_1()
                     .border_b_1()
-                    .border_color(rgb(self.palette.border))
+                    .border_color(rgb(self.palette.player().border))
                     .child(
                         Button::new("cdn-back")
                             .ghost()
@@ -1015,7 +1018,7 @@ impl DetailView {
                 ui::player::menu_choice(
                     "cdn-auto",
                     selected.is_none(),
-                    self.palette,
+                    self.palette.player(),
                     div().child("自动选择线路"),
                 )
                 .accessibility_label("自动选择线路")
@@ -1027,7 +1030,7 @@ impl DetailView {
             )
             .children(
                 lines
-                    .choices(selected, preferred, self.palette)
+                    .choices(selected, preferred, self.palette.player())
                     .map(|(host, button)| {
                         let choice = CdnChoice::Host(host.to_owned());
                         button.on_click(cx.listener(move |view, _, window, cx| {
@@ -1035,7 +1038,13 @@ impl DetailView {
                         }))
                     }),
             )
-            .child(lines.current_line(current, preferred, CdnKind::Video, self.palette, cx))
+            .child(lines.current_line(
+                current,
+                preferred,
+                CdnKind::Video,
+                self.palette.player(),
+                cx,
+            ))
     }
 
     fn super_resolution_options(&self, cx: &Context<Self>) -> Div {
@@ -1046,7 +1055,7 @@ impl DetailView {
         };
         let available = self.media_prefs.hardware != HardwareDecode::Off
             && status.is_none_or(|status| status.supports_super_resolution);
-        let muted = rgb(self.palette.muted);
+        let muted = rgb(self.palette.player().muted);
         div()
             .flex()
             .flex_col()

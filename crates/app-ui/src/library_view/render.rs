@@ -32,7 +32,7 @@ impl LibraryView {
             LibraryList::History => row.filter(self.history_filter(cx)),
             LibraryList::WatchLater => {
                 let filters = [WatchLaterFilter::All, WatchLaterFilter::Unfinished];
-                let filter = segmented_filter("watch-later-filter", cx)
+                let filter = segmented_filter("watch-later-filter")
                     .children(["全部", "未看完"])
                     .selected_index(usize::from(
                         self.watch_later.filter == WatchLaterFilter::Unfinished,
@@ -98,7 +98,7 @@ impl LibraryView {
             .position(|category| *category == self.history_category)
             .unwrap_or(0);
         if categories.len() <= 4 {
-            segmented_filter("history-filter", cx)
+            segmented_filter("history-filter")
                 .children(labels)
                 .selected_index(selected)
                 .on_click(cx.listener(move |view, &index: &usize, _, cx| {

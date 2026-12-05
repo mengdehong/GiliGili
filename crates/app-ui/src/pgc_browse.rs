@@ -10,7 +10,7 @@ use app_core::{
     },
 };
 use gpui_kit::{
-    Anchor, App, Context, Div, FontWeight, ObjectFit, Window,
+    Anchor, App, Context, Div, FontWeight, Window,
     assets::IconName,
     component::{
         button::{Button, ButtonVariants},
@@ -989,7 +989,7 @@ impl MainView {
             .relative()
             .w_full()
             .h(layout.cover)
-            .child(ui::cover(card.cover.as_ref(), ObjectFit::Cover))
+            .child(ui::video_cover(card.cover.as_ref()))
             .children(card.badge.as_ref().map(|badge| {
                 let vip = badge.contains("会员");
                 let mut badge = ui::badge(
