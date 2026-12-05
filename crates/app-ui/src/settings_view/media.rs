@@ -149,7 +149,7 @@ impl MainView {
             if cfg!(target_os = "linux") {
                 "根据 NetworkManager 报告的计量连接自动切换。"
             } else {
-                "自动切换在此平台使用常规预设。"
+                ""
             },
             div()
                 .min_w_0()
@@ -163,8 +163,8 @@ impl MainView {
                     choice(
                         "media-network",
                         NETWORK_STRATEGY,
-                        NetworkProfile::ALL,
-                        (prefs.network, prefs.network.label()),
+                        NetworkProfile::CHOICES.iter().copied(),
+                        prefs.network.selected_choice(),
                         |view, value, window, cx| {
                             view.edit_settings(window, cx, |settings| {
                                 settings.media.network = value
@@ -266,19 +266,6 @@ impl MainView {
                     |view, value, window, cx| {
                         view.edit_settings(window, cx, |settings| settings.media.sync = value)
                     },
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            (
-                Card::PlaybackAdvanced,
-                "音频跟随视频 CDN",
-                "",
-                self.settings_toggle(
-                    "audio-cdn",
-                    "音频跟随视频 CDN",
-                    prefs.audio_follows_cdn,
-                    |settings| &mut settings.media.audio_follows_cdn,
                     cx,
                 )
                 .into_any_element(),

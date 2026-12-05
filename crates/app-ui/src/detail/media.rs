@@ -189,12 +189,11 @@ impl MediaState {
 
     fn online_source(&self, prefs: &MediaPrefs) -> Option<media_core::source::Media> {
         let streams = self.streams.as_ref()?;
-        Some(streams.catalog.media(
-            streams.selection,
-            self.cdn_host(prefs),
-            prefs.audio_follows_cdn,
-            self.audio_only,
-        ))
+        Some(
+            streams
+                .catalog
+                .media(streams.selection, self.cdn_host(prefs), self.audio_only),
+        )
     }
 
     fn cdn_host<'a>(&'a self, prefs: &'a MediaPrefs) -> Option<&'a str> {

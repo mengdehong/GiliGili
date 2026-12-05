@@ -249,23 +249,14 @@ impl StreamCatalog {
             .map(|(index, _)| index)
     }
 
-    pub fn media(
-        &self,
-        selection: Selection,
-        host: Option<&str>,
-        audio_follows: bool,
-        audio_only: bool,
-    ) -> Media {
+    pub fn media(&self, selection: Selection, host: Option<&str>, audio_only: bool) -> Media {
         let audio = selection.audio.and_then(|index| self.audio.get(index));
-        let audio_host = host.filter(|_| audio_follows);
         let mut candidates = Vec::new();
         if let Some(audio) = audio.filter(|_| audio_only) {
-            candidates.extend(
-                preferred_urls(&audio.urls, audio_host).map(|url| MediaCandidate {
-                    url: url.clone(),
-                    audio: None,
-                }),
-            );
+            candidates.extend(preferred_urls(&audio.urls, host).map(|url| MediaCandidate {
+                url: url.clone(),
+                audio: None,
+            }));
         } else if let Some(video) = self.video.get(selection.video) {
             let mut video_urls: Vec<_> = video
                 .sources
@@ -280,8 +271,8 @@ impl StreamCatalog {
                 video_urls.sort_by_key(|(first, _, _)| url_host(first).as_deref() != host);
             }
             for (first, url, separate_audio) in video_urls {
-                let audio_host = audio_follows.then(|| url_host(first)).flatten();
                 if let Some(track) = audio.filter(|_| separate_audio) {
+                    let audio_host = url_host(first);
                     candidates.extend(preferred_urls(&track.urls, audio_host.as_deref()).map(
                         |audio| MediaCandidate {
                             url: url.clone(),

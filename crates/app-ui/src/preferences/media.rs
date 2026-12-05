@@ -17,18 +17,21 @@ pub enum NetworkProfile {
 }
 
 impl NetworkProfile {
-    pub const ALL: [(Self, &'static str); 3] = [
-        (Self::Automatic, Self::Automatic.label()),
-        (Self::Regular, Self::Regular.label()),
-        (Self::Cellular, Self::Cellular.label()),
+    const REGULAR_CHOICE: (Self, &'static str) = (Self::Regular, "仅常规");
+
+    pub const CHOICES: &'static [(Self, &'static str)] = &[
+        #[cfg(target_os = "linux")]
+        (Self::Automatic, "自动切换"),
+        Self::REGULAR_CHOICE,
+        (Self::Cellular, "仅蜂窝"),
     ];
 
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Automatic => "自动切换",
-            Self::Regular => "仅常规",
-            Self::Cellular => "仅蜂窝",
-        }
+    pub fn selected_choice(self) -> (Self, &'static str) {
+        Self::CHOICES
+            .iter()
+            .copied()
+            .find(|(profile, _)| *profile == self)
+            .unwrap_or(Self::REGULAR_CHOICE)
     }
 
     fn is_cellular(self) -> bool {
@@ -112,7 +115,6 @@ pub struct MediaPrefs {
     pub cdn_host: Option<String>,
     pub live_cdn: Option<String>,
     pub live_display: LiveDisplay,
-    pub audio_follows_cdn: bool,
     pub vod_buffer: Buffer,
     pub live_buffer: Buffer,
     pub sync: VideoSync,
@@ -196,7 +198,6 @@ impl Default for MediaPrefs {
             cdn_host: None,
             live_cdn: None,
             live_display: LiveDisplay::default(),
-            audio_follows_cdn: true,
             vod_buffer: Buffer::VOD,
             live_buffer: Buffer::LIVE,
             sync: VideoSync::Audio,

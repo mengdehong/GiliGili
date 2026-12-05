@@ -608,14 +608,21 @@ mod tests {
             &[],
         );
 
-        let follows = catalog.media(selected, Some("mirror.example"), true, false);
+        let follows = catalog.media(selected, Some("mirror.example"), false);
         assert_eq!(follows.candidates[0].url, mirror);
         assert_eq!(follows.candidates[0].audio.as_deref(), Some(mirror_audio));
         assert_eq!(follows.candidates[1].url, mirror);
         assert_eq!(follows.candidates[1].audio.as_deref(), Some(audio));
 
-        let independent = catalog.media(selected, Some("mirror.example"), false, false);
-        assert_eq!(independent.candidates[0].url, mirror);
-        assert_eq!(independent.candidates[0].audio.as_deref(), Some(audio));
+        let audio_only = catalog.media(selected, Some("mirror.example"), true);
+        assert_eq!(audio_only.candidates.len(), 2);
+        assert_eq!(audio_only.candidates[0].url, mirror_audio);
+        assert_eq!(audio_only.candidates[1].url, audio);
+        assert!(
+            audio_only
+                .candidates
+                .iter()
+                .all(|candidate| candidate.audio.is_none())
+        );
     }
 }
