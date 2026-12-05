@@ -3,7 +3,7 @@ use std::{num::NonZeroU64, ops::Range, sync::LazyLock};
 use app_core::dynamics::{DynamicId, Post, Segment, Topic};
 use gpui_kit::{
     App, Bounds, Context, HighlightStyle, InteractiveText, ObjectFit, StyledText, WeakEntity,
-    Window, canvas, div, point, prelude::*, px, rgb, size, transparent_black,
+    Window, canvas, div, point, prelude::*, px, rgb, size,
 };
 use regex::Regex;
 use url::Url;
@@ -109,7 +109,7 @@ impl RenderOnce for BodyText {
                 highlights.push((
                     range,
                     HighlightStyle {
-                        color: Some(transparent_black()),
+                        fade_out: Some(1.),
                         ..Default::default()
                     },
                 ));
