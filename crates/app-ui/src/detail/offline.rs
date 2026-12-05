@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use crate::{
     download_panel::DownloadPanel,
-    downloads::{self, Refreshed},
+    downloads::{self, RefreshRequest, Refreshed},
     ui::Load,
 };
 
@@ -306,6 +306,8 @@ impl DetailView {
         let key = cached.playlist.current().clone();
         let current = cached.playlist.current_index();
         let busy = queue.refreshing();
+        let has_clips = !self.cached_audio() && !cached.info.clips.is_empty();
+        let notice = queue.player_refresh_notice(&key);
         div()
             .flex()
             .flex_col()
@@ -336,20 +338,15 @@ impl DetailView {
                             )
                             .disabled(busy)
                             .on_click(cx.listener(
-                                move |_, _, window, cx| {
+                                move |_, _, _, cx| {
                                     downloads::global(cx).update(cx, |queue, cx| {
-                                        queue.refresh(
-                                            std::slice::from_ref(&key),
-                                            &[UpdateKind::Danmaku],
-                                            window.window_handle(),
-                                            cx,
-                                        )
+                                        queue.refresh(RefreshRequest::PlayerDanmaku(&key), cx)
                                     });
                                 },
                             )),
                         )
                     })
-                    .when(!self.cached_audio(), |row| {
+                    .when(has_clips, |row| {
                         row.child(
                             self.tool_button(
                                 "cached-clips",
@@ -366,34 +363,30 @@ impl DetailView {
                         )
                     }),
             )
-            .when(cached.clips_open, |body| {
-                body.child(
-                    flow()
-                        .when(cached.info.clips.is_empty(), |row| {
-                            row.child(div().text_sm().child("暂无空降片段"))
-                        })
-                        .children(cached.info.clips.iter().enumerate().map(|(index, marker)| {
-                            let start = marker.start;
-                            Button::new(("cached-clip", index))
-                                .ghost()
-                                .label(format!(
-                                    "{} · {} 至 {}",
-                                    marker.title,
-                                    timestamp(start),
-                                    timestamp(marker.end)
-                                ))
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.seek_to(start);
-                                    cx.notify();
-                                }))
-                        })),
-                )
+            .when(cached.clips_open && has_clips, |body| {
+                body.child(flow().children(cached.info.clips.iter().enumerate().map(
+                    |(index, marker)| {
+                        let start = marker.start;
+                        Button::new(("cached-clip", index))
+                            .ghost()
+                            .label(format!(
+                                "{} · {} 至 {}",
+                                marker.title,
+                                timestamp(start),
+                                timestamp(marker.end)
+                            ))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.seek_to(start);
+                                cx.notify();
+                            }))
+                    },
+                )))
             })
-            .children(queue.notice.as_ref().map(|notice| {
+            .children(notice.map(|notice| {
                 div()
                     .text_sm()
                     .text_color(rgb(self.palette.muted))
-                    .child(notice.clone())
+                    .child(notice.to_owned())
             }))
             .when(cached.playlist.entries().len() > 1, |body| {
                 body.child(

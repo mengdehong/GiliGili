@@ -7,10 +7,7 @@ use app_core::{
         TransferEvent, UpdateKind,
     },
 };
-use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Context, Entity, EventEmitter, Global, Task,
-    component::WindowExt,
-};
+use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Global, Task};
 
 struct GlobalDownloads(Entity<Downloads>);
 
@@ -33,6 +30,26 @@ pub fn cache_path(path: Option<&PathBuf>, cx: &App) -> Result<PathBuf, String> {
 pub struct Refreshed {
     pub key: Key,
     pub kind: UpdateKind,
+}
+
+pub(crate) enum RefreshRequest<'a> {
+    CachePage {
+        keys: &'a [Key],
+        kinds: &'a [UpdateKind],
+    },
+    PlayerDanmaku(&'a Key),
+}
+
+#[derive(PartialEq)]
+enum RefreshSource {
+    CachePage,
+    Player(Key),
+}
+
+struct Refresh {
+    source: RefreshSource,
+    notice: String,
+    task: Option<Task<()>>,
 }
 
 enum Queue {
@@ -61,7 +78,7 @@ pub struct Downloads {
     queue: Queue,
     scheduler: Scheduler,
     transfer: Option<Task<()>>,
-    refresh: Option<Task<()>>,
+    refresh: Option<Refresh>,
     media: BTreeMap<Key, MediaAvailability>,
     media_check: Option<Task<()>>,
     pub notice: Option<String>,
@@ -366,21 +383,41 @@ impl Downloads {
     }
 
     pub fn refreshing(&self) -> bool {
-        self.refresh.is_some()
+        self.refresh
+            .as_ref()
+            .is_some_and(|refresh| refresh.task.is_some())
     }
 
-    pub fn refresh(
-        &mut self,
-        keys: &[Key],
-        kinds: &[UpdateKind],
-        window: AnyWindowHandle,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn cache_refresh_notice(&self) -> Option<&str> {
+        self.refresh
+            .as_ref()
+            .filter(|refresh| refresh.source == RefreshSource::CachePage)
+            .map(|refresh| refresh.notice.as_str())
+    }
+
+    pub(crate) fn player_refresh_notice(&self, key: &Key) -> Option<&str> {
+        self.refresh
+            .as_ref()
+            .filter(
+                |refresh| matches!(&refresh.source, RefreshSource::Player(source) if source == key),
+            )
+            .map(|refresh| refresh.notice.as_str())
+    }
+
+    pub(crate) fn refresh(&mut self, request: RefreshRequest<'_>, cx: &mut Context<Self>) {
         if self.refreshing() {
             return;
         }
         let Queue::Ready(queue) = &self.queue else {
             return;
+        };
+        let (source, keys, kinds) = match request {
+            RefreshRequest::CachePage { keys, kinds } => (RefreshSource::CachePage, keys, kinds),
+            RefreshRequest::PlayerDanmaku(key) => (
+                RefreshSource::Player(key.clone()),
+                std::slice::from_ref(key),
+                &[UpdateKind::Danmaku][..],
+            ),
         };
         let items = Scheduler::refresh_entries(queue.as_ref(), keys);
         if items.is_empty() {
@@ -389,8 +426,7 @@ impl Downloads {
         let kinds = kinds.to_vec();
         let api = crate::application(cx);
         let total = items.len() * kinds.len();
-        self.notice = Some(format!("正在更新缓存资料 · 0 / {total}"));
-        self.refresh = Some(cx.spawn(async move |this, cx| {
+        let task = cx.spawn(async move |this, cx| {
             let (sender, receiver) = async_channel::unbounded();
             cx.background_executor()
                 .spawn(async move {
@@ -411,16 +447,22 @@ impl Downloads {
                 .detach();
             let mut done = 0;
             let mut failed = 0;
-            let mut first = None;
             while let Ok((key, kind, result)) = receiver.recv().await {
                 done += 1;
                 if this
                     .update(cx, |view, cx| {
-                        if let Err(error) = view.finish_refresh(&key, kind, result, cx) {
+                        if view.finish_refresh(&key, kind, result, cx).is_err() {
                             failed += 1;
-                            first.get_or_insert_with(|| format!("{}：{error}", kind.label()));
+                            eprintln!(
+                                "更新缓存资料失败：{}，{}，{}",
+                                key.bvid,
+                                key.cid,
+                                kind.label()
+                            );
                         }
-                        view.notice = Some(format!("正在更新缓存资料 · {done} / {total}"));
+                        if let Some(refresh) = &mut view.refresh {
+                            refresh.notice = format!("正在更新缓存资料 · {done} / {total}");
+                        }
                         cx.notify();
                     })
                     .is_err()
@@ -429,22 +471,22 @@ impl Downloads {
                 }
             }
             let _ = this.update(cx, |view, cx| {
-                view.refresh.take();
-                view.notice = match first {
-                    Some(error) => Some(format!(
-                        "已更新 {} 项，{failed} 项失败。{error}",
-                        done - failed
-                    )),
-                    None => {
-                        let _ = window.update(cx, |_, window, cx| {
-                            window.push_notification(format!("已更新 {done} 项缓存资料。"), cx);
-                        });
-                        None
-                    }
-                };
+                if let Some(refresh) = &mut view.refresh {
+                    refresh.task = None;
+                    refresh.notice = match failed {
+                        0 => format!("已更新 {done} 项缓存资料"),
+                        failed if failed == done => "缓存资料更新失败".into(),
+                        failed => format!("已更新 {} 项，{failed} 项失败", done - failed),
+                    };
+                }
                 cx.notify();
             });
-        }));
+        });
+        self.refresh = Some(Refresh {
+            source,
+            notice: format!("正在更新缓存资料 · 0 / {total}"),
+            task: Some(task),
+        });
         cx.notify();
     }
 
@@ -462,5 +504,55 @@ impl Downloads {
             kind,
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU64;
+
+    use app_core::{links::Bvid, offline::Kind};
+
+    use super::*;
+
+    #[test]
+    fn refresh_feedback_stays_with_its_origin() {
+        let mut downloads = Downloads {
+            root: Ok(PathBuf::new()),
+            queue: Queue::Failed(String::new()),
+            scheduler: Scheduler::default(),
+            transfer: None,
+            refresh: None,
+            media: BTreeMap::new(),
+            media_check: None,
+            notice: None,
+        };
+        let first = Key {
+            bvid: Bvid::parse("BV1xx411c7mD").unwrap(),
+            cid: NonZeroU64::MIN,
+            kind: Kind::Video,
+        };
+        let second = Key {
+            cid: NonZeroU64::new(2).unwrap(),
+            ..first.clone()
+        };
+
+        downloads.refresh = Some(Refresh {
+            source: RefreshSource::CachePage,
+            notice: "批量更新失败".into(),
+            task: None,
+        });
+        assert_eq!(downloads.cache_refresh_notice(), Some("批量更新失败"));
+        assert_eq!(downloads.player_refresh_notice(&first), None);
+
+        downloads.refresh = Some(Refresh {
+            source: RefreshSource::Player(first.clone()),
+            notice: "弹幕更新失败".into(),
+            task: None,
+        });
+        assert_eq!(downloads.player_refresh_notice(&first), Some("弹幕更新失败"));
+        assert_eq!(downloads.player_refresh_notice(&second), None);
+        assert_eq!(downloads.cache_refresh_notice(), None);
+        assert!(!downloads.refreshing());
     }
 }

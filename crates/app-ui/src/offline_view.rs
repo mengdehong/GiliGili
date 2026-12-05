@@ -304,15 +304,16 @@ impl MainView {
                 cx,
             )
         };
+        let notices = [queue.notice.as_deref(), queue.cache_refresh_notice()];
         page::PageLayout::new(
             scroll,
             header,
             content
-                .children(queue.notice.as_ref().map(|notice| {
+                .children(notices.into_iter().flatten().map(|notice| {
                     div()
                         .text_sm()
                         .text_color(rgb(palette.muted))
-                        .child(notice.clone())
+                        .child(notice.to_owned())
                 }))
                 .child(list),
         )
@@ -1022,18 +1023,30 @@ fn metadata_details(info: std::io::Result<Metadata>, palette: Palette) -> Div {
 fn refresh_items(menu: PopupMenu, keys: &[Key]) -> PopupMenu {
     let all = keys.to_vec();
     let menu = menu.item(
-        PopupMenuItem::new("更新全部资料").on_click(move |_, window, cx| {
+        PopupMenuItem::new("更新全部资料").on_click(move |_, _, cx| {
             downloads::global(cx).update(cx, |queue, cx| {
-                queue.refresh(&all, &UpdateKind::ALL, window.window_handle(), cx)
+                queue.refresh(
+                    downloads::RefreshRequest::CachePage {
+                        keys: &all,
+                        kinds: &UpdateKind::ALL,
+                    },
+                    cx,
+                )
             });
         }),
     );
     UpdateKind::ALL.into_iter().fold(menu, |menu, kind| {
         let keys = keys.to_vec();
         menu.item(
-            PopupMenuItem::new(format!("更新{}", kind.label())).on_click(move |_, window, cx| {
+            PopupMenuItem::new(format!("更新{}", kind.label())).on_click(move |_, _, cx| {
                 downloads::global(cx).update(cx, |queue, cx| {
-                    queue.refresh(&keys, &[kind], window.window_handle(), cx)
+                    queue.refresh(
+                        downloads::RefreshRequest::CachePage {
+                            keys: &keys,
+                            kinds: &[kind],
+                        },
+                        cx,
+                    )
                 });
             }),
         )
