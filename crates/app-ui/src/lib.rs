@@ -1275,17 +1275,15 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !season
-            .selected
-            .is_some_and(|(section, index)| season.sections[section].episodes[index].bvid.is_some())
-        {
-            self.playback_link_status = Some(format!("{} 暂无可播放分集。", season.title));
+        let title = season.title.clone();
+        let Some(playback) = detail::SeasonPlayback::new(season) else {
+            self.playback_link_status = Some(format!("{title} 暂无可播放分集。"));
             cx.notify();
             return;
-        }
+        };
         self.leave_current(window, cx);
         let detail = cx.new(|cx| {
-            let mut detail = DetailView::season(season, start, self.timer.clone(), window, cx);
+            let mut detail = DetailView::season(playback, start, self.timer.clone(), window, cx);
             detail.set_danmaku_preferences(self.settings.danmaku.clone(), None, cx);
             detail
         });

@@ -44,7 +44,7 @@ pub(crate) enum SeasonEvent {
     SignIn,
 }
 
-pub(super) struct SeasonPlayback {
+pub(crate) struct SeasonPlayback {
     pub(super) work: Season,
     pub(super) section: usize,
     pub(super) shown_section: usize,
@@ -62,9 +62,10 @@ struct Follow {
 }
 
 impl SeasonPlayback {
-    pub(super) fn new(work: Season) -> Option<(Self, VideoLink)> {
+    pub(crate) fn new(work: Season) -> Option<(Self, VideoLink)> {
         let (section, index) = work.selected?;
-        let link = work.sections[section].episodes[index].video_link()?;
+        let episode = work.sections.get(section)?.episodes.get(index)?;
+        let link = episode.video_link()?;
         let queue = Self::queue(&work, section, index, Order::Forward)?;
         Some((
             Self {
@@ -695,5 +696,59 @@ impl DetailView {
                     .is_preview()
                     .then_some("该视频为专属视频，仅提供试看。")
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_core::{links::Bvid, pgc::EpisodeSection};
+
+    #[test]
+    fn season_playback_requires_an_available_selection() {
+        for (selected, available) in [
+            (Some((0, 0)), true),
+            (None, false),
+            (Some((1, 0)), false),
+            (Some((0, 1)), false),
+        ] {
+            let work = Season {
+                id: NonZeroU64::MIN,
+                kind: SeasonKind::Anime,
+                media_id: None,
+                title: "Season".into(),
+                subtitle: None,
+                description: String::new(),
+                cover: None,
+                areas: Vec::new(),
+                styles: Vec::new(),
+                rating: None,
+                stats: Default::default(),
+                update: None,
+                published: None,
+                seasons: Vec::new(),
+                sections: vec![EpisodeSection {
+                    title: "Episodes".into(),
+                    episodes: vec![SeasonEpisode {
+                        id: NonZeroU64::MIN,
+                        title: "Episode".into(),
+                        cover: None,
+                        badge: None,
+                        preview: None,
+                        aid: None,
+                        bvid: Some(Bvid::from_aid(NonZeroU64::MIN).unwrap()),
+                        cid: None,
+                        duration_ms: 0,
+                    }],
+                }],
+                selected,
+                owner: None,
+            };
+            assert_eq!(
+                SeasonPlayback::new(work).is_some(),
+                available,
+                "{selected:?}"
+            );
+        }
     }
 }

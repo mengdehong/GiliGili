@@ -50,7 +50,7 @@ use app_core::{
     comments::{Content, Subject, SubjectKind},
     history::{PlaybackSettings, ResumePoint},
     links::{Bvid, CommentAnchor, VideoId, VideoLink},
-    pgc::{Season, SeasonLink},
+    pgc::SeasonLink,
     streams::StreamOptions,
 };
 
@@ -96,8 +96,7 @@ use media_core::{
     source::Source,
 };
 use offline::CachedPlayback;
-pub(crate) use pgc::SeasonEvent;
-use pgc::SeasonPlayback;
+pub(crate) use pgc::{SeasonEvent, SeasonPlayback};
 use screenshot::Screenshot;
 use seek::SeekInput;
 use segments::Segments;
@@ -487,14 +486,13 @@ impl DetailView {
         view
     }
 
-    pub fn season(
-        work: Season,
+    pub(crate) fn season(
+        (season, mut link): (SeasonPlayback, VideoLink),
         start: Option<Duration>,
         timer: Entity<shutdown::Timer>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (season, mut link) = SeasonPlayback::new(work).expect("season has a selected video");
         link.start = start;
         let mut view = Self::build(
             DetailSource::Video(link),
