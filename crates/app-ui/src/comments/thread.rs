@@ -1,6 +1,5 @@
 use std::{
     cell::{Cell, RefCell},
-    cmp::Reverse,
     collections::{HashMap, HashSet},
     num::NonZeroU32,
 };
@@ -100,8 +99,7 @@ impl Thread {
             None => Selection::None,
         };
         let scan = self.target.is_some() || self.sort == Sort::Hot || self.mode != ThreadMode::List;
-        data.items
-            .sort_by_key(|item| Reverse((item.posted_at, item.id)));
+        Sort::New.sort_replies(&mut data.items);
         (data.next.filter(|_| scan), selection)
     }
 
@@ -144,7 +142,7 @@ impl Thread {
             .filter(|row| context || visible(row))
             .collect();
         if self.sort == Sort::Hot {
-            items.sort_by_key(|item| Reverse((item.likes, item.posted_at, item.id)));
+            items.sort_by_key(|item| self.sort.reply_order(item));
         }
         match self.mode {
             ThreadMode::List => items

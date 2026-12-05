@@ -208,15 +208,27 @@ pub(crate) fn offer_login<T: 'static>(
     cx: &mut Context<T>,
     resume: impl FnOnce(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) {
-    let prompt = window.prompt(
-        PromptLevel::Warning,
-        "需要有效的哔哩哔哩登录",
-        Some("登录后将继续刚才的操作。"),
-        &["重新登录", "取消"],
-        cx,
-    );
+    let (answer, prompt) = async_channel::bounded(1);
+    window.open_alert_dialog(cx, move |dialog, _, _| {
+        let confirmed = answer.clone();
+        let dismissed = answer.clone();
+        dialog
+            .confirm()
+            .centered()
+            .title("需要重新登录哔哩哔哩")
+            .description("登录后将继续刚才的操作。")
+            .ok_text("重新登录")
+            .cancel_text("取消")
+            .on_ok(move |_, _, _| {
+                let _ = confirmed.try_send(true);
+                true
+            })
+            .on_close(move |_, _, _| {
+                let _ = dismissed.try_send(false);
+            })
+    });
     cx.spawn_in(window, async move |view, cx| {
-        if prompt.await.ok() == Some(0) {
+        if prompt.recv().await == Ok(true) {
             let _ = view.update_in(cx, |_, window, cx| {
                 login_and_resume(target, window, cx, resume)
             });

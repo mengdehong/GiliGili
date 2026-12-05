@@ -1,12 +1,19 @@
 pub(crate) mod chrome;
+mod subpages;
 pub(crate) mod swipe;
 
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
+use app_core::messages::NoticeKind;
 use gpui_kit::{Entity, Subscription, assets::IconName};
 use serde::{Deserialize, Serialize};
 
-use crate::{detail::DetailView, preferences::NavigationPrefs};
+use crate::{
+    detail::DetailView, preferences::NavigationPrefs, settings_view::Section as SettingsSection,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -119,7 +126,7 @@ impl HomeTab {
         match self {
             Self::Recommend => "推荐",
             Self::Popular => "热门",
-            Self::Ranking => "分区",
+            Self::Ranking => "排行",
             Self::Film => "影视",
         }
     }
@@ -202,10 +209,18 @@ impl MineTab {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum MessageTab {
+    Inbox,
+    Notices(NoticeKind),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
     Home(HomeTab),
     Section(Destination),
     Mine(MineTab),
+    Messages(MessageTab),
+    Settings(SettingsSection),
 }
 
 impl Page {
@@ -214,6 +229,8 @@ impl Page {
             Self::Home(_) => Destination::Home,
             Self::Section(destination) => destination,
             Self::Mine(_) => Destination::Me,
+            Self::Messages(_) => Destination::Messages,
+            Self::Settings(_) => Destination::Settings,
         }
     }
 }
@@ -261,9 +278,37 @@ impl Route {
 }
 
 pub struct History {
-    routes: Vec<Route>,
+    routes: Vec<Visit>,
     current: usize,
     home_pages: HashMap<HomeTab, Rc<crate::PageState>>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum Subpage {
+    Browse(crate::browse_nav::BrowseSubpage),
+    Dynamics(crate::dynamics_view::FeedTab),
+    Mine(crate::mine::MineSubpage),
+    Space(crate::space_view::SpaceSubpage),
+}
+
+impl Subpage {
+    fn belongs_to(&self, route: &Route) -> bool {
+        match (self, route) {
+            (Self::Browse(tab), Route::List(page, _)) => *page == tab.page(),
+            (Self::Mine(tab), Route::List(Page::Mine(page), _)) => *page == tab.page(),
+            (Self::Dynamics(_), Route::Dynamics { .. })
+            | (
+                Self::Space(_),
+                Route::Space { .. } | Route::List(Page::Mine(MineTab::Profile), _),
+            ) => true,
+            _ => false,
+        }
+    }
+}
+
+struct Visit {
+    route: Route,
+    subpage: Option<Subpage>,
 }
 
 impl History {
@@ -278,7 +323,16 @@ impl History {
     }
 
     pub fn current(&self) -> &Route {
-        &self.routes[self.current]
+        &self.routes[self.current].route
+    }
+
+    pub(crate) fn subpage(&self) -> Option<Subpage> {
+        self.routes[self.current].subpage.clone()
+    }
+
+    pub(crate) fn remember_subpage(&mut self, subpage: Subpage) {
+        debug_assert!(subpage.belongs_to(self.current()));
+        self.routes[self.current].subpage.get_or_insert(subpage);
     }
 
     pub(crate) fn home_page(&self, tab: HomeTab) -> Option<&Rc<crate::PageState>> {
@@ -286,10 +340,13 @@ impl History {
     }
 
     pub(crate) fn pages(&self) -> impl Iterator<Item = (Page, &crate::PageState)> {
+        let mut seen = HashSet::new();
         self.routes
             .iter()
-            .filter_map(|route| match route {
-                Route::List(page, state) if !matches!(page, Page::Home(_)) => {
+            .filter_map(move |visit| match &visit.route {
+                Route::List(page, state)
+                    if !matches!(page, Page::Home(_)) && seen.insert(Rc::as_ptr(state)) =>
+                {
                     Some((*page, state.as_ref()))
                 }
                 _ => None,
@@ -302,7 +359,9 @@ impl History {
     }
 
     pub fn route_at_offset(&self, direction: isize) -> Option<&Route> {
-        self.routes.get(self.current.checked_add_signed(direction)?)
+        self.routes
+            .get(self.current.checked_add_signed(direction)?)
+            .map(|visit| &visit.route)
     }
 
     pub fn travel(&mut self, direction: isize) -> bool {
@@ -317,7 +376,7 @@ impl History {
         self.routes[..=self.current]
             .iter()
             .rev()
-            .find_map(|route| match route {
+            .find_map(|visit| match &visit.route {
                 Route::List(page, _) => Some(page.destination()),
                 Route::Favorites { mine: Some(_), .. } => Some(Destination::Me),
                 Route::Live { .. } => Some(Destination::Live),
@@ -332,6 +391,11 @@ impl History {
     }
 
     pub fn push(&mut self, route: Route) {
+        self.push_at(route, None);
+    }
+
+    pub(crate) fn push_at(&mut self, route: Route, subpage: Option<Subpage>) {
+        debug_assert!(subpage.as_ref().is_none_or(|tab| tab.belongs_to(&route)));
         let route = match route {
             Route::List(page @ Page::Home(tab), state) => {
                 Route::List(page, self.home_pages.entry(tab).or_insert(state).clone())
@@ -340,6 +404,54 @@ impl History {
         };
         self.routes.truncate(self.current + 1);
         self.current = self.routes.len();
-        self.routes.push(route);
+        self.routes.push(Visit { route, subpage });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::ScrollHandle;
+
+    use crate::{
+        PageContent, PageState,
+        browse_nav::{BrowseSubpage, PopularTab},
+    };
+
+    use super::*;
+
+    #[test]
+    fn traverses_subpages_before_leaving_their_page_and_replaces_the_forward_branch() {
+        let home = PageState::list(
+            Page::Home(HomeTab::Recommend),
+            ScrollHandle::new(),
+            PageContent::Plain,
+        );
+        let parent = PageState::list(
+            Page::Home(HomeTab::Popular),
+            ScrollHandle::new(),
+            PageContent::Plain,
+        );
+        let popular = |tab| Subpage::Browse(BrowseSubpage::Popular(tab));
+        let mut history = History::new(home);
+        history.push(parent.clone());
+        history.remember_subpage(popular(PopularTab::Videos));
+        history.push_at(parent.clone(), Some(popular(PopularTab::Weekly)));
+        history.push_at(parent.clone(), Some(popular(PopularTab::Classics)));
+
+        assert!(history.travel(-1));
+        assert!(history.subpage() == Some(popular(PopularTab::Weekly)));
+        assert!(history.travel(-1));
+        assert!(history.subpage() == Some(popular(PopularTab::Videos)));
+        assert!(history.travel(-1));
+        assert!(matches!(
+            history.current(),
+            Route::List(Page::Home(HomeTab::Recommend), _)
+        ));
+        assert!(history.travel(1));
+        assert!(history.subpage() == Some(popular(PopularTab::Videos)));
+
+        history.push_at(parent, Some(popular(PopularTab::Classics)));
+        assert!(history.route_at_offset(1).is_none());
+        assert_eq!(history.pages().count(), 2);
     }
 }

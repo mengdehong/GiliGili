@@ -5,7 +5,8 @@ use crate::{
 };
 use http::HeaderValue;
 use std::{
-    collections::BTreeMap,
+    cmp::Reverse,
+    collections::{BTreeMap, HashSet},
     num::{NonZeroU32, NonZeroU64},
     path::Path,
 };
@@ -111,6 +112,168 @@ pub struct Replies {
     pub root: Comment,
     pub items: Vec<Comment>,
     pub next: Option<NonZeroU32>,
+}
+
+impl Sort {
+    pub fn sort_replies(self, replies: &mut [Comment]) {
+        replies.sort_by_key(|reply| self.reply_order(reply));
+    }
+
+    pub fn reply_order(self, reply: &Comment) -> Reverse<(u64, u64, NonZeroU64)> {
+        let likes = match self {
+            Self::Hot => reply.likes,
+            Self::New => 0,
+        };
+        Reverse((likes, reply.posted_at, reply.id))
+    }
+}
+
+pub struct ReplyExport {
+    root: NonZeroU64,
+    replies: Vec<Comment>,
+    next: Option<NonZeroU32>,
+    pages_fetched: usize,
+}
+
+impl ReplyExport {
+    pub const QUICK_LIMIT: u64 = 30;
+    pub const LIMIT: usize = 100;
+    const REQUEST_LIMIT: usize = 10;
+
+    pub fn new(root: &Comment, loaded: Option<&Replies>) -> Self {
+        let (replies, next) = match loaded {
+            Some(loaded) => (loaded.items.clone(), loaded.next),
+            None => (
+                Vec::new(),
+                (root.reply_count > 0).then_some(NonZeroU32::MIN),
+            ),
+        };
+        Self {
+            root: root.id,
+            replies,
+            next,
+            pages_fetched: 0,
+        }
+    }
+
+    pub fn next_page(&self) -> Result<Option<NonZeroU32>, RequestError> {
+        if self.loaded_count() >= Self::LIMIT || self.next.is_none() {
+            return Ok(None);
+        }
+        if self.pages_fetched >= Self::REQUEST_LIMIT {
+            return Err(RequestError::Retryable(
+                "回复分页已达到导出请求上限。".into(),
+            ));
+        }
+        Ok(self.next)
+    }
+
+    pub fn receive(&mut self, page: NonZeroU32, replies: Replies) -> Result<(), RequestError> {
+        if self.next != Some(page)
+            || replies.root.id != self.root
+            || replies.next.is_some_and(|next| next <= page)
+        {
+            return Err(RequestError::InvalidResponse("回复分页有误。".into()));
+        }
+        let mut seen: HashSet<_> = self.replies.iter().map(|reply| reply.id).collect();
+        let remaining = Self::LIMIT.saturating_sub(self.replies.len());
+        self.replies.extend(
+            replies
+                .items
+                .into_iter()
+                .filter(|reply| reply.id != self.root && seen.insert(reply.id))
+                .take(remaining),
+        );
+        self.next = replies.next;
+        self.pages_fetched += 1;
+        Ok(())
+    }
+
+    pub fn loaded_count(&self) -> usize {
+        self.replies.len()
+    }
+
+    pub fn into_rows(self, sort: Sort, mut visible: impl FnMut(&Comment) -> bool) -> Vec<Comment> {
+        let mut replies = self.replies;
+        replies.retain(|row| visible(row));
+        sort.sort_replies(&mut replies);
+        replies.truncate(Self::LIMIT);
+        replies
+    }
+}
+
+#[cfg(test)]
+mod reply_export_tests {
+    use super::*;
+
+    fn comment(id: u64, reply_count: u64) -> Comment {
+        Comment {
+            id: NonZeroU64::new(id).unwrap(),
+            root: None,
+            parent: None,
+            author: Author::default(),
+            message: String::new(),
+            posted_at: id,
+            likes: 200 - id,
+            vote: Vote::None,
+            reply_count,
+            pictures: Vec::new(),
+            emotes: BTreeMap::new(),
+            mentions: BTreeMap::new(),
+            links: BTreeMap::new(),
+            folded: false,
+            pin: None,
+            author_liked: false,
+            commercial: false,
+        }
+    }
+
+    #[test]
+    fn resumes_loaded_replies_without_duplicates_or_reordering_the_view() {
+        let root = comment(1, 3);
+        let page = NonZeroU32::new(2).unwrap();
+        let loaded = Replies {
+            root: root.clone(),
+            items: vec![comment(3, 0), comment(4, 0)],
+            next: Some(page),
+        };
+        let mut export = ReplyExport::new(&root, Some(&loaded));
+        assert_eq!(export.next_page().unwrap(), Some(page));
+        export
+            .receive(
+                page,
+                Replies {
+                    root,
+                    items: vec![comment(2, 0), comment(3, 0), comment(2, 0)],
+                    next: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(export.next_page().unwrap(), None);
+        let rows = export.into_rows(Sort::New, |reply| reply.id.get() != 3);
+        assert_eq!(
+            rows.iter().map(|reply| reply.id.get()).collect::<Vec<_>>(),
+            [4, 2]
+        );
+        assert_eq!(loaded.items.len(), 2);
+        assert_eq!(loaded.next, Some(page));
+    }
+
+    #[test]
+    fn caps_export_after_sorting_loaded_replies() {
+        let root = comment(1, 150);
+        let loaded = Replies {
+            root: root.clone(),
+            items: (2..=151).rev().map(|id| comment(id, 0)).collect(),
+            next: NonZeroU32::new(9),
+        };
+        let export = ReplyExport::new(&root, Some(&loaded));
+        assert_eq!(export.next_page().unwrap(), None);
+        let rows = export.into_rows(Sort::Hot, |_| true);
+        assert_eq!(rows.len(), ReplyExport::LIMIT);
+        assert_eq!(rows.first().unwrap().id.get(), 2);
+        assert_eq!(rows.last().unwrap().id.get(), 101);
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

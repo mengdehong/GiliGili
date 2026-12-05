@@ -20,11 +20,6 @@ use super::Palette;
 const ROW_HEIGHT: Rems = rems(32. / 14.);
 const CONTROL_HEIGHT: Rems = rems(2.);
 
-pub(crate) enum ScrollArrows {
-    Hidden,
-    OnOverflow(Palette),
-}
-
 pub(crate) enum SubTabAlignment {
     Start,
     Center,
@@ -33,7 +28,7 @@ pub(crate) enum SubTabAlignment {
 pub(crate) fn sub_tab_bar(
     id: &'static str,
     tabs: impl IntoIterator<Item = SubTab>,
-    arrows: ScrollArrows,
+    palette: Palette,
     alignment: SubTabAlignment,
 ) -> Tabs {
     let mut selected_item = None;
@@ -43,7 +38,7 @@ pub(crate) fn sub_tab_bar(
         }
         tab.element.selected(tab.selected)
     });
-    let mut strip = ScrollStrip::new(id, tabs, arrows, alignment);
+    let mut strip = ScrollStrip::new(id, tabs, palette, alignment);
     strip.selected_item = selected_item;
     Tabs::new(id).flex().w_full().min_w_0().child(strip)
 }
@@ -158,7 +153,7 @@ impl RenderOnce for FilterBar {
                 .child(ScrollStrip::new(
                     id,
                     self.filters,
-                    ScrollArrows::OnOverflow(palette),
+                    palette,
                     SubTabAlignment::Start,
                 ))
                 .child(
@@ -279,7 +274,7 @@ fn ghost_colors(foreground: u32, palette: Palette, cx: &App) -> ButtonCustomVari
 struct ScrollStrip {
     id: &'static str,
     items: Vec<AnyElement>,
-    arrows: ScrollArrows,
+    palette: Palette,
     alignment: SubTabAlignment,
     selected_item: Option<usize>,
 }
@@ -295,7 +290,7 @@ impl ScrollStrip {
     fn new(
         id: &'static str,
         items: impl IntoIterator<Item = impl IntoElement>,
-        arrows: ScrollArrows,
+        palette: Palette,
         alignment: SubTabAlignment,
     ) -> Self {
         Self {
@@ -304,7 +299,7 @@ impl ScrollStrip {
                 .into_iter()
                 .map(IntoElement::into_any_element)
                 .collect(),
-            arrows,
+            palette,
             alignment,
             selected_item: None,
         }
@@ -366,30 +361,26 @@ impl RenderOnce for ScrollStrip {
             .min_w_0()
             .child(viewport)
             .child(ScrollableMask::vertical_wheel(&scroll));
-        let strip = match self.arrows {
-            ScrollArrows::Hidden => strip,
-            ScrollArrows::OnOverflow(palette) => {
-                let view = window.current_view();
-                let edges = overflow_edges(&scroll);
-                let edge_scroll = scroll.clone();
-                strip
-                    .on_children_prepainted(move |_, window, _| {
-                        if overflow_edges(&edge_scroll) != edges {
-                            window.on_next_frame(move |_, cx| cx.notify(view));
-                        }
-                    })
-                    .children(
-                        edges
-                            .left
-                            .then(|| scroll_arrow(&scroll, Edge::Left, palette)),
-                    )
-                    .children(
-                        edges
-                            .right
-                            .then(|| scroll_arrow(&scroll, Edge::Right, palette)),
-                    )
-            }
-        };
+        let view = window.current_view();
+        let edges = overflow_edges(&scroll);
+        let edge_scroll = scroll.clone();
+        let palette = self.palette;
+        let strip = strip
+            .on_children_prepainted(move |_, window, _| {
+                if overflow_edges(&edge_scroll) != edges {
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+            })
+            .children(
+                edges
+                    .left
+                    .then(|| scroll_arrow(&scroll, Edge::Left, palette)),
+            )
+            .children(
+                edges
+                    .right
+                    .then(|| scroll_arrow(&scroll, Edge::Right, palette)),
+            );
         strip.id(self.id).on_scroll(move |event, window, cx| {
             let delta = event.delta.pixel_delta(window.line_height());
             if event.delta.precise()

@@ -48,11 +48,29 @@ pub enum Screen {
 
 pub enum DynamicsEvent {
     Open(Screen),
+    SelectFeed(FeedTab),
     SignIn,
     User(NonZeroU64),
     Search(String),
     Link(Url),
     Share(ShareCard),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FeedTab {
+    All,
+    Video,
+    Pgc,
+}
+
+impl FeedTab {
+    fn source(self) -> Source {
+        match self {
+            Self::All => Source::All,
+            Self::Video => Source::Video,
+            Self::Pgc => Source::Pgc,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -247,6 +265,7 @@ impl Discussion {
 
 enum Body {
     Feed {
+        tab: FeedTab,
         listing: Listing,
         person: Option<Person>,
         followed: Pages<Person>,
@@ -361,6 +380,7 @@ impl DynamicsView {
     pub fn new(screen: Screen, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let body = match screen {
             Screen::Feed => Body::Feed {
+                tab: FeedTab::All,
                 listing: Listing::new(Source::All),
                 person: None,
                 followed: Pages::default(),
@@ -546,13 +566,14 @@ impl DynamicsView {
             self.composer.take();
         }
         if let Body::Feed {
+            tab,
             listing,
             person,
             followed,
             picker,
         } = &mut self.body
         {
-            *listing = Listing::new(Source::All);
+            *listing = Listing::new(tab.source());
             *person = None;
             *followed = Pages::default();
             *picker = false;
@@ -760,6 +781,26 @@ impl DynamicsView {
             self.scroll.set_offset(Default::default());
         }
         cx.notify();
+    }
+
+    pub(crate) fn feed_tab(&self) -> Option<FeedTab> {
+        match self.body {
+            Body::Feed { tab, .. } => Some(tab),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn restore_feed_tab(&mut self, tab: FeedTab, cx: &mut Context<Self>) {
+        if self.feed_tab() != Some(tab) {
+            self.select_feed_tab(tab, cx);
+        }
+    }
+
+    pub(crate) fn select_feed_tab(&mut self, tab: FeedTab, cx: &mut Context<Self>) {
+        if let Body::Feed { tab: active, .. } = &mut self.body {
+            *active = tab;
+            self.choose_feed(tab.source(), None, cx);
+        }
     }
 
     fn choose_feed(&mut self, source: Source, author: Option<Person>, cx: &mut Context<Self>) {

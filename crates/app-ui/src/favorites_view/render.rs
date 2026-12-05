@@ -25,8 +25,8 @@ use gpui_kit::{
 };
 
 use super::{
-    Confirmation, DetailOrigin, Editor, Event, FavoriteOrder, FavoritesView, Location, NoteKind,
-    Page, Panel, Resources, Tab,
+    Confirmation, DetailOrigin, Editor, Event, FavoriteOrder, FavoritesTab, FavoritesView,
+    Location, NoteKind, Page, Panel, Resources,
     reorder::{Direction, OrderItem, OrderList, OrderRow},
 };
 use crate::{
@@ -53,7 +53,7 @@ impl FavoritesView {
     }
 
     fn tabs(&self, cx: &Context<Self>) -> Tabs {
-        underline_tabs("favorite-tabs").children(Tab::ALL.map(|tab| {
+        underline_tabs("favorite-tabs").children(FavoritesTab::ALL.map(|tab| {
             underline_tab(
                 ("favorite-tab", tab as usize),
                 tab.label(),
@@ -63,10 +63,7 @@ impl FavoritesView {
             .disabled(self.work.is_some())
             .on_click(cx.listener(move |view, _, _, cx| {
                 if view.tab != tab {
-                    view.tab = tab;
-                    view.notice = None;
-                    view.panel = None;
-                    view.first(cx);
+                    cx.emit(Event::SelectTab(tab));
                 }
             }))
         }))
@@ -75,7 +72,7 @@ impl FavoritesView {
     fn category_controls(&self, cx: &Context<Self>) -> Option<TabBar> {
         let disabled = self.work.is_some();
         Some(match self.tab {
-            Tab::Anime | Tab::Films => {
+            FavoritesTab::Anime | FavoritesTab::Films => {
                 let options = FollowStatus::FOLLOWING;
                 segmented_filter("favorite-follow-filters")
                     .children(options.map(|status| {
@@ -95,7 +92,7 @@ impl FavoritesView {
                         }
                     }))
             }
-            Tab::Notes => {
+            FavoritesTab::Notes => {
                 let options = [
                     (NoteKind::Private, "未发布笔记"),
                     (NoteKind::Published, "公开笔记"),
@@ -148,7 +145,7 @@ impl FavoritesView {
         if let Some(filters) = self.category_controls(cx) {
             header = header.filter(filters);
         }
-        if self.tab == Tab::Videos && self.uid.is_some() {
+        if self.tab == FavoritesTab::Videos && self.uid.is_some() {
             let results = match &self.data {
                 Read::Ready(Page::Resources(resources)) if self.source().is_some() => {
                     Some(resources)
@@ -997,10 +994,10 @@ impl FavoritesView {
 
     fn empty(&self) -> Div {
         match self.location {
-            Location::Favorites if self.tab == Tab::Videos && !self.keyword.is_empty() => {
+            Location::Favorites if self.tab == FavoritesTab::Videos && !self.keyword.is_empty() => {
                 empty_state(IconName::Search, "没有匹配的内容", None, self.palette)
             }
-            Location::Favorites if self.tab == Tab::Videos => {
+            Location::Favorites if self.tab == FavoritesTab::Videos => {
                 empty_state(IconName::Folder, "暂无收藏夹", None, self.palette)
             }
             Location::Favorites => empty_state(IconName::Star, "暂无收藏", None, self.palette),

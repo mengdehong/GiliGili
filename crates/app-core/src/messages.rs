@@ -354,7 +354,7 @@ pub trait MessagesSession: Send + Sync {
     ) -> Result<(), RequestError>;
     fn settings(&self) -> Result<Vec<MessagePreference>, RequestError>;
     fn set_setting(&self, preference: MessagePreference) -> Result<(), RequestError>;
-    fn keywords(&self) -> Result<Vec<String>, RequestError>;
+    fn keywords(&self) -> Result<MessageKeywords, RequestError>;
     fn add_keyword(&self, keyword: &str) -> Result<(), RequestError>;
     fn delete_keyword(&self, keyword: &str) -> Result<(), RequestError>;
     fn inbox(

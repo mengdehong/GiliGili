@@ -15,7 +15,7 @@ use gpui_kit::{
     px,
 };
 
-use super::{AreaSelection, MainView, PageState, Palette, Scope};
+use super::{AreaSelection, MainView, PageState, Palette};
 use crate::ui::browse::{FilterSelection, filter_select};
 
 #[derive(Clone)]
@@ -176,13 +176,13 @@ impl MainView {
                                 let Some(item) = list.read(cx).delegate().items.item(*index) else {
                                     return;
                                 };
-                                let scope = Scope::Area(Some(AreaSelection {
+                                let area = AreaSelection {
                                     parent,
                                     child: item.id,
-                                }));
+                                };
                                 let _ = view.update(cx, |view, cx| {
                                     if let Some(page) = view.active_page(&visit) {
-                                        Self::select_live_scope(&page, scope, cx);
+                                        Self::select_live_area(&page, area, cx);
                                     }
                                 });
                                 let _ =

@@ -2,6 +2,7 @@ use media_core::playlist::Playlist;
 mod account_view;
 mod article_view;
 mod browser;
+mod browse_nav;
 mod comments;
 mod content;
 mod desktop;
@@ -83,7 +84,7 @@ use library_view::LibraryView;
 use live_view::LiveView;
 use messages_view::{MessageEvent, MessagesView};
 use navigation::{
-    Destination, History, HomeTab, Library, MineTab, Page, Route,
+    Destination, History, HomeTab, Library, MessageTab, MineTab, Page, Route, Subpage,
     chrome::Sidebar,
     swipe::{HistorySwipe, SwipeCue},
 };
@@ -533,10 +534,16 @@ impl MainView {
                     Route::Dynamics { view, .. } => {
                         view.update(cx, |dynamics, cx| dynamics.account_changed(cx))
                     }
+                    Route::Space { view, .. } => {
+                        view.update(cx, |space, cx| space.activate(window, cx))
+                    }
                     Route::Article { view, .. } => {
                         view.update(cx, |article, cx| article.account_changed(cx))
                     }
                     _ => {}
+                }
+                if let Some(subpage @ Subpage::Space(_)) = view.history.subpage() {
+                    view.restore_subpage(subpage, window, cx);
                 }
             });
         let quit = cx.on_app_quit(|view, cx| {
@@ -760,19 +767,29 @@ impl MainView {
     }
 
     fn navigate(&mut self, destination: Destination, window: &mut Window, cx: &mut Context<Self>) {
-        if destination != Destination::Me || self.history.current().mine_tab().is_none() {
-            self.open_page(
-                Self::root_page(destination, self.last_home_tab, &self.settings),
-                window,
-                cx,
-            );
+        match destination {
+            Destination::Me if self.history.current().mine_tab().is_some() => return,
+            Destination::Messages if self.current_messages().is_some() => return,
+            Destination::Settings
+                if matches!(self.history.current(), Route::List(Page::Settings(_), _)) =>
+            {
+                return;
+            }
+            _ => {}
         }
+        self.open_page(
+            Self::root_page(destination, self.last_home_tab, &self.settings),
+            window,
+            cx,
+        );
     }
 
     fn root_page(destination: Destination, home_tab: HomeTab, settings: &Settings) -> Page {
         match destination {
             Destination::Home => Page::Home(home_tab),
             Destination::Me => Page::Mine(settings.mine_start()),
+            Destination::Messages => Page::Messages(MessageTab::Inbox),
+            Destination::Settings => Page::Settings(SettingsSection::default()),
             _ => Page::Section(destination),
         }
     }
@@ -789,21 +806,47 @@ impl MainView {
             self.open_dynamics(DynamicsScreen::Feed, window, cx);
             return;
         }
+        self.open_page_at(page, None, window, cx);
+    }
+
+    fn open_page_with_subpage(
+        &mut self,
+        page: Page,
+        subpage: Subpage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_page_at(page, Some(subpage), window, cx);
+    }
+
+    fn open_page_at(
+        &mut self,
+        page: Page,
+        subpage: Option<Subpage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if matches!(self.history.current(), Route::List(current, _) if *current == page) {
+            if let Some(subpage) = subpage {
+                self.open_subpage(subpage, window, cx);
+            }
             return;
         }
+        let subpage = subpage.or_else(|| match page {
+            Page::Mine(tab) => mine::MineSubpage::default_for(tab).map(Subpage::Mine),
+            _ => None,
+        });
         self.leave_current(window, cx);
-        let cached = match page {
-            Page::Home(tab) => self
-                .history
-                .home_page(tab)
-                .map(|state| Route::List(page, state.clone())),
+        let cached = match (page, self.history.current()) {
+            (Page::Home(tab), _) => self.history.home_page(tab).cloned(),
+            (Page::Settings(_), Route::List(Page::Settings(_), state)) => Some(state.clone()),
             _ => None,
         };
-        let route = cached.unwrap_or_else(|| {
-            Self::list_route(page, &self.settings, &self.account_view, window, cx)
-        });
-        self.history.push(route);
+        let route = match cached {
+            Some(state) => Route::List(page, state),
+            None => Self::list_route(page, &self.settings, &self.account_view, window, cx),
+        };
+        self.history.push_at(route, subpage);
         self.show_current(window, cx);
     }
 
@@ -872,7 +915,7 @@ impl MainView {
                     _events: events,
                 }
             }
-            Page::Section(Destination::Messages) => {
+            Page::Messages(_) => {
                 let messages = cx.new(|cx| {
                     MessagesView::new(settings.messages, false, account_view.clone(), cx)
                 });
@@ -888,6 +931,9 @@ impl MainView {
                         }
                         _ if view.current_messages() != Some(&messages) => {}
                         MessageEvent::Open(url) => view.open_content_url(url, window, cx),
+                        MessageEvent::SelectTab(tab) => {
+                            view.open_message_tab(*tab, &messages, window, cx)
+                        }
                     },
                 );
                 PageContent::Messages {
@@ -895,7 +941,7 @@ impl MainView {
                     _events: events,
                 }
             }
-            Page::Section(Destination::Settings) => {
+            Page::Settings(section) => {
                 let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索设置"));
                 let scroll = scroll.clone();
                 let events = cx.subscribe(&input, move |_, _, event, cx| {
@@ -906,7 +952,7 @@ impl MainView {
                 });
                 PageContent::Settings {
                     input,
-                    sections: settings_view::Sections::new(window, cx),
+                    sections: settings_view::Sections::new(section, window, cx),
                     _events: events,
                 }
             }
@@ -935,6 +981,26 @@ impl MainView {
             PageContent::Messages { view: messages, .. } => Some(messages),
             _ => None,
         }
+    }
+
+    fn open_message_tab(
+        &mut self,
+        tab: MessageTab,
+        messages: &Entity<MessagesView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Route::List(Page::Messages(current), state) = self.history.current() else {
+            return;
+        };
+        if *current == tab {
+            messages.update(cx, |messages, cx| messages.select_tab(tab, cx));
+            return;
+        }
+        let route = Route::List(Page::Messages(tab), state.clone());
+        self.leave_current(window, cx);
+        self.history.push(route);
+        self.show_current(window, cx);
     }
 
     fn open_article(
@@ -1023,6 +1089,14 @@ impl MainView {
             }
             match event {
                 DynamicsEvent::Open(screen) => view.open_dynamics(screen.clone(), window, cx),
+                DynamicsEvent::SelectFeed(tab) => {
+                    let subpage = Subpage::Dynamics(*tab);
+                    if view.history.subpage().as_ref() == Some(&subpage) {
+                        dynamics.update(cx, |view, cx| view.select_feed_tab(*tab, cx));
+                    } else {
+                        view.open_subpage(subpage, window, cx);
+                    }
+                }
                 DynamicsEvent::SignIn => {
                     view.open_settings(OpenSettings::Section(SettingsSection::Accounts), window, cx)
                 }
@@ -1157,6 +1231,9 @@ impl MainView {
                         view.open_favorites(location.clone(), window, cx)
                     }
                     SpaceEvent::Relations(tab) => view.open_mine_connections(*tab, window, cx),
+                    SpaceEvent::SelectSubpage(tab) => {
+                        view.open_subpage(Subpage::Space(tab.clone()), window, cx);
+                    }
                 }
             },
         );
@@ -1459,6 +1536,7 @@ impl MainView {
     }
 
     fn leave_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_current_subpage(cx);
         self.shortcut_editor.cancel_capture();
         self.settings.scale = cx.global::<CurrentSettings>().0.scale;
         self.cancel_browse_resize();
@@ -1715,6 +1793,10 @@ impl MainView {
     }
 
     fn show_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let subpage = self.history.subpage();
+        if let Some(Subpage::Browse(tab)) = &subpage {
+            self.restore_subpage(Subpage::Browse(*tab), window, cx);
+        }
         if let Some(BackgroundPlayback(background)) = &self.background_playback {
             match (self.history.current(), background) {
                 (Route::Detail { view, .. }, Route::Detail { view: retained, .. })
@@ -1762,13 +1844,18 @@ impl MainView {
                     }
                     _ => {}
                 }
-                if page == Page::Section(Destination::Settings) {
+                if let Page::Settings(section) = page {
+                    self.activate_settings_section(section, window, cx);
                     #[cfg(any(target_os = "linux", windows))]
                     desktop::VideoAssociation::ensure_loaded(cx);
                     self.refresh_local_blocks(cx);
                 }
-                if let Some(messages) = self.current_messages() {
-                    messages.update(cx, |messages, cx| messages.activate(cx));
+                if let Page::Messages(tab) = page
+                    && let Some(messages) = self.current_messages()
+                {
+                    messages.update(cx, |messages, cx| {
+                        messages.activate_tab(tab, self.settings.messages, cx)
+                    });
                 }
                 if let Some(focus) = self
                     .current_page()
@@ -1816,6 +1903,10 @@ impl MainView {
                 view.update(cx, |favorites, cx| favorites.activate(cx));
             }
         }
+        if let Some(subpage) = subpage.filter(|subpage| !matches!(subpage, Subpage::Browse(_))) {
+            self.restore_subpage(subpage, window, cx);
+        }
+        self.remember_current_subpage(cx);
         cx.notify();
     }
 }
@@ -1852,10 +1943,15 @@ impl Render for MainView {
         };
         let height = (f32::from(window.viewport_size().height) - chrome * scale).max(1.);
         let palette = self.palette(window);
-        if let Some(state) = self.current_page()
+        if let Route::List(Page::Settings(section), state) = self.history.current()
             && let PageContent::Settings { sections, .. } = &state.content
         {
-            sections.update_layout(navigation::chrome::content_width(width, scale), window, cx);
+            sections.update_layout(
+                *section,
+                navigation::chrome::content_width(width, scale),
+                window,
+                cx,
+            );
         }
         window.set_rem_size(px(14. * self.settings.scale()));
         if self.appearance_observer.0 != window.window_handle() {
@@ -1889,7 +1985,7 @@ impl Render for MainView {
                 search.update(cx, |search, cx| search.set_layout(width, palette, grid, cx));
                 search.clone().into_any_element()
             }
-            Route::List(Page::Section(Destination::Messages), state) => {
+            Route::List(Page::Messages(_), state) => {
                 let PageContent::Messages { view: messages, .. } = &state.content else {
                     unreachable!()
                 };
@@ -2168,17 +2264,11 @@ impl Render for MainView {
                 view.close_gallery(Some(window), cx);
                 match action.presentation {
                     PicturePresentation::Overlay => {
-                        view.lightbox = Some(cx.new(|cx| {
-                            Lightbox::new(action.clone(), view.settings.live_photo, window, cx)
-                        }));
+                        view.lightbox =
+                            Some(cx.new(|cx| Lightbox::new(action.clone(), window, cx)));
                     }
                     PicturePresentation::Window => {
-                        if let Err(error) = Lightbox::open_native(
-                            action.clone(),
-                            view.settings.live_photo,
-                            window,
-                            cx,
-                        ) {
+                        if let Err(error) = Lightbox::open_native(action.clone(), window, cx) {
                             window.push_notification(format!("无法打开看图器。{error}"), cx);
                         }
                     }
@@ -2220,9 +2310,7 @@ impl Render for MainView {
                 view.focus_page_search(window, cx);
             }))
             .on_action(cx.listener(|view, _: &ShowOffline, window, cx| {
-                view.open_page(Page::Mine(MineTab::Library(Library::Offline)), window, cx);
-                view.offline().borrow_mut().show_queue();
-                cx.notify();
+                view.open_offline_queue(window, cx);
             }))
             .child(pointer_navigation)
             .children(titlebar)

@@ -109,6 +109,12 @@ impl WindowsWindowInner {
             WM_PAINT => self.handle_paint_msg(handle),
             WM_CLOSE => self.handle_close_msg(),
             WM_DESTROY => self.handle_destroy_msg(handle),
+            WM_NCMOUSEMOVE | WM_NCLBUTTONDBLCLK | WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN
+            | WM_NCMBUTTONDOWN | WM_NCLBUTTONUP | WM_NCRBUTTONUP | WM_NCMBUTTONUP
+                if !self.hide_title_bar =>
+            {
+                None
+            }
             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(),
             WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
@@ -974,7 +980,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_hit_test_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
-        if self.state.is_fullscreen() {
+        if !self.hide_title_bar || self.state.is_fullscreen() {
             return None;
         }
 
@@ -999,11 +1005,6 @@ impl WindowsWindowInner {
         } else {
             None
         };
-
-        if !self.hide_title_bar {
-            // If the OS draws the title bar, we don't need to handle hit test messages.
-            return drag_area;
-        }
 
         let dpi = unsafe { GetDpiForWindow(handle) };
         // We do not use the OS title bar, so the default `DefWindowProcW` will only register a 1px edge for resizes

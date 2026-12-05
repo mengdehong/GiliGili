@@ -20,7 +20,7 @@ use gpui_kit::{
         collapsible::Collapsible,
         input::{Input, Textarea},
         menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
-        tab::{Tab, TabBar},
+        tab::Tab,
         tooltip::Tooltip,
     },
     div,
@@ -48,7 +48,6 @@ const COMMENT_GAP: f32 = 12.;
 const REPLY_INDENT: f32 = AVATAR_SIZE + COMMENT_GAP;
 const BODY_MAX_WIDTH: f32 = 720.;
 const COMMENT_SORTS: [Sort; 2] = [Sort::Hot, Sort::New];
-const THREAD_MODES: [ThreadMode; 2] = [ThreadMode::List, ThreadMode::Tree];
 const INLINE_REPLY_LIMIT: usize = 12;
 
 impl Render for CommentsView {
@@ -610,47 +609,7 @@ impl CommentsView {
                     .on_click(cx.listener(|view, &index: &usize, _, cx| {
                         view.sort_thread(COMMENT_SORTS[index], cx)
                     })),
-            )
-            .child(
-                ui::page::segmented_filter("thread-mode")
-                    .last_empty_space(div())
-                    .child(Tab::from("平铺").icon(Icon::new(IconName::List).size(px(12.))))
-                    .child(
-                        Tab::from("线程")
-                            .icon(Icon::new(IconName::GitBranch).size(px(12.)))
-                            .disabled(busy),
-                    )
-                    .when_some(
-                        THREAD_MODES.iter().position(|mode| *mode == thread.mode),
-                        TabBar::selected_index,
-                    )
-                    .on_click(cx.listener(|view, &index: &usize, _, cx| {
-                        view.thread_mode(THREAD_MODES[index], cx)
-                    })),
-            )
-            .when(replies.next.is_none(), |bar| {
-                bar.child(
-                    Button::new("export-thread")
-                        .ghost()
-                        .label("保存评论链 PNG")
-                        .disabled(self.work.is_some())
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            if let Some(thread) = view.inline_thread()
-                                && let Load::Ready(replies) = &thread.data
-                            {
-                                let export = std::iter::once((replies.root.clone(), 0))
-                                    .chain(
-                                        thread
-                                            .rows(0, |row| view.visible(row))
-                                            .into_iter()
-                                            .map(|row| (row.comment.clone(), row.depth)),
-                                    )
-                                    .collect();
-                                view.export(export, window, cx);
-                            }
-                        })),
-                )
-            });
+            );
         let rows = if rows.len() > INLINE_REPLY_LIMIT {
             thread.layout_rows(&rows, self.keyboard_row_to_reveal(window));
             let indices: HashMap<_, _> = replies
@@ -1024,8 +983,6 @@ impl CommentsView {
             }
             let copy = copy.clone();
             let link = link.to_string();
-            let handle = view.clone();
-            let export = export.clone();
             menu = menu
                 .item(
                     PopupMenuItem::new("复制整条评论").on_click(move |_, _, cx| {
@@ -1037,14 +994,23 @@ impl CommentsView {
                         cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
                         window.push_notification("已复制评论链接", cx);
                     }),
-                )
-                .item(
-                    PopupMenuItem::new("保存评论 PNG").on_click(move |_, window, cx| {
-                        let _ = handle.update(cx, |view, cx| {
-                            view.export(vec![(export.clone(), 0)], window, cx);
-                        });
-                    }),
                 );
+            menu = super::export::menu(menu, &view, &export, window, cx);
+            if let Some(mode) = view.upgrade().and_then(|view| {
+                view.read(cx)
+                    .inline_thread()
+                    .filter(|thread| thread.root == id)
+                    .map(|thread| thread.mode)
+            }) {
+                let (label, mode) = match mode {
+                    ThreadMode::Tree => ("平铺查看回复", ThreadMode::List),
+                    _ => ("按回复关系查看", ThreadMode::Tree),
+                };
+                let handle = view.clone();
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                    let _ = handle.update(cx, |view, cx| view.thread_mode(mode, cx));
+                }));
+            }
             if own {
                 let handle = view.clone();
                 menu = menu.item(PopupMenuItem::new("检查可见性").on_click(move |_, _, cx| {

@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{fs::File, io::Write, path::Path};
 
 use cosmic_text::{Attrs, Buffer, Color, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap};
 use image::{ExtendedColorType, ImageEncoder, Pixel, Rgba, RgbaImage, codecs::png::PngEncoder};
@@ -14,10 +14,13 @@ pub(crate) struct ExportRow {
 
 const WIDTH: u32 = 900;
 const MAX_HEIGHT: u32 = 16_384;
+pub(crate) const MAX_PHOTO_PIXELS: u32 = WIDTH * MAX_HEIGHT;
+pub(crate) const PHOTO_WIDTH: u32 = 256;
+pub(crate) const PHOTO_HEIGHT: u32 = 240;
 const MARGIN: u32 = 36;
 const INK: Color = Color::rgb(33, 42, 54);
 const MUTED: Color = Color::rgb(82, 93, 109);
-const TOO_TALL: &str = "内容过长，无法保存为一张 PNG 图片。";
+pub(crate) const TOO_TALL: &str = "内容过长，无法保存为一张 PNG 图片。";
 
 struct ExportText {
     x: u32,
@@ -89,8 +92,8 @@ impl<'a> ExportLayout<'a> {
             if width == 0 || height == 0 {
                 continue;
             }
-            let scale = (256.0 / f64::from(width))
-                .min(240.0 / f64::from(height))
+            let scale = (f64::from(PHOTO_WIDTH) / f64::from(width))
+                .min(f64::from(PHOTO_HEIGHT) / f64::from(height))
                 .min(1.0);
             let width = (f64::from(width) * scale).round().max(1.0) as u32;
             let height = (f64::from(height) * scale).round().max(1.0) as u32;
@@ -113,6 +116,33 @@ pub(crate) fn save_png(
     rows: &[ExportRow],
     footer: Option<&str>,
 ) -> Result<(), String> {
+    let image = render_image(title, rows, footer)?;
+    persist_png(path, |file| write_png(file, &image))
+}
+
+pub(crate) fn png_bytes(
+    title: &str,
+    rows: &[ExportRow],
+    footer: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let image = render_image(title, rows, footer)?;
+    let mut bytes = Vec::new();
+    write_png(&mut bytes, &image)?;
+    Ok(bytes)
+}
+
+pub(crate) fn save_png_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    persist_png(path, |file| {
+        file.write_all(bytes)
+            .map_err(|error| format!("无法写入 PNG 图片：{error}"))
+    })
+}
+
+fn render_image(
+    title: &str,
+    rows: &[ExportRow],
+    footer: Option<&str>,
+) -> Result<RgbaImage, String> {
     if rows.is_empty() {
         return Err("没有可保存的内容。".into());
     }
@@ -180,21 +210,31 @@ pub(crate) fn save_png(
             image::imageops::overlay(&mut image, &scaled, i64::from(x), i64::from(y));
         }
     }
+    Ok(image)
+}
 
-    let directory = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut temporary =
-        NamedTempFile::new_in(directory).map_err(|error| format!("无法创建图片文件：{error}"))?;
-    PngEncoder::new(temporary.as_file_mut())
+fn write_png(writer: impl Write, image: &RgbaImage) -> Result<(), String> {
+    PngEncoder::new(writer)
         .write_image(
             image.as_raw(),
             image.width(),
             image.height(),
             ExtendedColorType::Rgba8,
         )
-        .map_err(|error| format!("无法编码 PNG 图片：{error}"))?;
+        .map_err(|error| format!("无法编码 PNG 图片：{error}"))
+}
+
+fn persist_png(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> Result<(), String>,
+) -> Result<(), String> {
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temporary =
+        NamedTempFile::new_in(directory).map_err(|error| format!("无法创建图片文件：{error}"))?;
+    write(temporary.as_file_mut())?;
     temporary
         .persist(path)
         .map_err(|error| format!("无法保存 PNG 图片：{}", error.error))?;

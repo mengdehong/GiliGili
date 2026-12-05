@@ -28,29 +28,32 @@ use gpui_kit::{
 use crate::{
     MainView, PageContent, PageState,
     account_view::AccountChanges,
+    browse_nav::{BrowseSubpage, LiveTab},
     content::{
         BrowseCardLayout, CardGrid, GridSelection, PaginationTrigger, adjacent_category,
         browse_sections, copy_link_menu, selection_outline,
     },
     detail::VideoIdentity,
     live_view::room_from_url,
-    navigation::chrome::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab},
+    navigation::{
+        Subpage,
+        chrome::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab},
+    },
     settings_view::{OpenSettings, Section},
     shortcuts::GridCommand,
     ui::{
         self, AppendPage, DialogSize, Palette, Read,
-        browse::{ScrollArrows, SubTabAlignment, sub_tab, sub_tab_bar},
+        browse::{SubTabAlignment, sub_tab, sub_tab_bar},
     },
 };
 
 mod subareas;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
-    #[default]
     Hot,
     Following,
-    Area(Option<AreaSelection>),
+    Area(AreaSelection),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,19 +78,20 @@ impl Scope {
                     .live_following(page, identity.account().cookie)
                     .map(Some)
             }
-            Self::Area(Some(AreaSelection { parent, child })) => api
+            Self::Area(AreaSelection { parent, child }) => api
                 .live_directory()
                 .live_area_rooms(parent, child, page)
                 .map(Some),
-            Self::Area(None) => unreachable!(),
         }
     }
+}
 
+impl LiveTab {
     fn empty_text(self) -> &'static str {
         match self {
             Self::Hot => "暂无热门直播",
             Self::Following => "关注的主播暂未开播",
-            Self::Area(_) => "当前分区暂无直播",
+            Self::Area => "当前分区暂无直播",
         }
     }
 }
@@ -119,7 +123,8 @@ impl Preview {
 
 #[derive(Default)]
 pub(crate) struct LiveBrowse {
-    scope: Scope,
+    tab: LiveTab,
+    area: Option<AreaSelection>,
     preview: Preview,
     areas: Read<Vec<LiveArea>>,
     list: RoomList,
@@ -138,6 +143,32 @@ impl LiveBrowse {
         Self {
             main_account_revision: AccountChanges::revision(cx, Purpose::Main),
             ..Self::default()
+        }
+    }
+
+    pub(crate) fn tab(&self) -> LiveTab {
+        self.tab
+    }
+
+    pub(crate) fn select_tab(&mut self, tab: LiveTab) {
+        if self.tab == tab {
+            return;
+        }
+        self.tab = tab;
+        self.list = RoomList::default();
+        if tab == LiveTab::Area
+            && self.area.is_none()
+            && !matches!(self.areas, Read::Loading { .. })
+        {
+            self.areas = Read::Idle;
+        }
+    }
+
+    fn scope(&self) -> Option<Scope> {
+        match self.tab {
+            LiveTab::Hot => Some(Scope::Hot),
+            LiveTab::Following => Some(Scope::Following),
+            LiveTab::Area => self.area.map(Scope::Area),
         }
     }
 }
@@ -172,7 +203,7 @@ impl MainView {
     pub(crate) fn enter_live_browse(&mut self, cx: &mut Context<Self>) {
         let page = self.live_page();
         let state = page.live().borrow();
-        let load_areas = state.scope == Scope::Area(None) && matches!(state.areas, Read::Idle);
+        let load_areas = state.tab == LiveTab::Area && matches!(state.areas, Read::Idle);
         let load_rooms = matches!(state.list.load, AppendPage::Available(NonZeroU32::MIN));
         drop(state);
         if load_areas {
@@ -188,7 +219,7 @@ impl MainView {
             if let PageContent::Live(state) = &page.content {
                 let mut state = state.borrow_mut();
                 let previous = std::mem::replace(&mut state.main_account_revision, revision);
-                if revision != previous && state.scope == Scope::Following {
+                if revision != previous && state.tab == LiveTab::Following {
                     state.list = RoomList::default();
                     page.reset_scroll();
                 }
@@ -205,22 +236,16 @@ impl MainView {
         }
     }
 
-    fn select_live_scope(page: &Rc<PageState>, scope: Scope, cx: &mut Context<Self>) {
+    fn select_live_area(page: &Rc<PageState>, area: AreaSelection, cx: &mut Context<Self>) {
         let mut state = page.live().borrow_mut();
-        if state.scope == scope {
+        if state.tab != LiveTab::Area || state.area == Some(area) {
             return;
         }
-        state.scope = scope;
+        state.area = Some(area);
         state.list = RoomList::default();
         drop(state);
         page.reset_scroll();
-        if scope == Scope::Area(None) {
-            if !matches!(page.live().borrow().areas, Read::Loading { .. }) {
-                Self::load_live_areas(page, cx);
-            }
-        } else {
-            Self::load_live_rooms(page, cx);
-        }
+        Self::load_live_rooms(page, cx);
         cx.notify();
     }
 
@@ -234,24 +259,22 @@ impl MainView {
                 .await;
             let Some(page) = visit.upgrade() else { return };
             let _ = view.update(cx, |_, cx| {
-                let parent = result
+                let first = result
                     .as_ref()
                     .ok()
                     .and_then(|areas| areas.first())
-                    .map(|area| area.id);
+                    .map(|area| AreaSelection {
+                        parent: area.id,
+                        child: None,
+                    });
                 let mut state = page.live().borrow_mut();
                 state.areas = result.into();
-                let pending = state.scope == Scope::Area(None);
+                let load_rooms =
+                    state.tab == LiveTab::Area && state.area.is_none() && first.is_some();
+                state.area = state.area.or(first);
                 drop(state);
-                if let Some(parent) = parent.filter(|_| pending) {
-                    Self::select_live_scope(
-                        &page,
-                        Scope::Area(Some(AreaSelection {
-                            parent,
-                            child: None,
-                        })),
-                        cx,
-                    );
+                if load_rooms {
+                    Self::load_live_rooms(&page, cx);
                 }
                 cx.notify();
             });
@@ -263,10 +286,9 @@ impl MainView {
     fn load_live_rooms(page: &Rc<PageState>, cx: &mut Context<Self>) {
         let visit = Rc::downgrade(page);
         let mut state = page.live().borrow_mut();
-        let scope = state.scope;
-        if scope == Scope::Area(None) {
+        let Some(scope) = state.scope() else {
             return;
-        }
+        };
         let Some(page_number) = state.list.load.page_to_load() else {
             return;
         };
@@ -309,37 +331,19 @@ impl MainView {
 
     pub(crate) fn live_toolbar_tabs(&self, cx: &Context<Self>) -> Vec<ToolbarTab> {
         let page = self.live_page();
-        let active = page.live().borrow().scope;
+        let active = page.live().borrow().tab;
         [
-            (Scope::Hot, "热门"),
-            (Scope::Following, "关注"),
-            (Scope::Area(None), "全部分区"),
+            (LiveTab::Hot, "热门"),
+            (LiveTab::Following, "关注"),
+            (LiveTab::Area, "全部分区"),
         ]
         .into_iter()
-        .map(|(scope, label)| {
-            let selected =
-                scope == active || matches!((scope, active), (Scope::Area(_), Scope::Area(_)));
+        .map(|(tab, label)| {
             ToolbarTab::new(
                 label,
-                selected,
-                Self::live_click(page, cx, move |_, page, _, cx| {
-                    let scope = if scope == Scope::Area(None) {
-                        let state = page.live().borrow();
-                        if matches!(state.scope, Scope::Area(_)) {
-                            return;
-                        }
-                        let selected = match &state.areas {
-                            Read::Ready(areas) => areas.first().map(|area| AreaSelection {
-                                parent: area.id,
-                                child: None,
-                            }),
-                            _ => None,
-                        };
-                        Scope::Area(selected)
-                    } else {
-                        scope
-                    };
-                    Self::select_live_scope(page, scope, cx);
+                tab == active,
+                Self::live_click(page, cx, move |view, _, window, cx| {
+                    view.open_subpage(Subpage::Browse(BrowseSubpage::Live(tab)), window, cx);
                 }),
             )
         })
@@ -375,7 +379,7 @@ impl MainView {
 
     pub(crate) fn refresh_live_browse(&mut self, cx: &mut Context<Self>) {
         let page = self.live_page();
-        if page.live().borrow().scope == Scope::Area(None) {
+        if page.live().borrow().scope().is_none() {
             Self::load_live_areas(page, cx);
         } else {
             page.live().borrow_mut().list = RoomList::default();
@@ -389,7 +393,7 @@ impl MainView {
         match command {
             GridCommand::Top => true,
             GridCommand::PreviousCategory | GridCommand::NextCategory => {
-                matches!(state.scope, Scope::Area(Some(_)))
+                state.tab == LiveTab::Area && state.area.is_some()
             }
             _ => state.list.keyboard.borrow().has_items(),
         }
@@ -409,8 +413,8 @@ impl MainView {
             }
             GridCommand::PreviousCategory | GridCommand::NextCategory => {
                 let state = page.live().borrow();
-                let (Scope::Area(Some(selection)), Read::Ready(areas)) =
-                    (state.scope, &state.areas)
+                let (LiveTab::Area, Some(selection), Read::Ready(areas)) =
+                    (state.tab, state.area, &state.areas)
                 else {
                     return false;
                 };
@@ -422,12 +426,12 @@ impl MainView {
                 );
                 drop(state);
                 if let Some(parent) = parent {
-                    Self::select_live_scope(
+                    Self::select_live_area(
                         &page,
-                        Scope::Area(Some(AreaSelection {
+                        AreaSelection {
                             parent,
                             child: None,
-                        })),
+                        },
                         cx,
                     );
                 }
@@ -469,10 +473,12 @@ impl MainView {
         cx: &Context<Self>,
     ) -> Div {
         let page = self.live_page();
-        let scope = page.live().borrow().scope;
-        let controls =
-            matches!(scope, Scope::Area(_)).then(|| Self::live_area_controls(page, palette, cx));
-        browse_sections(controls, self.settings.scale()).when(scope != Scope::Area(None), |body| {
+        let state = page.live().borrow();
+        let show_rooms = state.scope().is_some();
+        let area_tab = state.tab == LiveTab::Area;
+        drop(state);
+        let controls = area_tab.then(|| Self::live_area_controls(page, palette, cx));
+        browse_sections(controls, self.settings.scale()).when(show_rooms, |body| {
             body.child(self.live_room_cards(page, grid, palette, window, cx))
         })
     }
@@ -546,10 +552,7 @@ impl MainView {
             }
             Read::Ready(areas) => areas,
         };
-        let selection = match state.scope {
-            Scope::Area(selection) => selection,
-            _ => None,
-        };
+        let selection = state.area;
         let tabs = sub_tab_bar(
             "live-area-tabs",
             areas.iter().map(|area| {
@@ -563,17 +566,17 @@ impl MainView {
                     palette,
                 )
                 .on_click(Self::live_click(page, cx, move |_, page, _, cx| {
-                    Self::select_live_scope(
+                    Self::select_live_area(
                         page,
-                        Scope::Area(Some(AreaSelection {
+                        AreaSelection {
                             parent,
                             child: None,
-                        })),
+                        },
                         cx,
                     );
                 }))
             }),
-            ScrollArrows::OnOverflow(palette),
+            palette,
             SubTabAlignment::Start,
         );
         let tools = selection.and_then(|selection| {
@@ -653,7 +656,7 @@ impl MainView {
                     .into_any_element(),
             ),
             AppendPage::Finished if empty => {
-                Some(ui::notice(palette, state.scope.empty_text(), None).into_any_element())
+                Some(ui::notice(palette, state.tab.empty_text(), None).into_any_element())
             }
             AppendPage::Available(_) | AppendPage::Finished => None,
         };
@@ -661,7 +664,7 @@ impl MainView {
         list.keyboard
             .borrow_mut()
             .layout(list.rooms.iter().map(|room| room.room));
-        let scope = state.scope;
+        let scope = state.scope();
         let scale = self.settings.scale();
         let body = div()
             .flex()
@@ -687,9 +690,10 @@ impl MainView {
                                     return Vec::new();
                                 };
                                 let state = page.live().borrow();
-                                let preview = match state.scope {
-                                    Scope::Area(_) => state.preview,
-                                    _ => Preview::Cover,
+                                let preview = if state.tab == LiveTab::Area {
+                                    state.preview
+                                } else {
+                                    Preview::Cover
                                 };
                                 let mut keyboard = state.list.keyboard.borrow_mut();
                                 rows.render(|index| {
@@ -732,7 +736,7 @@ impl MainView {
         };
         self.on_list_near_bottom(body, PaginationTrigger::AtBottom, cx, move |_, page, cx| {
             let state = page.live().borrow();
-            let ready = state.scope == scope && state.list.load.available() == Some(next);
+            let ready = state.scope() == scope && state.list.load.available() == Some(next);
             drop(state);
             if ready {
                 Self::load_live_rooms(page, cx);

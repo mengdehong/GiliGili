@@ -22,7 +22,7 @@ use tempfile::NamedTempFile;
 use crate::{
     LocalHistory, MainView,
     account_view::AccountChanges,
-    navigation::MineTab,
+    navigation::{MineTab, Subpage},
     relations_view::{RelationsEvent, RelationsView},
     settings_view::{OpenSettings, Section},
     ui::{
@@ -33,6 +33,15 @@ use crate::{
         },
     },
 };
+
+use super::MineSubpage;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum BlacklistTab {
+    #[default]
+    Local,
+    Platform,
+}
 
 enum Tab {
     Local,
@@ -69,9 +78,37 @@ impl Blacklist {
             _input_events: input_events,
         }
     }
+
+    pub(super) fn tab(&self) -> BlacklistTab {
+        match self.tab {
+            Tab::Local => BlacklistTab::Local,
+            Tab::Platform { .. } => BlacklistTab::Platform,
+        }
+    }
 }
 
 impl MainView {
+    pub(super) fn restore_blacklist_subpage(
+        &mut self,
+        tab: BlacklistTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.blacklist.tab() == tab {
+            return;
+        }
+        if let Some(page) = self.current_page() {
+            page.reset_scroll();
+        }
+        match tab {
+            BlacklistTab::Local => {
+                self.blacklist.tab = Tab::Local;
+                cx.notify();
+            }
+            BlacklistTab::Platform => self.show_platform_blacklist(window, cx),
+        }
+    }
+
     pub(crate) fn refresh_blacklist_account(
         &mut self,
         window: &mut Window,
@@ -117,26 +154,21 @@ impl MainView {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let local = matches!(self.blacklist.tab, Tab::Local);
+        let tab = self.blacklist.tab();
+        let local = tab == BlacklistTab::Local;
         let tabs = underline_tabs("blacklist-tabs").children(
             [
-                ("blacklist-local", "本地", true),
-                ("blacklist-platform", "平台", false),
+                ("blacklist-local", "本地", BlacklistTab::Local),
+                ("blacklist-platform", "平台", BlacklistTab::Platform),
             ]
-            .map(|(id, label, select_local)| {
-                let scroll = scroll.clone();
-                underline_tab(id, label, local == select_local, palette).on_click(cx.listener(
+            .map(|(id, label, target)| {
+                underline_tab(id, label, tab == target, palette).on_click(cx.listener(
                     move |view, _, window, cx| {
-                        if matches!(view.blacklist.tab, Tab::Local) == select_local {
-                            return;
-                        }
-                        scroll.set_offset(Default::default());
-                        if select_local {
-                            view.blacklist.tab = Tab::Local;
-                            cx.notify();
-                        } else {
-                            view.show_platform_blacklist(window, cx);
-                        }
+                        view.open_subpage(
+                            Subpage::Mine(MineSubpage::Blacklist(target)),
+                            window,
+                            cx,
+                        );
                     },
                 ))
             }),

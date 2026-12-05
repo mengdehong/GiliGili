@@ -19,6 +19,7 @@ use gpui_kit::{
 
 use crate::{
     CurrentSettings, MainView, PageContent,
+    navigation::{Page, Route},
     shortcuts::{
         DISMISS, FIXED, FixedScope, GridCommand, PLAYER_GROUPS, Shortcut, ShortcutBindings,
         ShortcutSpec, application_shortcuts, canonical_key, display_key, player_shortcuts,
@@ -205,18 +206,13 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(page) = self.current_page() else {
+        let Route::List(Page::Settings(section), page) = self.history.current() else {
             return false;
         };
-        let PageContent::Settings {
-            input, sections, ..
-        } = &page.content
-        else {
+        let PageContent::Settings { input, .. } = &page.content else {
             return false;
         };
-        let input = if sections.selected() == Section::Shortcuts
-            && input.read(cx).value().trim().is_empty()
-        {
+        let input = if *section == Section::Shortcuts && input.read(cx).value().trim().is_empty() {
             &self.shortcut_editor.search
         } else {
             input

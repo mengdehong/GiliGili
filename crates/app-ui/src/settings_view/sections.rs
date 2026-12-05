@@ -15,7 +15,8 @@ use gpui_kit::{
 };
 
 use crate::{
-    MainView, PageContent,
+    MainView, PageContent, PageState,
+    navigation::{Destination, Page, Route},
     ui::{
         Palette,
         icons::{sidebar_icon, sidebar_icon_asset},
@@ -30,7 +31,7 @@ use super::media::StreamPreset;
 const SETTINGS_SIDEBAR_WIDTH: f32 = 145.;
 const SETTINGS_SIDEBAR_MIN_WIDTH: f32 = 135.;
 
-#[derive(Clone, Copy, Default, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 pub(crate) enum Section {
     #[default]
     Accounts,
@@ -158,16 +159,15 @@ pub(crate) struct Sections {
     _subscription: Subscription,
     focus: HashMap<Section, FocusHandle>,
     compact: Cell<bool>,
-    selected: Cell<Section>,
     requested_sidebar_width: Cell<Option<f32>>,
 }
 
 impl Sections {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<MainView>) -> Self {
+    pub(crate) fn new(section: Section, window: &mut Window, cx: &mut Context<MainView>) -> Self {
         let picker = cx.new(|cx| {
             SelectState::new(
                 Section::all().collect::<Vec<_>>(),
-                Section::default().picker_index(),
+                section.picker_index(),
                 window,
                 cx,
             )
@@ -185,13 +185,8 @@ impl Sections {
                 .map(|section| (section, cx.focus_handle().tab_stop(true)))
                 .collect(),
             compact: Cell::new(false),
-            selected: Cell::default(),
             requested_sidebar_width: Cell::default(),
         }
-    }
-
-    pub(crate) fn selected(&self) -> Section {
-        self.selected.get()
     }
 
     pub(super) fn sidebar_width(&self, available: f32) -> Option<f32> {
@@ -213,6 +208,7 @@ impl Sections {
 
     pub(super) fn sidebar(
         &self,
+        active: Section,
         width: f32,
         search: impl IntoElement,
         palette: Palette,
@@ -250,7 +246,7 @@ impl Sections {
                                     .child(heading),
                             )
                             .children(sections.iter().copied().map(|section| {
-                                let selected = self.selected.get() == section;
+                                let selected = active == section;
                                 Button::new(("settings-section", section as usize))
                                     .accessibility_label(section.label())
                                     .track_focus(&self.focus[&section])
@@ -298,6 +294,7 @@ impl Sections {
 
     pub(crate) fn update_layout(
         &self,
+        active: Section,
         available: f32,
         window: &mut Window,
         cx: &mut Context<MainView>,
@@ -310,7 +307,7 @@ impl Sections {
         let next = if compact && self.focus.values().any(|focus| focus.is_focused(window)) {
             Some(picker)
         } else if !compact && picker.contains_focused(window, cx) {
-            Some(self.focus[&self.selected.get()].clone())
+            Some(self.focus[&active].clone())
         } else {
             None
         };
@@ -323,6 +320,17 @@ impl Sections {
             });
         }
     }
+
+    fn navigation_focus(&self, window: &Window, cx: &Context<MainView>) -> Option<FocusHandle> {
+        let picker = self.picker.read(cx).focus_handle(cx);
+        if picker.contains_focused(window, cx) {
+            return Some(picker);
+        }
+        self.focus
+            .values()
+            .find(|focus| focus.is_focused(window))
+            .cloned()
+    }
 }
 
 impl MainView {
@@ -332,9 +340,15 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.navigate(crate::navigation::Destination::Settings, window, cx);
-        if let OpenSettings::Section(section) = action {
-            self.select_settings_section(section, window, cx);
+        match action {
+            OpenSettings::Page => self.navigate(Destination::Settings, window, cx),
+            OpenSettings::Section(section) => {
+                if matches!(self.history.current(), Route::List(Page::Settings(_), _)) {
+                    self.select_settings_section(section, window, cx);
+                } else {
+                    self.open_page(Page::Settings(section), window, cx);
+                }
+            }
         }
     }
 
@@ -344,29 +358,45 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(page) = self.current_page() else {
+        let Route::List(Page::Settings(current), page) = self.history.current() else {
             return;
         };
-        let PageContent::Settings {
-            sections, input, ..
-        } = &page.content
-        else {
+        let PageContent::Settings { sections, .. } = &page.content else {
             return;
         };
-        let section_changed = sections.selected.replace(section) != section;
-        if section_changed {
-            let index = section.picker_index();
+        Self::reset_settings_search(page, window, cx);
+        if *current == section {
+            cx.notify();
+            return;
+        }
+        page.resume_focus
+            .replace(sections.navigation_focus(window, cx));
+        self.open_page(Page::Settings(section), window, cx);
+    }
+
+    pub(crate) fn activate_settings_section(
+        &self,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(page) = self.current_page()
+            && let PageContent::Settings { sections, .. } = &page.content
+            && sections.picker.read(cx).selected_value() != Some(&section)
+        {
+            Self::reset_settings_search(page, window, cx);
             sections.picker.update(cx, |picker, cx| {
-                picker.set_selected_index(index, window, cx)
+                picker.set_selected_value(&section, window, cx)
             });
         }
-        if !input.read(cx).value().is_empty() {
+    }
+
+    fn reset_settings_search(page: &PageState, window: &mut Window, cx: &mut Context<Self>) {
+        if let PageContent::Settings { input, .. } = &page.content
+            && !input.read(cx).value().is_empty()
+        {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
         page.scroll.set_offset(Default::default());
-        if section_changed {
-            self.shortcut_editor.cancel_capture();
-        }
-        cx.notify();
     }
 }

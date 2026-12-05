@@ -23,13 +23,14 @@ use gpui_kit::{
 
 use crate::{
     MainView, PageContent, PageState, PlaybackLink,
+    browse_nav::{BrowseSubpage, PgcCardList as CardList, PgcMode as Mode},
     content::{
         BrowseCardLayout, CardGrid, GridSelection, PaginationTrigger, adjacent_category,
         browse_sections, copy_link_menu, selection_outline,
     },
     detail::VideoIdentity,
     navigation::{
-        Destination, HomeTab, Page, Route,
+        Destination, HomeTab, Page, Route, Subpage,
         chrome::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab, toolbar_tabs_menu},
     },
     settings_view::{OpenSettings, Section},
@@ -37,25 +38,13 @@ use crate::{
     ui::{
         self, AppendPage, Palette, Read,
         browse::{
-            FilterBar, FilterSelection, ScrollArrows, SubTabAlignment, filter_select,
-            reset_filters, sort_select, sub_tab, sub_tab_bar,
+            FilterBar, FilterSelection, SubTabAlignment, filter_select, reset_filters, sort_select,
+            sub_tab, sub_tab_bar,
         },
     },
 };
 
 pub(crate) use app_core::pgc_browse::BrowseKind;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Cards(CardList),
-    Schedule,
-}
-
-impl Default for Mode {
-    fn default() -> Self {
-        Self::Cards(CardList::Recommendations)
-    }
-}
 
 impl Mode {
     fn label(self, kind: BrowseKind) -> &'static str {
@@ -71,13 +60,6 @@ impl Mode {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CardList {
-    Recommendations,
-    Follows,
-    Index,
-}
-
 #[derive(Default)]
 pub(crate) struct PgcBrowse {
     keyboard: RefCell<GridSelection<SeasonLink>>,
@@ -89,6 +71,17 @@ pub(crate) struct PgcBrowse {
 }
 
 impl PgcBrowse {
+    pub(crate) fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub(crate) fn select_mode(&mut self, mode: Mode) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.keyboard.get_mut().clear();
+        }
+    }
+
     fn active_cards(&self) -> &[PgcCard] {
         match self.mode {
             Mode::Cards(list) => &self.cards(list).cards,
@@ -402,34 +395,28 @@ impl MainView {
         let page = self.pgc_page();
         let active = page.pgc().borrow().mode;
         [
-            Some(Mode::Cards(CardList::Recommendations)),
-            Some(Mode::Cards(CardList::Follows)),
-            (kind == BrowseKind::Anime).then_some(Mode::Schedule),
-            Some(Mode::Cards(CardList::Index)),
+            Mode::Cards(CardList::Recommendations),
+            Mode::Cards(CardList::Follows),
+            Mode::Schedule,
+            Mode::Cards(CardList::Index),
         ]
         .into_iter()
-        .flatten()
-        .map(|mode| {
+        .filter_map(|mode| {
+            let tab = match (kind, mode) {
+                (BrowseKind::Anime, mode) => BrowseSubpage::Anime(mode),
+                (BrowseKind::Film, Mode::Cards(list)) => BrowseSubpage::Film(list),
+                (BrowseKind::Film, Mode::Schedule) => return None,
+            };
             let visit = Rc::downgrade(page);
-            ToolbarTab::new(
+            Some(ToolbarTab::new(
                 mode.label(kind),
                 mode == active,
-                cx.listener(move |view, _, _, cx| {
-                    let Some(page) = view.active_page(&visit) else {
-                        return;
-                    };
-                    if page.pgc().borrow().mode == mode {
-                        return;
+                cx.listener(move |view, _, window, cx| {
+                    if view.active_page(&visit).is_some() {
+                        view.open_subpage(Subpage::Browse(tab), window, cx);
                     }
-                    let mut state = page.pgc().borrow_mut();
-                    state.mode = mode;
-                    state.keyboard.get_mut().clear();
-                    drop(state);
-                    page.reset_scroll();
-                    view.enter_pgc(kind, cx);
-                    cx.notify();
                 }),
-            )
+            ))
         })
         .collect()
     }
@@ -717,7 +704,7 @@ impl MainView {
                             }
                         }))
                     }),
-                    ScrollArrows::OnOverflow(palette),
+                    palette,
                     SubTabAlignment::Start,
                 ))
             })
@@ -919,7 +906,7 @@ impl MainView {
                     }
                 }))
             }),
-            ScrollArrows::OnOverflow(palette),
+            palette,
             SubTabAlignment::Start,
         );
         browse_sections(Some(dates), self.settings.scale()).child(contents)

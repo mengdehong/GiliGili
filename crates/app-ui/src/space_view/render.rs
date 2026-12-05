@@ -36,7 +36,7 @@ use crate::{
     },
 };
 
-use super::{Content, Mode, Panel, SpaceEvent, SpaceView, search_label};
+use super::{Content, Mode, Panel, SpaceEvent, SpaceSubpage, SpaceView, search_label};
 
 const AVATAR_SIZE: f32 = 80.;
 const HEADER_PADDING: f32 = 16.;
@@ -113,27 +113,33 @@ impl SpaceView {
                     .border_color(rgb(self.palette.border))
                     .children(profile.tabs.iter().map(|tab| {
                         let kind = tab.kind;
+                        let subpage = SpaceSubpage::for_tab(kind, &tab.sections);
                         underline_tab(
                             ("space-tab", kind as usize),
                             kind.label(),
                             selected == Some(kind),
                             self.palette,
                         )
-                        .on_click(
-                            cx.listener(move |view, _, window, cx| view.open_tab(kind, window, cx)),
-                        )
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(SpaceEvent::SelectSubpage(subpage.clone()));
+                        }))
                     }))
                     .when(own, |row| {
+                        let section = self
+                            .account
+                            .as_ref()
+                            .map(|(account, _)| account.read(cx).section())
+                            .unwrap_or_default();
+                        let selected = matches!(self.panel, Panel::Account);
                         row.child(
-                            underline_tab(
-                                "own-space-account",
-                                "空间管理",
-                                matches!(self.panel, Panel::Account),
-                                self.palette,
-                            )
-                            .on_click(
-                                cx.listener(|view, _, window, cx| view.open_account(window, cx)),
-                            ),
+                            underline_tab("own-space-account", "空间管理", selected, self.palette)
+                                .when(!selected, |tab| {
+                                    tab.on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Account(
+                                            section,
+                                        )));
+                                    }))
+                                }),
                         )
                     }),
             )
@@ -270,7 +276,9 @@ impl SpaceView {
                 matches!(self.panel, Panel::Medals(_)),
                 self.palette,
             )
-            .on_click(cx.listener(|view, _, _, cx| view.open_medals(cx)))
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Medals));
+            }))
         }))
     }
 
@@ -416,8 +424,11 @@ impl SpaceView {
                         Button::new(("space-view-all", kind as usize))
                             .ghost()
                             .label("查看全部")
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.open_kind(tab, kind, window, cx)
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content {
+                                    tab,
+                                    kind,
+                                }));
                             })),
                     );
                 div()
@@ -556,8 +567,11 @@ impl SpaceView {
                         .ghost()
                         .icon(IconName::ArrowLeft)
                         .label("返回列表")
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.open_kind(tab, kind, window, cx);
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content {
+                                tab,
+                                kind,
+                            }));
                         })),
                 )
                 .child(self.heading(title.clone()));
@@ -575,10 +589,13 @@ impl SpaceView {
                     })
                 }))
                 .when_some(selected, |filter, index| filter.selected_index(index))
-                .on_click(cx.listener(move |view, &index: &usize, window, cx| {
+                .on_click(cx.listener(move |_, &index: &usize, _, cx| {
                     let section = sections[index];
                     if kind != section {
-                        view.open_kind(tab, section, window, cx);
+                        cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content {
+                            tab,
+                            kind: section,
+                        }));
                     }
                 }));
 
@@ -600,8 +617,11 @@ impl SpaceView {
                     Button::new(("space-section", section as usize))
                         .label(section.label())
                         .selected(section == kind)
-                        .on_click(cx.listener(move |view, _, window, cx| {
-                            view.open_kind(tab, section, window, cx);
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Content {
+                                tab,
+                                kind: section,
+                            }));
                         }))
                 }))
         } else {
@@ -662,13 +682,13 @@ impl SpaceView {
                     }
                     panel.child(self.flow().children(collections.iter().enumerate().map(
                         |(index, (title, id))| {
-                            let id = id.clone();
+                            let id = *id;
                             let title = title.clone();
                             Button::new(("space-collection-shortcut", index))
                                 .ghost()
                                 .label(title.clone())
                                 .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.open_collection(tab, kind, id.clone(), &title, cx)
+                                    view.select_collection(tab, kind, id, &title, cx)
                                 }))
                         },
                     )))
@@ -791,7 +811,7 @@ impl SpaceView {
                                         cx.emit(SpaceEvent::Content(target.clone()))
                                     }
                                     ItemTarget::Collection(id) => {
-                                        view.open_collection(tab, kind, id.clone(), &title, cx)
+                                        view.select_collection(tab, kind, *id, &title, cx)
                                     }
                                     ItemTarget::None => {}
                                 }))
@@ -911,7 +931,7 @@ impl SpaceView {
                 ui::notice(self.palette, "粉丝勋章加载失败", Some(&error.to_string())).child(
                     Button::new("retry-space-medals")
                         .label("重试")
-                        .on_click(cx.listener(|view, _, _, cx| view.open_medals(cx))),
+                        .on_click(cx.listener(|view, _, _, cx| view.load_medals(cx))),
                 )
             }
             Read::Ready(medals) if medals.is_empty() => {

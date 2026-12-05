@@ -366,18 +366,6 @@ pub fn contains_keyword(keywords: &[String], text: &str) -> bool {
     keywords.iter().any(|keyword| text.contains(keyword))
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LivePhotoPreview {
-    #[default]
-    Video,
-    Still,
-}
-
-impl LivePhotoPreview {
-    pub const ALL: [(Self, &'static str); 2] = [(Self::Video, "视频"), (Self::Still, "静态图片")];
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) struct BrowseWidth(u16);
 
@@ -450,7 +438,6 @@ pub struct Settings {
     pub(crate) dynamics: DynamicsPrefs,
     pub(crate) video: VideoPrefs,
     pub(crate) messages: MessagePrefs,
-    pub(crate) live_photo: LivePhotoPreview,
     pub(crate) danmaku: danmaku::Prefs,
     pub(crate) feed: feed::FeedPrefs,
     pub(crate) media: media::MediaPrefs,
@@ -484,7 +471,6 @@ impl Default for Settings {
             dynamics: DynamicsPrefs::default(),
             video: VideoPrefs::default(),
             messages: MessagePrefs::default(),
-            live_photo: LivePhotoPreview::default(),
             danmaku: danmaku::Prefs::default(),
             feed: feed::FeedPrefs::default(),
             media: media::MediaPrefs::default(),

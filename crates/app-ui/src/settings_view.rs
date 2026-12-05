@@ -211,14 +211,19 @@ fn settings_heading(label: &'static str, scale: f32) -> Div {
 impl MainView {
     pub fn settings_page(
         &self,
-        input: &Entity<InputState>,
-        sections: &Sections,
+        selected: Section,
         page: &PageState,
         width: f32,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let PageContent::Settings {
+            input, sections, ..
+        } = &page.content
+        else {
+            unreachable!()
+        };
         let settings = &self.settings;
         let scale = settings.scale();
         let available = content_width(width, scale);
@@ -238,7 +243,6 @@ impl MainView {
         let search_text = input.read(cx).value();
         let query = search_text.trim().to_lowercase();
         let filtering = !query.is_empty();
-        let selected = sections.selected();
         let shortcut_page = selected == Section::Shortcuts && !filtering;
         let search = inset_input(input, cx)
             .prefix(
@@ -308,6 +312,7 @@ impl MainView {
                     } else {
                         self.settings_options(
                             sections,
+                            selected,
                             &query,
                             row_width,
                             reading_column(),
@@ -325,27 +330,29 @@ impl MainView {
             .pl(px(sidebar_inset * scale))
             .pt(px(INSET * scale))
             .when_some(sidebar_search, |layout, (width, search)| {
-                layout.child(sections.sidebar(width, search, palette, scale, cx).child(
-                    horizontal_split_handle(
-                        "settings-split",
-                        px(width * scale),
-                        HandleEdge::Trailing,
-                        palette,
-                        window,
-                        cx,
-                        move |view, width, _, cx| {
-                            if let Some(page) = view.current_page()
-                                && let PageContent::Settings { sections, .. } = &page.content
-                                && sections.resize_sidebar(
-                                    width.map(|width| f32::from(width) / scale),
-                                    available,
-                                )
-                            {
-                                cx.notify();
-                            }
-                        },
-                    ),
-                ))
+                layout.child(
+                    sections
+                        .sidebar(selected, width, search, palette, scale, cx)
+                        .child(horizontal_split_handle(
+                            "settings-split",
+                            px(width * scale),
+                            HandleEdge::Trailing,
+                            palette,
+                            window,
+                            cx,
+                            move |view, width, _, cx| {
+                                if let Some(page) = view.current_page()
+                                    && let PageContent::Settings { sections, .. } = &page.content
+                                    && sections.resize_sidebar(
+                                        width.map(|width| f32::from(width) / scale),
+                                        available,
+                                    )
+                                {
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                )
             })
             .child(content)
     }
@@ -353,13 +360,13 @@ impl MainView {
     fn settings_options(
         &self,
         sections: &Sections,
+        selected: Section,
         query: &str,
         row_width: f32,
         reading_column: Div,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let selected = sections.selected();
         let filtering = !query.is_empty();
         let settings = &self.settings;
         let scale = settings.scale();
@@ -543,21 +550,6 @@ impl MainView {
                     settings.list_card_width,
                     (160, 520, 20),
                     " px",
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            row(
-                Card::Display,
-                "Live Photo 预览",
-                "",
-                segmented(
-                    "live-photo",
-                    crate::preferences::LivePhotoPreview::ALL,
-                    settings.live_photo,
-                    |view, preview, window, cx| {
-                        view.edit_settings(window, cx, |settings| settings.live_photo = preview)
-                    },
                     cx,
                 )
                 .into_any_element(),

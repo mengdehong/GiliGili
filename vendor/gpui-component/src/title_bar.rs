@@ -4,6 +4,7 @@ use gpui_base::{LayoutDirection, LogicalStyledExt as _};
 
 use crate::{
     ActiveTheme, Icon, IconName, InteractiveElementExt as _, Sizable as _, StyledExt, h_flex,
+    tooltip::Tooltip,
 };
 #[cfg(target_os = "linux")]
 use gpui::Subscription;
@@ -47,6 +48,7 @@ fn default_title_bar_background(title_bar: Hsla, background: Hsla) -> Background
 pub struct TitleBar {
     style: StyleRefinement,
     children: SmallVec<[AnyElement; 1]>,
+    controls_divider: Option<Hsla>,
     on_close_window: Option<Rc<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>>,
 }
 
@@ -56,6 +58,7 @@ impl TitleBar {
         Self {
             style: StyleRefinement::default(),
             children: SmallVec::new(),
+            controls_divider: None,
             on_close_window: None,
         }
     }
@@ -67,6 +70,11 @@ impl TitleBar {
             appears_transparent: true,
             traffic_light_position: Some(gpui::point(px(9.0), px(9.0))),
         }
+    }
+
+    pub fn window_controls_divider(mut self, color: impl Into<Hsla>) -> Self {
+        self.controls_divider = Some(color.into());
+        self
     }
 
     /// Returns the default window options for compatible with the [`crate::TitleBar`].
@@ -183,6 +191,15 @@ impl ControlIcon {
         }
     }
 
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Minimize => "Minimize",
+            Self::Restore => "Restore",
+            Self::Maximize => "Maximize",
+            Self::Close { .. } => "Close window",
+        }
+    }
+
     fn icon(&self) -> IconName {
         match self {
             Self::Minimize => IconName::WindowMinimize,
@@ -250,6 +267,7 @@ impl RenderOnce for WindowControl {
         let hover_fg = icon.hover_fg(cx);
         let hover_bg = icon.hover_bg(cx);
         let active_bg = icon.active_bg(cx);
+        let label = icon.label();
         let clicked = icon.clone();
         let on_close_window = match &icon {
             ControlIcon::Close { on_close_window } => on_close_window.clone(),
@@ -259,6 +277,7 @@ impl RenderOnce for WindowControl {
         div()
             .id(icon.id())
             .test_support()
+            .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
             .flex()
             .w(TITLE_BAR_HEIGHT)
             .h_full()
@@ -328,6 +347,8 @@ fn control_corner_radii(
 struct WindowControls {
     id: &'static str,
     buttons: [Option<WindowButton>; gpui::MAX_BUTTONS_PER_SIDE],
+    divider: Option<Hsla>,
+    divider_on_left: bool,
     /// The window corner this group sits in: its top-left radius at the left
     /// edge of the title bar, its top-right radius at the right edge.
     corner_radii: Corners<Pixels>,
@@ -365,6 +386,7 @@ impl RenderOnce for WindowControls {
             .flex_row_dir(cx)
             .id(self.id)
             .test_support()
+            .relative()
             .items_center()
             .flex_shrink_0()
             .h_full()
@@ -384,6 +406,16 @@ impl RenderOnce for WindowControls {
                         corner_radii: control_corner_radii(ix, count, self.corner_radii, rtl),
                     }),
             )
+            .children(self.divider.filter(|_| count > 0).map(|color| {
+                div()
+                    .absolute()
+                    .top_2()
+                    .bottom_2()
+                    .when(self.divider_on_left, |line| line.left_0())
+                    .when(!self.divider_on_left, |line| line.right_0())
+                    .w(px(1.))
+                    .bg(color)
+            }))
     }
 }
 
@@ -419,6 +451,8 @@ impl RenderOnce for TitleBar {
         let is_web = cfg!(target_family = "wasm");
         let is_linux = cfg!(target_os = "linux");
         let is_macos = cfg!(target_os = "macos");
+        let window_controls = window.window_controls();
+        let has_window_menu = is_linux && is_client_decorated && window_controls.window_menu;
 
         let state = window.use_state(cx, |_window, _state_cx| TitleBarState {
             should_move: false,
@@ -479,7 +513,7 @@ impl RenderOnce for TitleBar {
                     cx.theme().background,
                 ))
                 .refine_style(&self.style)
-                .when(is_linux, |this| {
+                .when(is_linux && window_controls.maximize, |this| {
                     this.on_double_click(|_, window, _| window.zoom_window())
                 })
                 .when(is_macos, |this| {
@@ -530,6 +564,8 @@ impl RenderOnce for TitleBar {
                     this.child(WindowControls {
                         id: "window-controls-start",
                         buttons: button_layout.left,
+                        divider: self.controls_divider,
+                        divider_on_left: false,
                         corner_radii: start_corner,
                         on_close_window: self.on_close_window.clone(),
                     })
@@ -544,7 +580,7 @@ impl RenderOnce for TitleBar {
                         .when(!is_web, |this| {
                             this.window_control_area(WindowControlArea::Drag)
                                 .when(window.is_fullscreen(), |this| this.ps(rems(0.75), cx))
-                                .when(is_linux && is_client_decorated, |this| {
+                                .when(has_window_menu, |this| {
                                     this.child(
                                         div()
                                             .top_0()
@@ -566,6 +602,8 @@ impl RenderOnce for TitleBar {
                 .child(WindowControls {
                     id: "window-controls",
                     buttons: button_layout.right,
+                    divider: self.controls_divider,
+                    divider_on_left: is_linux || !LayoutDirection::global(cx).is_rtl(),
                     corner_radii: end_corner,
                     on_close_window: self.on_close_window,
                 }),

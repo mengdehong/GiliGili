@@ -4,6 +4,7 @@ mod account;
 mod actions;
 mod preview;
 mod render;
+mod weekly;
 
 use std::{
     cell::RefCell,
@@ -25,6 +26,7 @@ use gpui_kit::{Context, FocusHandle, Task, Window};
 use crate::{
     Incognito, LocalHistory, MainView, PageContent, PageState,
     account_view::AccountChanges,
+    browse_nav::PopularTab as Popular,
     navigation::{HomeTab, Page, Route},
     preferences::feed::{FeedPrefs, Filters, Scope},
     ui::Read,
@@ -194,17 +196,24 @@ impl FeedState {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Popular {
-    #[default]
-    Videos,
-    Weekly,
-    Classics,
+struct Weekly {
+    issues: Rc<[WeeklyIssue]>,
+    selected: usize,
 }
 
-struct Weekly {
-    issues: Vec<WeeklyIssue>,
-    selected: Option<u32>,
+impl Weekly {
+    fn new(mut issues: Vec<WeeklyIssue>) -> Self {
+        issues.sort_by_key(|issue| std::cmp::Reverse(issue.number));
+        issues.dedup_by_key(|issue| issue.number);
+        Self {
+            issues: issues.into(),
+            selected: 0,
+        }
+    }
+
+    fn selected(&self) -> Option<&WeeklyIssue> {
+        self.issues.get(self.selected)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -261,6 +270,14 @@ impl HomeFeed {
         state
     }
 
+    pub(crate) fn popular_tab(&self) -> Popular {
+        self.popular
+    }
+
+    pub(crate) fn select_popular_tab(&mut self, tab: Popular) {
+        self.popular = tab;
+    }
+
     fn current(&self, tab: HomeTab) -> Option<Feed> {
         match tab {
             HomeTab::Recommend => Some(Feed::Recommended(self.source)),
@@ -268,7 +285,9 @@ impl HomeFeed {
             HomeTab::Popular => match self.popular {
                 Popular::Videos => Some(Feed::Popular),
                 Popular::Weekly => match &self.weekly {
-                    Read::Ready(weekly) => weekly.selected.map(Feed::Weekly),
+                    Read::Ready(weekly) => {
+                        weekly.selected().map(|issue| Feed::Weekly(issue.number))
+                    }
                     _ => None,
                 },
                 Popular::Classics => Some(Feed::Classics),
@@ -509,16 +528,6 @@ impl MainView {
         }
     }
 
-    fn select_popular(&mut self, popular: Popular, cx: &mut Context<Self>) {
-        let page = self.feed_page();
-        if page.feed().borrow().popular != popular {
-            page.feed().borrow_mut().popular = popular;
-            page.reset_scroll();
-            Self::ensure_home_feed(page, HomeTab::Popular, cx);
-            cx.notify();
-        }
-    }
-
     fn select_weekly(&mut self, issue: u32, cx: &mut Context<Self>) {
         let Some(page) = self
             .current_page()
@@ -530,8 +539,10 @@ impl MainView {
         let Read::Ready(weekly) = &mut state.weekly else {
             return;
         };
-        if weekly.selected != Some(issue) {
-            weekly.selected = Some(issue);
+        if let Some(index) = weekly.issues.iter().position(|entry| entry.number == issue)
+            && weekly.selected != index
+        {
+            weekly.selected = index;
             drop(state);
             page.reset_scroll();
             Self::ensure_home_feed(page, HomeTab::Popular, cx);
@@ -554,12 +565,7 @@ impl MainView {
                 return;
             };
             let _ = view.update(cx, |view, cx| {
-                target.feed().borrow_mut().weekly = result
-                    .map(|issues| Weekly {
-                        selected: issues.first().map(|issue| issue.number),
-                        issues,
-                    })
-                    .into();
+                target.feed().borrow_mut().weekly = result.map(Weekly::new).into();
                 if view
                     .current_page()
                     .is_some_and(|page| Rc::ptr_eq(page, &target))

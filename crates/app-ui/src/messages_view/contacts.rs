@@ -21,7 +21,7 @@ use gpui_kit::{
 
 use crate::ui;
 
-use super::{MessagesView, Paged, Screen, inbox::Peer, input};
+use super::{MessageTab, MessagesView, Paged, Screen, inbox::Peer, input};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ContactList {
@@ -35,6 +35,7 @@ struct ShareDraft {
 }
 
 pub(super) struct Contacts {
+    pub(super) from_tab: MessageTab,
     tab: ContactList,
     query: String,
     search: Entity<InputState>,
@@ -51,12 +52,13 @@ impl Contacts {
 
 impl MessagesView {
     pub(crate) fn share(&mut self, card: ShareCard, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_contacts(Some(card), window, cx);
+        self.open_contacts(Some(card), self.screen.tab(), window, cx);
     }
 
     pub(super) fn open_contacts(
         &mut self,
         card: Option<ShareCard>,
+        from_tab: MessageTab,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -68,6 +70,7 @@ impl MessagesView {
         });
         self.change_screen(
             Screen::Contacts(Contacts {
+                from_tab,
                 tab: ContactList::Following,
                 query: String::new(),
                 search,

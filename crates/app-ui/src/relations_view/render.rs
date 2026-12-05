@@ -83,7 +83,11 @@ impl RelationsView {
         let tabs = underline_tabs("my-relation-tabs").children(tabs.map(|(tab, id, label)| {
             underline_tab(id, label, self.panel == Some(tab.into()), self.palette)
                 .disabled(self.pending.is_some())
-                .on_click(cx.listener(move |view, _, _, cx| view.select_own_tab(tab, cx)))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if view.own_tab() != Some(tab) {
+                        cx.emit(tab);
+                    }
+                }))
         }));
         let mut header = PageHeader::new(MineTab::Connections.label(), self.palette).filter(tabs);
         let following = self.panel == Some(Panel::Following);

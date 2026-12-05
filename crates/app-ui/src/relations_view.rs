@@ -29,8 +29,9 @@ pub enum RelationsEvent {
     OpenSpace(NonZeroU64),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum OwnRelationsTab {
+    #[default]
     Following,
     Fans,
 }
@@ -120,6 +121,8 @@ pub struct RelationsView {
 
 impl EventEmitter<RelationsEvent> for RelationsView {}
 
+impl EventEmitter<OwnRelationsTab> for RelationsView {}
+
 impl RelationsView {
     pub fn new(
         uid: NonZeroU64,
@@ -190,10 +193,18 @@ impl RelationsView {
         view
     }
 
+    pub(crate) fn own_tab(&self) -> Option<OwnRelationsTab> {
+        match self.panel {
+            Some(Panel::Following) => Some(OwnRelationsTab::Following),
+            Some(Panel::Fans) => Some(OwnRelationsTab::Fans),
+            _ => None,
+        }
+    }
+
     pub(crate) fn select_own_tab(&mut self, tab: OwnRelationsTab, cx: &mut Context<Self>) {
         let panel = tab.into();
         if self.panel != Some(panel) {
-            self.select_panel(panel, cx);
+            self.set_panel(Some(panel), cx);
         }
     }
 
@@ -298,13 +309,15 @@ impl RelationsView {
         if self.pending.is_some() {
             return;
         }
+        self.set_panel((self.panel != Some(panel)).then_some(panel), cx);
+    }
+
+    fn set_panel(&mut self, panel: Option<Panel>, cx: &mut Context<Self>) {
         self.reset_scroll();
         self.close_editor(cx);
         self.listing = None;
-        if self.panel == Some(panel) {
-            self.panel = None;
-        } else {
-            self.panel = Some(panel);
+        self.panel = panel;
+        if let Some(panel) = panel {
             if panel == Panel::Following && self.is_own() && matches!(self.groups, Read::Idle) {
                 self.load_groups(cx);
             }
