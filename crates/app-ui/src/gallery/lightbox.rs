@@ -1114,7 +1114,10 @@ impl Render for Lightbox {
                     .top_0()
                     .left_0()
                     .w_full()
-                    .child(self.native_toolbar(scale, resolution, cx))
+                    .child(ui::theme::GalleryTheme::scope(
+                        self.native_toolbar(scale, resolution, cx),
+                        cx,
+                    ))
             }))
             .children((!self.native).then(|| {
                 div()

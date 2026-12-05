@@ -262,18 +262,8 @@ pub(crate) fn apply(theme: ThemeSettings, window: &Window, family: &str, cx: &mu
 
         apply_colors(theme, palette);
     });
-    let mut player = Theme::global(cx).clone();
-    if !player.is_dark() {
-        player.colors = *gpui_kit::component::theme::ThemeColor::dark();
-        player.mode = ThemeMode::Dark;
-    }
-    apply_colors(&mut player, palette.player());
-    player.tokens = player.colors.into();
-    cx.set_global(PlayerTheme(
-        RenderScope::default()
-            .with_global(player.base_theme())
-            .with_global(player),
-    ));
+    cx.set_global(PlayerTheme(dark_scope(palette.player(), cx)));
+    cx.set_global(GalleryTheme(dark_scope(Palette::DARK, cx)));
 
     let base = base::Theme::global_mut(cx);
     let transparent = gpui_kit::transparent_black();
@@ -322,6 +312,29 @@ impl PlayerTheme {
     pub(crate) fn scope(child: impl IntoElement, cx: &App) -> AnyElement {
         cx.global::<Self>().0.wrap(child)
     }
+}
+
+pub(crate) struct GalleryTheme(RenderScope);
+
+impl Global for GalleryTheme {}
+
+impl GalleryTheme {
+    pub(crate) fn scope(child: impl IntoElement, cx: &App) -> AnyElement {
+        cx.global::<Self>().0.wrap(child)
+    }
+}
+
+fn dark_scope(palette: Palette, cx: &App) -> RenderScope {
+    let mut theme = Theme::global(cx).clone();
+    if !theme.is_dark() {
+        theme.colors = *gpui_kit::component::theme::ThemeColor::dark();
+        theme.mode = ThemeMode::Dark;
+    }
+    apply_colors(&mut theme, palette);
+    theme.tokens = theme.colors.into();
+    RenderScope::default()
+        .with_global(theme.base_theme())
+        .with_global(theme)
 }
 
 const fn shade(color: u32, toward: u32, percent: u32) -> u32 {
