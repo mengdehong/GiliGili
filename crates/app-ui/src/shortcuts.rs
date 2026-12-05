@@ -416,6 +416,11 @@ pub(crate) struct ShowDanmakuStyle;
 
 pub(crate) const COMMENT_REPLIES_CONTEXT: &str = "CommentReplies";
 pub(crate) const COMMENT_REPLIES_KEY: &str = "space";
+pub(crate) const COMMENT_INPUT_CONTEXT: &str = "CommentInput";
+
+#[derive(gpui_kit::Action, Clone, PartialEq)]
+#[action(no_json)]
+pub(crate) struct SendComment;
 
 #[derive(gpui_kit::Action, Clone, Copy, PartialEq, Eq)]
 #[action(no_json)]
@@ -475,6 +480,7 @@ enum FixedAction {
     Pane(MovePlayerPane),
     PaneSeek(SeekInPlayerList),
     DanmakuStyle,
+    SendComment,
     Comment(CommentCommand),
     Sidebar(SidebarCommand),
     Grid(GridCommand),
@@ -524,6 +530,7 @@ impl FixedShortcut {
             FixedAction::Pane(action) => (Box::new(action), "VideoPage", true),
             FixedAction::PaneSeek(action) => (Box::new(action), "PlayerLists", true),
             FixedAction::DanmakuStyle => (Box::new(ShowDanmakuStyle), "DanmakuInput", false),
+            FixedAction::SendComment => (Box::new(SendComment), COMMENT_INPUT_CONTEXT, false),
             FixedAction::Comment(CommentCommand::ToggleReplies) => (
                 Box::new(CommentCommand::ToggleReplies),
                 COMMENT_REPLIES_CONTEXT,
@@ -556,6 +563,17 @@ impl FixedShortcut {
 
 const PREVIOUS_TAB: TabCommand = TabCommand::Cycle { backwards: true };
 const NEXT_TAB: TabCommand = TabCommand::Cycle { backwards: false };
+
+pub(crate) const SEND_COMMENT_SHORTCUT: FixedShortcut = FixedShortcut::new(
+    "发送评论",
+    if cfg!(target_os = "macos") {
+        &["ctrl-enter", "cmd-enter"]
+    } else {
+        &["ctrl-enter"]
+    },
+    FixedScope::CommentInput,
+)
+.action(FixedAction::SendComment);
 
 pub(crate) const FIXED: &[FixedShortcut] = &[
     FixedShortcut::new("关闭当前面板／返回", &[DISMISS], FixedScope::System)
@@ -706,7 +724,7 @@ pub(crate) const FIXED: &[FixedShortcut] = &[
         .action(FixedAction::Comment(CommentCommand::OpenPicture)),
     FixedShortcut::new("写评论", &["/"], FixedScope::Comments)
         .action(FixedAction::Comment(CommentCommand::Compose)),
-    FixedShortcut::new("发送评论", &["secondary-enter"], FixedScope::CommentInput),
+    SEND_COMMENT_SHORTCUT,
     FixedShortcut::new("点赞所选评论", &["l"], FixedScope::Comments)
         .action(FixedAction::Comment(CommentCommand::Like)),
     FixedShortcut::new("回复所选评论", &["r"], FixedScope::Comments)
@@ -1241,6 +1259,41 @@ mod tests {
             let stack = [with_replies.clone(), KeyContext::parse(blocked).unwrap()];
             assert!(predicate.depth_of(&stack).is_none());
         }
+    }
+
+    #[test]
+    fn comment_send_keys_match_only_the_composer() {
+        let fixed = FIXED
+            .iter()
+            .find(|fixed| matches!(fixed.scope, FixedScope::CommentInput))
+            .unwrap();
+        let (action, context, protect_input) = fixed.binding().unwrap();
+        assert!(action.partial_eq(&SendComment));
+        #[cfg(target_os = "macos")]
+        assert_eq!(fixed.keys, &["ctrl-enter", "cmd-enter"]);
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(fixed.keys, &["ctrl-enter"]);
+
+        let predicate = context_predicate(context, protect_input);
+        let comments = KeyContext::parse("CommentList PlayerLists").unwrap();
+        let input = KeyContext::parse("Input").unwrap();
+        let composer = KeyContext::parse(COMMENT_INPUT_CONTEXT).unwrap();
+        let popover = KeyContext::parse("PopoverContent").unwrap();
+        assert!(
+            predicate
+                .depth_of(&[comments.clone(), input.clone()])
+                .is_none()
+        );
+        assert!(
+            predicate
+                .depth_of(&[comments.clone(), composer.clone(), input.clone()])
+                .is_some()
+        );
+        assert!(
+            predicate
+                .depth_of(&[comments, composer, input, popover])
+                .is_none()
+        );
     }
 
     #[test]

@@ -37,10 +37,14 @@ use super::{
 };
 use crate::ui::{self, Load};
 use crate::{
-    OpenSpace,
+    CurrentSettings, OpenSpace,
     article_view::OpenArticleLink,
     download_panel::{DownloadPanel, bangumi_source},
-    shortcuts::{COMMENT_REPLIES_CONTEXT, CommentCommand},
+    settings_view::shortcut_keycaps,
+    shortcuts::{
+        COMMENT_INPUT_CONTEXT, COMMENT_REPLIES_CONTEXT, CommentCommand, SEND_COMMENT_SHORTCUT,
+        SendComment,
+    },
 };
 
 const AVATAR_SIZE: f32 = 32.;
@@ -1221,11 +1225,18 @@ impl CommentsView {
             || self.composer.picker.is_some()
             || !self.composer.paths.is_empty()
             || self.composer.picking_files.is_some();
-        let shortcut = if cx.platform_info().is_mac() {
-            "⌘↵"
-        } else {
-            "Ctrl+↵"
-        };
+        let platform = cx.platform_info();
+        let keys = cx
+            .global::<CurrentSettings>()
+            .0
+            .shortcuts
+            .fixed_keys(&SEND_COMMENT_SHORTCUT)
+            .collect::<Vec<_>>();
+        let shortcut = shortcut_keycaps(&keys, platform.os)
+            .into_iter()
+            .map(|caps| caps.join(if platform.is_mac() { "" } else { "+" }))
+            .collect::<Vec<_>>()
+            .join(" / ");
         let math = if self.composer.math_on(cx) {
             "恢复 LaTeX 原文"
         } else {
@@ -1249,7 +1260,16 @@ impl CommentsView {
                 self.palette.border
             }))
             .bg(rgb(self.palette.surface))
-            .child(field)
+            .child(
+                div()
+                    .key_context(COMMENT_INPUT_CONTEXT)
+                    .on_action(cx.listener(|view, _: &SendComment, window, cx| {
+                        if !view.composer.input.read(cx).is_composing() {
+                            view.send(SendOrigin::Shortcut, window, cx);
+                        }
+                    }))
+                    .child(field),
+            )
             .children(self.composer.reply.as_ref().map(|reply| {
                 flow()
                     .px_2()
@@ -1346,13 +1366,15 @@ impl CommentsView {
                         .on_click(cx.listener(|view, _, window, cx| view.toggle_math(window, cx))),
                 )
                 .child(div().flex_1().min_w_0())
-                .child(
-                    div()
-                        .px_1()
-                        .text_xs()
-                        .text_color(rgb(self.palette.muted))
-                        .child(shortcut),
-                )
+                .when(!shortcut.is_empty(), |tools| {
+                    tools.child(
+                        div()
+                            .px_1()
+                            .text_xs()
+                            .text_color(rgb(self.palette.muted))
+                            .child(shortcut),
+                    )
+                })
                 .child(
                     ui::submit_button(
                         "send-comment",

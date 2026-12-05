@@ -94,12 +94,10 @@ impl Composer {
             }),
             cx.on_focus_in(&focus, window, |_, _, cx| cx.notify()),
             cx.on_focus_out(&focus, window, |_, _, _, cx| cx.notify()),
-            cx.subscribe_in(&input, window, |view, _, event, window, cx| match event {
-                InputEvent::PressEnter {
-                    secondary: true, ..
-                } => view.send(SendOrigin::Shortcut, window, cx),
-                InputEvent::Change => cx.notify(),
-                _ => {}
+            cx.subscribe(&input, |_, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
             }),
         ];
         Self {
