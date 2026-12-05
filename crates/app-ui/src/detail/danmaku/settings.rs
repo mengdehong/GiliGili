@@ -9,7 +9,7 @@ use gpui_kit::{
 
 use crate::{
     detail::DetailView,
-    preferences::danmaku::{BlockType, Numeric, NumericSetting, Prefs, numeric_settings},
+    preferences::danmaku::{BlockType, Numeric, NumericSetting, Prefs},
     settings_view::{Section, more_settings},
     ui,
 };
@@ -39,25 +39,12 @@ impl DetailView {
         } else {
             Numeric::WindowSize
         };
-        let settings = numeric_settings(&state.prefs);
         let appearance = [
             (Numeric::Opacity, "不透明度"),
             (size, "弹幕字号"),
             (Numeric::ScrollDuration, "滚动速度"),
         ]
-        .into_iter()
-        .map(|(kind, label)| {
-            let setting = settings
-                .iter()
-                .find(|setting| setting.kind == kind)
-                .unwrap();
-            self.danmaku_slider(setting, label, window, cx)
-        })
-        .collect::<Vec<_>>();
-        let cloud = settings
-            .iter()
-            .find(|setting| setting.kind == Numeric::Cloud)
-            .unwrap();
+        .map(|(kind, label)| self.danmaku_slider(kind, label, window, cx));
         let divider = || div().border_t_1().border_color(rgb(palette.border)).pt_2();
 
         div()
@@ -118,7 +105,7 @@ impl DetailView {
                 divider()
                     .flex()
                     .flex_col()
-                    .child(self.danmaku_cloud(cloud, cx))
+                    .child(self.danmaku_cloud(cx))
                     .child(self.danmaku_filter_toggle(
                         "避开人物",
                         state.avoid_subjects(),
@@ -137,21 +124,21 @@ impl DetailView {
 
     fn danmaku_slider(
         &self,
-        setting: &NumericSetting,
+        kind: Numeric,
         label: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let setting = kind.setting();
+        let danmaku = &self.danmaku;
+        let value = danmaku.numeric(kind, setting.value(&danmaku.prefs));
         let NumericSetting {
-            kind,
-            value,
             minimum,
             maximum,
             step,
             format,
             ..
-        } = *setting;
-        let value = self.danmaku.numeric(kind, value);
+        } = setting;
         let speed = kind == Numeric::ScrollDuration;
         let position = move |value| {
             if speed {
@@ -216,7 +203,11 @@ impl DetailView {
     }
 
     fn danmaku_area(&self, cx: &Context<Self>) -> Div {
-        let value = self.danmaku.numeric(Numeric::Area, self.danmaku.prefs.area);
+        let kind = Numeric::Area;
+        let setting = kind.setting();
+        let danmaku = &self.danmaku;
+        let value = danmaku.numeric(kind, setting.value(&danmaku.prefs));
+        let NumericSetting { label, format, .. } = setting;
         let palette = self.palette.player();
         div()
             .flex()
@@ -229,12 +220,12 @@ impl DetailView {
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .child("显示区域")
+                    .child(label)
                     .children((!AREAS.contains(&value)).then(|| {
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(palette.muted))
-                            .child(format!("{value}%"))
+                            .child(format(value))
                     })),
             )
             .child(
@@ -247,9 +238,11 @@ impl DetailView {
                     .rounded_md()
                     .bg(rgb(palette.surface))
                     .children(AREAS.map(|area| {
+                        let display = format(area);
+                        let accessibility_label = format!("{label} {display}");
                         ui::chip(
                             ("danmaku-area-preset", usize::from(area)),
-                            format!("{area}%"),
+                            display,
                             value == area,
                             palette,
                         )
@@ -258,26 +251,27 @@ impl DetailView {
                         .px_0()
                         .h(px(24.))
                         .toggled(value == area)
-                        .accessibility_label(format!("显示区域 {area}%"))
+                        .accessibility_label(accessibility_label)
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.set_danmaku_quick_number(Numeric::Area, area, cx);
+                            view.set_danmaku_quick_number(kind, area, cx);
                         }))
                     })),
             )
     }
 
-    fn danmaku_cloud(&self, setting: &NumericSetting, cx: &Context<Self>) -> Div {
+    fn danmaku_cloud(&self, cx: &Context<Self>) -> Div {
+        let kind = Numeric::Cloud;
+        let setting = kind.setting();
+        let danmaku = &self.danmaku;
+        let value = danmaku.numeric(kind, setting.value(&danmaku.prefs));
         let NumericSetting {
-            kind,
             label,
-            value,
             minimum,
             maximum,
             step,
             format,
             ..
-        } = *setting;
-        let value = self.danmaku.numeric(kind, value);
+        } = setting;
         let stepper = |id, symbol, action, next| {
             panel_button(id, symbol)
                 .disabled(value == next)

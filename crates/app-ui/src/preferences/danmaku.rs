@@ -86,145 +86,123 @@ impl Prefs {
     }
 
     pub fn normalize(&mut self) {
-        self.font_size = self.font_size.clamp(8, 60);
-        self.fullscreen_font_size = self.fullscreen_font_size.clamp(8, 60);
-        self.font_weight = self.font_weight.clamp(100, 900);
-        self.outline = self.outline.min(50);
-        self.line_height = self.line_height.clamp(10, 30);
-        self.opacity = self.opacity.min(100);
-        self.area = self.area.clamp(10, 100);
-        self.scroll_duration = self.scroll_duration.clamp(10, 200);
-        self.fixed_duration = self.fixed_duration.clamp(10, 200);
-        self.cloud_level = self.cloud_level.min(11);
+        for kind in Numeric::ALL {
+            let setting = kind.setting();
+            let value = setting.value(self).clamp(setting.minimum, setting.maximum);
+            setting.set(self, value);
+        }
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum Numeric {
-    WindowSize,
-    FullscreenSize,
-    Weight,
-    Outline,
-    LineHeight,
-    Opacity,
-    Area,
-    ScrollDuration,
-    FixedDuration,
-    Cloud,
-}
-
 pub(crate) struct NumericSetting {
-    pub(crate) kind: Numeric,
     pub(crate) label: &'static str,
-    pub(crate) value: u16,
     pub(crate) minimum: u16,
     pub(crate) maximum: u16,
     pub(crate) step: u16,
     pub(crate) format: fn(u16) -> String,
-    pub(crate) field: fn(&mut Prefs) -> &mut u16,
+    read: fn(&Prefs) -> u16,
+    write: fn(&mut Prefs, u16),
 }
 
-pub(crate) fn numeric_settings(prefs: &Prefs) -> [NumericSetting; 10] {
-    [
-        NumericSetting {
-            kind: Numeric::WindowSize,
-            label: "普通字号",
-            value: prefs.font_size,
-            minimum: 8,
-            maximum: 60,
-            step: 1,
-            format: |v| format!("{v} px"),
-            field: |prefs| &mut prefs.font_size,
-        },
-        NumericSetting {
-            kind: Numeric::FullscreenSize,
-            label: "全屏字号",
-            value: prefs.fullscreen_font_size,
-            minimum: 8,
-            maximum: 60,
-            step: 1,
-            format: |v| format!("{v} px"),
-            field: |prefs| &mut prefs.fullscreen_font_size,
-        },
-        NumericSetting {
-            kind: Numeric::Weight,
-            label: "字重",
-            value: prefs.font_weight,
-            minimum: 100,
-            maximum: 900,
-            step: 100,
-            format: |v| v.to_string(),
-            field: |prefs| &mut prefs.font_weight,
-        },
-        NumericSetting {
-            kind: Numeric::Outline,
-            label: "描边",
-            value: prefs.outline,
-            minimum: 0,
-            maximum: 50,
-            step: 5,
-            format: |v| format!("{:.1} px", f32::from(v) / 10.),
-            field: |prefs| &mut prefs.outline,
-        },
-        NumericSetting {
-            kind: Numeric::LineHeight,
-            label: "行高",
-            value: prefs.line_height,
-            minimum: 10,
-            maximum: 30,
-            step: 1,
-            format: |v| format!("{:.1}×", f32::from(v) / 10.),
-            field: |prefs| &mut prefs.line_height,
-        },
-        NumericSetting {
-            kind: Numeric::Opacity,
-            label: "不透明度",
-            value: prefs.opacity,
-            minimum: 0,
-            maximum: 100,
-            step: 5,
-            format: |v| format!("{v}%"),
-            field: |prefs| &mut prefs.opacity,
-        },
-        NumericSetting {
-            kind: Numeric::Area,
-            label: "显示区域",
-            value: prefs.area,
-            minimum: 10,
-            maximum: 100,
-            step: 10,
-            format: |v| format!("{v}%"),
-            field: |prefs| &mut prefs.area,
-        },
-        NumericSetting {
-            kind: Numeric::ScrollDuration,
-            label: "滚动弹幕时长",
-            value: prefs.scroll_duration,
-            minimum: 10,
-            maximum: 200,
-            step: 5,
-            format: |v| format!("{:.1} 秒", f32::from(v) / 10.),
-            field: |prefs| &mut prefs.scroll_duration,
-        },
-        NumericSetting {
-            kind: Numeric::FixedDuration,
-            label: "静态弹幕时长",
-            value: prefs.fixed_duration,
-            minimum: 10,
-            maximum: 200,
-            step: 5,
-            format: |v| format!("{:.1} 秒", f32::from(v) / 10.),
-            field: |prefs| &mut prefs.fixed_duration,
-        },
-        NumericSetting {
-            kind: Numeric::Cloud,
-            label: "智能云屏蔽",
-            value: prefs.cloud_level,
-            minimum: 0,
-            maximum: 11,
-            step: 1,
-            format: |v| format!("{v} 级"),
-            field: |prefs| &mut prefs.cloud_level,
-        },
-    ]
+impl NumericSetting {
+    pub(crate) fn value(&self, prefs: &Prefs) -> u16 {
+        (self.read)(prefs)
+    }
+
+    pub(crate) fn set(&self, prefs: &mut Prefs, value: u16) {
+        (self.write)(prefs, value);
+    }
+}
+
+macro_rules! define_numeric_settings {
+    ($($kind:ident => $field:ident, $label:literal, $min:literal..=$max:literal, $step:literal, $format:expr;)*) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+        pub(crate) enum Numeric {
+            $($kind,)*
+        }
+
+        impl Numeric {
+            pub(crate) const ALL: &'static [Self] = &[$(Self::$kind,)*];
+
+            pub(crate) fn setting(self) -> NumericSetting {
+                match self {
+                    $(Self::$kind => NumericSetting {
+                        label: $label,
+                        minimum: $min,
+                        maximum: $max,
+                        step: $step,
+                        format: $format,
+                        read: |prefs| prefs.$field,
+                        write: |prefs, value| prefs.$field = value,
+                    },)*
+                }
+            }
+        }
+    };
+}
+
+define_numeric_settings! {
+    WindowSize => font_size, "普通字号", 8..=60, 1, pixels;
+    FullscreenSize => fullscreen_font_size, "全屏字号", 8..=60, 1, pixels;
+    Weight => font_weight, "字重", 100..=900, 100, |v| v.to_string();
+    Outline => outline, "描边", 0..=50, 5, |v| format!("{:.1} px", f32::from(v) / 10.);
+    LineHeight => line_height, "行高", 10..=30, 1, |v| format!("{:.1}×", f32::from(v) / 10.);
+    Opacity => opacity, "不透明度", 0..=100, 5, percentage;
+    Area => area, "显示区域", 10..=100, 10, percentage;
+    ScrollDuration => scroll_duration, "滚动弹幕时长", 10..=200, 5, seconds;
+    FixedDuration => fixed_duration, "静态弹幕时长", 10..=200, 5, seconds;
+    Cloud => cloud_level, "智能云屏蔽", 0..=11, 1, |v| format!("{v} 级");
+}
+
+fn pixels(value: u16) -> String {
+    format!("{value} px")
+}
+
+fn percentage(value: u16) -> String {
+    format!("{value}%")
+}
+
+fn seconds(value: u16) -> String {
+    format!("{:.1} 秒", f32::from(value) / 10.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Prefs;
+
+    #[test]
+    fn normalize_clamps_outliers_without_rounding_in_range_values() {
+        let mut prefs = Prefs {
+            font_size: 7,
+            fullscreen_font_size: 61,
+            font_weight: 950,
+            outline: 51,
+            line_height: 9,
+            opacity: 101,
+            area: 25,
+            scroll_duration: 73,
+            fixed_duration: 201,
+            cloud_level: 12,
+            ..Prefs::default()
+        };
+
+        prefs.normalize();
+
+        assert_eq!(
+            prefs,
+            Prefs {
+                font_size: 8,
+                fullscreen_font_size: 60,
+                font_weight: 900,
+                outline: 50,
+                line_height: 10,
+                opacity: 100,
+                area: 25,
+                scroll_duration: 73,
+                fixed_duration: 200,
+                cloud_level: 11,
+                ..Prefs::default()
+            }
+        );
+    }
 }
