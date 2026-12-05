@@ -18,6 +18,7 @@ destination=$5
 asset_names='[
     "giligili-arch-x64.pkg.tar.zst",
     "giligili-aur.tar.gz",
+    "giligili-bin-aur.tar.gz",
     "giligili-linux-x64.AppImage",
     "giligili-macos-arm64.dmg",
     "giligili-windows-x64.exe"
