@@ -321,12 +321,12 @@ impl MessagesClient {
         if keyword.is_empty() {
             return Err(unavailable("请输入消息屏蔽词。"));
         }
-        let csrf = self.csrf()?;
+        let csrf = self.csrf()?.to_owned();
         self.post_json(
             VC,
             &format!("{FILTER_PATH}/{path}"),
-            [],
-            json!({"content": keyword, "csrf": csrf}),
+            [("csrf", csrf)],
+            json!({"content": keyword}),
         )
     }
 

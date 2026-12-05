@@ -1111,8 +1111,6 @@ impl MainView {
                             content.child(self.account_view.clone())
                         })
                         .when(show_messages, |content| {
-                            self.message_settings
-                                .update(cx, |settings, cx| settings.set_palette(palette, cx));
                             content.child(self.message_settings.clone())
                         })
                         .when(
