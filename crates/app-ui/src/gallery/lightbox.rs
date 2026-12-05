@@ -8,7 +8,6 @@ use gpui_kit::{
     KeyDownEvent, MouseButton, ObjectFit, Pixels, Point, RenderImage, Size, Task, Window,
     WindowBounds, WindowDecorations, WindowOptions,
     assets::IconName,
-    canvas,
     component::{
         ActiveTheme, Disableable, Icon, Sizable, TitleBar, WindowExt,
         button::{Button, ButtonVariants},
@@ -19,13 +18,13 @@ use gpui_kit::{
     px, rgb, rgba, size,
 };
 use media_core::{
-    playback::{Command, Mode, Phase, Player, Status, SuperResolution},
+    playback::{Command, Mode, Phase, PictureFit, Player, Status, SuperResolution},
     source::{Media, MediaCandidate, Source},
 };
 use smallvec::SmallVec;
 
 use crate::{
-    playback::VideoFrame,
+    playback::{VideoFrame, render_frame},
     preferences::media::MediaPrefs,
     ui::{self, Palette},
 };
@@ -275,7 +274,7 @@ impl Lightbox {
                 )
                 .map(|(player, mut updates)| Motion {
                     player,
-                    frame: cx.new(|_| VideoFrame::contained()),
+                    frame: cx.new(|_| VideoFrame::default()),
                     status: Default::default(),
                     _updates: cx.spawn_in(window, async move |entity, cx| {
                         while let Some(update) = updates.next().await {
@@ -362,33 +361,34 @@ impl Lightbox {
         cx.notify();
     }
 
-    fn motion_layer(&self, cx: &Context<Self>) -> Option<Div> {
+    fn motion_layer(&self, window: &Window) -> Option<Div> {
         let motion = self.motion.as_ref()?.as_ref().ok()?;
-        let view = cx.weak_entity();
+        let viewport = window.viewport_size();
+        let top = if self.native {
+            NATIVE_BAR_HEIGHT
+        } else {
+            px(0.)
+        };
+        let height = (viewport.height - top).max(px(0.));
+        let (frame, _) = render_frame(
+            motion.player.as_ref(),
+            PictureFit::Auto,
+            motion.status.display_size,
+            &motion.frame,
+            [viewport.width.into(), height.into()],
+            window.scale_factor(),
+        );
         Some(
             div()
                 .absolute()
-                .inset_0()
-                .when(self.native, |layer| layer.top(NATIVE_BAR_HEIGHT))
-                .child(motion.frame.clone())
-                .child(
-                    canvas(
-                        move |bounds, window, cx| {
-                            if let Some(view) = view.upgrade()
-                                && let Some(Ok(motion)) = &view.read(cx).motion
-                            {
-                                motion.player.resize(
-                                    bounds.size.width.into(),
-                                    bounds.size.height.into(),
-                                    window.scale_factor(),
-                                );
-                            }
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                ),
+                .left_0()
+                .top(top)
+                .w(viewport.width)
+                .h(height)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(frame),
         )
     }
 
@@ -1005,7 +1005,7 @@ impl Render for Lightbox {
                                 )
                         },
                     ))
-                    .children(self.motion_layer(cx))
+                    .children(self.motion_layer(window))
                     .children(match &self.load {
                         _ if motion_has_frame => None,
                         Load::Loading { .. } => Some(

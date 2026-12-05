@@ -61,17 +61,9 @@ impl RenderedFrame {
 #[derive(Default)]
 pub(crate) struct VideoFrame {
     pub(crate) current: Option<RenderedFrame>,
-    contained: bool,
 }
 
 impl VideoFrame {
-    pub(crate) fn contained() -> Self {
-        Self {
-            contained: true,
-            ..Self::default()
-        }
-    }
-
     pub(crate) fn replace(
         &mut self,
         frame: Option<Frame>,
@@ -90,12 +82,9 @@ impl Render for VideoFrame {
         div()
             .size_full()
             .children(self.current.as_ref().map(|frame| {
-                let fit = if self.contained {
-                    ObjectFit::Contain
-                } else {
-                    ObjectFit::Fill
-                };
-                img(frame.image.clone()).size_full().object_fit(fit)
+                img(frame.image.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Fill)
             }))
     }
 }
