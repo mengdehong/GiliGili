@@ -67,7 +67,6 @@ pub(crate) enum Timeline {
     Video {
         clock: Clock,
         seek_revision: u64,
-        stable_glyphs: bool,
         interaction: Option<WeakEntity<DetailView>>,
         mask: Option<VideoMask>,
     },
@@ -203,7 +202,7 @@ impl Overlay {
                 }
 
                 let frame_time = window.frame_time();
-                let (position, moving, mask, stable_glyphs) = match timeline {
+                let (position, moving, mask, stabilize_scrolling) = match timeline {
                     Timeline::Live(start) => (
                         frame_time.saturating_duration_since(start).as_secs_f64(),
                         true,
@@ -213,7 +212,6 @@ impl Overlay {
                     Timeline::Video {
                         clock,
                         seek_revision,
-                        stable_glyphs,
                         ref mask,
                         ..
                     } => {
@@ -227,7 +225,7 @@ impl Overlay {
                             return;
                         };
                         let mask = mask.as_ref().and_then(|mask| mask.at(position, bounds));
-                        (position, moving, mask, stable_glyphs)
+                        (position, moving, mask, true)
                     }
                 };
 
@@ -260,7 +258,7 @@ impl Overlay {
                     interaction.begin_frame();
                 }
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    for item in layout.draw_cues(position, bounds, stable_glyphs) {
+                    for item in layout.draw_cues(position, bounds, stabilize_scrolling) {
                         if let Some(hover) = hover.filter(|hover| item.id == Some(hover.id)) {
                             held = Some(DrawCue {
                                 placement: hover.placement,
@@ -435,7 +433,7 @@ impl Layout {
         &self,
         position: f64,
         viewport: Bounds<Pixels>,
-        stable_glyphs: bool,
+        stabilize_scrolling: bool,
     ) -> impl Iterator<Item = DrawCue<'_>> {
         let regular = self.active.iter().filter_map(move |item| {
             let motion = &item.motion;
@@ -450,7 +448,7 @@ impl Layout {
                 },
                 text: DrawText::Regular {
                     text: &item.text,
-                    stable_glyphs: stable_glyphs && motion.velocity != 0.,
+                    stable_glyphs: stabilize_scrolling && motion.velocity != 0.,
                 },
             })
         });

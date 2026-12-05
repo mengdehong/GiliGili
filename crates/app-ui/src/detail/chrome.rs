@@ -1,12 +1,14 @@
 use gpui_kit::{
-    Anchor, Context, Div, FocusHandle, KeyDownEvent, ScrollHandle, SharedString, Window,
-    base::actions::Cancel,
+    Anchor, Bounds, Context, Div, FocusHandle, KeyDownEvent, Pixels, ScrollHandle, SharedString,
+    Window,
+    base::{ElementExt, actions::Cancel},
     component::{
-        ActiveTheme, Disableable, Icon,
+        ActiveTheme, Disableable, Icon, Selectable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         kbd::Kbd,
+        popover::Popover,
     },
-    div, linear_color_stop, linear_gradient,
+    div, linear_color_stop, linear_gradient, point,
     prelude::*,
     px, relative, rgb,
 };
@@ -31,6 +33,11 @@ mod speed;
 mod tools;
 
 pub(super) use speed::SpeedWheel;
+
+const DANMAKU_POPOVER_WIDTH: Pixels = px(316.);
+const DANMAKU_POPOVER_INSET: Pixels = px(12.);
+const DANMAKU_POPOVER_GAP: Pixels = px(8.);
+const DANMAKU_POPOVER_PADDING: Pixels = px(10.);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ControlPanel {
@@ -198,8 +205,8 @@ impl DetailView {
         active: Option<(&Status, &Progress)>,
         width: f32,
         fullscreen: bool,
-        window: &Window,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Div {
         let idle = Status::default();
         let (status, position) = active.map_or((&idle, 0.), |(status, progress)| {
@@ -211,11 +218,17 @@ impl DetailView {
             _ => ("play", "播放"),
         };
         let video = !self.media.audio_only;
+        let theater_available = self.theater_available(window);
         let popup_width = (width - 40.).max(1.);
         let stacked = self.stacks_controls(width);
-        let danmaku = self
+        let danmaku_open = self.control_menu.active() == Some(ControlPanel::DanmakuSettings);
+        let strip_bounds = self
             .has_danmaku_toolbar()
-            .then(|| self.danmaku_toolbar(popup_width, stacked, fullscreen, window, cx));
+            .then(|| window.use_keyed_state(("danmaku-strip", cx.entity_id()), cx, |_, _| None));
+        let danmaku = strip_bounds.as_ref().map(|bounds| {
+            let bounds = *bounds.read(cx);
+            self.danmaku_toolbar(popup_width, stacked, fullscreen, bounds, window, cx)
+        });
         let (middle, lower) = if stacked {
             (None, danmaku)
         } else {
@@ -223,6 +236,15 @@ impl DetailView {
         };
         player::strip(self.controls_height(width), fullscreen)
             .px(px(12.))
+            .when_some(strip_bounds, |strip, measured| {
+                strip.on_prepaint(move |bounds, window, cx| {
+                    let changed =
+                        measured.update(cx, |value, _| value.replace(bounds) != Some(bounds));
+                    if changed && danmaku_open {
+                        window.request_animation_frame();
+                    }
+                })
+            })
             .when(stacked, |strip| strip.pb_1())
             .child(self.timeline(status, window, cx))
             .child(
@@ -271,7 +293,7 @@ impl DetailView {
                             .child(self.tools_menu(
                                 active.map(|(status, _)| status),
                                 fullscreen,
-                                self.theater_available(window),
+                                theater_available,
                                 popup_width,
                                 cx,
                             ))
@@ -291,6 +313,27 @@ impl DetailView {
                                             view.enter_pip(window, cx);
                                             cx.notify();
                                         },
+                                    )),
+                                )
+                            })
+                            .when(theater_available, |row| {
+                                let label = if self.theater {
+                                    "退出影院模式"
+                                } else {
+                                    "影院模式"
+                                };
+                                row.child(
+                                    self.control_icon(
+                                        "theater",
+                                        "media-video",
+                                        label,
+                                        Some(Shortcut::Theater),
+                                        cx,
+                                    )
+                                    .selected(self.theater)
+                                    .toggled(self.theater)
+                                    .on_click(cx.listener(
+                                        |view, _, window, cx| view.toggle_theater(window, cx),
                                     )),
                                 )
                             })
@@ -545,31 +588,16 @@ impl DetailView {
         let keyboard = self.keyboard_picker.is_some() && self.control_menu.active() == Some(panel);
         let track_focus = keyboard || panel == ControlPanel::DanmakuStyle;
         let popover = self
-            .control_menu
-            .popover(id, panel, trigger, HoverScope::Panel)
-            .when(
-                matches!(
-                    panel,
-                    ControlPanel::DanmakuStyle | ControlPanel::DanmakuSettings
-                ),
-                |popover| popover.anchor(Anchor::BottomLeft),
-            )
+            .control_popup(id, panel, trigger, cx)
+            .when(panel == ControlPanel::DanmakuStyle, |popover| {
+                popover.anchor(Anchor::BottomLeft)
+            })
             .when(lower_row, |popover| {
                 popover.offset(px(player::CONTROL_SIZE + 10.))
             })
             .when(track_focus, |popover| {
                 popover.track_focus(&self.control_picker_focus)
-            })
-            .on_open_change(cx.listener(move |view, opening: &bool, window, cx| {
-                if *opening {
-                    view.open_control_panel(panel, window, cx);
-                    if panel == ControlPanel::DanmakuStyle {
-                        view.load_danmaku_membership(cx);
-                    }
-                } else if view.control_menu.is_open_for(panel) {
-                    view.dismiss_control_menu(window, cx);
-                }
-            }));
+            });
         let content = content.map(|content| {
             div()
                 .id("control-popover-scroll")
@@ -604,6 +632,67 @@ impl DetailView {
             MenuActivation::Click
         };
         menu::render_popover(id, popover, content, activation, cx)
+    }
+
+    fn control_popup(
+        &self,
+        id: &'static str,
+        panel: ControlPanel,
+        trigger: Button,
+        cx: &Context<Self>,
+    ) -> Popover {
+        self.control_menu
+            .popover(id, panel, trigger, HoverScope::Panel)
+            .on_open_change(cx.listener(move |view, opening: &bool, window, cx| {
+                if *opening {
+                    view.open_control_panel(panel, window, cx);
+                    if panel == ControlPanel::DanmakuStyle {
+                        view.load_danmaku_membership(cx);
+                    }
+                } else if view.control_menu.is_open_for(panel) {
+                    view.dismiss_control_menu(window, cx);
+                }
+            }))
+    }
+
+    pub(super) fn danmaku_settings_popover(
+        &self,
+        trigger: Button,
+        content: Option<(Bounds<Pixels>, Div)>,
+        cx: &Context<Self>,
+    ) -> Popover {
+        self.control_popup(
+            "danmaku-settings-popover",
+            ControlPanel::DanmakuSettings,
+            trigger,
+            cx,
+        )
+        .when_some(content, |popover, (strip, content)| {
+            let boundary = Bounds::from_corners(
+                point(strip.left() + DANMAKU_POPOVER_INSET, px(0.)),
+                point(
+                    strip.right() - DANMAKU_POPOVER_INSET,
+                    strip.top() - DANMAKU_POPOVER_GAP,
+                ),
+            );
+            let max_height =
+                boundary.size.height - 2. * DANMAKU_POPOVER_PADDING - DANMAKU_POPOVER_GAP;
+            popover
+                .boundary(boundary)
+                .offset(px(0.))
+                .w(DANMAKU_POPOVER_WIDTH.min(boundary.size.width))
+                .p(DANMAKU_POPOVER_PADDING)
+                .rounded(px(8.))
+                .child(
+                    div()
+                        .id("danmaku-settings-scroll")
+                        .w_full()
+                        .max_h(max_height.max(px(0.)))
+                        .overflow_y_scroll()
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
+                        .child(content),
+                )
+        })
     }
 
     fn volume_menu(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {

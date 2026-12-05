@@ -42,31 +42,6 @@ impl Mask {
             });
         std::array::from_fn(|_| segments.next())
     }
-
-    pub(super) fn status(&self, position: Option<Duration>) -> &'static str {
-        match self {
-            Self::Idle => "开始播放后加载人物蒙版",
-            Self::Loading { .. } => "正在加载人物蒙版…",
-            Self::Missing => "当前视频未提供人物蒙版",
-            Self::Failed => "人物蒙版加载失败",
-            Self::Ready(timeline) => {
-                let Some(position) = position else {
-                    return "等待播放位置";
-                };
-                let Some(index) = timeline.track.segments_near(position)[0] else {
-                    return "当前时刻未提供人物蒙版";
-                };
-                match timeline.segments.get(&index) {
-                    Some(SegmentLoad::Ready(segment)) if segment.at(position).is_some() => {
-                        "人物避让已启用"
-                    }
-                    Some(SegmentLoad::Ready(_)) => "当前时刻未提供人物蒙版",
-                    Some(SegmentLoad::Failed) => "当前时段的人物蒙版加载失败",
-                    _ => "正在加载人物蒙版…",
-                }
-            }
-        }
-    }
 }
 
 impl DetailView {

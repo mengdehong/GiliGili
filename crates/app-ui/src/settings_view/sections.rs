@@ -120,7 +120,7 @@ pub(crate) enum OpenSettings {
 }
 
 pub(crate) fn more_settings(section: Section, palette: Palette) -> Div {
-    let label = format!("更多{}设置 ↗", section.label());
+    let label = format!("更多{}设置", section.label());
     div()
         .pt_1()
         .border_t_1()
@@ -129,6 +129,7 @@ pub(crate) fn more_settings(section: Section, palette: Palette) -> Div {
             crate::ui::chip("more-player-settings", label, false, palette)
                 .w_full()
                 .child(div().flex_1())
+                .child(div().child("↗"))
                 .on_click(move |_, window, cx| {
                     window.dispatch_action(Box::new(OpenSettings::Section(section)), cx)
                 }),

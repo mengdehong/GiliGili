@@ -335,20 +335,6 @@ impl DetailView {
                     .pt_1()
                     .border_t_1()
                     .border_color(rgb(self.palette.player().border))
-                    .when(theater_available, |group| {
-                        let label = if self.theater {
-                            "退出影院模式"
-                        } else {
-                            "影院模式"
-                        };
-                        group.child(row(
-                            button("theater", label).on_click(
-                                cx.listener(|view, _, window, cx| view.toggle_theater(window, cx)),
-                            ),
-                            "media-video",
-                            Some(Shortcut::Theater),
-                        ))
-                    })
                     .when(fullscreen, |group| {
                         group.child(row(
                             button("lock-controls", "锁定控件").on_click(cx.listener(

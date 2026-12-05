@@ -156,12 +156,6 @@ impl MainView {
         };
         let mut rows = vec![
             toggle(
-                "danmaku-stable-glyphs",
-                "稳定滚动弹幕字形",
-                prefs.stable_glyphs,
-                |settings| &mut settings.danmaku.stable_glyphs,
-            ),
-            toggle(
                 "danmaku-fixed-speed",
                 "固定滚动速度",
                 prefs.fixed_speed,

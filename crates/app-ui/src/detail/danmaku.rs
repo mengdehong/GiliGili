@@ -727,7 +727,6 @@ impl DetailView {
                 timeline: Timeline::Video {
                     clock: status.danmaku_clock,
                     seek_revision: status.seek_revision,
-                    stable_glyphs: state.prefs.stable_glyphs,
                     interaction,
                     mask: state.avoid_subjects().then(|| VideoMask {
                         segments: state.mask.segments(),

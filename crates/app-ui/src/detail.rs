@@ -1990,6 +1990,7 @@ impl Render for DetailView {
         };
         let main = div()
             .w(px(stage_width))
+            .when(beside_player.is_some(), |main| main.mx_auto())
             .flex_none()
             .min_w_0()
             .flex()
@@ -2035,7 +2036,6 @@ impl Render for DetailView {
             div()
                 .flex()
                 .items_start()
-                .justify_between()
                 .gap(px(inset))
                 .w_full()
                 .child(main)

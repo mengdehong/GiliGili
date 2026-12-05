@@ -2,8 +2,8 @@ use std::{cell::Cell, sync::Arc, time::Duration};
 
 use app_core::danmaku::{Action, ActionResult, Danmaku, Mode, UserHash, segment_index};
 use gpui_kit::{
-    App, BoxShadow, ClipboardItem, Context, Div, Entity, Pixels, ScrollStrategy,
-    UniformListScrollHandle, WeakEntity, Window,
+    App, Bounds, BoxShadow, ClipboardItem, Context, Div, Entity, MouseButton, Pixels,
+    ScrollStrategy, UniformListScrollHandle, WeakEntity, Window,
     base::input::InputState,
     black,
     component::{
@@ -115,8 +115,9 @@ impl DetailView {
         width: f32,
         stacked: bool,
         fullscreen: bool,
-        window: &Window,
-        cx: &Context<Self>,
+        strip: Option<Bounds<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Div {
         let enabled = self.danmaku.prefs.enabled;
         let ink = rgb(color::INK);
@@ -131,8 +132,15 @@ impl DetailView {
                 .hover(ink.opacity(0.08).into())
                 .active(ink.opacity(0.12).into())
         };
-        let settings = (self.control_menu.active() == Some(ControlPanel::DanmakuSettings))
-            .then(|| self.render_danmaku_settings(fullscreen, cx));
+        let settings = strip
+            .filter(|_| self.control_menu.active() == Some(ControlPanel::DanmakuSettings))
+            .map(|strip| (strip, self.render_danmaku_settings(fullscreen, window, cx)));
+        let settings_focus = window
+            .use_keyed_state(("danmaku-settings-trigger", cx.entity_id()), cx, |_, cx| {
+                cx.focus_handle()
+            })
+            .read(cx)
+            .clone();
         div()
             .flex()
             .items_center()
@@ -160,10 +168,7 @@ impl DetailView {
                 .on_click(cx.listener(|view, _, _, cx| view.toggle_danmaku(cx))),
             )
             .child(
-                self.control_popover(
-                    "danmaku-settings-popover",
-                    ControlPanel::DanmakuSettings,
-                    stacked,
+                self.danmaku_settings_popover(
                     self.control_icon(
                         "danmaku-settings",
                         "sliders-horizontal",
@@ -171,10 +176,15 @@ impl DetailView {
                         None,
                         cx,
                     )
+                    .track_focus(&settings_focus)
+                    .capture_any_mouse_down(move |event, window, cx| {
+                        if event.button == MouseButton::Left {
+                            window.focus(&settings_focus, cx);
+                        }
+                    })
                     .when(!enabled && settings.is_none(), |button| {
                         button.opacity(INACTIVE_OPACITY)
                     }),
-                    width.min(540.),
                     settings,
                     cx,
                 ),
