@@ -548,21 +548,6 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Card::Display,
-                "Live Photo 预览",
-                "",
-                segmented(
-                    "live-photo",
-                    crate::preferences::LivePhotoPreview::ALL,
-                    settings.live_photo,
-                    |view, preview, window, cx| {
-                        view.edit_settings(window, cx, |settings| settings.live_photo = preview)
-                    },
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            row(
                 Card::Recommendations,
                 "首页推荐来源",
                 "",

@@ -2168,17 +2168,11 @@ impl Render for MainView {
                 view.close_gallery(Some(window), cx);
                 match action.presentation {
                     PicturePresentation::Overlay => {
-                        view.lightbox = Some(cx.new(|cx| {
-                            Lightbox::new(action.clone(), view.settings.live_photo, window, cx)
-                        }));
+                        view.lightbox =
+                            Some(cx.new(|cx| Lightbox::new(action.clone(), window, cx)));
                     }
                     PicturePresentation::Window => {
-                        if let Err(error) = Lightbox::open_native(
-                            action.clone(),
-                            view.settings.live_photo,
-                            window,
-                            cx,
-                        ) {
+                        if let Err(error) = Lightbox::open_native(action.clone(), window, cx) {
                             window.push_notification(format!("无法打开看图器。{error}"), cx);
                         }
                     }

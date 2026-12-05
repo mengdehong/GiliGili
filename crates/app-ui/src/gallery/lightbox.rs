@@ -26,7 +26,7 @@ use smallvec::SmallVec;
 
 use crate::{
     playback::VideoFrame,
-    preferences::{LivePhotoPreview, media::MediaPrefs},
+    preferences::media::MediaPrefs,
     ui::{self, Palette},
 };
 
@@ -123,23 +123,16 @@ pub(crate) struct Lightbox {
     saving: SaveStatus,
     copying: Option<Task<()>>,
     notice: Option<String>,
-    preferred: LivePhotoPreview,
     motion: Option<Result<Motion, String>>,
 }
 
 impl Lightbox {
-    pub(crate) fn new(
-        open: OpenLightbox,
-        preferred: LivePhotoPreview,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::with_image(open, preferred, None, window, cx)
+    pub(crate) fn new(open: OpenLightbox, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_image(open, None, window, cx)
     }
 
     fn with_image(
         open: OpenLightbox,
-        preferred: LivePhotoPreview,
         initial: Option<(Photo, Option<Arc<RenderImage>>)>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -152,7 +145,7 @@ impl Lightbox {
             Some((photo, rotated)) => (Load::Ready(photo), rotated),
             None => (Self::load(&open.pictures[open.index], window, cx), None),
         };
-        let mut view = Self {
+        Self {
             pictures: open.pictures,
             index: open.index,
             load,
@@ -165,13 +158,8 @@ impl Lightbox {
             saving: SaveStatus::Ready,
             copying: None,
             notice: None,
-            preferred,
             motion: None,
-        };
-        if preferred == LivePhotoPreview::Video {
-            view.start_motion(window, cx);
         }
-        view
     }
 
     fn load(picture: &Picture, window: &Window, cx: &mut Context<Self>) -> Load {
@@ -208,16 +196,22 @@ impl Lightbox {
 
     pub(crate) fn close(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.stop_motion(cx);
-        self.release_images(cx);
+        self.release_images(window.as_deref(), cx);
         if let (Some(window), Some(previous)) = (window, self.previous_focus.take()) {
             previous.focus(window, cx);
         }
     }
 
-    fn release_images(&mut self, cx: &mut Context<Self>) {
+    fn release_images(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
         let original = self.photo().map(|photo| photo.pixels.clone());
         for image in original.into_iter().chain(self.rotated.take()) {
-            cx.defer(move |cx| cx.drop_image(image, None));
+            if let Some(window) = window {
+                window.defer(cx, |window, _| {
+                    _ = window.drop_image(image);
+                });
+            } else {
+                cx.defer(move |cx| cx.drop_image(image, None));
+            }
         }
     }
 
@@ -317,16 +311,13 @@ impl Lightbox {
             .checked_add_signed(amount)
             .filter(|&index| index < self.pictures.len())
         {
-            self.release_images(cx);
+            self.release_images(Some(window), cx);
             self.stop_motion(cx);
             self.index = index;
             self.rotation = None;
             self.camera = Camera::default();
             self.notice = None;
             self.load = Self::load(&self.pictures[index], window, cx);
-            if self.preferred == LivePhotoPreview::Video {
-                self.start_motion(window, cx);
-            }
             cx.notify();
         }
     }
@@ -442,11 +433,11 @@ impl Lightbox {
                 .child(
                     control(
                         "photo-motion-mode",
-                        "Live",
+                        "实况",
                         if motion {
                             "查看静态图片"
                         } else {
-                            "切换到 Live Photo"
+                            "播放实况"
                         },
                     )
                     .on_click(cx.listener(|view, _, window, cx| {
@@ -575,16 +566,14 @@ impl Lightbox {
 
     pub(crate) fn open_native(
         open: OpenLightbox,
-        preferred: LivePhotoPreview,
         window: &Window,
         cx: &mut App,
     ) -> gpui_kit::Result<()> {
-        Self::open_picture_window(open, preferred, None, window, cx)
+        Self::open_picture_window(open, None, window, cx)
     }
 
     fn open_picture_window(
         open: OpenLightbox,
-        preferred: LivePhotoPreview,
         initial: Option<(Photo, Option<Arc<RenderImage>>)>,
         window: &Window,
         cx: &mut App,
@@ -604,7 +593,7 @@ impl Lightbox {
             titlebar.title = Some("看图器 · GiliGili".into());
         }
         gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| Self::with_image(open, preferred, initial, window, cx))
+            cx.new(|cx| Self::with_image(open, initial, window, cx))
         })?;
         Ok(())
     }
@@ -618,13 +607,7 @@ impl Lightbox {
             index: self.index,
             presentation: PicturePresentation::Window,
         };
-        match Self::open_picture_window(
-            open,
-            self.preferred,
-            Some((photo, self.rotated.clone())),
-            window,
-            cx,
-        ) {
+        match Self::open_picture_window(open, Some((photo, self.rotated.clone())), window, cx) {
             Ok(()) => self.dismiss(window, cx),
             Err(error) => {
                 self.notice = Some(format!("无法打开独立窗口。{error}"));
@@ -668,6 +651,7 @@ impl Lightbox {
                     .py_1()
                     .rounded_full()
                     .bg(rgba(0x21252cf5))
+                    .occlude()
                     .border_1()
                     .border_color(rgba(0xffffff22))
                     .shadow_lg()
@@ -1150,6 +1134,7 @@ impl Render for Lightbox {
                         .top(gpui_kit::relative(0.5))
                         .rounded_full()
                         .bg(rgba(0x21252cdd))
+                        .occlude()
                         .child(
                             control("photo-prev", "‹", "上一张 (←)")
                                 .disabled(self.index == 0)
@@ -1165,6 +1150,7 @@ impl Render for Lightbox {
                         .top(gpui_kit::relative(0.5))
                         .rounded_full()
                         .bg(rgba(0x21252cdd))
+                        .occlude()
                         .child(
                             control("photo-next", "›", "下一张 (→)")
                                 .disabled(self.index + 1 >= self.pictures.len())
