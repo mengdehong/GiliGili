@@ -333,9 +333,9 @@ impl MainView {
         let page = self.live_page();
         let active = page.live().borrow().tab;
         [
+            (LiveTab::Area, "全部分区"),
             (LiveTab::Hot, "热门"),
             (LiveTab::Following, "关注"),
-            (LiveTab::Area, "全部分区"),
         ]
         .into_iter()
         .map(|(tab, label)| {

@@ -834,9 +834,8 @@ impl MainView {
         });
         self.leave_current(window, cx);
         let cached = match (page, self.history.current()) {
-            (Page::Home(tab), _) => self.history.home_page(tab).cloned(),
             (Page::Settings(_), Route::List(Page::Settings(_), state)) => Some(state.clone()),
-            _ => None,
+            _ => self.history.retained_page(page).cloned(),
         };
         let route = match cached {
             Some(state) => Route::List(page, state),

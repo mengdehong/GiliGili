@@ -49,9 +49,9 @@ impl BrowseSubpage {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum LiveTab {
     #[default]
+    Area,
     Hot,
     Following,
-    Area,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

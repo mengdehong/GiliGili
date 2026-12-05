@@ -279,7 +279,7 @@ impl Route {
 pub struct History {
     routes: Vec<Visit>,
     current: usize,
-    home_pages: HashMap<HomeTab, Rc<crate::PageState>>,
+    retained_pages: HashMap<Page, Rc<crate::PageState>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -315,7 +315,7 @@ impl History {
         let mut history = Self {
             routes: Vec::new(),
             current: 0,
-            home_pages: HashMap::new(),
+            retained_pages: HashMap::new(),
         };
         history.push(route);
         history
@@ -335,7 +335,11 @@ impl History {
     }
 
     pub(crate) fn home_page(&self, tab: HomeTab) -> Option<&Rc<crate::PageState>> {
-        self.home_pages.get(&tab)
+        self.retained_page(Page::Home(tab))
+    }
+
+    pub(crate) fn retained_page(&self, page: Page) -> Option<&Rc<crate::PageState>> {
+        self.retained_pages.get(&page)
     }
 
     pub(crate) fn pages(&self) -> impl Iterator<Item = (Page, &crate::PageState)> {
@@ -344,16 +348,17 @@ impl History {
             .iter()
             .filter_map(move |visit| match &visit.route {
                 Route::List(page, state)
-                    if !matches!(page, Page::Home(_)) && seen.insert(Rc::as_ptr(state)) =>
+                    if !self.retained_pages.contains_key(page)
+                        && seen.insert(Rc::as_ptr(state)) =>
                 {
                     Some((*page, state.as_ref()))
                 }
                 _ => None,
             })
             .chain(
-                self.home_pages
+                self.retained_pages
                     .iter()
-                    .map(|(&tab, state)| (Page::Home(tab), state.as_ref())),
+                    .map(|(&page, state)| (page, state.as_ref())),
             )
     }
 
@@ -396,8 +401,11 @@ impl History {
     pub(crate) fn push_at(&mut self, route: Route, subpage: Option<Subpage>) {
         debug_assert!(subpage.as_ref().is_none_or(|tab| tab.belongs_to(&route)));
         let route = match route {
-            Route::List(page @ Page::Home(tab), state) => {
-                Route::List(page, self.home_pages.entry(tab).or_insert(state).clone())
+            Route::List(page @ (Page::Home(_) | Page::Section(Destination::Live)), state) => {
+                Route::List(
+                    page,
+                    self.retained_pages.entry(page).or_insert(state).clone(),
+                )
             }
             route => route,
         };
@@ -413,10 +421,47 @@ mod tests {
 
     use crate::{
         PageContent, PageState,
-        browse_nav::{BrowseSubpage, PopularTab},
+        browse_nav::{BrowseSubpage, LiveTab, PopularTab},
     };
 
     use super::*;
+
+    #[test]
+    fn reopening_live_preserves_the_selected_tab_after_replacing_its_visit() {
+        let home = || {
+            PageState::list(
+                Page::Home(HomeTab::Recommend),
+                ScrollHandle::new(),
+                PageContent::Plain,
+            )
+        };
+        let live = || {
+            PageState::list(
+                Page::Section(Destination::Live),
+                ScrollHandle::new(),
+                PageContent::Live(Default::default()),
+            )
+        };
+        let mut history = History::new(home());
+        history.push(live());
+        let Route::List(_, state) = history.current() else {
+            panic!("expected the live browse page");
+        };
+        let PageContent::Live(state) = &state.content else {
+            panic!("expected live browse state");
+        };
+        state.borrow_mut().select_tab(LiveTab::Following);
+
+        assert!(history.travel(-1));
+        history.push(home());
+        assert!(history.route_at_offset(1).is_none());
+        history.push(live());
+
+        assert_eq!(
+            BrowseSubpage::selected_in(history.current()),
+            Some(BrowseSubpage::Live(LiveTab::Following)),
+        );
+    }
 
     #[test]
     fn traverses_subpages_before_leaving_their_page_and_replaces_the_forward_branch() {
