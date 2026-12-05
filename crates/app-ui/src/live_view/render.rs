@@ -19,7 +19,7 @@ use gpui_kit::{
 use crate::{
     OpenSpace, ShareMessage,
     detail::FITS,
-    playback::render_frame,
+    playback::{FrameOutput, render_frame},
     preferences::media::{CdnKind, LiveDisplay, SuperChatDisplay},
     shortcuts::{Shortcut, ShortcutBindings},
     shutdown,
@@ -180,7 +180,7 @@ impl Render for LiveView {
             (player_width / player::ASPECT_RATIO).min(limit).max(1.)
         };
         let available = [player_width, stage_height];
-        let pip = self.player_window.in_pip();
+        let pip = self.player_window.shows_placeholder();
         let main = div()
             .w_full()
             .flex()
@@ -525,7 +525,8 @@ impl LiveView {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let recovery = self.has_notice().then(|| self.room_recovery(cx));
-        self.stage(available, fullscreen, recovery, window, cx)
+        let output = FrameOutput::Window(window);
+        self.stage(available, fullscreen, recovery, output, cx)
             .children(self.hint.render(window, cx))
             .children(shutdown::Timer::badge(&self.timer, cx).map(|badge| {
                 div()
@@ -586,7 +587,7 @@ impl LiveView {
         available: [f32; 2],
         fullscreen: bool,
         recovery: Option<Div>,
-        window: &Window,
+        output: FrameOutput<'_>,
         cx: &App,
     ) -> Div {
         let active = self.active();
@@ -652,7 +653,7 @@ impl LiveView {
                             active.status.display_size,
                             &self.frame,
                             available,
-                            window.scale_factor(),
+                            output,
                         )
                         .0
                     })),
@@ -1479,7 +1480,13 @@ impl PipSource for LiveView {
             _ => None,
         };
         PipContent {
-            stage: self.stage(available, false, None, window, cx),
+            stage: self.stage(
+                available,
+                false,
+                None,
+                self.player_window.pip_output(window),
+                cx,
+            ),
             controls: PipControls::Live {
                 playback,
                 danmaku: self.prefs.live_display.danmaku,

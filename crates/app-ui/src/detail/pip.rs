@@ -118,7 +118,7 @@ impl PipSource for DetailView {
             status.display_size,
             &self.frame,
             available,
-            window.scale_factor(),
+            self.player_window.pip_output(window),
         );
         PipContent {
             stage: div()

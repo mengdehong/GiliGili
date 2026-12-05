@@ -53,7 +53,7 @@ use app_core::{
     streams::StreamOptions,
 };
 
-use crate::playback::{VideoFrame, render_frame, update_in_owner_window};
+use crate::playback::{FrameOutput, VideoFrame, render_frame, update_in_owner_window};
 
 use crate::{
     Incognito, LocalHistory, OpenContentLink,
@@ -2252,7 +2252,7 @@ impl DetailView {
                 MouseButton::Left,
                 cx.listener(|view, _, _, cx| view.finish_subtitle_drag(cx)),
             );
-        if self.player_window.in_pip() {
+        if self.player_window.shows_placeholder() {
             return ui::theme::PlayerTheme::scope(card.child(self.pip_placeholder(cx)), cx);
         }
         let stage = player::stage(size[1], embedded)
@@ -2364,7 +2364,7 @@ impl DetailView {
                     status.display_size,
                     &self.frame,
                     size,
-                    window.scale_factor(),
+                    FrameOutput::Window(window),
                 );
                 let video = div()
                     .absolute()

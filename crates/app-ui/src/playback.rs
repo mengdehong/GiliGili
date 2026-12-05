@@ -100,16 +100,28 @@ impl Render for VideoFrame {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum FrameOutput<'a> {
+    Window(&'a Window),
+    Preserve(&'a Window),
+}
+
 pub(crate) fn render_frame(
     player: &dyn Player,
     fit: PictureFit,
     display_size: Option<[u32; 2]>,
     frame: &Entity<VideoFrame>,
     available: [f32; 2],
-    scale: f32,
+    output: FrameOutput<'_>,
 ) -> (Div, Size<Pixels>) {
+    let window = match output {
+        FrameOutput::Window(window) | FrameOutput::Preserve(window) => window,
+    };
+    let scale = window.scale_factor();
     let (width, height) = video_layout(fit, available, display_size, scale);
-    player.resize(width.min(available[0]), height.min(available[1]), scale);
+    if matches!(output, FrameOutput::Window(_)) && !window.is_fullscreen_transitioning() {
+        player.resize(width.min(available[0]), height.min(available[1]), scale);
+    }
     let picture = size(px(width), px(height));
     (
         div()

@@ -20,6 +20,8 @@ use crate::{APP_ID, APP_NAME};
 #[cfg(target_os = "linux")]
 pub use geometry::place_x11;
 use geometry::{Placement, Screen};
+#[cfg(target_os = "macos")]
+pub use native_window::{WindowFade, fade_window, hide_immediately};
 pub use topmost::set_topmost;
 pub use tray::{TrayCommand, TrayItem};
 

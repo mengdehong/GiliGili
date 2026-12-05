@@ -27,6 +27,82 @@ pub(super) fn hide(window: &Window, cx: &App) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+pub fn hide_immediately(window: &Window, cx: &App) {
+    use objc2_app_kit::NSWindowAnimationBehavior;
+
+    if let Some(window) = ns_window(window) {
+        cx.foreground_executor()
+            .spawn(async move {
+                let animation = window.animationBehavior();
+                window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+                window.orderOut(None);
+                window.setAnimationBehavior(animation);
+            })
+            .detach();
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+pub enum WindowFade {
+    In,
+    Out,
+}
+
+#[cfg(target_os = "macos")]
+pub fn fade_window(
+    window: &Window,
+    fade: WindowFade,
+    duration: std::time::Duration,
+    cx: &App,
+) -> gpui_kit::Task<()> {
+    use block2::RcBlock;
+    use objc2::{msg_send, runtime::AnyObject};
+    use objc2_app_kit::{NSAnimationContext, NSWindowAnimationBehavior};
+    use objc2_quartz_core::{CAMediaTimingFunction, kCAMediaTimingFunctionEaseOut};
+
+    let window = ns_window(window);
+    let animate = !cx.reduce_motion() && !duration.is_zero();
+    cx.foreground_executor().spawn(async move {
+        let Some(window) = window else { return };
+        let target: f64 = match fade {
+            WindowFade::In => {
+                window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+                window.setAlphaValue(if animate { 0. } else { 1. });
+                window.makeKeyAndOrderFront(None);
+                1.
+            }
+            WindowFade::Out => 0.,
+        };
+        if !animate {
+            window.setAlphaValue(target);
+            return;
+        }
+
+        let (finished, completion) = async_channel::bounded(1);
+        let completion_handler = RcBlock::new(move || {
+            let _ = finished.try_send(());
+        });
+        let changes = RcBlock::new(|context: std::ptr::NonNull<NSAnimationContext>| {
+            let context = unsafe { context.as_ref() };
+            context.setDuration(duration.as_secs_f64());
+            let easing =
+                CAMediaTimingFunction::functionWithName(unsafe { kCAMediaTimingFunctionEaseOut });
+            context.setTimingFunction(Some(&easing));
+            unsafe {
+                let animator: *mut AnyObject = msg_send![&*window, animator];
+                let _: () = msg_send![animator, setAlphaValue: target];
+            }
+        });
+        NSAnimationContext::runAnimationGroup_completionHandler(
+            &changes,
+            Some(&completion_handler),
+        );
+        let _ = completion.recv().await;
+    })
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn restore(window: &Window, _: bool, cx: &App) {
     if let Some(window) = ns_window(window).filter(|window| window.isMiniaturized()) {
         cx.foreground_executor()

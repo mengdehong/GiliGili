@@ -5782,6 +5782,7 @@ version = "0.1.0"
 dependencies = [
  "app-core",
  "async-channel",
+ "block2 0.6.2",
  "dirs",
  "futures-util",
  "gio-unix",
@@ -5792,7 +5793,9 @@ dependencies = [
  "media-core",
  "mpris-server",
  "notify-rust",
+ "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "raw-window-handle",
  "resvg",
  "rustix",
