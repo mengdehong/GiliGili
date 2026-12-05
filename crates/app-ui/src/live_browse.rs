@@ -39,7 +39,7 @@ use crate::{
     shortcuts::GridCommand,
     ui::{
         self, AppendPage, DialogSize, Palette, Read,
-        browse::{FilterBar, ScrollArrows, SubTabAlignment, reset_filters, sub_tab, sub_tab_bar},
+        browse::{FilterBar, SubTabAlignment, reset_filters, sub_tab, sub_tab_bar},
     },
 };
 
@@ -557,7 +557,7 @@ impl MainView {
                             Self::select_live_scope(page, Scope::Area(Some(AreaSelection { parent, child: None })), cx);
                         }))
                 }),
-                ScrollArrows::OnOverflow(palette),
+                palette,
                 SubTabAlignment::Center,
             )),
         }

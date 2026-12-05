@@ -1,11 +1,12 @@
 use std::num::NonZeroU64;
 
+use chrono::NaiveDate;
 use serde_json::Value;
 use url::Url;
 
 use super::{
     AppFeedback, Bvid, Card, CardTarget, FeedbackKind, FeedbackReason, RequestError, SITE, VideoId,
-    WeeklyIssue, missing_data,
+    WeeklyIssue, WeeklyIssueDates, missing_data,
 };
 use crate::bilibili::{
     comments,
@@ -18,10 +19,34 @@ pub(super) fn array(value: &Value) -> Result<&[Value], RequestError> {
 }
 
 pub(super) fn weekly_issue(row: &Value) -> Option<WeeklyIssue> {
+    let number = id(&row["number"])?.get().try_into().ok()?;
+    let name = text(&row["name"])?;
     Some(WeeklyIssue {
-        number: uint(&row["number"])?.try_into().ok()?,
-        name: text(&row["name"])?.into(),
+        number,
+        name: name.into(),
+        dates: weekly_issue_dates(name, number),
     })
+}
+
+fn weekly_issue_dates(name: &str, number: u32) -> Option<WeeklyIssueDates> {
+    let (year, rest) = name.split_once('第')?;
+    let (issue, dates) = rest.split_once('期')?;
+    if year.len() != 4 || issue.parse::<u32>().ok()? != number {
+        return None;
+    }
+    let year = year.parse::<i32>().ok().filter(|year| *year > 0)?;
+    let (start, end) = dates.split_once('-')?;
+    let (start_month, start_day) = month_day(start)?;
+    let (end_month, end_day) = month_day(end)?;
+    let end_year = year + i32::from((start_month, end_month) == (12, 1));
+    let start = NaiveDate::from_ymd_opt(year, start_month, start_day)?;
+    let end = NaiveDate::from_ymd_opt(end_year, end_month, end_day)?;
+    (start <= end).then_some(WeeklyIssueDates { start, end })
+}
+
+fn month_day(date: &str) -> Option<(u32, u32)> {
+    let (month, day) = date.trim().split_once('.')?;
+    Some((month.parse().ok()?, day.parse().ok()?))
 }
 
 pub(super) fn app_cursor(rows: &[Value]) -> Option<u32> {
@@ -324,6 +349,29 @@ fn display_count(value: &str) -> Option<u64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn weekly_issue_dates_roll_over_in_january() {
+        let issue =
+            weekly_issue(&json!({"number":354, "name":"2025第354期 12.26 - 01.01"})).unwrap();
+        let dates = issue.dates.unwrap();
+        assert_eq!(dates.start.to_string(), "2025-12-26");
+        assert_eq!(dates.end.to_string(), "2026-01-01");
+    }
+
+    #[test]
+    fn weekly_issues_keep_their_name_when_dates_cannot_be_parsed() {
+        for name in [
+            "特别篇",
+            "2026第402期 02.30 - 03.03",
+            "2026第402期 11.27 - 11.20",
+        ] {
+            let issue = weekly_issue(&json!({"number":402, "name":name})).unwrap();
+            assert_eq!(issue.name, name);
+            assert!(issue.dates.is_none());
+        }
+        assert!(weekly_issue(&json!({"number":0, "name":"特别篇"})).is_none());
+    }
 
     #[test]
     fn app_rows_preserve_their_distinct_targets_and_skip_ads() {

@@ -37,8 +37,8 @@ use crate::{
     ui::{
         self, AppendPage, Palette, Read,
         browse::{
-            FilterBar, FilterSelection, ScrollArrows, SubTabAlignment, filter_select,
-            reset_filters, sort_select, sub_tab, sub_tab_bar,
+            FilterBar, FilterSelection, SubTabAlignment, filter_select, reset_filters, sort_select,
+            sub_tab, sub_tab_bar,
         },
     },
 };
@@ -717,7 +717,7 @@ impl MainView {
                             }
                         }))
                     }),
-                    ScrollArrows::OnOverflow(palette),
+                    palette,
                     SubTabAlignment::Start,
                 ))
             })
@@ -919,7 +919,7 @@ impl MainView {
                     }
                 }))
             }),
-            ScrollArrows::OnOverflow(palette),
+            palette,
             SubTabAlignment::Start,
         );
         browse_sections(Some(dates), self.settings.scale()).child(contents)

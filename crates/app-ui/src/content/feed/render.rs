@@ -8,7 +8,7 @@ use app_core::{
 use chrono::{DateTime, Local};
 use gpui_kit::{
     Anchor, AnyElement, App, ClipboardItem, Context, Div, FontWeight, Pixels, RenderOnce,
-    SharedString, TextOverflow, TextStyle, Window,
+    TextOverflow, TextStyle, Window,
     assets::IconName,
     component::{
         Disableable, Icon, Sizable, Size, WindowExt,
@@ -25,12 +25,12 @@ use crate::{
     InterfaceFonts, MainView,
     content::{CardGrid, PaginationTrigger, browse_sections},
     gallery::{VideoCardMenu, VideoCreator},
-    navigation::HomeTab,
+    navigation::{HomeTab, Page},
     preferences::feed::FeedPrefs,
     shortcuts::GridCommand,
     ui::{
-        self, Palette, Read,
-        browse::{ScrollArrows, SubTabAlignment, sub_tab, sub_tab_bar},
+        self, Palette,
+        browse::{FilterSelection, SubTabAlignment, filter_select, sub_tab, sub_tab_bar},
     },
 };
 
@@ -144,8 +144,9 @@ impl MainView {
         cx: &Context<Self>,
     ) -> Div {
         let controls = match tab {
-            HomeTab::Ranking => Some(self.ranking_categories(palette, cx)),
-            HomeTab::Popular => Some(self.popular_entries(palette, cx)),
+            HomeTab::Ranking | HomeTab::Popular => {
+                Some(self.popular_entries(tab, grid, palette, cx))
+            }
             _ => None,
         };
         browse_sections(controls, self.settings.scale()).children(
@@ -234,122 +235,122 @@ impl MainView {
         )
     }
 
-    fn ranking_categories(&self, palette: Palette, cx: &Context<Self>) -> Div {
+    fn ranking_categories(&self, palette: Palette, cx: &Context<Self>) -> impl IntoElement {
         let region = self.home_feed().borrow().region;
-        div().flex().child(sub_tab_bar(
+        let view = cx.weak_entity();
+        filter_select(
             "ranking-categories",
-            RankCategory::ALL.map(|category| {
-                sub_tab(
-                    ("ranking-category", category as usize),
-                    category.label(),
-                    None,
-                    region == category,
-                    palette,
-                )
-                .on_click(cx.listener(move |view, _, _, cx| view.select_ranking(category, cx)))
-            }),
-            ScrollArrows::Hidden,
-            SubTabAlignment::Center,
-        ))
+            FilterSelection::Value {
+                name: region.label(),
+                selected: None,
+            },
+            palette,
+            cx,
+        )
+        .accessibility_label(format!("排行榜分区 · {}", region.label()))
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+            menu = menu.scrollable(true).max_h(px(288.));
+            for category in RankCategory::ALL {
+                let view = view.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(category.label())
+                        .checked(region == category)
+                        .on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |view, cx| view.select_ranking(category, cx));
+                        }),
+                );
+            }
+            menu
+        })
     }
 
-    fn popular_entries(&self, palette: Palette, cx: &Context<Self>) -> Div {
-        let active = self.home_feed().borrow().popular;
+    fn popular_entries(
+        &self,
+        tab: HomeTab,
+        grid: CardGrid,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> Div {
+        const FULL_TOOLBAR_WIDTH: f32 = 548.;
+        const FULL_TABS_WIDTH: f32 = 328.;
+        const COMPACT_TABS_WIDTH: f32 = 276.;
+        const RANKING_CONTROL_WIDTH: f32 = 56.;
+        const WEEKLY_CONTROL_WIDTH: f32 = 212.;
+        const COMPACT_WEEKLY_CONTROL_WIDTH: f32 = 120.;
+        const CONTROL_GAP: f32 = 8.;
+
+        let scale = self.settings.scale();
+        let width = grid.width * f32::from(grid.columns) + grid.gap * f32::from(grid.columns - 1);
+        let compact = width < FULL_TOOLBAR_WIDTH * scale;
+        let ranking = tab == HomeTab::Ranking;
+        let active = (!ranking).then(|| self.home_feed().borrow().popular);
+        let controls = if ranking {
+            Some((
+                RANKING_CONTROL_WIDTH,
+                self.ranking_categories(palette, cx).into_any_element(),
+            ))
+        } else if active == Some(Popular::Weekly) {
+            let control_width = if compact {
+                COMPACT_WEEKLY_CONTROL_WIDTH
+            } else {
+                WEEKLY_CONTROL_WIDTH
+            };
+            Some((control_width, self.weekly_controls(compact, palette, cx)))
+        } else {
+            None
+        };
+        let tabs_width = if compact {
+            COMPACT_TABS_WIDTH
+        } else {
+            FULL_TABS_WIDTH
+        };
+        let leading = controls.as_ref().map_or(0., |(control_width, _)| {
+            let available = width / scale - tabs_width - control_width - 2. * CONTROL_GAP;
+            available.clamp(0., *control_width) * scale
+        });
         let category = |page, label, icon| {
-            sub_tab(label, label, Some(icon), active == page, palette)
-                .on_click(cx.listener(move |view, _, _, cx| view.select_popular(page, cx)))
+            sub_tab(
+                label,
+                label,
+                (!compact).then_some(icon),
+                active == Some(page),
+                palette,
+            )
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.open_page(Page::Home(HomeTab::Popular), window, cx);
+                view.select_popular(page, cx);
+            }))
         };
         div()
             .flex()
-            .flex_col()
-            .gap_2()
-            .child(sub_tab_bar(
-                "popular-entries",
-                [
-                    category(Popular::Videos, "综合热门", IconName::Activity),
-                    category(Popular::Weekly, "每周必看", IconName::Calendar),
-                    category(Popular::Classics, "入站必刷", IconName::Star),
-                ],
-                ScrollArrows::OnOverflow(palette),
-                SubTabAlignment::Center,
-            ))
-            .when(active == Popular::Weekly, |bar| {
-                bar.child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .child(self.weekly_controls(palette, cx)),
+            .items_center()
+            .min_w_0()
+            .gap(px(CONTROL_GAP * scale))
+            .children((leading > 0.).then(|| div().flex_none().w(px(leading))))
+            .child(
+                sub_tab_bar(
+                    "popular-entries",
+                    [
+                        category(Popular::Videos, "综合热门", IconName::Activity),
+                        sub_tab(
+                            "popular-ranking",
+                            "排行榜",
+                            (!compact).then_some(IconName::SortDescending),
+                            ranking,
+                            palette,
+                        )
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.open_page(Page::Home(HomeTab::Ranking), window, cx)
+                        })),
+                        category(Popular::Weekly, "每周必看", IconName::Calendar),
+                        category(Popular::Classics, "入站必刷", IconName::Star),
+                    ],
+                    palette,
+                    SubTabAlignment::Center,
                 )
-            })
-    }
-
-    fn weekly_controls(&self, palette: Palette, cx: &Context<Self>) -> AnyElement {
-        let status = |label| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_sm()
-                .text_color(rgb(palette.muted))
-                .child(label)
-        };
-        let retry = || {
-            Button::new("retry-weekly")
-                .small()
-                .label("重新加载")
-                .on_click(
-                    cx.listener(|view, _, _, cx| Self::load_weekly_issues(view.feed_page(), cx)),
-                )
-        };
-        let state = self.home_feed().borrow();
-        match &state.weekly {
-            Read::Ready(weekly) if weekly.selected.is_some() => {
-                let selected = weekly.selected;
-                let issues = weekly.issues.clone();
-                let name = issues
-                    .iter()
-                    .find(|issue| Some(issue.number) == selected)
-                    .map(|issue| issue.name.clone())
-                    .unwrap_or_else(|| "切换期数".into());
-                let view = cx.weak_entity();
-                Button::new("weekly-issue")
-                    .label(name)
-                    .dropdown_caret(true)
-                    .accessibility_label("切换每周必看期数")
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                        menu = menu.scrollable(true).max_h(px(267.));
-                        for issue in &issues {
-                            let number = issue.number;
-                            let label = SharedString::from(issue.name.clone());
-                            let text = label.clone();
-                            let view = view.clone();
-                            menu = menu.item(
-                                PopupMenuItem::element(move |_, _| {
-                                    div()
-                                        .min_w_0()
-                                        .py_2()
-                                        .truncate()
-                                        .text_base()
-                                        .child(text.clone())
-                                })
-                                .accessibility_label(label)
-                                .checked(selected == Some(number))
-                                .on_click(move |_, _, cx| {
-                                    let _ =
-                                        view.update(cx, |view, cx| view.select_weekly(number, cx));
-                                }),
-                            );
-                        }
-                        menu
-                    })
-                    .into_any_element()
-            }
-            Read::Ready(_) => status("暂无每周必看").child(retry()).into_any_element(),
-            Read::Failed(error) => status("期数加载失败")
-                .child(retry().tooltip(error.to_string()))
-                .into_any_element(),
-            Read::Idle | Read::Loading { .. } => status("正在加载期数…").into_any_element(),
-        }
+                .flex_1(),
+            )
+            .children(controls.map(|(_, control)| div().flex_none().child(control)))
     }
 
     pub(crate) fn feed_status_bar(

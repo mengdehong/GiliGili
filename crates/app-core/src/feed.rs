@@ -1,5 +1,6 @@
 use std::{collections::HashSet, num::NonZeroU64};
 
+use chrono::NaiveDate;
 use http::HeaderValue;
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -180,6 +181,13 @@ impl RankCategory {
 pub struct WeeklyIssue {
     pub number: u32,
     pub name: String,
+    pub dates: Option<WeeklyIssueDates>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WeeklyIssueDates {
+    pub start: NaiveDate,
+    pub end: NaiveDate,
 }
 
 #[derive(Clone, Debug)]

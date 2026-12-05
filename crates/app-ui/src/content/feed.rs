@@ -4,6 +4,7 @@ mod account;
 mod actions;
 mod preview;
 mod render;
+mod weekly;
 
 use std::{
     cell::RefCell,
@@ -203,8 +204,23 @@ enum Popular {
 }
 
 struct Weekly {
-    issues: Vec<WeeklyIssue>,
-    selected: Option<u32>,
+    issues: Rc<[WeeklyIssue]>,
+    selected: usize,
+}
+
+impl Weekly {
+    fn new(mut issues: Vec<WeeklyIssue>) -> Self {
+        issues.sort_by_key(|issue| std::cmp::Reverse(issue.number));
+        issues.dedup_by_key(|issue| issue.number);
+        Self {
+            issues: issues.into(),
+            selected: 0,
+        }
+    }
+
+    fn selected(&self) -> Option<&WeeklyIssue> {
+        self.issues.get(self.selected)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -268,7 +284,9 @@ impl HomeFeed {
             HomeTab::Popular => match self.popular {
                 Popular::Videos => Some(Feed::Popular),
                 Popular::Weekly => match &self.weekly {
-                    Read::Ready(weekly) => weekly.selected.map(Feed::Weekly),
+                    Read::Ready(weekly) => {
+                        weekly.selected().map(|issue| Feed::Weekly(issue.number))
+                    }
                     _ => None,
                 },
                 Popular::Classics => Some(Feed::Classics),
@@ -530,8 +548,10 @@ impl MainView {
         let Read::Ready(weekly) = &mut state.weekly else {
             return;
         };
-        if weekly.selected != Some(issue) {
-            weekly.selected = Some(issue);
+        if let Some(index) = weekly.issues.iter().position(|entry| entry.number == issue)
+            && weekly.selected != index
+        {
+            weekly.selected = index;
             drop(state);
             page.reset_scroll();
             Self::ensure_home_feed(page, HomeTab::Popular, cx);
@@ -554,12 +574,7 @@ impl MainView {
                 return;
             };
             let _ = view.update(cx, |view, cx| {
-                target.feed().borrow_mut().weekly = result
-                    .map(|issues| Weekly {
-                        selected: issues.first().map(|issue| issue.number),
-                        issues,
-                    })
-                    .into();
+                target.feed().borrow_mut().weekly = result.map(Weekly::new).into();
                 if view
                     .current_page()
                     .is_some_and(|page| Rc::ptr_eq(page, &target))
