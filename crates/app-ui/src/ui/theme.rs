@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use gpui_kit::{
     App, Window,
     base::{self, ScrollbarEntrance, ScrollbarMode, ScrollbarStyles},
@@ -217,6 +219,7 @@ pub(crate) fn apply(theme: ThemeSettings, window: &Window, family: &str, cx: &mu
         theme.window_radius = px(0.);
         theme.focus_ring = false;
         theme.scrollbar_mode = ScrollbarMode::Hover;
+        theme.notification.autohide_timeout = Duration::from_secs(3);
 
         let colors = &mut theme.colors;
         let background = rgb(palette.background).into();

@@ -108,6 +108,7 @@ resvg.workspace = true
 serde_json.workspace = true
 
 [patch.crates-io]
+gpui-component = { path = "vendor/gpui-component" }
 gpui-pre = { path = "vendor/gpui-pre" }
 gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
