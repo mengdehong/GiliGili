@@ -864,11 +864,6 @@ impl Render for Lightbox {
                 photo.original.format().extension().to_ascii_uppercase()
             )
         });
-        let can_pan = still
-            && extent.is_some_and(|native| {
-                scale > fit(native, viewport)
-                    || (tall(native) && native.height * scale > viewport.height - px(128.))
-            });
         let notice = self
             .notice
             .as_deref()
@@ -909,22 +904,25 @@ impl Render for Lightbox {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |view, event: &gpui_kit::MouseDownEvent, _, cx| {
-                            if can_pan && frame.is_some_and(|frame| frame.contains(&event.position))
+                            if still
+                                && let Some(native) = extent
+                                && view.camera.begin_drag(native, viewport, event.position)
                             {
-                                view.camera.drag = Some(event.position);
                                 cx.notify();
                             }
                         }),
                     )
                     .on_mouse_move(cx.listener(
                         move |view, event: &gpui_kit::MouseMoveEvent, _, cx| {
-                            if let (Some(previous), Some(native)) = (view.camera.drag, extent) {
-                                if event.pressed_button != Some(MouseButton::Left) {
-                                    view.camera.drag = None;
-                                } else {
-                                    view.camera.pan(native, viewport, event.position - previous);
-                                    view.camera.drag = Some(event.position);
-                                }
+                            let changed = if event.pressed_button == Some(MouseButton::Left)
+                                && let Some(native) = extent
+                                && still
+                            {
+                                view.camera.drag_to(native, viewport, event.position)
+                            } else {
+                                view.camera.end_drag()
+                            };
+                            if changed {
                                 cx.notify();
                             }
                         },
@@ -932,15 +930,17 @@ impl Render for Lightbox {
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|view, _, _, cx| {
-                            view.camera.drag = None;
-                            cx.notify();
+                            if view.camera.end_drag() {
+                                cx.notify();
+                            }
                         }),
                     )
                     .on_mouse_up_out(
                         MouseButton::Left,
                         cx.listener(|view, _, _, cx| {
-                            view.camera.drag = None;
-                            cx.notify();
+                            if view.camera.end_drag() {
+                                cx.notify();
+                            }
                         }),
                     )
                     .on_click(cx.listener(move |view, event, window, cx| {
@@ -990,12 +990,12 @@ impl Render for Lightbox {
                                 .top(frame.origin.y)
                                 .w(frame.size.width)
                                 .h(frame.size.height)
-                                .cursor(if self.camera.drag.is_some() {
-                                    CursorStyle::ClosedHand
-                                } else if can_pan {
-                                    CursorStyle::OpenHand
-                                } else {
-                                    CursorStyle::ZoomIn
+                                .when(still, |picture| {
+                                    picture.cursor(if self.camera.is_dragging() {
+                                        CursorStyle::ClosedHand
+                                    } else {
+                                        CursorStyle::OpenHand
+                                    })
                                 })
                                 .child(
                                     img(image)
