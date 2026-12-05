@@ -47,13 +47,48 @@ pub fn check_update(
     current: &str,
     package: Option<PackageKind>,
 ) -> Result<Check, String> {
+    let current = Version::parse(current).map_err(|_| "当前版本号格式无效。")?;
     let Some(release) = updates.latest_release(package)? else {
         return Ok(Check::Unpublished);
     };
-    let current = Version::parse(current).expect("Cargo package version");
     Ok(if release.version.cmp_precedence(&current).is_gt() {
         Check::Available(release)
     } else {
         Check::Current
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    struct ReleaseSource {
+        requested: Cell<bool>,
+    }
+
+    impl Updates for ReleaseSource {
+        fn latest_release(&self, _: Option<PackageKind>) -> Result<Option<Release>, String> {
+            self.requested.set(true);
+            Ok(Some(Release {
+                version: Version::new(1, 0, 0),
+                package: None,
+            }))
+        }
+
+        fn download_update(&self, _: &Package, _: &mut dyn Write) -> Result<(), String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn invalid_current_version_is_rejected_before_request() {
+        let updates = ReleaseSource {
+            requested: Cell::new(false),
+        };
+
+        assert!(check_update(&updates, "invalid-version", None).is_err());
+        assert!(!updates.requested.get());
+    }
 }

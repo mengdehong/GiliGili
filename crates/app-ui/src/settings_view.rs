@@ -967,19 +967,6 @@ impl MainView {
                 )
                 .into_any_element(),
             ),
-            row(
-                Card::Transport,
-                "验证 TLS 证书",
-                "",
-                self.settings_toggle(
-                    "network-verify-cert",
-                    "验证 TLS 证书",
-                    settings.network.verify_certificates,
-                    |settings| &mut settings.network.verify_certificates,
-                    cx,
-                )
-                .into_any_element(),
-            ),
             panel(
                 Card::ProxyAndRetry,
                 self.network_controls(row_width, cx).into_any_element(),

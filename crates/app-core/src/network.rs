@@ -7,7 +7,6 @@ use url::Url;
 pub struct NetworkPrefs {
     pub proxy: Option<ProxyUrl>,
     pub http2: bool,
-    pub verify_certificates: bool,
     pub retry_count: u8,
     pub retry_delay_ms: u64,
     pub cache_max_bytes: u64,
@@ -24,7 +23,6 @@ impl Default for NetworkPrefs {
         Self {
             proxy: None,
             http2: false,
-            verify_certificates: true,
             retry_count: 2,
             retry_delay_ms: 500,
             cache_max_bytes: 64 * 1024 * 1024,

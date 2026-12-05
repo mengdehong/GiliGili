@@ -69,9 +69,10 @@ impl Updates for Api {
     fn latest_release(&self, package: Option<PackageKind>) -> Result<Option<Release>, String> {
         let response = self
             .transport
-            .verified_get(format!(
+            .get(format!(
                 "https://api.github.com/repos/{REPOSITORY}/releases/latest"
             ))
+            .no_redirect()
             .header("Accept", "application/vnd.github+json")
             .call();
         let mut response = match response {
@@ -107,7 +108,8 @@ impl Updates for Api {
     fn download_update(&self, package: &Package, output: &mut dyn Write) -> Result<(), String> {
         let response = self
             .transport
-            .verified_get(package.url.clone())
+            .get(package.url.clone())
+            .no_redirect()
             .call()
             .map_err(|error| error.to_string())?;
         let response = if response.status().is_redirection() {
@@ -122,7 +124,8 @@ impl Updates for Api {
                 })
                 .ok_or("安装包下载地址无效。")?;
             self.transport
-                .verified_get(url)
+                .get(url)
+                .no_redirect()
                 .timeout(Duration::from_secs(15 * 60))
                 .call()
                 .map_err(|error| error.to_string())?

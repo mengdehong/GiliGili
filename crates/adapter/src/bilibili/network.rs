@@ -4,7 +4,7 @@ use std::{
     error::Error as _,
     fmt,
     io::{self, Read},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -116,7 +116,6 @@ impl From<serde_json::Error> for HttpError {
 pub(super) struct Transport {
     redirect: Client,
     direct: Client,
-    verified: Client,
     grpc: Client,
     retry_count: u8,
     retry_delay: Duration,
@@ -178,11 +177,9 @@ impl Cooldown {
 
 impl Transport {
     pub(super) fn new(prefs: &NetworkPrefs) -> Result<Self, String> {
-        let build = |redirect, http2: bool, verify_certificates: bool| {
+        let build = |redirect, http2: bool| {
             let mut builder = Client::builder()
                 .tls_backend_native()
-                .tls_danger_accept_invalid_certs(!verify_certificates)
-                .tls_danger_accept_invalid_hostnames(!verify_certificates)
                 .user_agent(USER_AGENT)
                 .https_only(true)
                 .timeout(REQUEST_TIMEOUT)
@@ -202,21 +199,15 @@ impl Transport {
                 .build()
                 .map_err(|_| "无法初始化网络客户端。".to_owned())
         };
-        let direct = build(Policy::none(), prefs.http2, prefs.verify_certificates)?;
-        let verified = if prefs.verify_certificates {
-            direct.clone()
-        } else {
-            build(Policy::none(), prefs.http2, true)?
-        };
+        let direct = build(Policy::none(), prefs.http2)?;
         let grpc = if prefs.http2 {
-            build(Policy::none(), false, prefs.verify_certificates)?
+            build(Policy::none(), false)?
         } else {
             direct.clone()
         };
         Ok(Self {
-            redirect: build(Policy::limited(10), prefs.http2, prefs.verify_certificates)?,
+            redirect: build(Policy::limited(10), prefs.http2)?,
             direct,
-            verified,
             grpc,
             retry_count: prefs.retry_count.min(NetworkPrefs::MAX_RETRY_COUNT),
             retry_delay: Duration::from_millis(
@@ -226,12 +217,18 @@ impl Transport {
         })
     }
 
+    fn lock_cooldowns(&self) -> MutexGuard<'_, Cooldowns> {
+        self.cooldowns.lock().unwrap_or_else(|error| {
+            let cooldowns = error.into_inner();
+            self.cooldowns.clear_poison();
+            cooldowns
+        })
+    }
+
     pub(super) fn check_cooldown(&self, url: &Url) -> Result<(), HttpError> {
         if let Some(host) = bilibili_host(url)
             && let Some(cooldown) = self
-                .cooldowns
-                .lock()
-                .unwrap()
+                .lock_cooldowns()
                 .get(host)
                 .and_then(|paths| paths.get(url.path()))
         {
@@ -253,7 +250,7 @@ impl Transport {
         let Some(host) = bilibili_host(url) else {
             return;
         };
-        let mut cooldowns = self.cooldowns.lock().unwrap();
+        let mut cooldowns = self.lock_cooldowns();
         let now = Instant::now();
         cooldowns.retain(|_, paths| {
             paths.retain(|_, cooldown| !cooldown.remaining(now).is_zero());
@@ -298,10 +295,6 @@ impl Transport {
         self.request(Method::POST, url, Route::Direct)
     }
 
-    pub(super) fn verified_get(&self, url: impl IntoUrl) -> Request<'_> {
-        self.request(Method::GET, url, Route::Verified)
-    }
-
     pub(super) fn grpc_post(&self, url: impl IntoUrl) -> Request<'_> {
         self.request(Method::POST, url, Route::Grpc)
             .header(header::CONTENT_TYPE, "application/grpc")
@@ -321,7 +314,6 @@ impl Transport {
 enum Route {
     FollowRedirects,
     Direct,
-    Verified,
     Grpc,
 }
 
@@ -415,7 +407,6 @@ impl Request<'_> {
         let client = match self.route {
             Route::FollowRedirects if !carries_credentials => &self.transport.redirect,
             Route::FollowRedirects | Route::Direct => &self.transport.direct,
-            Route::Verified => &self.transport.verified,
             Route::Grpc => &self.transport.grpc,
         };
         let attempts = if self.retry {
@@ -577,6 +568,26 @@ mod tests {
 
         transport.cool_down(&other_path, CooldownReason::RiskControl, Duration::ZERO);
         assert!(transport.check_cooldown(&other_path).is_ok());
+    }
+
+    #[test]
+    fn cooldown_survives_a_poisoned_lock() {
+        let transport = Transport::new(&NetworkPrefs::default()).unwrap();
+        let url = Url::parse("https://api.bilibili.com/x/feed").unwrap();
+        transport.cool_down(&url, CooldownReason::RateLimited, Duration::MAX);
+
+        let cooldowns = &transport.cooldowns;
+        let result = std::panic::catch_unwind(|| {
+            let _guard = cooldowns.lock().unwrap();
+            panic!("poison cooldown state");
+        });
+        assert!(result.is_err());
+
+        assert!(matches!(
+            transport.check_cooldown(&url),
+            Err(HttpError::Cooldown(CooldownReason::RateLimited, _))
+        ));
+        assert!(!cooldowns.is_poisoned());
     }
 
     #[test]
