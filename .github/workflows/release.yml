@@ -239,6 +239,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            if [[ $GITHUB_REF_NAME =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              printf 'Refusing to overwrite stable release %s. To retry AUR, rerun failed jobs only.\n' "$GITHUB_REF_NAME" >&2
+              exit 1
+            fi
             gh release upload "$GITHUB_REF_NAME" --clobber dist/*
           else
             gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/*
