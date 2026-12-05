@@ -87,7 +87,12 @@ jobs:
             version=$(sed -n '/^\[workspace.package\]$/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
             test "$GITHUB_REF_NAME" = "v$version"
           fi
-          rustup toolchain install --profile minimal --no-self-update --target "$RUST_TARGET"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            rustup set default-host "$RUST_TARGET"
+            export CARGO_PROFILE_RELEASE_LTO=thin
+          fi
+          rustup toolchain install --profile minimal --no-self-update
+          rustup target add "$RUST_TARGET"
           cargo build --locked --release --package giligili --bin giligili --target "$RUST_TARGET" \
             --message-format=json-render-diagnostics > release-build.json
           resources=$(jq -bers '
@@ -157,7 +162,7 @@ jobs:
             version=$(sed -n '/^\[workspace.package\]$/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
           fi
           install -d -o packager dist
-          runuser -u packager -- bash scripts/aur/bundle.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$(git rev-parse HEAD)" "$version" "$PWD/dist"
+          runuser -u packager -- bash scripts/aur/bundle.sh "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$GITHUB_SHA" "$version" "$PWD/dist"
           mv -T -- dist/*.pkg.tar.zst "dist/$ARCH_PACKAGE_NAME"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
