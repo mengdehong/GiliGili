@@ -14,6 +14,8 @@ pub struct LiveRoomInfo {
     pub title: String,
     pub anchor: Option<NonZeroU64>,
     pub area: Option<LiveArea>,
+    pub area_name: Option<String>,
+    pub popularity: Option<u64>,
     pub cover: Option<String>,
 }
 

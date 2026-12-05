@@ -122,6 +122,9 @@ impl LiveView {
     }
 
     pub(crate) fn dismiss_player(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.dismiss_chat_emotes(window, cx) {
+            return true;
+        }
         if self.chat_composer_focused(window, cx) || self.fullscreen_chat {
             self.return_from_chat(window, cx);
             return true;

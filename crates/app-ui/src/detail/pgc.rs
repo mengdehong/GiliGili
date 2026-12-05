@@ -8,12 +8,18 @@ use app_core::{
     pgc::{FollowStatus, PlaybackEpisode, Season, SeasonEpisode, SeasonKind, SeasonLink},
 };
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, ObjectFit, ScrollHandle, Task, Window, div, prelude::*,
-    px, rgb,
+    Anchor, AnyElement, Context, Div, ObjectFit, ScrollHandle, Task, Window,
+    assets::IconName,
+    component::{
+        Disableable, Icon,
+        menu::{DropdownMenu, PopupMenuItem},
+    },
+    div,
+    prelude::*,
+    px, rgb, transparent_black,
 };
 
 use crate::{
-    ShareMessage,
     account_view::AccountChanges,
     ui::{self, Load},
 };
@@ -45,7 +51,6 @@ pub(super) struct SeasonPlayback {
     pub(super) queue: Playlist<usize>,
     pub(super) scroll: ScrollHandle,
     follow: Follow,
-    info_expanded: bool,
 }
 
 #[derive(Default)]
@@ -69,7 +74,6 @@ impl SeasonPlayback {
                 queue,
                 scroll: ScrollHandle::new(),
                 follow: Follow::default(),
-                info_expanded: false,
             },
             link,
         ))
@@ -289,7 +293,7 @@ impl DetailView {
         cx.notify();
     }
 
-    pub(super) fn season_header(&self) -> Option<Div> {
+    pub(super) fn season_header(&self, cx: &Context<Self>) -> Option<Div> {
         let season = self.season.as_ref()?;
         let work = &season.work;
         let episode = season.episode();
@@ -298,7 +302,15 @@ impl DetailView {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(ui::player::title(work.title.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(ui::player::title(work.title.clone()).line_clamp(2))
+                        .children(self.season_follow(cx)),
+                )
                 .child(
                     div()
                         .flex()
@@ -317,18 +329,92 @@ impl DetailView {
                                 .views
                                 .map(|views| format!("{} 播放", ui::abbreviated_count(views))),
                         ),
-                ),
+                )
+                .children(season.follow.notice.as_ref().map(|notice| {
+                    div()
+                        .text_sm()
+                        .text_color(rgb(self.palette.danger.ink))
+                        .child(notice.clone())
+                })),
         )
     }
 
-    pub(super) fn season_info(&self, cx: &Context<Self>) -> Option<Div> {
+    fn season_follow(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let season = self.season.as_ref().filter(|season| !season.is_course())?;
+        let (follow, followed, cancel) = if season.work.kind == SeasonKind::Anime {
+            ("追番", "已追番", "取消追番")
+        } else {
+            ("追剧", "已追剧", "取消追剧")
+        };
+        let button = |label| ui::chip("season-follow", label, false, self.palette).flex_none();
+        Some(match &season.follow.status {
+            None => button(follow)
+                .icon(IconName::Star)
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SeasonEvent::SignIn)))
+                .into_any_element(),
+            Some(Load::Loading) => button("查询中…").disabled(true).into_any_element(),
+            Some(Load::Failed(error)) => button("重试查询")
+                .tooltip(error.to_string())
+                .on_click(cx.listener(|view, _, _, cx| view.refresh_season_follow(true, cx)))
+                .into_any_element(),
+            Some(Load::Ready(status)) => {
+                let status = *status;
+                let following = status != FollowStatus::Unfollowed;
+                let label = if following {
+                    format!("{followed} · {}", status.label())
+                } else {
+                    follow.to_string()
+                };
+                let view = cx.weak_entity();
+                ui::chip("season-follow", label, following, self.palette)
+                    .flex_none()
+                    .icon(IconName::Star)
+                    .child(Icon::new(IconName::ChevronDown).size(px(12.)))
+                    .disabled(season.follow.pending.is_some())
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
+                        for next in FollowStatus::FOLLOWING
+                            .into_iter()
+                            .chain(following.then_some(FollowStatus::Unfollowed))
+                        {
+                            let view = view.clone();
+                            let label = if next == FollowStatus::Unfollowed {
+                                cancel
+                            } else {
+                                next.label()
+                            };
+                            menu = menu.item(
+                                PopupMenuItem::new(label).checked(status == next).on_click(
+                                    move |_, _, cx| {
+                                        let _ = view.update(cx, |view, cx| {
+                                            view.set_season_follow(next, cx)
+                                        });
+                                    },
+                                ),
+                            );
+                        }
+                        menu
+                    })
+                    .into_any_element()
+            }
+        })
+    }
+
+    pub(super) fn season_share_card(&self) -> Option<ShareCard> {
+        let season = self.season.as_ref().filter(|season| !season.is_course())?;
+        let work = &season.work;
+        let episode = season.episode();
+        Some(ShareCard {
+            title: format!("{} · {}", work.title, episode.title),
+            description: work.description.clone(),
+            cover: episode.cover.clone().or_else(|| work.cover.clone()),
+            url: SeasonLink::Episode(episode.id).address(),
+            source: ShareSource::Season(episode.id),
+        })
+    }
+
+    pub(super) fn season_metadata(&self, cx: &Context<Self>) -> Option<Div> {
         let season = self.season.as_ref()?;
         let work = &season.work;
-        let follow_label = match work.kind {
-            SeasonKind::Anime => "追番",
-            SeasonKind::Film => "追剧",
-            SeasonKind::Course => "课堂",
-        };
         let caption = |value: String| {
             div()
                 .text_sm()
@@ -352,149 +438,38 @@ impl DetailView {
             work.published.clone(),
             work.update.clone(),
         ];
-        let follow =
-            match &season.follow.status {
-                None => ui::button("season-sign-in", follow_label, true)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SeasonEvent::SignIn)))
-                    .into_any_element(),
-                Some(Load::Loading) => caption("正在查询追更状态…".into()).into_any_element(),
-                Some(Load::Failed(error)) => div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(caption(error.to_string()))
-                    .child(ui::button("season-follow-retry", "重试", false).on_click(
-                        cx.listener(|view, _, _, cx| view.refresh_season_follow(true, cx)),
-                    ))
-                    .into_any_element(),
-                Some(Load::Ready(status)) => {
-                    let following = *status != FollowStatus::Unfollowed;
-                    let pending = season.follow.pending.is_some();
-                    let (next, label) = if following {
-                        (
-                            FollowStatus::Unfollowed,
-                            if work.kind == SeasonKind::Anime {
-                                "取消追番"
-                            } else {
-                                "取消追剧"
-                            },
-                        )
-                    } else {
-                        (FollowStatus::Watching, follow_label)
-                    };
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(
-                            ui::button("season-follow-action", label, !following)
-                                .when(pending, |button| button.opacity(0.5).tab_stop(false))
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.set_season_follow(next, cx)
-                                })),
-                        )
-                        .when(following, |row| {
-                            row.children(FollowStatus::FOLLOWING.map(|next| {
-                                ui::button(next.label(), next.label(), *status == next)
-                                    .when(pending, |button| button.opacity(0.5).tab_stop(false))
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.set_season_follow(next, cx)
-                                    }))
-                            }))
-                        })
-                        .into_any_element()
-                }
-            };
-        let share = cx.listener(|view, _, window, cx| {
-            let Some(season) = &view.season else { return };
-            let work = &season.work;
-            let episode = season.episode();
-            let card = ShareCard {
-                title: format!("{} · {}", work.title, episode.title),
-                description: work.description.clone(),
-                cover: episode.cover.clone().or_else(|| work.cover.clone()),
-                url: SeasonLink::Episode(episode.id).address(),
-                source: ShareSource::Season(episode.id),
-            };
-            window.dispatch_action(Box::new(ShareMessage(card)), cx);
-        });
         Some(
             div()
                 .flex()
                 .flex_col()
                 .gap_2()
+                .children(
+                    work.subtitle
+                        .as_ref()
+                        .filter(|title| !metadata.iter().flatten().any(|text| text == *title))
+                        .map(|title| caption(title.clone())),
+                )
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap_2()
-                        .when(!season.is_course(), |actions| {
-                            actions
-                                .child(follow)
-                                .children(work.media_id.map(|media| {
-                                    let title = work.title.clone();
-                                    ui::button("season-reviews", "作品评价", false).on_click(
-                                        cx.listener(move |_, _, _, cx| {
-                                            cx.emit(SeasonEvent::Reviews {
-                                                media,
-                                                title: title.clone(),
-                                            })
-                                        }),
-                                    )
-                                }))
-                                .child(
-                                    ui::button("share-season-message", "分享至站内私信", false)
-                                        .on_click(share),
-                                )
-                        })
-                        .child(
-                            ui::button(
-                                "season-info",
-                                if season.info_expanded {
-                                    "收起简介"
-                                } else {
-                                    "作品简介"
-                                },
-                                season.info_expanded,
+                        .items_center()
+                        .gap_x_3()
+                        .gap_y_1()
+                        .children(metadata.into_iter().flatten().map(caption))
+                        .children(work.media_id.filter(|_| !season.is_course()).map(|media| {
+                            let title = work.title.clone();
+                            ui::chip("season-reviews", "作品评价", false, self.palette).on_click(
+                                cx.listener(move |view, _, window, cx| {
+                                    view.dismiss_video_panel(window, cx);
+                                    cx.emit(SeasonEvent::Reviews {
+                                        media,
+                                        title: title.clone(),
+                                    });
+                                }),
                             )
-                            .aria_expanded(season.info_expanded)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                if let Some(season) = &mut view.season {
-                                    season.info_expanded = !season.info_expanded;
-                                    cx.notify();
-                                }
-                            })),
-                        ),
-                )
-                .children(season.follow.notice.clone().map(caption))
-                .when(season.info_expanded, |info| {
-                    info.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .rounded_md()
-                            .bg(rgb(self.palette.surface))
-                            .p_3()
-                            .children(
-                                work.subtitle
-                                    .as_ref()
-                                    .filter(|title| {
-                                        !metadata.iter().flatten().any(|text| text == *title)
-                                    })
-                                    .map(|title| caption(title.clone())),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_x_3()
-                                    .gap_y_1()
-                                    .children(metadata.into_iter().flatten().map(caption)),
-                            )
-                            .child(self.description(&work.description, cx)),
-                    )
-                }),
+                        })),
+                ),
         )
     }
 
@@ -513,121 +488,123 @@ impl DetailView {
         } else {
             Order::Reverse
         };
+        let palette = self.palette;
+        let group = season.shown_section;
         let rows = playback_positions(section.episodes.len(), season.queue.order()).map(|index| {
             let item = &section.episodes[index];
-            let selected =
-                season.section == season.shown_section && *season.queue.current() == index;
-            let group = season.shown_section;
-            let enabled = item.bvid.is_some();
-            let palette = self.palette;
+            let selected = season.section == group && *season.queue.current() == index;
+            let focused = keyboard_row
+                == Some(&SidebarRow::Season {
+                    section: group,
+                    index,
+                });
             div()
                 .id(("season-episode", index))
+                .relative()
                 .flex()
                 .items_center()
                 .gap_2()
-                .p_2()
-                .rounded_md()
+                .p_1()
+                .pr_2()
+                .rounded_sm()
                 .border_1()
-                .border_color(rgb(
-                    if selected
-                        || keyboard_row
-                            == Some(&SidebarRow::Season {
-                                section: group,
-                                index,
-                            })
-                    {
-                        palette.accent
-                    } else {
-                        palette.border
-                    },
-                ))
-                .bg(rgb(if selected {
-                    palette.hover
+                .border_color(if focused {
+                    rgb(palette.accent).into()
                 } else {
-                    palette.surface
+                    transparent_black()
+                })
+                .when(selected, |row| row.bg(rgb(palette.accent).opacity(0.10)))
+                .children(selected.then(|| {
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_1()
+                        .bottom_1()
+                        .w(px(2.))
+                        .rounded_full()
+                        .bg(rgb(palette.accent))
                 }))
-                .when(enabled, |row| {
+                .when(item.bvid.is_some(), |row| {
                     row.cursor_pointer()
                         .focusable()
                         .tab_stop(true)
-                        .hover(move |style| style.bg(rgb(palette.hover)))
+                        .hover(move |style| {
+                            if selected {
+                                style.bg(rgb(palette.accent).opacity(0.16))
+                            } else {
+                                style.bg(rgb(palette.hover))
+                            }
+                        })
+                        .focus_visible(move |style| style.border_color(rgb(palette.accent)))
                         .on_click(cx.listener(move |view, _, window, cx| {
                             view.pick_season_episode(group, index, window, cx)
                         }))
                 })
-                .when(!enabled, |row| row.opacity(0.6))
-                .when(height.is_some(), |row| {
-                    row.child(
-                        div()
-                            .w(px(72.))
-                            .h(px(42.))
-                            .flex_none()
-                            .rounded_sm()
-                            .overflow_hidden()
-                            .child(ui::cover(item.cover.as_ref(), ObjectFit::Cover)),
-                    )
-                })
-                .child(div().min_w_0().flex_1().text_sm().child(item.title.clone()))
-                .children(item.badge.as_ref().map(|badge| {
+                .when(item.bvid.is_none(), |row| row.opacity(0.6))
+                .child(
                     div()
+                        .relative()
+                        .w(px(72.))
+                        .h(px(42.))
                         .flex_none()
-                        .text_xs()
-                        .text_color(rgb(palette.accent))
-                        .child(badge.clone())
-                }))
+                        .rounded_sm()
+                        .overflow_hidden()
+                        .child(ui::cover(item.cover.as_ref(), ObjectFit::Cover))
+                        .children(item.badge.as_ref().map(|badge| {
+                            div()
+                                .absolute()
+                                .top_0()
+                                .right_0()
+                                .rounded_bl_sm()
+                                .bg(rgb(palette.ink).opacity(0.85))
+                                .text_color(rgb(palette.background))
+                                .px_1()
+                                .text_size(px(10.))
+                                .child(badge.clone())
+                        })),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .text_sm()
+                        .line_clamp(2)
+                        .child(item.title.clone()),
+                )
         });
-        let options = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .when(work.seasons.len() > 1, |column| {
-                column.child(div().flex().flex_wrap().gap_1().children(
-                    work.seasons.iter().enumerate().map(|(index, choice)| {
-                        let id = choice.id;
-                        ui::button(("season-choice", index), &choice.title, work.id == id).on_click(
-                            cx.listener(move |view, _, _, cx| {
-                                if view
-                                    .season
-                                    .as_ref()
-                                    .is_some_and(|season| season.work.id != id)
-                                {
-                                    cx.emit(SeasonEvent::Open(SeasonLink::Season(id)));
-                                }
-                            }),
-                        )
-                    }),
-                ))
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .children(work.sections.iter().enumerate().map(|(index, section)| {
-                        ui::button(
-                            ("season-group", index),
-                            &section.title,
-                            season.shown_section == index,
-                        )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if let Some(season) = &mut view.season {
-                                season.shown_section = index;
-                                season.scroll.set_offset(Default::default());
-                                cx.notify();
-                            }
-                        }))
-                    }))
-                    .child(
-                        ui::button("season-order", if reverse { "倒序" } else { "正序" }, false)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Some(season) = &mut view.season {
-                                    season.queue.set_order(order);
-                                    season.scroll.set_offset(Default::default());
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-            );
+        let picker = (work.seasons.len() > 1).then(|| {
+            let current = work.id;
+            let choices: Vec<_> = work
+                .seasons
+                .iter()
+                .map(|choice| (choice.id, choice.title.clone()))
+                .collect();
+            let view = cx.weak_entity();
+            let label = format!("{}（共 {} 季）", work.title, choices.len());
+            ui::chip("season-picker", "", false, palette)
+                .w_full()
+                .accessibility_label(label.clone())
+                .child(div().min_w_0().flex_1().truncate().child(label))
+                .child(Icon::new(IconName::ChevronDown).size(px(14.)))
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (id, title) in &choices {
+                        let id = *id;
+                        let view = view.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(title.clone())
+                                .checked(current == id)
+                                .on_click(move |_, _, cx| {
+                                    if current != id {
+                                        let _ = view.update(cx, |_, cx| {
+                                            cx.emit(SeasonEvent::Open(SeasonLink::Season(id)));
+                                        });
+                                    }
+                                }),
+                        );
+                    }
+                    menu.max_h(px(360.)).scrollable(true)
+                })
+        });
         Some(
             div()
                 .w_full()
@@ -635,22 +612,63 @@ impl DetailView {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .gap_2()
-                .p_3()
-                .rounded_lg()
-                .bg(rgb(self.palette.surface))
-                .border_1()
-                .border_color(rgb(self.palette.border))
+                .gap_1()
+                .children(picker)
                 .child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(if season.is_course() {
-                            "课程目录"
-                        } else {
-                            "分集"
-                        }),
+                        .flex()
+                        .items_start()
+                        .gap_1()
+                        .pb_1()
+                        .border_b_1()
+                        .border_color(rgb(palette.border))
+                        .child(div().flex().flex_1().min_w_0().flex_wrap().children(
+                            work.sections.iter().enumerate().map(|(index, section)| {
+                                ui::chip(
+                                    ("season-group", index),
+                                    &section.title,
+                                    group == index,
+                                    palette,
+                                )
+                                .on_click(cx.listener(
+                                    move |view, _, _, cx| {
+                                        if let Some(season) = &mut view.season {
+                                            season.shown_section = index;
+                                            season.scroll.set_offset(Default::default());
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
+                            }),
+                        ))
+                        .child(
+                            ui::chip(
+                                "season-order",
+                                if reverse { "倒序" } else { "正序" },
+                                false,
+                                palette,
+                            )
+                            .flex_none()
+                            .child(
+                                Icon::empty()
+                                    .path(if reverse {
+                                        "iconoir/sort-descending.svg"
+                                    } else {
+                                        "iconoir/sort-ascending.svg"
+                                    })
+                                    .size(px(14.)),
+                            )
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    if let Some(season) = &mut view.season {
+                                        season.queue.set_order(order);
+                                        season.scroll.set_offset(Default::default());
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        ),
                 )
-                .child(options)
                 .child(
                     div()
                         .id("season-episode-list")

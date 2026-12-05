@@ -366,7 +366,7 @@ impl DetailView {
             .flex()
             .flex_wrap()
             .gap_2()
-            .children(self.reaction_buttons(ActionSite::Fullscreen, cx))
+            .children(self.reaction_buttons(ActionSite::Fullscreen, false, cx))
             .children(self.dislike_button(cx))
             .children(self.collection_subscription(cx))
             .child(

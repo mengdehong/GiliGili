@@ -9,7 +9,7 @@ use gpui_kit::{
     Animation, AnimationExt, ClipboardItem, Context, Div, FontWeight, ObjectFit, Stateful,
     assets::IconName,
     component::{
-        Selectable, WindowExt,
+        Icon, Selectable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         input::Input,
     },
@@ -24,6 +24,201 @@ use super::{LIKE_CONFIRMATION_DURATION, LiveView, Load, Pane, Selection};
 
 impl LiveView {
     pub(in crate::live_view) fn chat_panel(&self, cx: &Context<Self>) -> Div {
+        let palette = self.palette;
+        let state = &self.chat.session;
+        let status = state
+            .feedback
+            .as_deref()
+            .or(state.trace_feedback.as_deref())
+            .or(self.message_error());
+        let messages = self.messages.chat(self.chat.shields());
+        let empty = messages.clone().next().is_none();
+        let rank = state.pane == Some(Pane::Rank);
+        let root = div()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                ui::player::sidebar_tabs(palette)
+                    .child(
+                        ui::chip("live-chat-tab", "聊天", !rank, palette).on_click(cx.listener(
+                            |view, _, window, cx| {
+                                if view.chat.session.pane == Some(Pane::Rank) {
+                                    view.toggle_chat_pane(Pane::Rank, window, cx);
+                                }
+                            },
+                        )),
+                    )
+                    .child(
+                        ui::chip("live-rank", "贡献榜", rank, palette).on_click(cx.listener(
+                            |view, _, window, cx| {
+                                if view.chat.session.pane != Some(Pane::Rank) {
+                                    view.toggle_chat_pane(Pane::Rank, window, cx);
+                                }
+                            },
+                        )),
+                    )
+                    .when(!rank, |tabs| {
+                        tabs.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .ml_auto()
+                                .child(
+                                    ui::page::icon_button("live-shields", IconName::Shield, "屏蔽")
+                                        .selected(state.pane == Some(Pane::Shields))
+                                        .aria_expanded(state.pane == Some(Pane::Shields))
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            view.toggle_chat_pane(Pane::Shields, window, cx)
+                                        })),
+                                )
+                                .child(
+                                    ui::page::icon_button(
+                                        "live-medals",
+                                        IconName::Medal,
+                                        "粉丝勋章",
+                                    )
+                                    .selected(state.pane == Some(Pane::Medals))
+                                    .aria_expanded(state.pane == Some(Pane::Medals))
+                                    .on_click(cx.listener(
+                                        |view, _, window, cx| {
+                                            view.toggle_chat_pane(Pane::Medals, window, cx)
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    ui::page::icon_button(
+                                        "live-chat-clear",
+                                        IconName::Trash,
+                                        "清屏",
+                                    )
+                                    .on_click(cx.listener(
+                                        |view, _, _, cx| {
+                                            view.clear_chat();
+                                            view.chat.session.selected = None;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    ui::page::icon_button(
+                                        "live-chat-bottom",
+                                        IconName::ArrowDown,
+                                        "回到底部",
+                                    )
+                                    .on_click(cx.listener(
+                                        |view, _, _, cx| {
+                                            view.chat.scroll.scroll_to_bottom();
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        )
+                    }),
+            );
+        if rank {
+            return root.child(self.chat_pane(Pane::Rank, cx));
+        }
+        root.child(ui::scroll_area(
+            &self.chat.scroll,
+            div()
+                .id("live-chat-scroll")
+                .py_1()
+                .children(empty.then(|| self.chat_caption("等待直播间弹幕…").p_2()))
+                .children(messages.map(|(id, message)| self.chat_row(id, message, cx))),
+        ))
+        .children(state.pane.map(|pane| self.chat_pane(pane, cx)))
+        .children(
+            state
+                .selected
+                .as_ref()
+                .map(|selection| self.chat_selection(selection, cx)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .border_t_1()
+                .border_color(rgb(palette.border))
+                .py_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(state.reply.as_ref().map(|(sender, _)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            self.chat_caption(format!("回复 @{}", sender_label(sender)))
+                                .flex_1()
+                                .min_w_0()
+                                .line_clamp(1),
+                        )
+                        .child(
+                            ui::page::icon_button("live-reply-cancel", IconName::X, "取消回复")
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    if view.chat.session.send.is_none() {
+                                        view.chat.session.reply = None;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.chat.composer)
+                                    .small()
+                                    .accessibility_id("live-chat-input")
+                                    .suffix(
+                                        Button::new("live-emotes")
+                                            .small()
+                                            .ghost()
+                                            .icon(
+                                                Icon::empty()
+                                                    .path("iconoir/emoji-satisfied.svg")
+                                                    .size(px(16.)),
+                                            )
+                                            .tooltip("表情")
+                                            .accessibility_label("表情")
+                                            .selected(state.pane == Some(Pane::Emotes))
+                                            .aria_expanded(state.pane == Some(Pane::Emotes))
+                                            .track_focus(&self.chat.emote_focus)
+                                            .on_click(cx.listener(|view, _, window, cx| {
+                                                view.toggle_chat_pane(Pane::Emotes, window, cx)
+                                            })),
+                                    ),
+                            ),
+                        )
+                        .child(
+                            self.chat_button(
+                                "live-send",
+                                if state.send.is_some() {
+                                    "发送中"
+                                } else if state.send_confirmation.is_some() {
+                                    "已发送"
+                                } else {
+                                    "发送"
+                                },
+                                true,
+                            )
+                            .on_click(
+                                cx.listener(|view, _, window, cx| view.send_chat(None, window, cx)),
+                            ),
+                        ),
+                )
+                .children(status.map(|status| self.chat_caption(status.to_owned()).line_clamp(2))),
+        )
+    }
+
+    pub(in crate::live_view) fn room_like_button(&self, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         let state = &self.chat.session;
         let count = state.likes.pending.saturating_add(state.likes.sending);
@@ -48,175 +243,15 @@ impl LiveView {
                     .into_any_element()
             }
         });
-        let status = state
-            .feedback
-            .as_deref()
-            .or(state.trace_feedback.as_deref())
-            .or(self.message_error());
-        let messages = self.messages.chat(self.chat.shields());
-        let empty = messages.clone().next().is_none();
         div()
-            .size_full()
-            .min_w_0()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
+            .relative()
+            .flex_none()
             .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .flex_none()
-                    .border_b_1()
-                    .border_color(rgb(palette.border))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("聊天"),
-                    )
-                    .child(
-                        ui::page::icon_button("live-shields", IconName::Shield, "屏蔽")
-                            .selected(state.pane == Some(Pane::Shields))
-                            .aria_expanded(state.pane == Some(Pane::Shields))
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.toggle_chat_pane(Pane::Shields, window, cx)
-                            })),
-                    )
-                    .child(
-                        ui::page::icon_button("live-medals", IconName::Medal, "粉丝勋章")
-                            .selected(state.pane == Some(Pane::Medals))
-                            .aria_expanded(state.pane == Some(Pane::Medals))
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.toggle_chat_pane(Pane::Medals, window, cx)
-                            })),
-                    )
-                    .child(
-                        ui::page::icon_button("live-chat-bottom", IconName::ArrowDown, "回到底部")
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.chat.scroll.scroll_to_bottom();
-                                cx.notify();
-                            })),
-                    ),
+                ui::chip("live-like", like_label, count > 0, palette)
+                    .icon(IconName::Heart)
+                    .on_click(cx.listener(|view, _, window, cx| view.like_room(window, cx))),
             )
-            .child(ui::scroll_area(
-                &self.chat.scroll,
-                div()
-                    .id("live-chat-scroll")
-                    .px_2()
-                    .py_2()
-                    .children(empty.then(|| self.chat_caption("等待直播间弹幕…").p_2()))
-                    .children(messages.map(|(id, message)| self.chat_row(id, message, cx))),
-            ))
-            .children(state.pane.map(|pane| self.chat_pane(pane, cx)))
-            .children(
-                state
-                    .selected
-                    .as_ref()
-                    .map(|selection| self.chat_selection(selection, cx)),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .border_t_1()
-                    .border_color(rgb(palette.border))
-                    .px_3()
-                    .py_2()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .children(state.reply.as_ref().map(|(sender, _)| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                self.chat_caption(format!("回复 @{}", sender_label(sender)))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .line_clamp(1),
-                            )
-                            .child(
-                                ui::page::icon_button("live-reply-cancel", IconName::X, "取消回复")
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        if view.chat.session.send.is_none() {
-                                            view.chat.session.reply = None;
-                                            cx.notify();
-                                        }
-                                    })),
-                            )
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(div().flex_1().min_w_0().child(
-                                Input::new(&self.chat.composer).accessibility_id("live-chat-input"),
-                            ))
-                            .child(
-                                self.chat_button(
-                                    "live-send",
-                                    if state.send.is_some() {
-                                        "发送中"
-                                    } else if state.send_confirmation.is_some() {
-                                        "已发送"
-                                    } else {
-                                        "发送"
-                                    },
-                                    true,
-                                )
-                                .on_click(cx.listener(
-                                    |view, _, window, cx| view.send_chat(None, window, cx),
-                                )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                ui::chip(
-                                    "live-emotes",
-                                    "表情",
-                                    state.pane == Some(Pane::Emotes),
-                                    palette,
-                                )
-                                .aria_expanded(state.pane == Some(Pane::Emotes))
-                                .on_click(cx.listener(
-                                    |view, _, window, cx| {
-                                        view.toggle_chat_pane(Pane::Emotes, window, cx)
-                                    },
-                                )),
-                            )
-                            .child(
-                                ui::chip("live-like", like_label, count > 0, palette)
-                                    .icon(IconName::Heart)
-                                    .on_click(cx.listener(|view, _, window, cx| {
-                                        view.like_room(window, cx)
-                                    })),
-                            )
-                            .children(confirmed_likes),
-                    )
-                    .children(
-                        status.map(|status| self.chat_caption(status.to_owned()).line_clamp(2)),
-                    ),
-            )
-    }
-
-    pub(in crate::live_view) fn rank_button(&self, cx: &Context<Self>) -> Button {
-        self.chat_button(
-            "live-rank",
-            "贡献榜",
-            self.chat.session.pane == Some(Pane::Rank),
-        )
-        .aria_expanded(self.chat.session.pane == Some(Pane::Rank))
-        .on_click(cx.listener(|view, _, window, cx| view.toggle_chat_pane(Pane::Rank, window, cx)))
+            .children(confirmed_likes.map(|count| div().absolute().top_0().right_0().child(count)))
     }
 
     fn chat_row(&self, id: usize, message: &LiveDanmaku, cx: &Context<Self>) -> Stateful<Div> {
@@ -238,7 +273,7 @@ impl LiveView {
             .gap_2()
             .items_start()
             .px_2()
-            .py_1()
+            .py(px(2.))
             .on_mouse_down(
                 gpui_kit::MouseButton::Right,
                 cx.listener({
@@ -251,7 +286,7 @@ impl LiveView {
                     .flex_1()
                     .min_w_0()
                     .text_sm()
-                    .line_height(px(20.))
+                    .line_height(px(18.))
                     .children(sender.map(|sender| {
                         div()
                             .flex()
@@ -520,11 +555,23 @@ impl LiveView {
             Pane::Medals => self.medals_panel(cx),
             Pane::Rank => self.rank_panel(cx),
         };
-        div()
+        let retry = retry.then(|| {
+            self.chat_button("live-pane-retry", "重试", false)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.load_pane(pane, window, cx);
+                    cx.notify();
+                }))
+        });
+        let panel = div()
             .id(("live-chat-pane", pane as usize))
+            .min_h_0()
+            .overflow_y_scroll();
+        if pane == Pane::Rank {
+            return panel.flex_1().py_2().child(body).children(retry);
+        }
+        panel
             .max_h(px(238.))
             .flex_none()
-            .overflow_y_scroll()
             .border_t_1()
             .border_color(rgb(palette.border))
             .px_3()
@@ -542,13 +589,7 @@ impl LiveView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
-                    .children(retry.then(|| {
-                        self.chat_button("live-pane-retry", "重试", false)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.load_pane(pane, window, cx);
-                                cx.notify();
-                            }))
-                    }))
+                    .children(retry)
                     .child(
                         ui::page::icon_button("live-pane-close", IconName::X, "关闭面板").on_click(
                             cx.listener(move |view, _, window, cx| {

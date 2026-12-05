@@ -540,7 +540,16 @@ impl DetailView {
             ));
         }
         if self.season.is_some() {
-            tabs.push((SidebarTab::Season, "分集".into()));
+            let label = if self
+                .season
+                .as_ref()
+                .is_some_and(|season| season.is_course())
+            {
+                "课程目录"
+            } else {
+                "分集"
+            };
+            tabs.push((SidebarTab::Season, label.into()));
         }
         if self.episode_queue.collection.is_some() {
             tabs.push((SidebarTab::Episodes(EpisodeList::Collection), "合集".into()));
@@ -972,31 +981,22 @@ impl DetailView {
             .flex_col()
             .gap_2()
             .when(!tabs.is_empty(), |panel| {
-                panel.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(1.))
-                        .pb_2()
-                        .border_b_1()
-                        .border_color(rgb(self.palette.border))
-                        .children(tabs.into_iter().enumerate().map(|(index, (tab, title))| {
-                            ui::chip(
-                                ("player-sidebar-tab", index),
-                                title,
-                                Some(tab) == selected,
-                                self.palette,
-                            )
-                            .when(keyboard_focus && Some(tab) == selected, |chip| {
-                                chip.border_1().border_color(rgb(self.palette.accent))
-                            })
-                            .on_click(cx.listener(
-                                move |view, _, _, cx| {
-                                    view.select_sidebar_tab(tab, cx);
-                                },
-                            ))
-                        })),
-                )
+                panel.child(ui::player::sidebar_tabs(self.palette).children(
+                    tabs.into_iter().enumerate().map(|(index, (tab, title))| {
+                        ui::chip(
+                            ("player-sidebar-tab", index),
+                            title,
+                            Some(tab) == selected,
+                            self.palette,
+                        )
+                        .when(keyboard_focus && Some(tab) == selected, |chip| {
+                            chip.border_1().border_color(rgb(self.palette.accent))
+                        })
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.select_sidebar_tab(tab, cx);
+                        }))
+                    }),
+                ))
             })
             .children(match selected {
                 Some(SidebarTab::Episodes(source)) => self.episode_queue.list(source).map(|list| {

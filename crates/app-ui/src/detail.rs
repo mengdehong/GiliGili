@@ -1858,7 +1858,7 @@ impl Render for DetailView {
         };
         let comments = self.comments_for_video(comment_width, window, cx);
         let header = self
-            .season_header()
+            .season_header(cx)
             .unwrap_or_else(|| self.video_header(cx))
             .into_any_element();
         let cover = self.player_cover();
@@ -1996,8 +1996,7 @@ impl Render for DetailView {
                             .gap_3()
                             .when(theater, |details| details.px(px(inset)).pb(px(inset)))
                             .child(second)
-                            .children(self.season_info(cx))
-                            .children(self.video_actions(cx).map(|actions| {
+                            .children(self.video_actions(comment_width, cx).map(|actions| {
                                 div()
                                     .id("video-interaction-region")
                                     .anchor_scroll(Some(self.interaction_anchor.clone()))

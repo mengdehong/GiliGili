@@ -3,10 +3,14 @@ use app_core::{
     messages::{ShareCard, ShareSource},
 };
 use gpui_kit::{
-    App, ClickEvent, ClipboardItem, Context, Div, MouseButton, ObjectFit, Render, ScrollEvent,
-    Stateful, Window,
+    Anchor, App, ClickEvent, ClipboardItem, Context, Div, MouseButton, ObjectFit, Render,
+    ScrollEvent, Stateful, Window,
     assets::IconName,
-    component::{Disableable, Icon, Selectable, WindowExt, button::Button},
+    component::{
+        Disableable, Icon, Selectable, Sizable, WindowExt,
+        button::{Button, ButtonVariants},
+        menu::{DropdownMenu, PopupMenuItem},
+    },
     div,
     prelude::*,
     px, rgb,
@@ -20,7 +24,7 @@ use crate::{
     shortcuts::{Shortcut, ShortcutBindings},
     shutdown,
     ui::{
-        self, Palette,
+        self, Load, Palette,
         cdn::CdnLines,
         player::{
             self,
@@ -40,9 +44,11 @@ use crate::{
     },
 };
 
-use super::{AvailableStreams, CdnChoice, LiveView, Panel, Phase, State, ToolPage};
+use super::{
+    AvailableStreams, CdnChoice, LiveView, Panel, Phase, State, ToolPage, anchor::Following,
+};
 
-const STACKED_HEADER_SPACE: f32 = 110.;
+const STACKED_CHROME_SPACE: f32 = 144.;
 const STACKED_CHAT_MIN_HEIGHT: f32 = 220.;
 
 impl Render for LiveView {
@@ -160,7 +166,7 @@ impl Render for LiveView {
         let layout = player::MediaLayout::Live;
         let (player_width, sidebar) = layout.columns(self.width, scale, self.chat_width);
         let viewport_height = (self.height - 2. * inset).max(1.);
-        let stacked_height = viewport_height - STACKED_HEADER_SPACE - player::LIVE_STRIP;
+        let stacked_height = viewport_height - STACKED_CHROME_SPACE - player::LIVE_STRIP;
         let stage_height = if self.audio_only && !self.has_notice() {
             player::AUDIO_HEIGHT
         } else {
@@ -178,8 +184,8 @@ impl Render for LiveView {
             .w_full()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(self.room_header(cx))
+            .gap_2()
+            .child(self.room_header())
             .child(
                 player::frame(palette)
                     .when(pip, |content| {
@@ -191,7 +197,9 @@ impl Render for LiveView {
                             .child(self.controls([player_width, self.height], false, palette, cx))
                     })
                     .children(self.player_window.notice(palette)),
-            );
+            )
+            .child(self.room_actions(cx))
+            .children(self.anchor_intro());
         let chat = self.keyboard_chat_region(cx);
         let super_chat = self.super_chat_list(cx);
         let root = root.px(px(inset)).py(px(inset));
@@ -278,23 +286,21 @@ impl LiveView {
             .child(self.chat_panel(cx))
     }
 
-    fn room_header(&self, cx: &Context<Self>) -> Stateful<Div> {
+    fn room_header(&self) -> Div {
         let palette = self.palette;
         let status = match &self.state {
             State::Offline => Some(("未开播", None)),
-            State::Active(_) => Some(("直播中", Some(palette.danger))),
+            State::Active(_) => Some(("● 直播中", Some(palette.danger))),
             State::Loading { .. } => Some(("连接中", None)),
             _ => None,
         };
-        let room = self.info.as_ref().map_or(self.room, |info| info.id);
+        let info = self.info.as_ref();
+        let room = info.map_or(self.room, |info| info.id);
         div()
-            .id("live-interaction-region")
-            .key_context("PlayerInteraction")
-            .track_focus(&self.interaction_focus)
-            .focus_visible(|region| region.border_1().border_color(rgb(palette.accent)))
             .flex()
             .flex_col()
             .gap_1()
+            .pb_1()
             .child(
                 div()
                     .flex()
@@ -307,31 +313,201 @@ impl LiveView {
                 div()
                     .flex()
                     .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(palette.muted))
-                            .child(format!("房间 {room}")),
-                    )
+                    .gap_x_3()
+                    .text_sm()
+                    .text_color(rgb(palette.muted))
+                    .child(format!("房间 {room}"))
+                    .children(info.and_then(|info| info.area_name.clone()))
                     .children(
-                        self.info
-                            .as_ref()
-                            .and_then(|info| info.anchor)
-                            .map(|anchor| {
-                                ui::chip("live-anchor", "主播主页", false, palette)
-                                    .icon(IconName::CircleUser)
-                                    .on_click(move |_, window, cx| {
-                                        window.dispatch_action(
-                                            Box::new(OpenSpace(SpaceLink::home(anchor))),
-                                            cx,
-                                        );
-                                    })
-                            }),
-                    )
-                    .child(self.rank_button(cx)),
+                        info.and_then(|info| info.popularity)
+                            .filter(|&count| count > 0)
+                            .map(|count| format!("{} 人气", ui::abbreviated_count(count))),
+                    ),
             )
+    }
+
+    fn room_actions(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let palette = self.palette;
+        let view = cx.weak_entity();
+        let address = self.url();
+        div()
+            .id("live-interaction-region")
+            .key_context("PlayerInteraction")
+            .track_focus(&self.interaction_focus)
+            .focus_visible(|region| region.border_1().border_color(rgb(palette.accent)))
+            .flex()
+            .items_center()
+            .gap_1()
+            .min_h_8()
+            .child(self.anchor_byline(cx))
+            .child(self.room_like_button(cx))
+            .child(self.room_share_button())
+            .child(
+                ui::page::more_button("live-room-more").dropdown_menu_with_anchor(
+                    Anchor::TopRight,
+                    move |menu, _, _| {
+                        let address = address.clone();
+                        let view = view.clone();
+                        menu.item(
+                            PopupMenuItem::new("重新连接").on_click(move |_, window, cx| {
+                                let _ = view.update(cx, |view, cx| view.load(window, cx));
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::new("在浏览器中打开").on_click(move |_, _, cx| {
+                                cx.open_url(&address);
+                            }),
+                        )
+                    },
+                ),
+            )
+    }
+
+    fn anchor_byline(&self, cx: &Context<Self>) -> Div {
+        let row = div().flex().items_center().gap_1().flex_1().min_w_0();
+        let Some(anchor) = &self.anchor else {
+            return row;
+        };
+        let uid = anchor.uid;
+        let profile = anchor.profile.as_ref();
+        let name = profile
+            .map(|profile| profile.name.as_str())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("主播主页");
+        let follow = match &anchor.following {
+            Load::Ready(Following::Unavailable) | Load::Loading => None,
+            Load::Ready(Following::Guest) => Some(
+                ui::chip("live-anchor-follow", "关注", false, self.palette).on_click(
+                    |_, window, cx| {
+                        crate::account_view::open_guest_login(
+                            app_core::accounts::Purpose::Main,
+                            window,
+                            cx,
+                        );
+                    },
+                ),
+            ),
+            Load::Ready(Following::Signed { follows, .. }) => Some(
+                ui::chip(
+                    "live-anchor-follow",
+                    if *follows { "已关注" } else { "关注" },
+                    *follows,
+                    self.palette,
+                )
+                .disabled(anchor.follow_request.is_some())
+                .toggled(*follows)
+                .on_click(cx.listener(|view, _, window, cx| view.toggle_anchor_follow(window, cx))),
+            ),
+            Load::Failed(error) => Some(
+                ui::page::icon_button("live-anchor-follow", IconName::RefreshCw, "重试关注状态")
+                    .tooltip(error.to_string())
+                    .on_click(cx.listener(|view, _, _, cx| view.refresh_anchor_follow(cx))),
+            ),
+        };
+        row.child(
+            Button::new("live-anchor")
+                .ghost()
+                .small()
+                .px_0()
+                .min_h_8()
+                .min_w_0()
+                .accessibility_label(name.to_owned())
+                .child(
+                    div()
+                        .size(px(28.))
+                        .flex_none()
+                        .rounded_full()
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgb(self.palette.hover))
+                        .child(
+                            if let Some(url) = profile.and_then(|profile| profile.avatar.as_ref()) {
+                                ui::avatar(Some(url)).into_any_element()
+                            } else {
+                                Icon::new(IconName::CircleUser)
+                                    .size(px(18.))
+                                    .into_any_element()
+                            },
+                        ),
+                )
+                .child(div().min_w_0().truncate().child(name.to_owned()))
+                .on_click(move |_, window, cx| {
+                    window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(uid))), cx);
+                }),
+        )
+        .children(follow.map(|button| button.flex_none()))
+    }
+
+    fn anchor_intro(&self) -> Option<Div> {
+        let description = self
+            .anchor
+            .as_ref()
+            .and_then(|anchor| anchor.profile.as_ref())
+            .map(|profile| profile.description.trim())
+            .filter(|description| !description.is_empty())?;
+        Some(
+            div()
+                .border_t_1()
+                .border_color(rgb(self.palette.border))
+                .pt_2()
+                .text_sm()
+                .text_color(rgb(self.palette.muted))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child("主播简介")
+                .child(
+                    div()
+                        .text_color(rgb(self.palette.ink))
+                        .child(description.to_owned()),
+                ),
+        )
+    }
+
+    fn room_share_button(&self) -> impl IntoElement {
+        let card = self.room_share_card();
+        let address = card.url.clone();
+        let text = format!("{}\n{}", card.title, card.url);
+        Button::new("live-share")
+            .small()
+            .ghost()
+            .tooltip("分享")
+            .accessibility_label("分享")
+            .icon(Icon::empty().path("iconoir/share-ios.svg").size(px(16.)))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let address = address.clone();
+                let text = text.clone();
+                let card = card.clone();
+                menu.item(
+                    PopupMenuItem::new("复制直播间链接").on_click(move |_, window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(address.clone()));
+                        window.push_notification("已复制直播间链接。", cx);
+                    }),
+                )
+                .item(
+                    PopupMenuItem::new("复制分享文案").on_click(move |_, window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                        window.push_notification("已复制分享文案。", cx);
+                    }),
+                )
+                .item(
+                    PopupMenuItem::new("分享至站内私信").on_click(move |_, window, cx| {
+                        window.dispatch_action(Box::new(ShareMessage(card.clone())), cx);
+                    }),
+                )
+            })
+    }
+
+    fn room_share_card(&self) -> ShareCard {
+        ShareCard {
+            title: self.title(),
+            description: String::new(),
+            cover: self.info.as_ref().and_then(|info| info.cover.clone()),
+            url: self.url(),
+            source: ShareSource::Live,
+        }
     }
 
     fn interactive_stage(
@@ -768,7 +944,10 @@ impl LiveView {
                 .children(active.then(|| {
                     self.tool_page(ToolPage::Info, "info-circle", "播放信息", palette, cx)
                 }))
-                .child(self.tool_page(ToolPage::Share, "share-ios", "分享", palette, cx))
+                .children(
+                    fullscreen
+                        .then(|| self.tool_page(ToolPage::Share, "share-ios", "分享", palette, cx)),
+                )
                 .children(fullscreen.then(|| {
                     player::menu_row(Button::new("live-lock-controls").label("锁定控件"), "lock")
                         .on_click(
@@ -1243,14 +1422,10 @@ impl LiveView {
                     .child(
                         ui::button("share-live-message", "分享至站内私信", false).on_click(
                             cx.listener(|view, _, window, cx| {
-                                let card = ShareCard {
-                                    title: view.title(),
-                                    description: String::new(),
-                                    cover: view.info.as_ref().and_then(|info| info.cover.clone()),
-                                    url: view.url(),
-                                    source: ShareSource::Live,
-                                };
-                                window.dispatch_action(Box::new(ShareMessage(card)), cx);
+                                window.dispatch_action(
+                                    Box::new(ShareMessage(view.room_share_card())),
+                                    cx,
+                                );
                             }),
                         ),
                     ),

@@ -247,6 +247,8 @@ impl StreamsPort for Api {
                 title,
                 anchor: info.uid.and_then(NonZeroU64::new).or(anchor),
                 area: live_area(info.parent_area_id, info.area_id).or(area),
+                area_name: info.area_name.filter(|name| !name.trim().is_empty()),
+                popularity: info.online,
                 cover: info
                     .user_cover
                     .as_deref()
@@ -469,6 +471,8 @@ struct WireRoomInfo {
     uid: Option<u64>,
     parent_area_id: Option<u64>,
     area_id: Option<u64>,
+    area_name: Option<String>,
+    online: Option<u64>,
     title: Option<String>,
     user_cover: Option<String>,
 }

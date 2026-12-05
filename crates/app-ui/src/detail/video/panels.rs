@@ -1491,6 +1491,15 @@ impl DetailView {
             .filter(|_| parts.len() <= 1 || selected.is_some() && selected == self.selected_part());
         let current = share.link.start;
         let address = share.link.to_url().to_string();
+        let message = self.season_share_card().or_else(|| {
+            Some(ShareCard {
+                title: video.title.clone(),
+                description: video.description.clone(),
+                cover: video.cover.clone(),
+                url: address.clone(),
+                source: ShareSource::Video(video.aid()?),
+            })
+        });
         let copy = address.clone();
         let external = address.clone();
         let scroll = self.scroll.clone();
@@ -1541,20 +1550,11 @@ impl DetailView {
                     }),
                 ),
             )
-            .children(video.aid().map(|aid| {
+            .children(message.map(|card| {
                 row("share-message", "分享至站内私信", IconName::Send).on_click(cx.listener(
                     move |view, _, window, cx| {
-                        if let Some(video) = view.video() {
-                            let card = ShareCard {
-                                title: video.title.clone(),
-                                description: video.description.clone(),
-                                cover: video.cover.clone(),
-                                url: address.clone(),
-                                source: ShareSource::Video(aid),
-                            };
-                            view.dismiss_video_panel(window, cx);
-                            window.dispatch_action(Box::new(ShareMessage(card)), cx);
-                        }
+                        view.dismiss_video_panel(window, cx);
+                        window.dispatch_action(Box::new(ShareMessage(card.clone())), cx);
                     },
                 ))
             }))

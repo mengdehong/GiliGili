@@ -1,3 +1,4 @@
+mod anchor;
 mod chat;
 mod input;
 mod messages;
@@ -40,7 +41,7 @@ use crate::{
 };
 use media_core::playback::{Command, Phase, Player, Status, Update};
 
-use self::{chat::Chat, messages::Messages};
+use self::{anchor::Anchor, chat::Chat, messages::Messages};
 
 const RECONNECT_LIMIT: u8 = 2;
 
@@ -112,6 +113,7 @@ pub struct LiveView {
     room: NonZeroU64,
     page_visible: bool,
     info: Option<LiveRoomInfo>,
+    anchor: Option<Anchor>,
     state: State,
     focus: FocusHandle,
     interaction_focus: FocusHandle,
@@ -195,6 +197,7 @@ impl LiveView {
             room,
             page_visible: false,
             info: None,
+            anchor: None,
             state: State::Idle,
             focus,
             interaction_focus: cx.focus_handle().tab_stop(true),
@@ -276,6 +279,7 @@ impl LiveView {
         let previous = std::mem::replace(&mut self.accounts, next);
         let room = self.info.as_ref().map(|info| info.id);
         if previous.main != next.main {
+            self.refresh_anchor_follow(cx);
             self.chat.reset(Some(window), cx);
             self.refresh_live_cues();
             if let Some(room) = room {
@@ -560,6 +564,7 @@ impl LiveView {
     ) -> Result<(), RequestError> {
         let id = room.info.id;
         self.info = Some(room.info);
+        self.sync_anchor(cx);
         self.start_chat(id, window, cx);
         let Some(mut stream) = room.stream else {
             self.state = State::Offline;

@@ -65,6 +65,10 @@ impl Default for Messages {
 }
 
 impl LiveView {
+    pub(super) fn clear_chat(&mut self) {
+        self.messages.rows.clear();
+    }
+
     pub(super) fn start_messages(
         &mut self,
         room: NonZeroU64,

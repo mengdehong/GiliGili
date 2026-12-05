@@ -96,6 +96,7 @@ pub(crate) fn frame(palette: Palette) -> Div {
         .relative()
         .w_full()
         .rounded(px(FRAME_RADIUS))
+        .overflow_hidden()
         .border_1()
         .border_color(rgb(palette.ink).opacity(0.08))
         .bg(rgb(palette.background))
@@ -160,6 +161,19 @@ pub(crate) fn audio_card(
 
 pub(crate) fn sidebar(width: f32) -> Div {
     div().relative().w(px(width)).min_w_0().flex_none().pl_3()
+}
+
+pub(crate) fn sidebar_tabs(palette: Palette) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .flex_wrap()
+        .items_center()
+        .min_h_8()
+        .gap_1()
+        .pb_1()
+        .border_b_1()
+        .border_color(rgb(palette.border))
 }
 
 pub(crate) fn control_row() -> Div {

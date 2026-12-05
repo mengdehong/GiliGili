@@ -30,6 +30,7 @@ const SEND_CONFIRMATION_DURATION: Duration = Duration::from_millis(1600);
 pub(super) struct Chat {
     composer: Entity<InputState>,
     keyboard_focus: gpui_kit::FocusHandle,
+    emote_focus: gpui_kit::FocusHandle,
     shield_input: Entity<InputState>,
     scroll: ScrollHandle,
     session: RoomSession,
@@ -144,7 +145,7 @@ struct MedalList {
 
 impl Chat {
     pub(super) fn new(window: &mut Window, cx: &mut Context<LiveView>) -> Self {
-        let composer = cx.new(|cx| InputState::new(window, cx).placeholder("发送直播弹幕"));
+        let composer = cx.new(|cx| InputState::new(window, cx).placeholder("输入直播弹幕…"));
         let shield_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("输入关键词或用户 UID"));
         let compose_events = cx.subscribe_in(&composer, window, |view, _, event, window, cx| {
@@ -169,6 +170,7 @@ impl Chat {
         Self {
             composer,
             keyboard_focus: cx.focus_handle().tab_stop(true),
+            emote_focus: cx.focus_handle().tab_stop(true),
             shield_input,
             scroll: ScrollHandle::new(),
             session: RoomSession::default(),
@@ -319,10 +321,26 @@ impl LiveView {
             .is_focused(window)
     }
 
-    pub(super) fn focus_chat_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_chat_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat.session.pane == Some(Pane::Rank) {
+            self.toggle_chat_pane(Pane::Rank, window, cx);
+        }
         self.chat
             .composer
             .update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    pub(super) fn dismiss_chat_emotes(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.chat.session.pane != Some(Pane::Emotes) {
+            return false;
+        }
+        self.toggle_chat_pane(Pane::Emotes, window, cx);
+        window.focus(&self.chat.emote_focus, cx);
+        true
     }
 
     fn send_chat(&mut self, emote: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -443,9 +461,12 @@ impl LiveView {
         cx.notify();
     }
 
-    fn like_room(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn like_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.main_client(true).is_none() {
-            cx.notify();
+            if let Some(message) = self.chat.session.feedback.take() {
+                window.push_notification(message, cx);
+                cx.notify();
+            }
             return;
         }
         self.chat.session.feedback = None;
@@ -507,7 +528,7 @@ impl LiveView {
                         });
                         likes.confirmed = Some((count, clear));
                     }
-                    Err(error) => view.chat.session.feedback = Some(error.to_string()),
+                    Err(error) => window.push_notification(error.to_string(), cx),
                 }
                 view.flush_likes(window, cx);
                 cx.notify();

@@ -614,6 +614,7 @@ impl DetailView {
     pub(in crate::detail) fn reaction_buttons(
         &self,
         site: ActionSite,
+        compact: bool,
         cx: &Context<Self>,
     ) -> Option<Stateful<gpui_kit::Div>> {
         let video = self.video()?;
@@ -644,6 +645,7 @@ impl DetailView {
                         "点赞",
                         stats.and_then(|s| s.likes),
                         liked,
+                        compact,
                     )
                     .toggled(liked)
                     .children(self.vote_confirmation(false, cx))
@@ -660,6 +662,7 @@ impl DetailView {
                             "投币",
                             stats.and_then(|s| s.coins),
                             relation.coins > 0,
+                            compact,
                         )
                         .track_focus(&buttons.coin)
                         .when(relation.coins >= CoinAmount::LIMIT, |button| {
@@ -669,8 +672,14 @@ impl DetailView {
                         cx,
                     ),
                 )
-                .child(self.favorite_buttons(site, favorited, stats.and_then(|s| s.favorites), cx))
-                .child(self.triple_button(tripled, cx))
+                .child(self.favorite_buttons(
+                    site,
+                    favorited,
+                    stats.and_then(|s| s.favorites),
+                    compact,
+                    cx,
+                ))
+                .child(self.triple_button(tripled, compact, cx))
                 .children(error.map(|error| {
                     button_row()
                         .child(self.video_caption(&error.to_string()))
@@ -689,6 +698,7 @@ impl DetailView {
         site: ActionSite,
         favorited: bool,
         count: Option<u64>,
+        compact: bool,
         cx: &Context<Self>,
     ) -> Stateful<gpui_kit::Div> {
         const GROUP: &str = "video-favorite-split";
@@ -724,6 +734,7 @@ impl DetailView {
                 "收藏",
                 count,
                 false,
+                compact,
             )
             .custom(segment.foreground(favorite_color))
             .rounded(px(0.))
@@ -782,7 +793,12 @@ impl DetailView {
             .child(self.folders_popover(site, arrow, cx))
     }
 
-    fn triple_button(&self, tripled: bool, cx: &Context<Self>) -> Stateful<gpui_kit::Div> {
+    fn triple_button(
+        &self,
+        tripled: bool,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<gpui_kit::Div> {
         let hold = self.tools.actions.triple_hold.as_ref();
         let reduce_motion = cx.reduce_motion();
         let frame = if let Some(hold) = hold {
@@ -816,7 +832,7 @@ impl DetailView {
         });
         let accent: Hsla = rgb(self.palette.accent).into();
         let button = self
-            .reaction_button("triple-video", "flash", "长按三连", None, false)
+            .reaction_button("triple-video", "flash", "长按三连", None, false, compact)
             .tooltip("按住完成点赞、投币和收藏")
             .custom(
                 ButtonCustomVariant::new(cx)
@@ -1038,23 +1054,26 @@ impl DetailView {
         label: &'static str,
         count: Option<u64>,
         selected: bool,
+        compact: bool,
     ) -> Button {
         self.tool_button(id, icon, label, selected)
             .px_2p5()
             .text_sm()
-            .child(label)
+            .when(!compact, |button| button.child(label))
             .when_some(count, |button, count| {
                 let exact = crate::ui::grouped_count(count);
                 let accessible_label = format!("{label} {exact}");
                 button
-                    .tooltip(exact)
+                    .tooltip(accessible_label.clone())
                     .accessibility_label(accessible_label)
-                    .child(
-                        div()
-                            .font_features(crate::ui::tabular_numbers())
-                            .text_color(rgb(self.palette.muted))
-                            .child(crate::ui::reaction_count(count)),
-                    )
+                    .when(!compact, |button| {
+                        button.child(
+                            div()
+                                .font_features(crate::ui::tabular_numbers())
+                                .text_color(rgb(self.palette.muted))
+                                .child(crate::ui::reaction_count(count)),
+                        )
+                    })
             })
             .disabled(self.video_busy())
     }

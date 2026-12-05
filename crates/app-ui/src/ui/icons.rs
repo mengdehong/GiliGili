@@ -90,6 +90,7 @@ icons! {
     "download" => "download",
     "ellipsis" => "more-horiz",
     "ellipsis-vertical" => "more-vert",
+    "emoji-satisfied" => "emoji-satisfied",
     "expand" => "expand",
     "external-link" => "open-new-window",
     "eye" => "eye",

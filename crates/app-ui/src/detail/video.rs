@@ -209,13 +209,14 @@ impl DetailView {
         header.children(owner.map(|owner| self.video_caption(owner)))
     }
 
-    pub(super) fn video_actions(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn video_actions(&self, width: f32, cx: &Context<Self>) -> Option<Div> {
         let video = self.video()?;
         let site = ActionSite::Video;
         let buttons = self.action_buttons(site, cx);
         let details_open = matches!(self.video_panel_at(site), Some(Panel::Details));
+        let compact = width < 600. * cx.global::<crate::CurrentSettings>().0.scale();
         let tools = button_row()
-            .children(self.reaction_buttons(site, cx))
+            .children(self.reaction_buttons(site, compact, cx))
             .child(
                 button_row()
                     .ml_auto()
@@ -362,26 +363,29 @@ impl DetailView {
             author
         });
         let stats = video.stats.as_ref();
-        button_row()
-            .gap_3()
-            .children(owner)
-            .children(
-                video
-                    .owner_id
-                    .filter(|&owner| self.can_follow_owner(owner))
-                    .map(|_| {
-                        let following = self.owner_following();
-                        let busy = self.video_busy();
-                        let button = if following {
-                            ui::chip("follow-owner", "已关注", true, self.palette).disabled(busy)
-                        } else {
-                            ui::submit_button("follow-owner", "关注", busy).h(px(32.))
-                        };
-                        button.rounded(px(16.)).px_3().toggled(following).on_click(
-                            cx.listener(|view, _, window, cx| view.toggle_owner_follow(window, cx)),
-                        )
-                    }),
-            )
+        let author = button_row().gap_1().children(owner).children(
+            video
+                .owner_id
+                .filter(|&owner| self.can_follow_owner(owner))
+                .map(|_| {
+                    let following = self.owner_following();
+                    let busy = self.video_busy();
+                    ui::chip(
+                        "follow-owner",
+                        if following { "已关注" } else { "关注" },
+                        following,
+                        self.palette,
+                    )
+                    .when(!following, |button| button.primary())
+                    .disabled(busy)
+                    .rounded(px(12.))
+                    .toggled(following)
+                    .on_click(
+                        cx.listener(|view, _, window, cx| view.toggle_owner_follow(window, cx)),
+                    )
+                }),
+        );
+        let metadata = button_row()
             .children(published.map(|date| self.video_caption(&date)))
             .children(
                 stats
@@ -393,7 +397,12 @@ impl DetailView {
                     .and_then(|stats| stats.danmaku)
                     .map(|n| self.video_caption(&format!("{n} 弹幕"))),
             )
-            .children(part.map(|part| self.video_caption(&part)))
+            .children(part.map(|part| self.video_caption(&part)));
+        button_row()
+            .gap_x_4()
+            .gap_y_1()
+            .child(author)
+            .child(metadata)
     }
 
     fn video_details(&self, video: &VideoDetail, cx: &Context<Self>) -> Div {
@@ -422,6 +431,7 @@ impl DetailView {
             .flex()
             .flex_col()
             .gap_3()
+            .children(self.season_metadata(cx))
             .child(self.description(video.description.trim(), cx))
             .when(!video.staff.is_empty(), |panel| {
                 panel
