@@ -284,12 +284,7 @@ impl DetailView {
             Shortcut::Rotate if !self.media.audio_only => self.rotate_clockwise(cx),
             Shortcut::Repeat => self.toggle_repeat(cx),
             Shortcut::Stats if matches!(self.playback, Playback::Active { .. }) => {
-                if self.control_menu.active() == Some(super::chrome::ControlPanel::Info) {
-                    self.close_control_panel();
-                    cx.notify();
-                } else {
-                    self.open_control_panel(super::chrome::ControlPanel::Info, window, cx);
-                }
+                self.toggle_stats(window, cx);
             }
             Shortcut::CopyTimeLink => {
                 if !self.copy_time_link(window, cx) {

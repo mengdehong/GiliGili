@@ -2,7 +2,6 @@ use gpui_kit::{
     AnyElement, Context, Div, Window,
     component::{
         Disableable, Icon, Selectable,
-        kbd::Kbd,
         menu::{ContextMenuExt, PopupMenuItem},
     },
     div,
@@ -17,7 +16,7 @@ use media_core::{
 use crate::{
     CurrentSettings,
     settings_view::{OpenSettings, Section},
-    shortcuts::{PLAYER_SETTINGS, Shortcut, display_key},
+    shortcuts::Shortcut,
     ui,
 };
 
@@ -141,26 +140,17 @@ impl DetailView {
         let video = !self.media.audio_only;
         let timer = self.timer.read(cx).label();
         let repeat = self.end_behavior() == Some(EndBehavior::RepeatCurrent);
-        let player_settings = cx
-            .global::<CurrentSettings>()
-            .0
-            .shortcuts
-            .keys(Shortcut::PlayerSettings, &[PLAYER_SETTINGS])
-            .next();
         let footer = row(
             button("open-player-preferences", "打开全部播放器设置").on_click(cx.listener(
                 |view, _, window, cx| {
                     view.close_control_panel();
-                    window.dispatch_action(Box::new(OpenSettings(Section::Playback)), cx);
+                    window.dispatch_action(Box::new(OpenSettings::Section(Section::Playback)), cx);
                     cx.notify();
                 },
             )),
             "settings",
             None,
-        )
-        .when_some(player_settings, |row, key| {
-            row.child(Kbd::label(display_key(key, cx.platform_info().os)))
-        });
+        );
         div()
             .flex()
             .flex_col()

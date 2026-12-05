@@ -2,9 +2,26 @@ use gpui_kit::{App, Context, Result, Window, component::TitleBar, prelude::*};
 
 use crate::MainView;
 
+#[cfg(target_os = "macos")]
+pub(crate) mod app_menu;
+pub(crate) mod shell;
+
 pub(crate) type Desktop = platform::desktop::Desktop<MainView>;
 
 impl platform::desktop::DesktopView for MainView {
+    type TrayAction = shell::ShellAction;
+
+    fn tray_items(
+        main_frontmost: bool,
+        cx: &App,
+    ) -> Vec<platform::desktop::TrayItem<Self::TrayAction>> {
+        shell::tray_items(main_frontmost, cx)
+    }
+
+    fn on_tray_action(action: Self::TrayAction, cx: &mut App) {
+        shell::dispatch(action, cx);
+    }
+
     fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         Self::attach_window(self, window, cx);
     }
@@ -116,11 +133,7 @@ pub(crate) fn titlebar(window: &Window, cx: &App) -> Option<TitleBar> {
     if window.is_fullscreen() || !Desktop::draws_custom_titlebar(window, cx) {
         return None;
     }
-    Some(TitleBar::new().on_close_window(|_, window, cx| {
-        if Desktop::should_close(window, cx) {
-            window.remove_window();
-        }
-    }))
+    Some(TitleBar::new().on_close_window(|_, window, cx| Desktop::close_window(window, cx)))
 }
 
 pub(crate) fn register_link_protocol(window: &Window, cx: &App) {

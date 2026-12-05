@@ -416,6 +416,14 @@ pub(crate) trait ManagedTooltipExt:
 
 impl<E: StatefulInteractiveElement + crate::ElementExt> ManagedTooltipExt for E {}
 
+pub fn tooltip_at<E: StatefulInteractiveElement + crate::ElementExt>(
+    element: E,
+    placement: Placement,
+    build_tooltip: impl Fn(&mut Window, &mut App) -> AnyView + 'static,
+) -> E {
+    element.managed_tooltip_at(placement, build_tooltip)
+}
+
 #[cfg(test)]
 mod tests {
     use std::{cell::Cell, rc::Rc, time::Duration};

@@ -94,6 +94,7 @@ use preferences::AppearanceMode;
 pub use preferences::Settings;
 use preferences::media::MediaChange;
 use search_view::{OpenContent, SearchView};
+use settings_view::{OpenSettings, Section as SettingsSection};
 use space_view::{SpaceEvent, SpaceView};
 use ui::Palette;
 
@@ -144,7 +145,6 @@ fn video_card_preview(
 actions!(
     giligili,
     [
-        Quit,
         Back,
         Forward,
         Dismiss,
@@ -337,6 +337,8 @@ struct WindowStartup {
     route: StartupRoute,
 }
 
+struct BackgroundPlayback(Route);
+
 struct MainView {
     focus: FocusHandle,
     grid_focus: FocusHandle,
@@ -349,6 +351,7 @@ struct MainView {
     history_swipe: HistorySwipe,
     swipe_cue: Entity<SwipeCue>,
     buffered_detail: Option<WeakEntity<DetailView>>,
+    background_playback: Option<BackgroundPlayback>,
     last_home_tab: HomeTab,
     home_feeds: HomeFeeds,
     browse_resize: content::BrowseResize,
@@ -539,6 +542,7 @@ impl MainView {
         let quit = cx.on_app_quit(|view, cx| {
             view.close_gallery(None, cx);
             view.release_buffered_detail(None, cx);
+            view.stop_background_playback(None, cx);
             match view.history.current() {
                 Route::Detail { view, .. } => view.update(cx, |view, cx| view.stop(None, cx)),
                 Route::Live { view, .. } => view.update(cx, |view, cx| view.stop(None, cx)),
@@ -570,6 +574,7 @@ impl MainView {
             history_swipe: HistorySwipe::default(),
             swipe_cue: cx.new(|_| SwipeCue::default()),
             buffered_detail: None,
+            background_playback: None,
             last_home_tab: startup.home_tab,
             home_feeds: startup.home_feeds,
             browse_resize: content::BrowseResize::default(),
@@ -696,7 +701,7 @@ impl MainView {
     fn publish_settings(next: Settings, cx: &mut gpui_kit::App) {
         let current = &cx.global::<CurrentSettings>().0;
         let motion_changed = current.reduce_motion != next.reduce_motion;
-        let minimize_changed = current.window.minimize_on_close != next.window.minimize_on_close;
+        let close_changed = current.window.close != next.window.close;
         let cache_path_changed = current.offline_cache_path != next.offline_cache_path;
         let window_audio_changed = current.media.window_audio != next.media.window_audio;
         let cache_limit_changed = current.network.cache_max_bytes != next.network.cache_max_bytes;
@@ -704,8 +709,8 @@ impl MainView {
         if motion_changed {
             ui::theme::reduce_motion(next.reduce_motion, cx);
         }
-        if minimize_changed {
-            desktop::Desktop::set_minimize_on_close(next.window.minimize_on_close, cx);
+        if close_changed {
+            desktop::Desktop::set_close_behavior(next.window.close, cx);
         }
         if cache_path_changed {
             let root = downloads::cache_path(next.offline_cache_path.as_ref(), cx);
@@ -957,7 +962,7 @@ impl MainView {
                     view.open_dynamics(DynamicsScreen::Post(DetailTarget::Dynamic(*id)), window, cx)
                 }
                 ArticleEvent::SignIn => {
-                    view.open_settings_section(settings_view::Section::Accounts, window, cx)
+                    view.open_settings(OpenSettings::Section(SettingsSection::Accounts), window, cx)
                 }
             }
         });
@@ -1019,7 +1024,7 @@ impl MainView {
             match event {
                 DynamicsEvent::Open(screen) => view.open_dynamics(screen.clone(), window, cx),
                 DynamicsEvent::SignIn => {
-                    view.open_settings_section(settings_view::Section::Accounts, window, cx)
+                    view.open_settings(OpenSettings::Section(SettingsSection::Accounts), window, cx)
                 }
                 DynamicsEvent::User(uid) => view.open_space(SpaceLink::home(*uid), window, cx),
                 DynamicsEvent::Search(query) => {
@@ -1141,9 +1146,11 @@ impl MainView {
                     return;
                 }
                 match event {
-                    SpaceEvent::SignIn => {
-                        view.open_settings_section(settings_view::Section::Accounts, window, cx)
-                    }
+                    SpaceEvent::SignIn => view.open_settings(
+                        OpenSettings::Section(SettingsSection::Accounts),
+                        window,
+                        cx,
+                    ),
                     SpaceEvent::Profile(uid) => view.open_space(SpaceLink::home(*uid), window, cx),
                     SpaceEvent::Content(target) => view.open_link_target(target, window, cx),
                     SpaceEvent::Favorites(location) => {
@@ -1259,6 +1266,7 @@ impl MainView {
 
     fn open_live(&mut self, room: NonZeroU64, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_current(window, cx);
+        self.stop_background_playback(Some(window), cx);
         let live = cx.new(|cx| {
             LiveView::new(
                 room,
@@ -1269,7 +1277,7 @@ impl MainView {
             )
         });
         let volume = cx.subscribe_in(&live, window, |view, live, change: &MediaChange, window, cx| {
-            if matches!(view.history.current(), Route::Live { view: active, .. } if active == live) {
+            if matches!(view.playback_route(), Some(Route::Live { view: active, .. }) if active == live) {
                 view.edit_settings(window, cx, |settings| change.apply(&mut settings.media));
                 if matches!(change, MediaChange::PreferredCdn(..)) {
                     let error = view.settings_error.clone();
@@ -1334,13 +1342,14 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.stop_background_playback(Some(window), cx);
         detail.update(cx, |detail, cx| {
             detail.set_related_filters(&self.settings.feed.filters);
             detail.set_media_preferences(self.settings.media.clone(), window, cx);
             detail.set_segment_preferences(&self.settings.segments, cx);
         });
         let media = cx.subscribe_in(&detail, window, |view, detail, change: &MediaChange, window, cx| {
-            if matches!(view.history.current(), Route::Detail { view: active, .. } if active == detail) {
+            if matches!(view.playback_route(), Some(Route::Detail { view: active, .. }) if active == detail) {
                 view.edit_settings(window, cx, |settings| change.apply(&mut settings.media));
                 if matches!(change, MediaChange::PreferredCdn(..)) {
                     let error = view.settings_error.clone();
@@ -1423,7 +1432,7 @@ impl MainView {
                     view.show_current(window, cx);
                 }
                 SeasonEvent::SignIn => {
-                    view.open_settings_section(settings_view::Section::Accounts, window, cx)
+                    view.open_settings(OpenSettings::Section(SettingsSection::Accounts), window, cx)
                 }
                 SeasonEvent::FollowChanged => {}
                 SeasonEvent::Collection { id, owner, title } => view.open_favorites(
@@ -1463,21 +1472,30 @@ impl MainView {
         self.season_request.take();
         self.playback_link_status = None;
         self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
-        match self.history.current() {
+        let route = self.history.current();
+        let background = match route {
             Route::Detail { view, .. } => {
                 if let Some(sample) = view.read(cx).cdn_sample() {
                     self.cdn_settings.sample(sample);
                 }
-                if view.update(cx, |view, cx| view.deactivate(window, cx)) {
-                    let buffered = view.downgrade();
-                    self.release_buffered_detail(Some(window), cx);
-                    self.buffered_detail = Some(buffered);
+                match view.update(cx, |view, cx| view.deactivate(window, cx)) {
+                    detail::Deactivation::Background => true,
+                    detail::Deactivation::Buffered => {
+                        let buffered = view.downgrade();
+                        self.release_buffered_detail(Some(window), cx);
+                        self.buffered_detail = Some(buffered);
+                        false
+                    }
+                    detail::Deactivation::Stopped => false,
                 }
             }
-            Route::Live { view, .. } => {
-                view.update(cx, |view, cx| view.stop(Some(window), cx));
-            }
-            _ => {}
+            Route::Live { view, .. } => view.update(cx, |view, cx| view.deactivate(window, cx)),
+            _ => false,
+        };
+        if background {
+            let route = self.history.current().clone();
+            self.stop_background_playback(Some(window), cx);
+            self.background_playback = Some(BackgroundPlayback(route));
         }
         if window.is_fullscreen()
             && matches!(
@@ -1489,6 +1507,23 @@ impl MainView {
         }
         if let Some(search) = self.current_search() {
             search.update(cx, |search, _| search.cancel_link_request());
+        }
+    }
+
+    fn playback_route(&self) -> Option<&Route> {
+        match self.history.current() {
+            route @ (Route::Detail { .. } | Route::Live { .. }) => Some(route),
+            _ => self.background_playback.as_ref().map(|playback| &playback.0),
+        }
+    }
+
+    fn stop_background_playback(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if let Some(BackgroundPlayback(route)) = self.background_playback.take() {
+            match route {
+                Route::Detail { view, .. } => view.update(cx, |view, cx| view.stop(window, cx)),
+                Route::Live { view, .. } => view.update(cx, |view, cx| view.stop(window, cx)),
+                _ => unreachable!(),
+            }
         }
     }
 
@@ -1519,7 +1554,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         if event.wait
-            && let Route::Detail { view, .. } = self.history.current()
+            && let Some(Route::Detail { view, .. }) = self.playback_route()
             && view.read(cx).playing_vod()
         {
             timer.update(cx, |timer, cx| timer.wait_for_end(event.action, cx));
@@ -1527,9 +1562,13 @@ impl MainView {
         }
         match event.action {
             shutdown::Action::Quit => cx.defer(|cx| cx.quit()),
-            shutdown::Action::Pause => match self.history.current() {
-                Route::Detail { view, .. } => view.update(cx, |view, cx| view.pause_for_timer(cx)),
-                Route::Live { view, .. } => view.update(cx, |view, cx| view.pause_for_timer(cx)),
+            shutdown::Action::Pause => match self.playback_route() {
+                Some(Route::Detail { view, .. }) => {
+                    view.update(cx, |view, cx| view.pause_for_timer(cx));
+                }
+                Some(Route::Live { view, .. }) => {
+                    view.update(cx, |view, cx| view.pause_for_timer(cx));
+                }
                 _ => {}
             },
         }
@@ -1539,6 +1578,7 @@ impl MainView {
         self.stop_feed_preview(window, cx);
         self.leave_current(window, cx);
         self.release_buffered_detail(Some(window), cx);
+        self.stop_background_playback(Some(window), cx);
     }
 
     pub(crate) fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1587,11 +1627,11 @@ impl MainView {
                     view.stop_feed_preview(window, cx);
                     return;
                 }
-                match view.history.current() {
-                    Route::Detail { view, .. } => {
+                match view.playback_route() {
+                    Some(Route::Detail { view, .. }) => {
                         view.update(cx, |player, cx| player.focus_player(window, cx));
                     }
-                    Route::Live { view, .. } => {
+                    Some(Route::Live { view, .. }) => {
                         view.update(cx, |player, cx| player.focus_player(window, cx));
                     }
                     _ => {}
@@ -1675,6 +1715,24 @@ impl MainView {
     }
 
     fn show_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(BackgroundPlayback(background)) = &self.background_playback {
+            match (self.history.current(), background) {
+                (Route::Detail { view, .. }, Route::Detail { view: retained, .. })
+                    if view == retained =>
+                {
+                    self.background_playback = None;
+                }
+                (Route::Live { view, .. }, Route::Live { view: retained, .. })
+                    if view == retained =>
+                {
+                    self.background_playback = None;
+                }
+                (Route::Detail { .. } | Route::Live { .. }, _) => {
+                    self.stop_background_playback(Some(window), cx);
+                }
+                _ => {}
+            }
+        }
         match self.history.current() {
             Route::List(page, _) => {
                 let page = *page;
@@ -2152,11 +2210,9 @@ impl Render for MainView {
                 }
             }))
             .on_action(cx.listener(|view, _: &Dismiss, window, cx| view.dismiss(window, cx)))
-            .on_action(
-                cx.listener(|view, action: &settings_view::OpenSettings, window, cx| {
-                    view.open_settings_section(action.0, window, cx);
-                }),
-            )
+            .on_action(cx.listener(|view, action: &OpenSettings, window, cx| {
+                view.open_settings(*action, window, cx);
+            }))
             .on_action(cx.listener(|view, _: &FocusSettingsSearch, window, cx| {
                 view.focus_settings_search(window, cx);
             }))
@@ -2322,6 +2378,9 @@ pub fn run(
         let window_prefs = settings.window;
         cx.set_global(CurrentSettings(settings));
         cx.set_global(settings_view::AppUpdate::default());
+        desktop::shell::init(cx);
+        #[cfg(target_os = "macos")]
+        desktop::app_menu::init(cx);
         let startup = MainView::prepare(cx);
         if let Err(error) = desktop::Desktop::open(cx, window_prefs, |window, cx| {
             cx.new(|cx| MainView::new(startup, settings_error, true, window, cx))
@@ -2335,7 +2394,6 @@ pub fn run(
         shortcuts::bind_application_keys(cx);
         ui::player::input::bind_fullscreen_tabs(cx);
         gallery::bind_lightbox_keys(cx);
-        cx.on_action(|_: &Quit, cx| cx.quit());
         cx.activate(true);
     });
 }

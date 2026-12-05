@@ -293,8 +293,9 @@ impl DetailView {
 
     fn apply_volume_change(&mut self, change: VolumeChange, cx: &mut Context<Self>) {
         if let Some(level) = change.level {
-            if let Playback::Active { player, .. } = &self.playback {
+            if let Playback::Active { player, media_track, .. } = &self.playback {
                 player.send(Command::SetVolume(level));
+                media_track.update_menu_controls(|controls| controls.muted = level == 0);
             }
             if change.mute_changed {
                 self.sync_subtitles(cx);

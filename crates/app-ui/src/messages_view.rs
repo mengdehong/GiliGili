@@ -709,7 +709,8 @@ impl Render for MessagesView {
                 self.header_button("messages-settings", "消息设置", IconName::Settings)
                     .on_click(|_, window, cx| {
                         use crate::settings_view::{OpenSettings, Section};
-                        window.dispatch_action(Box::new(OpenSettings(Section::Messages)), cx)
+                        window
+                            .dispatch_action(Box::new(OpenSettings::Section(Section::Messages)), cx)
                     }),
             );
         let body = match &self.screen {

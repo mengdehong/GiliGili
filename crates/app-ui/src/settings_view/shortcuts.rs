@@ -32,7 +32,7 @@ use crate::{
     },
 };
 
-use super::{Section, controls::segmented};
+use super::{Section, controls::segmented_control_with_clicks};
 
 const SHORTCUT_ROW: &str = "shortcut-row";
 
@@ -55,8 +55,49 @@ impl Scope {
         (Self::Navigation, "内置导航"),
     ];
 
-    fn includes(self, scope: Self) -> bool {
-        self == Self::All || self == scope
+    fn groups(self) -> impl Iterator<Item = Group> {
+        Group::all().filter(move |group| self == Self::All || self == group.scope())
+    }
+
+    fn supports_bulk_toggle(self) -> bool {
+        matches!(self, Self::All | Self::Player)
+    }
+
+    fn bulk_toggle(self, expanded: &BTreeSet<Group>, filtering: bool) -> Option<BulkToggle> {
+        if filtering || !self.supports_bulk_toggle() {
+            return None;
+        }
+        Some(if self.groups().all(|group| expanded.contains(&group)) {
+            BulkToggle::Collapse
+        } else {
+            BulkToggle::Expand
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BulkToggle {
+    Expand,
+    Collapse,
+}
+
+impl BulkToggle {
+    fn tooltip(self) -> &'static str {
+        match self {
+            Self::Expand => "双击展开",
+            Self::Collapse => "双击收起",
+        }
+    }
+
+    fn apply(self, scope: Scope, expanded: &mut BTreeSet<Group>) {
+        match self {
+            Self::Expand => expanded.extend(scope.groups()),
+            Self::Collapse => {
+                for group in scope.groups() {
+                    expanded.remove(&group);
+                }
+            }
+        }
     }
 }
 
@@ -69,6 +110,23 @@ enum Group {
 }
 
 impl Group {
+    fn all() -> impl Iterator<Item = Self> {
+        (0..PLAYER_GROUPS.len()).map(Self::Player).chain([
+            Self::PlaybackPage,
+            Self::Application,
+            Self::Navigation,
+        ])
+    }
+
+    fn scope(self) -> Scope {
+        match self {
+            Self::Player(_) => Scope::Player,
+            Self::PlaybackPage => Scope::PlaybackPage,
+            Self::Application => Scope::Application,
+            Self::Navigation => Scope::Navigation,
+        }
+    }
+
     const fn label(self) -> &'static str {
         match self {
             Self::Player(index) => PLAYER_GROUPS[index].0,
@@ -120,6 +178,25 @@ impl ShortcutEditor {
     pub(crate) fn cancel_capture(&mut self) {
         self.capture = None;
     }
+
+    fn is_filtering(&self, cx: &App) -> bool {
+        !self.search.read(cx).value().trim().is_empty()
+    }
+
+    fn activate_scope(&mut self, scope: Scope, click_count: usize, cx: &App) -> bool {
+        let changed = self.scope != scope;
+        self.scope = scope;
+        if click_count == 2
+            && let Some(toggle) = scope.bulk_toggle(&self.expanded, self.is_filtering(cx))
+        {
+            toggle.apply(scope, &mut self.expanded);
+            return true;
+        }
+        if changed && !scope.supports_bulk_toggle() {
+            self.expanded.extend(scope.groups());
+        }
+        changed
+    }
 }
 
 impl MainView {
@@ -165,22 +242,28 @@ impl MainView {
                     .size(rems(1.))
                     .text_color(rgb(palette.muted)),
             );
-        let filter = segmented(
-            "shortcut-scope",
-            Scope::ALL,
-            editor.scope,
-            |view, scope, _, cx| {
-                let editor = &mut view.shortcut_editor;
-                editor.scope = scope;
-                let group = match scope {
-                    Scope::PlaybackPage => Some(Group::PlaybackPage),
-                    Scope::Application => Some(Group::Application),
-                    Scope::Navigation => Some(Group::Navigation),
-                    Scope::All | Scope::Player => None,
-                };
-                editor.expanded.extend(group);
+        let filtering = editor.is_filtering(cx);
+        let options = Scope::ALL.map(|(scope, label)| {
+            let tooltip = scope
+                .bulk_toggle(&editor.expanded, filtering)
+                .map(BulkToggle::tooltip);
+            (label, tooltip)
+        });
+        let activate = cx.listener(|view, &(scope, click_count), _, cx| {
+            if view.shortcut_editor.activate_scope(scope, click_count, cx) {
                 view.reset_shortcut_scroll();
                 cx.notify();
+            }
+        });
+        let filter = segmented_control_with_clicks(
+            "shortcut-scope",
+            options,
+            Scope::ALL
+                .iter()
+                .position(|(scope, _)| *scope == editor.scope),
+            false,
+            move |index, event, window, cx| {
+                activate(&(Scope::ALL[index].0, event.click_count()), window, cx);
             },
             cx,
         );
@@ -215,33 +298,31 @@ impl MainView {
         let editor = &self.shortcut_editor;
         let value = editor.search.read(cx).value();
         let query = Query::new(value.as_ref(), cx.platform_info().os);
-        let filtering = !query.name.is_empty();
-        let mut sections = Vec::new();
-
-        if editor.scope.includes(Scope::Player) {
-            for (index, &(_, specs)) in PLAYER_GROUPS.iter().enumerate() {
-                let rows = self.matching_shortcuts(specs.iter().copied(), &query, palette, cx);
-                sections.extend(self.shortcut_section(Group::Player(index), rows, filtering, cx));
-            }
-        }
-        if editor.scope.includes(Scope::PlaybackPage) {
-            let rows = fixed_shortcut_rows(
-                &FixedRow::PLAYBACK_PAGE,
-                &self.settings.shortcuts,
-                &query,
-                cx,
-            );
-            sections.extend(self.shortcut_section(Group::PlaybackPage, rows, filtering, cx));
-        }
-        if editor.scope.includes(Scope::Application) {
-            let rows = self.matching_shortcuts(application_shortcuts(), &query, palette, cx);
-            sections.extend(self.shortcut_section(Group::Application, rows, filtering, cx));
-        }
-        if editor.scope.includes(Scope::Navigation) {
-            let rows =
-                fixed_shortcut_rows(&FixedRow::NAVIGATION, &self.settings.shortcuts, &query, cx);
-            sections.extend(self.shortcut_section(Group::Navigation, rows, filtering, cx));
-        }
+        let filtering = editor.is_filtering(cx);
+        let sections = editor.scope.groups().filter_map(|group| {
+            let rows = match group {
+                Group::Player(index) => self.matching_shortcuts(
+                    PLAYER_GROUPS[index].1.iter().copied(),
+                    &query,
+                    palette,
+                    cx,
+                ),
+                Group::PlaybackPage => fixed_shortcut_rows(
+                    &FixedRow::PLAYBACK_PAGE,
+                    &self.settings.shortcuts,
+                    &query,
+                    cx,
+                ),
+                Group::Application => {
+                    self.matching_shortcuts(application_shortcuts(), &query, palette, cx)
+                }
+                Group::Navigation => {
+                    fixed_shortcut_rows(&FixedRow::NAVIGATION, &self.settings.shortcuts, &query, cx)
+                }
+            };
+            self.shortcut_section(group, rows, filtering, cx)
+        });
+        let mut sections = sections.peekable();
 
         div()
             .flex()
@@ -253,7 +334,7 @@ impl MainView {
                     .filter(|_| editor.capture.is_none())
                     .map(|error| hint(error.clone(), cx).text_color(rgb(palette.danger.ink))),
             )
-            .when(sections.is_empty(), |list| {
+            .when(sections.peek().is_none(), |list| {
                 list.child(hint("没有匹配的快捷键", cx))
             })
             .children(sections)
@@ -262,7 +343,7 @@ impl MainView {
     fn shortcut_section(
         &self,
         group: Group,
-        rows: Vec<impl IntoElement>,
+        rows: Vec<AnyElement>,
         filtering: bool,
         cx: &Context<Self>,
     ) -> Option<Div> {
@@ -699,7 +780,7 @@ fn fixed_shortcut_rows(
     bindings: &ShortcutBindings,
     query: &Query,
     cx: &App,
-) -> Vec<Div> {
+) -> Vec<AnyElement> {
     rows.iter()
         .copied()
         .filter_map(|(group, label)| {
@@ -718,6 +799,7 @@ fn fixed_shortcut_rows(
                     SettingRow::new(label, render_caps(&caps, cx).opacity(0.78)),
                     cx,
                 )
+                .into_any_element()
             })
         })
         .collect()
@@ -976,6 +1058,46 @@ fn searchable_key(text: &str, os: OperatingSystem) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn player_bulk_toggle_changes_its_groups_and_reports_the_next_action() {
+        let mut expanded = BTreeSet::from([Group::Player(0), Group::Application]);
+
+        let toggle = Scope::Player.bulk_toggle(&expanded, false).unwrap();
+        assert_eq!(toggle.tooltip(), "双击展开");
+        toggle.apply(Scope::Player, &mut expanded);
+        assert_eq!(expanded.len(), PLAYER_GROUPS.len() + 1);
+
+        let toggle = Scope::Player.bulk_toggle(&expanded, false).unwrap();
+        assert_eq!(toggle.tooltip(), "双击收起");
+        toggle.apply(Scope::Player, &mut expanded);
+        assert!(expanded == BTreeSet::from([Group::Application]));
+        assert_eq!(
+            Scope::Player
+                .bulk_toggle(&expanded, false)
+                .unwrap()
+                .tooltip(),
+            "双击展开"
+        );
+    }
+
+    #[test]
+    fn all_bulk_toggle_covers_every_group_but_is_unavailable_during_search() {
+        let mut expanded = BTreeSet::new();
+        Scope::All
+            .bulk_toggle(&expanded, false)
+            .unwrap()
+            .apply(Scope::All, &mut expanded);
+        assert_eq!(expanded.len(), PLAYER_GROUPS.len() + 3);
+        assert!(Scope::All.bulk_toggle(&expanded, true).is_none());
+        assert!(Scope::Player.bulk_toggle(&expanded, true).is_none());
+        assert!(Scope::PlaybackPage.bulk_toggle(&expanded, false).is_none());
+
+        let toggle = Scope::All.bulk_toggle(&expanded, false).unwrap();
+        assert_eq!(toggle.tooltip(), "双击收起");
+        toggle.apply(Scope::All, &mut expanded);
+        assert!(expanded.is_empty());
+    }
 
     #[test]
     fn shortcut_lookup_recognizes_modifier_names_glyphs_and_sequences() {

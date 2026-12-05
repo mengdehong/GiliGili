@@ -27,6 +27,8 @@ pub(crate) use sections::{OpenSettings, Section, Sections, more_settings};
 pub(crate) use segments::SegmentSettings;
 pub(crate) use shortcuts::{ShortcutEditor, render_caps, shortcut_keycaps};
 pub(crate) use updates::AppUpdate;
+#[cfg(target_os = "macos")]
+pub(crate) use updates::check as check_for_updates;
 
 use std::num::NonZeroU64;
 
@@ -908,24 +910,27 @@ impl MainView {
             ),
             row(
                 Card::Window,
-                "退出时最小化",
-                "启用托盘图标后，关闭窗口时隐藏到托盘",
-                self.settings_toggle(
-                    "minimize-on-close",
-                    "退出时最小化",
-                    settings.window.minimize_on_close,
-                    |settings| &mut settings.window.minimize_on_close,
-                    cx,
-                )
-                .disabled(!settings.window.tray)
-                .into_any_element(),
-            )
-            .map(|(card, row)| {
-                (
-                    card,
-                    row.when(!settings.window.tray, |row| row.opacity(0.55)),
-                )
-            }),
+                "关闭主窗口时",
+                if cfg!(target_os = "macos") {
+                    "在后台运行时可从 Dock 或托盘恢复"
+                } else {
+                    "托盘不可用时，关闭最后一个窗口会退出应用"
+                },
+                {
+                    use platform::desktop::CloseBehavior;
+
+                    segmented(
+                        "main-window-close",
+                        [
+                            (CloseBehavior::KeepRunning, if cfg!(target_os = "macos") { "保留后台运行" } else { "最小化到托盘" }),
+                            (CloseBehavior::Quit, "退出应用"),
+                        ],
+                        settings.window.close,
+                        |view, close, window, cx| view.edit_settings(window, cx, |settings| settings.window.close = close),
+                        cx,
+                    ).into_any_element()
+                },
+            ),
             #[cfg(any(target_os = "linux", windows))]
             row(
                 Card::Links,

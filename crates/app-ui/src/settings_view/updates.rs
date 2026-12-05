@@ -94,7 +94,7 @@ impl MainView {
     }
 }
 
-fn check(cx: &mut App) {
+pub(crate) fn check(cx: &mut App) {
     if cx.global::<AppUpdate>().busy() {
         return;
     }

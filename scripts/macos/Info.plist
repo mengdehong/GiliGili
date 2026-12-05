@@ -10,6 +10,12 @@
     <string>GiliGili</string>
     <key>CFBundleDisplayName</key>
     <string>GiliGili</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>zh_CN</string>
+    </array>
     <key>CFBundleIconFile</key>
     <string>GiliGili.icns</string>
     <key>CFBundlePackageType</key>

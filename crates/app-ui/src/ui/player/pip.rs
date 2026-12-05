@@ -21,8 +21,10 @@ const MARGIN: Pixels = px(24.);
 pub(crate) trait PipSource: Sized + 'static {
     fn pip_window(&self) -> &PlayerWindow<Self>;
     fn pip_window_mut(&mut self) -> &mut PlayerWindow<Self>;
+    fn playback_page_visible(&self) -> bool;
     fn pip_focus(&self) -> &FocusHandle;
     fn pip_activated(&self, window: &Window, cx: &mut Context<Self>);
+    fn pip_changed(&self, window: &Window, cx: &App);
     fn pip_display_size(&self, cx: &App) -> Option<[u32; 2]>;
     fn pip_content(&self, available: [f32; 2], window: &mut Window, cx: &App) -> PipContent;
     fn pip_action(&mut self, action: PipAction, window: &mut Window, cx: &mut Context<Self>);
@@ -104,6 +106,27 @@ impl<T: PipSource> PlayerWindow<T> {
         self.pip.is_some()
     }
 
+    pub(crate) fn menu_state(&self, can_enter: bool) -> Option<bool> {
+        let in_pip = self.in_pip();
+        (in_pip || can_enter).then_some(in_pip)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn is_pinned(&self) -> bool {
+        self.pinned
+    }
+
+    pub(crate) fn leave(&self, cx: &mut Context<T>) {
+        if let Some(handle) = self.pip {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |view, window, cx| {
+                    view.restore_parent(window, cx);
+                    window.remove_window();
+                });
+            });
+        }
+    }
+
     pub(crate) fn enter(&self, window: &Window, cx: &mut Context<T>) {
         if self.in_pip() || window.is_fullscreen() {
             return;
@@ -140,6 +163,7 @@ impl<T: PipSource> PlayerWindow<T> {
                         }
                         Err(error) => Some(error),
                     };
+                    view.pip_changed(window, cx);
                     cx.notify();
                 });
             });
@@ -158,6 +182,7 @@ impl<T: PipSource> PlayerWindow<T> {
                 ui::button("leave-pip", "退出画中画", false).on_click(cx.listener(
                     |view, _, window, cx| {
                         view.pip_window_mut().remove(cx);
+                        view.pip_changed(window, cx);
                         window.focus(view.pip_focus(), cx);
                         cx.notify();
                     },
@@ -424,9 +449,14 @@ impl<T: PipSource> MiniPlayer<T> {
         let source = self.source.clone();
         cx.defer(move |cx| {
             let _ = parent.update(cx, |_, window, cx| {
-                window.activate_window();
                 if let Some(source) = source.upgrade() {
-                    window.focus(&source.read(cx).pip_focus().clone(), cx);
+                    let source = source.read(cx);
+                    source.pip_changed(window, cx);
+                    if source.playback_page_visible() {
+                        let focus = source.pip_focus().clone();
+                        window.activate_window();
+                        window.focus(&focus, cx);
+                    }
                 }
             });
         });
@@ -490,6 +520,13 @@ impl<T: PipSource> MiniPlayer<T> {
                     PipKeyResult::Ignored => return,
                     PipKeyResult::Handled => {}
                     PipKeyResult::RestoreParent => {
+                        if !self
+                            .source
+                            .read_with(cx, |view, _| view.playback_page_visible())
+                            .unwrap_or(false)
+                        {
+                            return;
+                        }
                         self.restore_parent(window, cx);
                         window.remove_window();
                         let parent = self.parent;
@@ -498,7 +535,9 @@ impl<T: PipSource> MiniPlayer<T> {
                         cx.defer(move |cx| {
                             let _ = parent.update(cx, |_, window, cx| {
                                 let _ = source.update(cx, |view, cx| {
-                                    view.pip_key_down(shortcut, &event, window, cx)
+                                    if view.playback_page_visible() {
+                                        view.pip_key_down(shortcut, &event, window, cx);
+                                    }
                                 });
                             });
                         });

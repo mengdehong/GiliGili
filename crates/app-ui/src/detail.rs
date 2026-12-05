@@ -30,7 +30,7 @@ use std::{
 };
 
 use gpui_kit::{
-    ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, MouseButton, ObjectFit,
+    App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, MouseButton, ObjectFit,
     ScrollAnchor, ScrollEvent, ScrollHandle, Subscription, Task, Window, WindowVisibility,
     base::{SelectableText, TextSelection},
     component::{
@@ -59,7 +59,7 @@ use crate::{
     Incognito, LocalHistory,
     comments::CommentsView,
     download_panel::DownloadPanel,
-    media_session::{self, Command as MediaCommand},
+    media_session::{self, Command as MediaCommand, MenuAction, MenuControls, MenuItemState, TrackCommand},
     offline_view::cache_cover,
     preferences::{
         CommentPrefs, InteractionPrefs, Settings, VideoPrefs,
@@ -133,6 +133,12 @@ struct RestartPlayback {
     start: Start,
     selection: Option<PlaybackStart>,
     private: bool,
+}
+
+pub(crate) enum Deactivation {
+    Background,
+    Buffered,
+    Stopped,
 }
 
 enum ReturnPlayback {
@@ -346,6 +352,7 @@ impl DetailSource {
 pub struct DetailView {
     api: Application,
     source: DetailSource,
+    page_visible: bool,
     card: Option<VideoCard>,
     focus: FocusHandle,
     interaction_anchor: ScrollAnchor,
@@ -418,7 +425,7 @@ pub struct DetailView {
     palette: Palette,
     _slider_events: Subscription,
     _shutdown_events: Subscription,
-    _input_events: [Subscription; 3],
+    _input_events: [Subscription; 4],
 }
 
 impl EventEmitter<SearchText> for DetailView {}
@@ -554,6 +561,7 @@ impl DetailView {
                     view.player_focus_lost(cx);
                 }
             }),
+            cx.observe_window_bounds(window, |view, window, cx| view.sync_menu_controls(window, cx)),
         ];
         let comment_link = anchor
             .zip(source.video_link())
@@ -565,6 +573,7 @@ impl DetailView {
         let mut view = Self {
             api: crate::application(cx),
             source,
+            page_visible: true,
             card,
             focus,
             interaction_anchor: ScrollAnchor::for_handle(scroll.clone()),
@@ -736,8 +745,10 @@ impl DetailView {
                 } => retry,
                 _ => start,
             };
-            self.fullscreen.pending = self.options.enter_fullscreen;
-            window.focus(&self.focus, cx);
+            self.fullscreen.pending = self.page_visible && self.options.enter_fullscreen;
+            if self.page_visible {
+                window.focus(&self.focus, cx);
+            }
             self.start_player(source, title, start, window, cx);
             return;
         }
@@ -816,11 +827,12 @@ impl DetailView {
         self.cancel_player_input(cx);
         self.volume.reset_input();
         self.paused_while_hidden = false;
-        self.fullscreen.pending = self.options.enter_fullscreen && !self.media.audio_only;
+        self.fullscreen.pending =
+            self.page_visible && self.options.enter_fullscreen && !self.media.audio_only;
         self.cancel_segment_preview();
         self.release_segment_effects();
         self.playback = Playback::Resolving;
-        if !crate::ui::player::input::editing_input(window) {
+        if self.page_visible && !crate::ui::player::input::editing_input(window) {
             window.focus(&self.focus, cx);
         }
         self.frame
@@ -1054,7 +1066,8 @@ impl DetailView {
     }
 
     fn theater_available(&self, window: &Window) -> bool {
-        !self.is_player_fullscreen(window)
+        self.page_visible
+            && !self.is_player_fullscreen(window)
             && !self.media.audio_only
             && !self.player_window.in_pip()
             && (matches!(self.source, DetailSource::File(_))
@@ -1068,6 +1081,7 @@ impl DetailView {
         if !window.last_input_was_keyboard() {
             window.focus(&self.focus, cx);
         }
+        self.sync_menu_controls(window, cx);
         cx.notify();
     }
 
@@ -1101,6 +1115,7 @@ impl DetailView {
     }
 
     pub fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.page_visible = true;
         self.refresh_settings(cx);
         self.refresh_options(cx);
         self.refresh_video_relation(cx);
@@ -1148,12 +1163,27 @@ impl DetailView {
             }
             None => {}
         }
+        self.sync_menu_controls(window, cx);
+        if window.is_window_active() {
+            self.focus_player(window, cx);
+        }
         cx.notify();
     }
 
-    pub fn deactivate(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn deactivate(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Deactivation {
+        self.page_visible = false;
         self.close_control_panel();
         self.sync_online_viewers(false, cx);
+        if self.player_window.in_pip()
+            || self.media.audio_only
+                && matches!(self.playback, Playback::Resolving | Playback::Active { .. })
+        {
+            self.cancel_player_input(cx);
+            self.fullscreen = Fullscreen::default();
+            self.hint.clear();
+            self.sync_menu_controls(window, cx);
+            return Deactivation::Background;
+        }
         let selection = match &self.detail {
             Load::Ready(video) => video.start.as_ref().ok().copied(),
             _ => None,
@@ -1203,11 +1233,11 @@ impl DetailView {
             {
                 eprintln!("{error}");
             }
-            return true;
+            return Deactivation::Buffered;
         }
         self.return_playback = restart.map(ReturnPlayback::Restart);
         self.stop(Some(window), cx);
-        false
+        Deactivation::Stopped
     }
 
     fn detach_player_surface(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
@@ -1326,6 +1356,18 @@ impl DetailView {
             .as_ref()
             .filter(|status| matches!(status.phase, Phase::Failed(_)))
             .and_then(|_| self.selection_start());
+        if !matches!(self.playback, Playback::Active { .. }) {
+            return;
+        }
+        if let Some(frame) = update.frame {
+            let first_frame = self.frame.read(cx).current.is_none();
+            self.frame
+                .update(cx, |surface, cx| surface.replace(Some(frame), window, cx));
+            if first_frame && update.status.is_none() {
+                self.sync_menu_controls(window, cx);
+                cx.notify();
+            }
+        }
         let Playback::Active {
             status,
             progress,
@@ -1335,13 +1377,6 @@ impl DetailView {
         else {
             return;
         };
-        if let Some(frame) = update.frame {
-            if self.frame.read(cx).current.is_none() {
-                cx.notify();
-            }
-            self.frame
-                .update(cx, |surface, cx| surface.replace(Some(frame), window, cx));
-        }
         if let Some(current) = update.status {
             let confirmed = current.confirmed_position.is_some()
                 && !matches!(*progress, Progress::Seeking { revision, .. }
@@ -1441,7 +1476,12 @@ impl DetailView {
             } = &self.playback
             {
                 let position = status.confirmed_position.filter(|_| confirmed);
-                media_track.publish(status, position, !self.interaction_waiting());
+                media_track.publish(
+                    status,
+                    position,
+                    !self.interaction_waiting(),
+                    self.menu_controls(window, cx),
+                );
             }
             self.watch_automatic_quality(window, cx);
             cx.notify();
@@ -1534,10 +1574,18 @@ impl DetailView {
 
     fn media_command(
         &mut self,
-        command: MediaCommand,
+        command: TrackCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let command = match command {
+            TrackCommand::System(command) => command,
+            TrackCommand::Menu(MenuAction::PlayPause) => MediaCommand::Toggle,
+            TrackCommand::Menu(action) => {
+                self.run_media_menu(action, window, cx);
+                return;
+            }
+        };
         let Playback::Active { status, player, .. } = &self.playback else {
             return;
         };
@@ -1565,6 +1613,77 @@ impl DetailView {
                 self.seek_to(position);
                 cx.notify();
             }
+        }
+    }
+
+    fn menu_controls(&self, window: &Window, cx: &App) -> MenuControls {
+        let frame_ready = self.frame.read(cx).current.is_some();
+        #[cfg(target_os = "macos")]
+        let in_pip = self.player_window.in_pip();
+        let video = !self.media.audio_only;
+        MenuControls {
+            muted: self.player_volume().level == 0,
+            pip: self.player_window.menu_state(video && frame_ready && !self.is_player_fullscreen(window)),
+            danmaku: (self.source.video_link().is_some() && video)
+                .then_some(self.danmaku.is_enabled()),
+            captions: self.captions_menu_state(),
+            rate: Some(self.video_options().rate),
+            #[cfg(target_os = "macos")]
+            pinned: self.player_window.is_pinned(),
+            #[cfg(target_os = "macos")]
+            repeat: self.repeat_menu_state(),
+            #[cfg(target_os = "macos")]
+            copy_time_link: self.share_position().is_some(),
+            #[cfg(target_os = "macos")]
+            video: video.then(|| media_session::VideoMenuControls {
+                theater: self.theater_available(window).then_some(self.theater),
+                screenshot: frame_ready,
+                stats: self.page_visible && !in_pip && !self.controls_locked(window),
+            }),
+        }
+    }
+
+    fn sync_menu_controls(&self, window: &Window, cx: &App) {
+        if let Playback::Active { media_track, .. } = &self.playback {
+            let state = self.menu_controls(window, cx);
+            media_track.update_menu_controls(|controls| *controls = state);
+        }
+    }
+
+    fn run_media_menu(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.playback, Playback::Active { .. })
+            || self.interaction_waiting()
+            || self.menu_controls(window, cx).item(action) == MenuItemState::Unavailable
+        {
+            return;
+        }
+        match action {
+            MenuAction::Mute => self.on_volume_action(player::volume::VolumeAction::ToggleMute, window, cx),
+            MenuAction::PictureInPicture if self.player_window.in_pip() => self.player_window.leave(cx),
+            MenuAction::PictureInPicture => self.enter_pip(window, cx),
+            #[cfg(target_os = "macos")]
+            MenuAction::Danmaku => self.toggle_danmaku(cx),
+            #[cfg(target_os = "macos")]
+            MenuAction::Captions => self.toggle_captions(cx),
+            #[cfg(target_os = "macos")]
+            MenuAction::Rate(rate) => self.set_shortcut_rate(rate, cx),
+            #[cfg(target_os = "macos")]
+            MenuAction::Pin => self.toggle_player_pin(window, cx),
+            #[cfg(target_os = "macos")]
+            MenuAction::Theater => self.toggle_theater(window, cx),
+            #[cfg(target_os = "macos")]
+            MenuAction::Repeat => self.toggle_repeat(cx),
+            #[cfg(target_os = "macos")]
+            MenuAction::Screenshot => self.save_screenshot(window, cx),
+            #[cfg(target_os = "macos")]
+            MenuAction::Rotate => self.rotate_clockwise(cx),
+            #[cfg(target_os = "macos")]
+            MenuAction::CopyTimeLink => {
+                self.copy_time_link(window, cx);
+            }
+            #[cfg(target_os = "macos")]
+            MenuAction::Stats => self.toggle_stats(window, cx),
+            MenuAction::PlayPause => {}
         }
     }
 

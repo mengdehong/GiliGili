@@ -22,10 +22,19 @@ impl DetailView {
         let pin =
             ui::button("pin-player", label, false).on_click(cx.listener(|view, _, window, cx| {
                 view.close_control_panel();
-                view.player_window.toggle_parent_pin(window, cx);
-                cx.notify();
+                view.toggle_player_pin(window, cx);
             }));
         Some(self.menu_row(pin, "arrow-up", None, cx))
+    }
+
+    pub(super) fn toggle_player_pin(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.player_window.toggle_parent_pin(window, cx);
+        #[cfg(target_os = "macos")]
+        if let Playback::Active { media_track, .. } = &self.playback {
+            media_track
+                .update_menu_controls(|controls| controls.pinned = self.player_window.is_pinned());
+        }
+        cx.notify();
     }
 
     pub(super) fn enter_pip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -59,12 +68,20 @@ impl PipSource for DetailView {
         self.focus_player(window, cx);
     }
 
+    fn pip_changed(&self, window: &Window, cx: &App) {
+        self.sync_menu_controls(window, cx);
+    }
+
     fn pip_window(&self) -> &PlayerWindow<Self> {
         &self.player_window
     }
 
     fn pip_window_mut(&mut self) -> &mut PlayerWindow<Self> {
         &mut self.player_window
+    }
+
+    fn playback_page_visible(&self) -> bool {
+        self.page_visible
     }
 
     fn pip_focus(&self) -> &FocusHandle {

@@ -68,6 +68,12 @@ impl Section {
             .flat_map(|(_, sections)| sections.iter().copied())
     }
 
+    fn picker_index(self) -> Option<IndexPath> {
+        Self::all()
+            .position(|section| section == self)
+            .map(IndexPath::new)
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Accounts => "账号",
@@ -105,9 +111,12 @@ impl Section {
     }
 }
 
-#[derive(gpui_kit::Action, Clone, PartialEq)]
+#[derive(gpui_kit::Action, Clone, Copy, PartialEq, Eq)]
 #[action(no_json)]
-pub(crate) struct OpenSettings(pub(crate) Section);
+pub(crate) enum OpenSettings {
+    Page,
+    Section(Section),
+}
 
 pub(crate) fn more_settings(section: Section, palette: Palette) -> Div {
     let label = format!("更多{}设置 ↗", section.label());
@@ -120,7 +129,7 @@ pub(crate) fn more_settings(section: Section, palette: Palette) -> Div {
                 .w_full()
                 .child(div().flex_1())
                 .on_click(move |_, window, cx| {
-                    window.dispatch_action(Box::new(OpenSettings(section)), cx)
+                    window.dispatch_action(Box::new(OpenSettings::Section(section)), cx)
                 }),
         )
 }
@@ -158,7 +167,7 @@ impl Sections {
         let picker = cx.new(|cx| {
             SelectState::new(
                 Section::all().collect::<Vec<_>>(),
-                Some(IndexPath::new(0)),
+                Section::default().picker_index(),
                 window,
                 cx,
             )
@@ -317,14 +326,16 @@ impl Sections {
 }
 
 impl MainView {
-    pub(crate) fn open_settings_section(
+    pub(crate) fn open_settings(
         &mut self,
-        section: Section,
+        action: OpenSettings,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.navigate(crate::navigation::Destination::Settings, window, cx);
-        self.select_settings_section(section, window, cx);
+        if let OpenSettings::Section(section) = action {
+            self.select_settings_section(section, window, cx);
+        }
     }
 
     pub(crate) fn select_settings_section(
@@ -344,9 +355,7 @@ impl MainView {
         };
         let section_changed = sections.selected.replace(section) != section;
         if section_changed {
-            let index = Section::all()
-                .position(|item| item == section)
-                .map(IndexPath::new);
+            let index = section.picker_index();
             sections.picker.update(cx, |picker, cx| {
                 picker.set_selected_index(index, window, cx)
             });

@@ -1,62 +1,134 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
 use async_channel::Sender;
+use futures_util::FutureExt as _;
 use gpui_kit::{App, Task};
 use resvg::{
     tiny_skia::{Pixmap, Transform},
     usvg,
 };
 
-use super::{Desktop, DesktopView};
-use crate::APP_NAME;
-
 #[cfg(target_os = "linux")]
-const TRAY_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+use linux::NativeTray;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use muda::NativeTray;
 
-enum Event {
-    Toggle,
-    Show,
+const TRAY_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum TrayCommand<A> {
+    ToggleWindow,
+    ShowWindow,
+    HideWindow,
     Quit,
-    #[cfg(target_os = "linux")]
-    TrayGone,
+    Run(A),
 }
 
-pub(super) fn start<T: DesktopView>(cx: &App) -> Task<()> {
-    cx.spawn(async move |cx| {
-        let (sender, receiver) = async_channel::unbounded();
-        let online = Arc::new(AtomicBool::new(false));
-        let _tray = loop {
-            match create(sender.clone(), online.clone()).await {
-                Ok(tray) => break tray,
+#[derive(Clone, PartialEq, Eq)]
+pub enum TrayItem<A> {
+    Separator,
+    Status(String),
+    Item {
+        label: String,
+        command: TrayCommand<A>,
+        checked: Option<bool>,
+    },
+    Submenu {
+        label: String,
+        items: Vec<TrayItem<A>>,
+    },
+}
+
+enum Event<A> {
+    Command(TrayCommand<A>),
+    #[cfg(target_os = "linux")]
+    Offline,
+}
+
+pub(super) struct Tray<A> {
+    updates: Sender<Vec<TrayItem<A>>>,
+    online: Arc<AtomicBool>,
+    _task: Task<()>,
+}
+
+impl<A> Tray<A> {
+    pub(super) fn update(&self, items: Vec<TrayItem<A>>) {
+        let _ = self.updates.force_send(items);
+    }
+}
+
+impl<A> Drop for Tray<A> {
+    fn drop(&mut self) {
+        self.online.store(false, Ordering::Release);
+    }
+}
+
+pub(super) fn start<A: Clone + Eq + Send + 'static>(
+    cx: &App,
+    mut items: Vec<TrayItem<A>>,
+    online: Arc<AtomicBool>,
+    dispatch: impl Fn(TrayCommand<A>, &mut App) + 'static,
+    on_unavailable: impl Fn(&mut App) + 'static,
+) -> Tray<A> {
+    let (updates, changes) = async_channel::bounded(1);
+    let task = cx.spawn({
+        let online = online.clone();
+        async move |cx| loop {
+            if let Ok(next) = changes.try_recv() {
+                items = next;
+            }
+            let mut tray = match NativeTray::create(&items, &online).await {
+                Ok(tray) => tray,
                 #[cfg(target_os = "linux")]
                 Err(ksni::Error::Watcher(_) | ksni::Error::WontShow) => {
                     cx.background_executor().timer(TRAY_RETRY_INTERVAL).await;
+                    continue;
                 }
                 Err(error) => {
                     eprintln!("无法显示托盘图标：{error}");
+                    cx.update(&on_unavailable);
                     return;
                 }
-            }
-        };
-        drop(sender);
-        cx.update(|cx| cx.global_mut::<Desktop<T>>().tray_online = Some(online));
-        while let Ok(event) = receiver.recv().await {
-            cx.update(|cx| match event {
-                Event::Toggle => Desktop::<T>::toggle(cx),
-                Event::Show => Desktop::<T>::show(cx),
-                Event::Quit => cx.quit(),
-                #[cfg(target_os = "linux")]
-                Event::TrayGone => {
-                    if cx.global::<Desktop<T>>().window.is_none() {
-                        Desktop::<T>::show(cx);
-                    }
+            };
+            loop {
+                futures_util::select_biased! {
+                    event = tray.recv().fuse() => match event {
+                        Ok(Event::Command(command)) => cx.update(|cx| dispatch(command, cx)),
+                        #[cfg(target_os = "linux")]
+                        Ok(Event::Offline) => break,
+                        Err(_) => break,
+                    },
+                    next = changes.recv().fuse() => match next {
+                        Ok(next) if next != items => {
+                            if tray.set_items(&next).await {
+                                items = next;
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(_) => return,
+                    },
                 }
-            });
+            }
+            drop(tray);
+            online.store(false, Ordering::Release);
+            cx.update(&on_unavailable);
+            if !cfg!(target_os = "linux") {
+                return;
+            }
+            cx.background_executor().timer(TRAY_RETRY_INTERVAL).await;
         }
-    })
+    });
+    Tray {
+        updates,
+        online,
+        _task: task,
+    }
 }
 
 fn icon_rgba(size: u32) -> Vec<u8> {
@@ -80,137 +152,425 @@ fn icon_rgba(size: u32) -> Vec<u8> {
 }
 
 #[cfg(target_os = "linux")]
-struct Tray {
-    sender: Sender<Event>,
-    online: Arc<AtomicBool>,
-}
+mod linux {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    };
 
-#[cfg(target_os = "linux")]
-impl ksni::Tray for Tray {
-    fn id(&self) -> String {
-        crate::APP_ID.into()
+    use async_channel::{Receiver, RecvError, Sender};
+    use ksni::{
+        Handle, Icon, MenuItem, OfflineReason, TrayMethods as _,
+        menu::{CheckmarkItem, StandardItem, SubMenu},
+    };
+
+    use super::{Event, TrayCommand, TrayItem, icon_rgba};
+    use crate::{APP_ID, APP_NAME};
+
+    pub(super) struct NativeTray<A> {
+        handle: Handle<StatusNotifier<A>>,
+        events: Receiver<Selection<A>>,
+        revision: u64,
     }
 
-    fn title(&self) -> String {
-        APP_NAME.into()
-    }
-
-    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        [16, 32].into_iter().map(|size| {
-            let mut data = icon_rgba(size);
-            for pixel in data.chunks_exact_mut(4) {
-                pixel.rotate_right(1);
+    impl<A: Clone + Send + 'static> NativeTray<A> {
+        pub(super) async fn create(
+            items: &[TrayItem<A>],
+            online: &Arc<AtomicBool>,
+        ) -> Result<Self, ksni::Error> {
+            let (sender, events) = async_channel::unbounded();
+            let lost = Arc::new(Mutex::new(false));
+            let handle = StatusNotifier {
+                sender,
+                items: items.to_vec(),
+                revision: 0,
+                online: online.clone(),
+                lost: lost.clone(),
             }
-            ksni::Icon { width: size as i32, height: size as i32, data }
-        }).collect()
-    }
-
-    fn activate(&mut self, _: i32, _: i32) {
-        let _ = self.sender.try_send(Event::Toggle);
-    }
-
-    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        use ksni::menu::StandardItem;
-
-        vec![
-            StandardItem {
-                label: "显示窗口".into(),
-                activate: Box::new(|tray: &mut Tray| {
-                    let _ = tray.sender.try_send(Event::Show);
-                }),
-                ..Default::default()
+            .spawn()
+            .await?;
+            let watcher_lost = lost.lock().unwrap();
+            if !*watcher_lost {
+                online.store(true, Ordering::Release);
             }
-            .into(),
-            StandardItem {
-                label: "退出 GiliGili".into(),
-                activate: Box::new(|tray: &mut Tray| {
-                    let _ = tray.sender.try_send(Event::Quit);
-                }),
-                ..Default::default()
-            }
-            .into(),
-        ]
-    }
-
-    fn watcher_online(&self) {
-        self.online.store(true, Ordering::Release);
-    }
-
-    fn watcher_offline(&self, _: ksni::OfflineReason) -> bool {
-        if self.online.swap(false, Ordering::AcqRel) {
-            let _ = self.sender.try_send(Event::TrayGone);
+            Ok(Self {
+                handle,
+                events,
+                revision: 0,
+            })
         }
-        true
+
+        pub(super) async fn recv(&self) -> Result<Event<A>, RecvError> {
+            loop {
+                match self.events.recv().await? {
+                    Selection::Toggle => return Ok(Event::Command(TrayCommand::ToggleWindow)),
+                    Selection::Menu(revision, command) if revision == self.revision => {
+                        return Ok(Event::Command(command));
+                    }
+                    Selection::Menu(..) => {}
+                    Selection::Offline => return Ok(Event::Offline),
+                }
+            }
+        }
+
+        pub(super) async fn set_items(&mut self, items: &[TrayItem<A>]) -> bool {
+            let revision = self.revision.wrapping_add(1);
+            if self
+                .handle
+                .update(|tray| {
+                    tray.revision = revision;
+                    tray.items = items.to_vec();
+                })
+                .await
+                .is_some()
+            {
+                self.revision = revision;
+                true
+            } else {
+                false
+            }
+        }
     }
-}
 
-#[cfg(target_os = "linux")]
-async fn create(
-    sender: Sender<Event>,
-    online: Arc<AtomicBool>,
-) -> Result<ksni::Handle<Tray>, ksni::Error> {
-    use ksni::TrayMethods as _;
+    impl<A> Drop for NativeTray<A> {
+        fn drop(&mut self) {
+            drop(self.handle.shutdown());
+        }
+    }
 
-    online.store(true, Ordering::Release);
-    Tray { sender, online }.spawn().await
+    enum Selection<A> {
+        Toggle,
+        Menu(u64, TrayCommand<A>),
+        Offline,
+    }
+
+    struct StatusNotifier<A> {
+        sender: Sender<Selection<A>>,
+        items: Vec<TrayItem<A>>,
+        revision: u64,
+        online: Arc<AtomicBool>,
+        lost: Arc<Mutex<bool>>,
+    }
+
+    impl<A: Clone + Send + 'static> ksni::Tray for StatusNotifier<A> {
+        fn id(&self) -> String {
+            APP_ID.into()
+        }
+
+        fn title(&self) -> String {
+            APP_NAME.into()
+        }
+
+        fn icon_pixmap(&self) -> Vec<Icon> {
+            [16, 32]
+                .into_iter()
+                .map(|size| {
+                    let mut data = icon_rgba(size);
+                    for pixel in data.chunks_exact_mut(4) {
+                        pixel.rotate_right(1);
+                    }
+                    Icon {
+                        width: size as i32,
+                        height: size as i32,
+                        data,
+                    }
+                })
+                .collect()
+        }
+
+        fn activate(&mut self, _: i32, _: i32) {
+            let _ = self.sender.try_send(Selection::Toggle);
+        }
+
+        fn menu(&self) -> Vec<MenuItem<Self>> {
+            menu_items(&self.items, self.revision)
+        }
+
+        fn watcher_offline(&self, _: OfflineReason) -> bool {
+            *self.lost.lock().unwrap() = true;
+            self.online.store(false, Ordering::Release);
+            let _ = self.sender.try_send(Selection::Offline);
+            false
+        }
+    }
+
+    fn menu_items<A: Clone + Send + 'static>(
+        items: &[TrayItem<A>],
+        revision: u64,
+    ) -> Vec<MenuItem<StatusNotifier<A>>> {
+        items
+            .iter()
+            .map(|item| match item {
+                TrayItem::Separator => MenuItem::Separator,
+                TrayItem::Status(label) => StandardItem {
+                    label: label.replace('_', "__"),
+                    enabled: false,
+                    ..Default::default()
+                }
+                .into(),
+                TrayItem::Item {
+                    label,
+                    command,
+                    checked,
+                } => {
+                    let label = label.replace('_', "__");
+                    let command = command.clone();
+                    let activate = Box::new(move |tray: &mut StatusNotifier<A>| {
+                        if tray.revision == revision {
+                            let _ = tray
+                                .sender
+                                .try_send(Selection::Menu(revision, command.clone()));
+                        }
+                    });
+                    match checked {
+                        Some(checked) => CheckmarkItem {
+                            label,
+                            activate,
+                            checked: *checked,
+                            ..Default::default()
+                        }
+                        .into(),
+                        None => StandardItem {
+                            label,
+                            activate,
+                            ..Default::default()
+                        }
+                        .into(),
+                    }
+                }
+                TrayItem::Submenu { label, items } => SubMenu {
+                    label: label.replace('_', "__"),
+                    submenu: menu_items(items, revision),
+                    ..Default::default()
+                }
+                .into(),
+            })
+            .collect()
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-async fn create(
-    sender: Sender<Event>,
-    online: Arc<AtomicBool>,
-) -> Result<tray_icon::TrayIcon, Box<dyn std::error::Error>> {
+mod muda {
+    use std::{
+        collections::HashMap,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    use async_channel::{Receiver, RecvError, Sender};
     use tray_icon::{
-        Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
-        menu::{Menu, MenuEvent, MenuItem},
+        Icon, TrayIcon, TrayIconBuilder, TrayIconEvent,
+        menu::{
+            self, CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuEventHandler, MenuId, MenuItem,
+            PredefinedMenuItem, Submenu,
+        },
     };
 
-    let builder = TrayIconBuilder::new();
-    #[cfg(target_os = "macos")]
-    let builder =
-        builder.with_icon_templated(Icon::from_rgba_with_scale(icon_rgba(32), 32, 32, 2.)?);
-    #[cfg(target_os = "windows")]
-    let builder = {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
-        let size = if unsafe { GetSystemMetrics(SM_CXSMICON) } > 16 {
-            32
-        } else {
-            16
-        };
-        builder.with_icon(Icon::from_rgba(icon_rgba(size), size, size)?)
-    };
-    let menu = Menu::new();
-    let show = MenuItem::new("显示窗口", true, None);
-    let quit = MenuItem::new("退出 GiliGili", true, None);
-    menu.append_items(&[&show, &quit])?;
+    use super::{Event, TrayCommand, TrayItem, icon_rgba};
+    use crate::APP_NAME;
 
-    let tray = builder
-        .with_tooltip(APP_NAME)
-        .with_menu(Box::new(menu))
-        .with_menu_on_left_click(false)
-        .build()?;
-    let show_id = show.id().clone();
-    let quit_id = quit.id().clone();
-    let menu_sender = sender.clone();
-    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-        if event.id == show_id {
-            let _ = menu_sender.try_send(Event::Show);
-        } else if event.id == quit_id {
-            let _ = menu_sender.try_send(Event::Quit);
+    pub(super) struct NativeTray<A> {
+        icon: TrayIcon,
+        commands: HashMap<MenuId, Binding<A>>,
+        events: Receiver<Selection>,
+        previous_menu_handler: Option<MenuEventHandler>,
+    }
+
+    enum Selection {
+        OpenMenu,
+        Menu(MenuId),
+        #[cfg(target_os = "windows")]
+        Toggle,
+    }
+
+    struct Binding<A> {
+        command: TrayCommand<A>,
+        check: Option<(CheckMenuItem, bool)>,
+    }
+
+    impl<A: Clone> NativeTray<A> {
+        pub(super) async fn create(
+            items: &[TrayItem<A>],
+            online: &Arc<AtomicBool>,
+        ) -> Result<Self, Box<dyn std::error::Error>> {
+            let (sender, events) = async_channel::unbounded();
+            let builder = TrayIconBuilder::new();
+            #[cfg(target_os = "macos")]
+            let builder = {
+                const SIZE: u32 = 36;
+                builder.with_icon_templated(Icon::from_rgba_with_scale(
+                    icon_rgba(SIZE),
+                    SIZE,
+                    SIZE,
+                    2.,
+                )?)
+            };
+            #[cfg(target_os = "windows")]
+            let builder = {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+                let size = if unsafe { GetSystemMetrics(SM_CXSMICON) } > 16 {
+                    32
+                } else {
+                    16
+                };
+                builder.with_icon(Icon::from_rgba(icon_rgba(size), size, size)?)
+            };
+            let mut commands = HashMap::new();
+            let menu = make_menu(items, &mut commands)?;
+            install_click_handler();
+            let icon = builder
+                .with_tooltip(APP_NAME)
+                .with_menu(Box::new(menu))
+                .with_menu_on_left_click(false)
+                .with_menu_on_right_click(false)
+                .build()?;
+            *CLICK_TARGET.lock().unwrap() = Some((icon.id().clone(), sender.clone()));
+            let previous_menu_handler =
+                MenuEvent::set_event_handler(Some(Arc::new(move |event| {
+                    let _ = sender.try_send(Selection::Menu(event.id));
+                })));
+            online.store(true, Ordering::Release);
+            Ok(Self {
+                icon,
+                commands,
+                events,
+                previous_menu_handler,
+            })
         }
-    })));
-    TrayIconEvent::set_event_handler(Some(move |event| {
-        if matches!(
-            event,
-            TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
+
+        pub(super) async fn recv(&self) -> Result<Event<A>, RecvError> {
+            loop {
+                match self.events.recv().await? {
+                    Selection::OpenMenu => self.icon.show_menu(),
+                    Selection::Menu(id) => {
+                        if let Some(binding) = self.commands.get(&id) {
+                            if let Some((item, checked)) = &binding.check {
+                                item.set_checked(*checked);
+                            }
+                            return Ok(Event::Command(binding.command.clone()));
+                        }
+                    }
+                    #[cfg(target_os = "windows")]
+                    Selection::Toggle => return Ok(Event::Command(TrayCommand::ToggleWindow)),
+                }
             }
-        ) {
-            let _ = sender.try_send(Event::Toggle);
         }
-    }));
-    online.store(true, Ordering::Release);
-    Ok(tray)
+
+        pub(super) async fn set_items(&mut self, items: &[TrayItem<A>]) -> bool {
+            let mut commands = HashMap::new();
+            match make_menu(items, &mut commands) {
+                Ok(menu) => {
+                    self.icon.set_menu(Some(Box::new(menu)));
+                    self.commands = commands;
+                    true
+                }
+                Err(error) => {
+                    eprintln!("无法更新托盘菜单：{error}");
+                    false
+                }
+            }
+        }
+    }
+
+    impl<A> Drop for NativeTray<A> {
+        fn drop(&mut self) {
+            MenuEvent::set_event_handler(self.previous_menu_handler.take());
+            let mut target = CLICK_TARGET.lock().unwrap();
+            if target.as_ref().is_some_and(|(id, _)| id == self.icon.id()) {
+                *target = None;
+            }
+        }
+    }
+
+    static CLICK_TARGET: std::sync::Mutex<Option<(tray_icon::TrayIconId, Sender<Selection>)>> =
+        std::sync::Mutex::new(None);
+
+    fn install_click_handler() {
+        use tray_icon::{MouseButton, MouseButtonState};
+        TrayIconEvent::set_event_handler(Some(|event| {
+            let TrayIconEvent::Click {
+                id,
+                button,
+                button_state,
+                ..
+            } = event
+            else {
+                return;
+            };
+            let selection = match (button, button_state) {
+                #[cfg(target_os = "macos")]
+                (MouseButton::Left | MouseButton::Right, MouseButtonState::Down) => {
+                    Selection::OpenMenu
+                }
+                #[cfg(target_os = "windows")]
+                (MouseButton::Right, MouseButtonState::Up) => Selection::OpenMenu,
+                #[cfg(target_os = "windows")]
+                (MouseButton::Left, MouseButtonState::Up) => Selection::Toggle,
+                _ => return,
+            };
+            if let Some((target, sender)) = CLICK_TARGET.lock().unwrap().as_ref()
+                && id == *target
+            {
+                let _ = sender.try_send(selection);
+            }
+        }));
+    }
+
+    fn make_menu<A: Clone>(
+        items: &[TrayItem<A>],
+        commands: &mut HashMap<MenuId, Binding<A>>,
+    ) -> menu::Result<Menu> {
+        let menu = Menu::new();
+        append_items(items, commands, &|item| menu.append(item))?;
+        Ok(menu)
+    }
+
+    fn append_items<A: Clone>(
+        items: &[TrayItem<A>],
+        commands: &mut HashMap<MenuId, Binding<A>>,
+        append: &dyn Fn(&dyn IsMenuItem) -> menu::Result<()>,
+    ) -> menu::Result<()> {
+        for item in items {
+            match item {
+                TrayItem::Separator => append(&PredefinedMenuItem::separator())?,
+                TrayItem::Status(label) => {
+                    append(&MenuItem::new(label.replace('&', "&&"), false, None))?
+                }
+                TrayItem::Item {
+                    label,
+                    command,
+                    checked,
+                } => {
+                    let label = label.replace('&', "&&");
+                    let (id, check) = match checked {
+                        Some(checked) => {
+                            let item = CheckMenuItem::new(label, true, *checked, None);
+                            append(&item)?;
+                            (item.id().clone(), Some((item, *checked)))
+                        }
+                        None => {
+                            let item = MenuItem::new(label, true, None);
+                            append(&item)?;
+                            (item.id().clone(), None)
+                        }
+                    };
+                    commands.insert(
+                        id,
+                        Binding {
+                            command: command.clone(),
+                            check,
+                        },
+                    );
+                }
+                TrayItem::Submenu { label, items } => {
+                    let submenu = Submenu::new(label.replace('&', "&&"), true);
+                    append_items(items, commands, &|item| submenu.append(item))?;
+                    append(&submenu)?;
+                }
+            }
+        }
+        Ok(())
+    }
 }

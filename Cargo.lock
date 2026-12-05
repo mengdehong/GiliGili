@@ -347,6 +347,8 @@ dependencies = [
  "serde_json",
  "smallvec",
  "tempfile",
+ "unicode-segmentation",
+ "unicode-width",
  "url",
  "uuid",
 ]

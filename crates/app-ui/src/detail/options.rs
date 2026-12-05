@@ -88,6 +88,8 @@ impl DetailView {
         let before = self.video_options();
         let subtitle_policy_changed = self.options.subtitles.policy != options.subtitles.policy;
         self.options = options;
+        #[cfg(target_os = "macos")]
+        self.sync_repeat_menu();
         self.apply_video_options(before);
         if subtitle_policy_changed {
             self.sync_subtitles(cx);
@@ -211,8 +213,28 @@ impl DetailView {
         }
     }
 
+    pub(super) fn repeating(&self) -> bool {
+        self.end_behavior() == Some(EndBehavior::RepeatCurrent)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn repeat_menu_state(&self) -> Option<bool> {
+        self.interaction.active_cid().is_none().then(|| self.repeating())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sync_repeat_menu(&self) {
+        if let Playback::Active { media_track, .. } = &self.playback {
+            media_track.update_menu_controls(|controls| {
+                controls.repeat = self.repeat_menu_state();
+            });
+        }
+    }
+
     pub(super) fn toggle_repeat(&mut self, cx: &mut Context<Self>) {
-        self.repeat_current = Some(self.end_behavior() != Some(EndBehavior::RepeatCurrent));
+        self.repeat_current = Some(!self.repeating());
+        #[cfg(target_os = "macos")]
+        self.sync_repeat_menu();
         cx.notify();
     }
 }

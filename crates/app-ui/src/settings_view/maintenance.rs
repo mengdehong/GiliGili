@@ -402,7 +402,7 @@ impl MainView {
         cx.notify();
     }
 
-    fn show_error_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_error_log(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match local_data(cx).read_error_log() {
             Ok(text) => {
                 let log = self.maintenance.log.get_or_insert_with(|| {

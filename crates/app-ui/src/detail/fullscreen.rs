@@ -96,6 +96,7 @@ impl DetailView {
         } else {
             window.focus(origin.as_ref().unwrap_or(&self.focus), cx);
         }
+        self.sync_menu_controls(window, cx);
         cx.notify();
     }
 
@@ -110,6 +111,7 @@ impl DetailView {
             self.show_controls(window, cx);
         }
         window.focus(&self.focus, cx);
+        self.sync_menu_controls(window, cx);
         cx.notify();
     }
 
@@ -238,6 +240,9 @@ impl DetailView {
     }
 
     pub fn visibility_changed(&mut self, visibility: WindowVisibility, cx: &mut Context<Self>) {
+        if !self.page_visible {
+            return;
+        }
         if !visibility.is_visible() {
             self.sync_online_viewers(false, cx);
         } else {

@@ -222,6 +222,10 @@ pub(super) struct DanmakuState {
 }
 
 impl DanmakuState {
+    pub(super) fn is_enabled(&self) -> bool {
+        self.prefs.enabled
+    }
+
     pub(super) fn new(prefs: Prefs, cx: &mut Context<DetailView>) -> Self {
         Self {
             filter: Filter::new(&prefs.rules),

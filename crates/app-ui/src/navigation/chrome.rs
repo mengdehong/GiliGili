@@ -1369,7 +1369,10 @@ fn account_menu(
                 action("manage-accounts", IconName::Settings, "管理账号与用途…").on_click(
                     cx.listener(|state, _, window, cx| {
                         state.dismiss(window, cx);
-                        window.dispatch_action(Box::new(OpenSettings(Section::Accounts)), cx);
+                        window.dispatch_action(
+                            Box::new(OpenSettings::Section(Section::Accounts)),
+                            cx,
+                        );
                     }),
                 ),
             ),

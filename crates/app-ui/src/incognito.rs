@@ -98,7 +98,7 @@ impl MainView {
         }
         cx.set_global(mode);
         if mode.is_enabled() != previous.is_enabled() {
-            if let Route::Detail { view, .. } = self.history.current() {
+            if let Some(Route::Detail { view, .. }) = self.playback_route() {
                 view.update(cx, |detail, cx| detail.incognito_changed(cx));
             }
             for (_, page) in self.history.pages() {

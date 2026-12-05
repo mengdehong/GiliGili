@@ -296,6 +296,15 @@ impl DetailView {
             .children(lower.map(|toolbar| toolbar.w_full().mx_auto()))
     }
 
+    pub(super) fn toggle_stats(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.control_menu.active() == Some(ControlPanel::Info) {
+            self.close_control_panel();
+            cx.notify();
+        } else {
+            self.open_control_panel(ControlPanel::Info, window, cx);
+        }
+    }
+
     pub(super) fn close_control_panel(&mut self) {
         self.keyboard_picker = None;
         let closed = self.control_menu.close();

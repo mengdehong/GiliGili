@@ -229,6 +229,13 @@ impl DetailView {
         !self.media.audio_only && !self.subtitles.tracks.is_empty()
     }
 
+    pub(super) fn captions_menu_state(&self) -> Option<bool> {
+        self.captions_available().then_some(
+            self.subtitles.selection != Selection::Off
+                && (self.subtitles.active.is_some() || self.subtitles.pending.is_some()),
+        )
+    }
+
     pub(super) fn toggle_captions(&mut self, cx: &mut Context<Self>) {
         let selection = match self.subtitles.selection {
             Selection::Off => self.subtitles.previous_selection,

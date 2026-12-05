@@ -32,7 +32,7 @@ use crate::{
         Destination, HomeTab, Page, Route,
         chrome::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab, toolbar_tabs_menu},
     },
-    settings_view::Section,
+    settings_view::{OpenSettings, Section},
     shortcuts::GridCommand,
     ui::{
         self, AppendPage, Palette, Read,
@@ -616,7 +616,11 @@ impl MainView {
                     .child(
                         ui::button("pgc-sign-in", "账号与登录", true).on_click(cx.listener(
                             |view, _, window, cx| {
-                                view.open_settings_section(Section::Accounts, window, cx)
+                                view.open_settings(
+                                    OpenSettings::Section(Section::Accounts),
+                                    window,
+                                    cx,
+                                )
                             },
                         )),
                     )

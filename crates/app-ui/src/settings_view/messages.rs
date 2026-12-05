@@ -431,8 +431,10 @@ impl MessageSettings {
                             .outline()
                             .small()
                             .on_click(|_, window, cx| {
-                                window
-                                    .dispatch_action(Box::new(OpenSettings(Section::Accounts)), cx)
+                                window.dispatch_action(
+                                    Box::new(OpenSettings::Section(Section::Accounts)),
+                                    cx,
+                                )
                             }),
                     )],
                 cx,

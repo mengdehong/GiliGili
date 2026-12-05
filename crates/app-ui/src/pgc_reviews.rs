@@ -269,7 +269,9 @@ impl PgcReviews {
         self.scroll.set_offset(Default::default());
         match &self.viewer {
             Err(_) => self.reload_account(cx),
-            Ok(None) => window.dispatch_action(Box::new(OpenSettings(Section::Accounts)), cx),
+            Ok(None) => {
+                window.dispatch_action(Box::new(OpenSettings::Section(Section::Accounts)), cx)
+            }
             Ok(Some(viewer)) => {
                 if self.draft.is_none() {
                     self.draft = match own {

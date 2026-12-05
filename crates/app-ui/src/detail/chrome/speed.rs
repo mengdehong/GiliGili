@@ -233,7 +233,10 @@ impl DetailView {
                     .on_click(cx.listener(|view, _, window, cx| {
                         view.close_control_panel();
                         cx.notify();
-                        window.dispatch_action(Box::new(OpenSettings(Section::Playback)), cx);
+                        window.dispatch_action(
+                            Box::new(OpenSettings::Section(Section::Playback)),
+                            cx,
+                        );
                     })),
             )
     }

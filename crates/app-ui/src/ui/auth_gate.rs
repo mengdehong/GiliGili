@@ -145,7 +145,7 @@ fn actions(scope: Purpose, accounts: Result<Vec<Account>, String>) -> Vec<AnyEle
         ui::button("auth-gate-settings", "账号设置", false)
             .ghost()
             .on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(OpenSettings(Section::Accounts)), cx);
+                window.dispatch_action(Box::new(OpenSettings::Section(Section::Accounts)), cx);
             })
             .into_any_element()
     };

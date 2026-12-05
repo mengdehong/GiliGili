@@ -24,7 +24,7 @@ use crate::{
     account_view::AccountChanges,
     navigation::MineTab,
     relations_view::{RelationsEvent, RelationsView},
-    settings_view::Section,
+    settings_view::{OpenSettings, Section},
     ui::{
         Palette,
         page::{
@@ -183,7 +183,11 @@ impl MainView {
                             .small()
                             .label("账号与登录")
                             .on_click(cx.listener(|view, _, window, cx| {
-                                view.open_settings_section(Section::Accounts, window, cx);
+                                view.open_settings(
+                                    OpenSettings::Section(Section::Accounts),
+                                    window,
+                                    cx,
+                                );
                             })),
                     ),
                 PlatformList::Failed(error) => div()

@@ -1263,12 +1263,20 @@ impl PipSource for LiveView {
         self.focus_player(window, cx);
     }
 
+    fn pip_changed(&self, window: &Window, cx: &App) {
+        self.sync_pip_menu(window, cx);
+    }
+
     fn pip_window(&self) -> &PlayerWindow<Self> {
         &self.player_window
     }
 
     fn pip_window_mut(&mut self) -> &mut PlayerWindow<Self> {
         &mut self.player_window
+    }
+
+    fn playback_page_visible(&self) -> bool {
+        self.page_visible
     }
 
     fn pip_focus(&self) -> &gpui_kit::FocusHandle {

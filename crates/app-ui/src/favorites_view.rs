@@ -31,7 +31,7 @@ use crate::{
     account_view::AccountChanges,
     detail::VideoIdentity,
     navigation::Route,
-    settings_view::Section,
+    settings_view::{OpenSettings, Section},
     ui::{Palette, Read},
 };
 
@@ -1096,7 +1096,9 @@ impl MainView {
                     }
                     Event::CloseFolder => view.travel(-1, window, cx),
                     Event::FollowChanged => {}
-                    Event::SignIn => view.open_settings_section(Section::Accounts, window, cx),
+                    Event::SignIn => {
+                        view.open_settings(OpenSettings::Section(Section::Accounts), window, cx)
+                    }
                 }
             },
         );

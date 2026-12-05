@@ -6,13 +6,16 @@ use std::{
 use gpui_kit::{
     Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, OperatingSystem, Window,
 };
+use platform::desktop::Quit;
 use serde::{Deserialize, Deserializer, Serialize};
 
+#[cfg(target_os = "macos")]
+use crate::{desktop::app_menu::Command as AppMenuCommand, media_session::MenuAction};
 use crate::{
     Back, CurrentSettings, Dismiss, FocusSettingsSearch, Forward, NavigatePrimary, NewWindow,
-    OpenCommandPalette, Quit, RefreshPage, Search, Settings, ShortcutHelp, ToggleSidebar,
+    OpenCommandPalette, RefreshPage, Search, Settings, ShortcutHelp, ToggleSidebar,
     navigation::PrimaryNavigationPosition,
-    settings_view::{OpenSettings, Section},
+    settings_view::OpenSettings,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -64,6 +67,14 @@ pub(crate) enum Shortcut {
     #[serde(rename = "anime")]
     FourthPrimary,
     NewWindow,
+    OpenLink,
+    OpenLocalFile,
+    CloseWindow,
+    MinimizeWindow,
+    PinWindow,
+    ToggleWindowFullscreen,
+    HideApp,
+    HideOtherApps,
     ToggleSidebar,
     Quit,
     #[serde(alias = "refresh_recommendations")]
@@ -158,7 +169,6 @@ const FORWARD: &str = if cfg!(target_os = "macos") {
 };
 const SEARCH: &str = "secondary-f";
 const COPY: &str = "secondary-c";
-pub(crate) const PLAYER_SETTINGS: &str = "secondary-,";
 pub(crate) const DISMISS: &str = "escape";
 
 struct ApplicationShortcut {
@@ -196,8 +206,8 @@ const APPLICATION: &[ApplicationShortcut] = &[
         context: "Global",
     },
     ApplicationShortcut {
-        spec: (Shortcut::PlayerSettings, "打开设置", &[PLAYER_SETTINGS]),
-        action: || Box::new(OpenSettings(Section::Playback)),
+        spec: (Shortcut::PlayerSettings, "打开设置", &["secondary-,"]),
+        action: || Box::new(OpenSettings::Page),
         context: "Global",
     },
     ApplicationShortcut {
@@ -260,6 +270,54 @@ const APPLICATION: &[ApplicationShortcut] = &[
         spec: (Shortcut::NewWindow, "新窗口", &["secondary-n"]),
         action: || Box::new(NewWindow),
         context: "Global",
+    },
+    #[cfg(target_os = "macos")]
+    ApplicationShortcut {
+        spec: (Shortcut::OpenLink, "打开链接或 BV 号", &["secondary-o"]),
+        action: || Box::new(AppMenuCommand::OpenLink),
+        context: "Global",
+    },
+    #[cfg(target_os = "macos")]
+    ApplicationShortcut {
+        spec: (Shortcut::OpenLocalFile, "打开本地视频", &["shift-secondary-o"]),
+        action: || Box::new(AppMenuCommand::OpenFile),
+        context: "Global",
+    },
+    #[cfg(target_os = "macos")]
+    ApplicationShortcut {
+        spec: (Shortcut::CloseWindow, "关闭窗口", &["secondary-w"]),
+        action: || Box::new(AppMenuCommand::CloseWindow),
+        context: "Global",
+    },
+    #[cfg(target_os = "macos")]
+    ApplicationShortcut {
+        spec: (Shortcut::MinimizeWindow, "最小化窗口", &["secondary-m"]),
+        action: || Box::new(AppMenuCommand::Minimize),
+        context: "Global",
+    },
+    #[cfg(target_os = "macos")]
+    ApplicationShortcut {
+        spec: (Shortcut::PinWindow, "窗口置顶", &["alt-secondary-t"]),
+        action: || Box::new(AppMenuCommand::Pin),
+        context: "PlayerPage",
+    },
+    #[cfg(target_os = "macos")]
+    ApplicationShortcut {
+        spec: (Shortcut::ToggleWindowFullscreen, "切换窗口全屏", &["ctrl-secondary-f"]),
+        action: || Box::new(AppMenuCommand::Fullscreen),
+        context: "Global",
+    },
+    #[cfg(target_os = "macos")]
+    ApplicationShortcut {
+        spec: (Shortcut::HideApp, "隐藏 GiliGili", &["secondary-h"]),
+        action: || Box::new(AppMenuCommand::Hide),
+        context: "Root",
+    },
+    #[cfg(target_os = "macos")]
+    ApplicationShortcut {
+        spec: (Shortcut::HideOtherApps, "隐藏其他应用", &["alt-secondary-h"]),
+        action: || Box::new(AppMenuCommand::HideOthers),
+        context: "Root",
     },
     ApplicationShortcut {
         spec: (
@@ -691,6 +749,10 @@ pub(crate) fn bind_application_keys(cx: &mut App) {
         .borrow()
         .bindings()
         .filter(|binding| {
+            #[cfg(target_os = "macos")]
+            if binding.is_menu_only() && binding.action().as_any().is::<MenuAction>() {
+                return false;
+            }
             !actions
                 .iter()
                 .any(|action| binding.action().partial_eq(action.as_ref()))
@@ -708,7 +770,12 @@ pub(crate) fn bind_application_keys(cx: &mut App) {
             let stroke = Keystroke::parse_with_os(key, os).expect("快捷键已通过验证");
             let protect_input = !(stroke.modifiers.platform || stroke.modifiers.control);
             bindings.extend(native_binding_keys(key).map(|key| {
-                if action == Shortcut::Quit && !protect_input {
+                if matches!(
+                    action,
+                    Shortcut::Quit | Shortcut::HideApp | Shortcut::HideOtherApps | Shortcut::CloseWindow
+                )
+                    && !protect_input
+                {
                     KeyBinding::load(&key, (shortcut.action)(), None, false, None, cx)
                         .expect("快捷键已通过验证")
                 } else {
@@ -734,8 +801,32 @@ pub(crate) fn bind_application_keys(cx: &mut App) {
             ));
         }
     }
+    #[cfg(target_os = "macos")]
+    for (shortcut, _, defaults) in player_shortcuts() {
+        let action = match shortcut {
+            Shortcut::PlayPause => MenuAction::PlayPause,
+            Shortcut::Mute => MenuAction::Mute,
+            Shortcut::Pip => MenuAction::PictureInPicture,
+            Shortcut::Danmaku => MenuAction::Danmaku,
+            Shortcut::Captions => MenuAction::Captions,
+            Shortcut::Theater => MenuAction::Theater,
+            Shortcut::Repeat => MenuAction::Repeat,
+            Shortcut::Screenshot => MenuAction::Screenshot,
+            Shortcut::Rotate => MenuAction::Rotate,
+            Shortcut::CopyTimeLink => MenuAction::CopyTimeLink,
+            Shortcut::Stats => MenuAction::Stats,
+            _ => continue,
+        };
+        for key in overrides.keys(shortcut, defaults).flat_map(native_binding_keys) {
+            let binding = KeyBinding::load(&key, Box::new(action), None, false, None, cx)
+                .expect("快捷键已通过验证");
+            bindings.push(binding.for_menu());
+        }
+    }
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
+    #[cfg(target_os = "macos")]
+    crate::desktop::app_menu::refresh(cx);
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -1005,6 +1096,18 @@ mod tests {
     use gpui_kit::KeyContext;
 
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_player_menu_binding_does_not_take_over_the_player_key() {
+        let action = MenuAction::Theater;
+        let key = Keystroke::parse("t").unwrap();
+        let keymap = gpui_kit::Keymap::new(vec![KeyBinding::new("t", action, None).for_menu()]);
+
+        let binding = keymap.bindings_for_action(&action).next().unwrap();
+        assert_eq!(binding.keystrokes()[0].key(), "t");
+        assert_eq!(binding.match_keystrokes(&[key]), None);
+    }
 
     #[test]
     fn interface_zoom_accepts_plus_in_both_forms() {

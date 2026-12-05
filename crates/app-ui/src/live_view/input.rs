@@ -54,6 +54,7 @@ impl LiveView {
             self.hint.clear();
             window.focus(origin.as_ref().unwrap_or(&self.focus), cx);
         }
+        self.sync_pip_menu(window, cx);
         cx.notify();
     }
 

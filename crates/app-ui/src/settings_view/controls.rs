@@ -1,15 +1,16 @@
 use gpui_kit::{
-    App, Context, Div, ElementId, Entity, FontWeight, IntoElement, Rems, RenderOnce, SharedString,
-    Subscription, Window,
+    App, ClickEvent, Context, Div, ElementId, Entity, FontWeight, IntoElement, Rems, RenderOnce,
+    SharedString, Subscription, Window,
     assets::IconName,
     base::{Tab, Tabs, input::InputState},
     component::{
-        ActiveTheme, Disableable, IndexPath,
+        ActiveTheme, Disableable, IndexPath, Placement,
         button::{Button, ButtonVariants},
         input::Input,
         searchable_list::{SearchableListItem, SearchableVec},
         select::{Select, SelectEvent, SelectState},
         switch::Switch,
+        tooltip::{Tooltip, tooltip_at},
     },
     div,
     prelude::*,
@@ -76,6 +77,24 @@ pub(super) fn segmented_control(
     change: impl Fn(&usize, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Div {
+    segmented_control_with_clicks(
+        id,
+        labels.into_iter().map(|label| (label, None)),
+        selected,
+        disabled,
+        move |index, _, window, cx| change(&index, window, cx),
+        cx,
+    )
+}
+
+pub(super) fn segmented_control_with_clicks(
+    id: impl Into<ElementId>,
+    options: impl IntoIterator<Item = (impl Into<SharedString>, Option<&'static str>)>,
+    selected: Option<usize>,
+    disabled: bool,
+    click: impl Fn(usize, &ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
     let theme = cx.theme();
     let (foreground, muted, raised, hover, ring) = (
         theme.foreground,
@@ -84,7 +103,8 @@ pub(super) fn segmented_control(
         theme.foreground.alpha(0.06),
         theme.ring,
     );
-    let change = std::rc::Rc::new(change);
+    let click = std::rc::Rc::new(click);
+    let options = options.into_iter();
     let tabs = Tabs::new(id)
         .flex()
         .flex_wrap()
@@ -96,9 +116,9 @@ pub(super) fn segmented_control(
         .bg(theme.background)
         .border_1()
         .border_color(control_border(cx))
-        .children(labels.into_iter().enumerate().map(|(index, label)| {
+        .children(options.enumerate().map(|(index, (label, tooltip))| {
             let label = label.into();
-            let change = change.clone();
+            let click = click.clone();
             Tab::new(("choice", index))
                 .accessibility_label(label.clone())
                 .selected(selected == Some(index))
@@ -127,7 +147,12 @@ pub(super) fn segmented_control(
                         .disabled(|tab| tab.opacity(0.55))
                 })
                 .child(div().min_w_0().truncate().child(label))
-                .on_click(move |_, window, cx| change(&index, window, cx))
+                .when_some(tooltip, |tab, text| {
+                    tooltip_at(tab, Placement::Top, move |window, cx| {
+                        Tooltip::new(text).m_1().build(window, cx)
+                    })
+                })
+                .on_click(move |event, window, cx| click(index, event, window, cx))
         }));
     div().flex().max_w_full().child(tabs)
 }

@@ -35,7 +35,7 @@ use crate::{
     detail::VideoIdentity,
     live_view::room_from_url,
     navigation::chrome::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab},
-    settings_view::Section,
+    settings_view::{OpenSettings, Section},
     shortcuts::GridCommand,
     ui::{
         self, AppendPage, DialogSize, Palette, Read,
@@ -652,7 +652,7 @@ impl MainView {
                 ui::status(palette, ui::Notice::SignIn, "登录后查看关注的直播", None)
                     .child(ui::button("live-sign-in", "账号与登录", true).on_click(
                         Self::live_click(page, cx, |view, _, window, cx| {
-                            view.open_settings_section(Section::Accounts, window, cx)
+                            view.open_settings(OpenSettings::Section(Section::Accounts), window, cx)
                         }),
                     ))
                     .into_any_element(),

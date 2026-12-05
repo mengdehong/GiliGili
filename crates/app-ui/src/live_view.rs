@@ -14,7 +14,7 @@ use app_core::{
     streams::{CdnEndpoint, LiveRoom, LiveRoomInfo},
 };
 use gpui_kit::{
-    Context, Entity, EventEmitter, FocusHandle, ScrollHandle, Subscription, Task, Window,
+    App, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, Subscription, Task, Window,
     prelude::*,
 };
 use media_core::playback::{PictureFit, VideoOptions};
@@ -24,7 +24,7 @@ use crate::playback::VideoFrame;
 use crate::{
     CurrentSettings,
     account_view::AccountChanges,
-    media_session::{self, Command as MediaCommand},
+    media_session::{self, Command as MediaCommand, MenuAction, MenuControls, TrackCommand},
     preferences::media::{CdnChoice, CdnKind, MediaChange, MediaPrefs},
     shutdown,
     ui::{
@@ -110,6 +110,7 @@ enum ToolPage {
 
 pub struct LiveView {
     room: NonZeroU64,
+    page_visible: bool,
     info: Option<LiveRoomInfo>,
     state: State,
     focus: FocusHandle,
@@ -148,7 +149,7 @@ pub struct LiveView {
     chat_width: Option<f32>,
     timer: Entity<shutdown::Timer>,
     _timer_events: Subscription,
-    _input_events: [Subscription; 2],
+    _input_events: [Subscription; 3],
 }
 
 #[derive(Clone, Copy)]
@@ -188,9 +189,11 @@ impl LiveView {
                     view.player_focus_lost();
                 }
             }),
+            cx.observe_window_bounds(window, |view, window, cx| view.sync_pip_menu(window, cx)),
         ];
         Self {
             room,
+            page_visible: false,
             info: None,
             state: State::Idle,
             focus,
@@ -240,6 +243,7 @@ impl LiveView {
     }
 
     pub fn activate(&mut self, prefs: MediaPrefs, window: &mut Window, cx: &mut Context<Self>) {
+        self.page_visible = true;
         self.prefs = prefs;
         self.accounts = LiveAccounts::current(cx);
         self.volume.sync_slider(self.prefs.volume, window, cx);
@@ -248,7 +252,23 @@ impl LiveView {
         }
         if matches!(self.state, State::Idle) {
             self.load(window, cx);
+        } else if window.is_window_active() {
+            self.focus_player(window, cx);
         }
+    }
+
+    pub fn deactivate(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.page_visible = false;
+        if self.player_window.in_pip()
+            || self.audio_only && matches!(self.state, State::Loading { .. } | State::Active(_))
+        {
+            self.player_focus_lost();
+            self.close_control_panel();
+            self.hide_overlay(cx);
+            return true;
+        }
+        self.stop(Some(window), cx);
+        false
     }
 
     pub fn accounts_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -346,7 +366,48 @@ impl LiveView {
         }
     }
 
-    fn media_command(&mut self, command: MediaCommand, _: &mut Window, cx: &mut Context<Self>) {
+    fn media_command(&mut self, command: TrackCommand, window: &mut Window, cx: &mut Context<Self>) {
+        let command = match command {
+            TrackCommand::System(command) => command,
+            TrackCommand::Menu(MenuAction::PlayPause) => MediaCommand::Toggle,
+            TrackCommand::Menu(MenuAction::Mute) => {
+                self.on_volume_action(VolumeAction::ToggleMute, window, cx);
+                return;
+            }
+            TrackCommand::Menu(MenuAction::PictureInPicture) => {
+                match self.menu_pip(window, cx) {
+                    Some(true) => self.player_window.leave(cx),
+                    Some(false) => self.player_window.enter(window, cx),
+                    None => {}
+                }
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            TrackCommand::Menu(MenuAction::Danmaku) => {
+                self.toggle_danmaku(cx);
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            TrackCommand::Menu(MenuAction::Pin) => {
+                self.player_window.toggle_parent_pin(window, cx);
+                if let State::Active(active) = &self.state {
+                    active.media_track.update_menu_controls(|controls| controls.pinned = self.player_window.is_pinned());
+                }
+                cx.notify();
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            TrackCommand::Menu(
+                MenuAction::Captions
+                | MenuAction::Rate(_)
+                | MenuAction::Theater
+                | MenuAction::Repeat
+                | MenuAction::Screenshot
+                | MenuAction::Rotate
+                | MenuAction::CopyTimeLink
+                | MenuAction::Stats,
+            ) => return,
+        };
         match command {
             MediaCommand::Play => self.set_paused(false, cx),
             MediaCommand::Pause => self.set_paused(true, cx),
@@ -386,6 +447,7 @@ impl LiveView {
         if let Some(level) = change.level {
             if let Some(active) = self.active() {
                 active.player.send(Command::SetVolume(level));
+                active.media_track.update_menu_controls(|controls| controls.muted = level == 0);
             }
             cx.notify();
         }
@@ -584,6 +646,23 @@ impl LiveView {
         &self.focus
     }
 
+    fn can_open_pip(&self, window: &Window) -> bool {
+        !self.audio_only && !self.player_window.in_pip() && !self.is_player_fullscreen(window)
+    }
+
+    fn menu_pip(&self, window: &Window, cx: &App) -> Option<bool> {
+        self.player_window.menu_state(
+            self.can_open_pip(window) && self.frame.read(cx).current.is_some(),
+        )
+    }
+
+    fn sync_pip_menu(&self, window: &Window, cx: &App) {
+        if let Some(active) = self.active() {
+            let pip = self.menu_pip(window, cx);
+            active.media_track.update_menu_controls(|controls| controls.pip = pip);
+        }
+    }
+
     fn update_playback(
         &mut self,
         update: Update,
@@ -591,13 +670,19 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let State::Active(active) = &mut self.state else {
+        let level = self.player_volume().level;
+        if self.active().is_none() {
             return false;
-        };
+        }
+        let first_frame = self.frame.read(cx).current.is_none() && update.frame.is_some();
         if let Some(frame) = update.frame {
             self.frame
                 .update(cx, |entity, cx| entity.replace(Some(frame), window, cx));
         }
+        let pip = self.menu_pip(window, cx);
+        let State::Active(active) = &mut self.state else {
+            return false;
+        };
         if let Some(status) = update.status {
             let error = match &status.phase {
                 Phase::Failed(message) => Some(message.clone()),
@@ -609,9 +694,23 @@ impl LiveView {
                 self.failed(RequestError::Retryable(error), paused, retry, window, cx);
                 return false;
             }
-            active.media_track.publish(&status, None, true);
+            active.media_track.publish(
+                &status,
+                None,
+                true,
+                MenuControls {
+                    muted: level == 0,
+                    pip,
+                    danmaku: (!self.audio_only).then_some(self.prefs.live_display.danmaku),
+                    #[cfg(target_os = "macos")]
+                    pinned: self.player_window.is_pinned(),
+                    ..Default::default()
+                },
+            );
             active.status = status;
             self.sync_trace(window, cx);
+        } else if first_frame {
+            active.media_track.update_menu_controls(|controls| controls.pip = pip);
         }
         cx.notify();
         true

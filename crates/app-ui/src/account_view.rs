@@ -94,7 +94,7 @@ pub(crate) struct SavedAccounts {
 }
 
 impl SavedAccounts {
-    fn read(store: &dyn Accounts) -> Result<Self, String> {
+    pub(crate) fn read(store: &dyn Accounts) -> Result<Self, String> {
         Ok(Self {
             accounts: store.accounts()?,
             assignments: Purpose::ALL

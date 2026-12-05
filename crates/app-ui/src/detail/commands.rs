@@ -113,14 +113,14 @@ impl DetailView {
                 self.open_keyboard_danmaku_style(window, cx);
             }
             VideoCommand::DanmakuRules => {
-                window.dispatch_action(Box::new(OpenSettings(Section::Danmaku)), cx);
+                window.dispatch_action(Box::new(OpenSettings::Section(Section::Danmaku)), cx);
             }
             VideoCommand::OwnerProfile => {
                 self.open_owner_profile(window, cx);
             }
             VideoCommand::Repeat => self.toggle_repeat(cx),
             VideoCommand::Preferences => {
-                window.dispatch_action(Box::new(OpenSettings(Section::Playback)), cx);
+                window.dispatch_action(Box::new(OpenSettings::Section(Section::Playback)), cx);
             }
         }
     }
