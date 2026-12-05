@@ -30,7 +30,8 @@ use crate::{
     MainView, PageContent,
     account_view::AccountChanges,
     detail::VideoIdentity,
-    navigation::Route,
+    mine::MineSubpage,
+    navigation::{Route, Subpage},
     settings_view::{OpenSettings, Section},
     ui::{Palette, Read},
 };
@@ -68,14 +69,15 @@ enum Event {
         play_now: bool,
     },
     Show(Location),
+    SelectTab(FavoritesTab),
     Playlist(Playlist<Episode>),
     SignIn,
     CloseFolder,
     FollowChanged,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Tab {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FavoritesTab {
     #[default]
     Videos,
     Anime,
@@ -86,7 +88,7 @@ enum Tab {
     Courses,
 }
 
-impl Tab {
+impl FavoritesTab {
     const ALL: [Self; 7] = [
         Self::Videos,
         Self::Anime,
@@ -338,7 +340,7 @@ impl Confirmation {
 
 pub(crate) struct FavoritesView {
     location: Location,
-    tab: Tab,
+    tab: FavoritesTab,
     follow: FollowStatus,
     notes: NoteKind,
     page: u64,
@@ -392,7 +394,7 @@ impl FavoritesView {
         );
         let mut view = Self {
             location,
-            tab: Tab::Videos,
+            tab: FavoritesTab::default(),
             follow: FollowStatus::Watching,
             notes: NoteKind::Private,
             page: 1,
@@ -429,6 +431,19 @@ impl FavoritesView {
 
     pub(crate) fn activate(&mut self, cx: &mut Context<Self>) {
         self.refresh_account(cx);
+    }
+
+    pub(crate) fn tab(&self) -> FavoritesTab {
+        self.tab
+    }
+
+    pub(crate) fn set_tab(&mut self, tab: FavoritesTab, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.tab = tab;
+            self.panel = None;
+            self.notice = None;
+            self.first(cx);
+        }
     }
 
     pub(crate) fn refresh_account(&mut self, cx: &mut Context<Self>) -> bool {
@@ -487,7 +502,7 @@ impl FavoritesView {
     }
 
     fn searchable(&self) -> bool {
-        matches!(self.location, Location::Favorites) && self.tab == Tab::Videos
+        matches!(self.location, Location::Favorites) && self.tab == FavoritesTab::Videos
             || self.folder_id().is_some()
     }
 
@@ -682,6 +697,7 @@ impl FavoritesView {
             cx.emit(Event::SignIn);
             return;
         }
+        let tab = self.tab;
         self.run(
             window,
             cx,
@@ -694,11 +710,13 @@ impl FavoritesView {
                 if let Some(receipt) = receipt {
                     window.push_notification(receipt, cx);
                 }
-                view.panel = None;
-                if matches!(view.tab, Tab::Anime | Tab::Films) {
+                if matches!(tab, FavoritesTab::Anime | FavoritesTab::Films) {
                     cx.emit(Event::FollowChanged);
                 }
-                view.first(cx);
+                if view.tab == tab {
+                    view.panel = None;
+                    view.first(cx);
+                }
             },
         );
     }
@@ -707,6 +725,7 @@ impl FavoritesView {
         let Some(source) = self.source() else {
             return;
         };
+        let tab = self.tab;
         let reverse = self.reverse;
         self.run(
             window,
@@ -723,7 +742,11 @@ impl FavoritesView {
                 Playlist::new(episodes, 0, Order::Forward)
                     .ok_or_else(|| RequestError::Unavailable("暂无可连续播放的视频。".into()))
             },
-            |_, playlist, _, cx| cx.emit(Event::Playlist(playlist)),
+            move |view, playlist, _, cx| {
+                if view.tab == tab {
+                    cx.emit(Event::Playlist(playlist));
+                }
+            },
         );
     }
 
@@ -876,6 +899,7 @@ impl FavoritesView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let tab = self.tab;
         let source = Source::Favorites(
             FavoriteScope::Folder(folder),
             String::new(),
@@ -892,6 +916,9 @@ impl FavoritesView {
                 )
             },
             move |view, items, _, cx| {
+                if view.tab != tab {
+                    return;
+                }
                 let order = OrderList::new(
                     items
                         .into_iter()
@@ -1082,6 +1109,9 @@ impl MainView {
                         );
                     }
                     Event::Show(location) => view.open_favorites(location.clone(), window, cx),
+                    Event::SelectTab(tab) => {
+                        view.open_subpage(Subpage::Mine(MineSubpage::Favorites(*tab)), window, cx);
+                    }
                     Event::Playlist(playlist) => {
                         let link = playlist.current().playback_link(true);
                         view.open_detail(

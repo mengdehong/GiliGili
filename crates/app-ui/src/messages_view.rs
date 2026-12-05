@@ -34,6 +34,7 @@ use gpui_kit::{
 
 use crate::{
     account_view::{AccountChanges, AccountView, offer_login},
+    navigation::MessageTab,
     preferences::MessagePrefs,
     ui::{self, Load, Palette},
 };
@@ -51,6 +52,7 @@ const UNREAD_FRESHNESS: Duration = Duration::from_secs(30);
 
 pub(crate) enum MessageEvent {
     Open(String),
+    SelectTab(MessageTab),
     UnreadChanged,
 }
 
@@ -58,6 +60,16 @@ enum Screen {
     Inbox,
     Notices(Notices),
     Contacts(Contacts),
+}
+
+impl Screen {
+    fn tab(&self) -> MessageTab {
+        match self {
+            Self::Inbox => MessageTab::Inbox,
+            Self::Notices(page) => MessageTab::Notices(page.kind),
+            Self::Contacts(page) => page.from_tab,
+        }
+    }
 }
 
 struct Paged<T, C> {
@@ -293,6 +305,7 @@ impl MessagesView {
             cx.notify();
             return;
         }
+        let tab = self.screen.tab();
         let share = match &self.screen {
             Screen::Contacts(contacts) => contacts.share_card().cloned(),
             _ => None,
@@ -311,15 +324,24 @@ impl MessagesView {
         cx.emit(MessageEvent::UnreadChanged);
         if active {
             if let Some(card) = share {
-                self.share(card, window, cx);
+                self.open_contacts(Some(card), tab, window, cx);
             } else {
-                self.activate(cx);
+                self.activate_tab(tab, self.prefs, cx);
             }
         }
         cx.notify();
     }
 
-    pub(crate) fn activate(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn activate_tab(
+        &mut self,
+        tab: MessageTab,
+        prefs: MessagePrefs,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_preferences(prefs, cx);
+        if self.screen.tab() != tab {
+            self.select_tab(tab, cx);
+        }
         if !matches!(self.client, Ok(Some(_))) {
             return;
         }
@@ -499,6 +521,21 @@ impl MessagesView {
         }
     }
 
+    pub(crate) fn select_tab(&mut self, tab: MessageTab, cx: &mut Context<Self>) {
+        let tab = if self.prefs.hide_likes && tab == MessageTab::Notices(NoticeKind::Like) {
+            MessageTab::Inbox
+        } else {
+            tab
+        };
+        if !matches!(self.screen, Screen::Contacts(_)) && self.screen.tab() == tab {
+            return;
+        }
+        match tab {
+            MessageTab::Inbox => self.open_inbox(cx),
+            MessageTab::Notices(kind) => self.open_notices(kind, cx),
+        }
+    }
+
     fn header_button(&self, id: &'static str, label: &str, icon: IconName) -> Button {
         Button::new(id).label(label.to_string()).icon(icon).ghost()
     }
@@ -654,7 +691,9 @@ impl Render for MessagesView {
                         .icon(IconName::MessagesSquare)
                         .ghost()
                         .selected(matches!(self.screen, Screen::Inbox))
-                        .on_click(cx.listener(|view, _, _, cx| view.open_inbox(cx))),
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(MessageEvent::SelectTab(MessageTab::Inbox));
+                        })),
                 ),
             )
             .children(
@@ -673,9 +712,9 @@ impl Render for MessagesView {
                             .selected(
                                 matches!(&self.screen, Screen::Notices(page) if page.kind == kind),
                             )
-                            .on_click(
-                                cx.listener(move |view, _, _, cx| view.open_notices(kind, cx)),
-                            )
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(MessageEvent::SelectTab(MessageTab::Notices(kind)));
+                            }))
                     }),
             );
         let tools = div()
@@ -697,7 +736,7 @@ impl Render for MessagesView {
                         self.header_button("messages-contacts", "通讯录", IconName::Users)
                             .selected(matches!(self.screen, Screen::Contacts(_)))
                             .on_click(cx.listener(|view, _, window, cx| {
-                                view.open_contacts(None, window, cx)
+                                view.open_contacts(None, view.screen.tab(), window, cx)
                             })),
                     ),
             )

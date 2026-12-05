@@ -26,6 +26,7 @@ use gpui_kit::{Context, FocusHandle, Task, Window};
 use crate::{
     Incognito, LocalHistory, MainView, PageContent, PageState,
     account_view::AccountChanges,
+    browse_nav::PopularTab as Popular,
     navigation::{HomeTab, Page, Route},
     preferences::feed::{FeedPrefs, Filters, Scope},
     ui::Read,
@@ -195,14 +196,6 @@ impl FeedState {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Popular {
-    #[default]
-    Videos,
-    Weekly,
-    Classics,
-}
-
 struct Weekly {
     issues: Rc<[WeeklyIssue]>,
     selected: usize,
@@ -275,6 +268,14 @@ impl HomeFeed {
             .current(tab)
             .map(|feed| (feed, feed.start(LoadKind::Initial, cx)));
         state
+    }
+
+    pub(crate) fn popular_tab(&self) -> Popular {
+        self.popular
+    }
+
+    pub(crate) fn select_popular_tab(&mut self, tab: Popular) {
+        self.popular = tab;
     }
 
     fn current(&self, tab: HomeTab) -> Option<Feed> {
@@ -523,16 +524,6 @@ impl MainView {
             page.feed().borrow_mut().region = region;
             page.reset_scroll();
             Self::ensure_home_feed(page, HomeTab::Ranking, cx);
-            cx.notify();
-        }
-    }
-
-    fn select_popular(&mut self, popular: Popular, cx: &mut Context<Self>) {
-        let page = self.feed_page();
-        if page.feed().borrow().popular != popular {
-            page.feed().borrow_mut().popular = popular;
-            page.reset_scroll();
-            Self::ensure_home_feed(page, HomeTab::Popular, cx);
             cx.notify();
         }
     }

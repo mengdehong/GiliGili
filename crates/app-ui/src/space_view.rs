@@ -13,7 +13,7 @@ use app_core::{
     },
 };
 use gpui_kit::{
-    AppContext, Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
+    App, AppContext, Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
     base::input::{InputEvent, InputState},
     component::WindowExt,
 };
@@ -26,16 +26,43 @@ use crate::{
     navigation::chrome::INSET,
     preferences::Settings,
     relations_view::{OwnRelationsTab, RelationsEvent, RelationsView},
-    space_account_view::{SpaceAccountEvent, SpaceAccountView},
+    space_account_view::{Section as AccountSection, SpaceAccountEvent, SpaceAccountView},
     ui::{Load, Palette, Read},
 };
 
 pub enum SpaceEvent {
+    SelectSubpage(SpaceSubpage),
     SignIn,
     Profile(NonZeroU64),
     Content(LinkTarget),
     Favorites(Location),
     Relations(OwnRelationsTab),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum SpaceSubpage {
+    Home,
+    Content {
+        tab: SpaceTab,
+        kind: ContentKind,
+    },
+    Collection {
+        tab: SpaceTab,
+        kind: ContentKind,
+        id: CollectionId,
+        title: String,
+    },
+    Medals,
+    Account(AccountSection),
+}
+
+impl SpaceSubpage {
+    fn for_tab(tab: SpaceTab, sections: &[ContentKind]) -> Self {
+        match (tab, sections.first()) {
+            (SpaceTab::Home, _) | (_, None) => Self::Home,
+            (_, Some(&kind)) => Self::Content { tab, kind },
+        }
+    }
 }
 
 struct Content {
@@ -48,11 +75,11 @@ struct Content {
 }
 
 impl Content {
-    fn new(tab: SpaceTab, kind: ContentKind) -> Self {
+    fn new(tab: SpaceTab, kind: ContentKind, collection: Option<(CollectionId, String)>) -> Self {
         Self {
             tab,
             kind,
-            collection: None,
+            collection,
             keyword: String::new(),
             cursors: vec![None],
             data: Read::Idle,
@@ -114,6 +141,7 @@ pub struct SpaceView {
     viewer: Option<NonZeroU64>,
     profile: Load<Profile>,
     panel: Panel,
+    pending_subpage: Option<SpaceSubpage>,
     relations: Option<ProfileRelations>,
     account: Option<(Entity<SpaceAccountView>, Subscription)>,
     input: Entity<InputState>,
@@ -152,6 +180,7 @@ impl SpaceView {
             viewer: None,
             profile: Load::Loading,
             panel: Panel::Home,
+            pending_subpage: None,
             relations: None,
             account: None,
             input,
@@ -169,6 +198,51 @@ impl SpaceView {
 
     pub fn link(&self) -> SpaceLink {
         self.link
+    }
+
+    pub fn subpage(&self, cx: &App) -> Option<SpaceSubpage> {
+        if !matches!(self.profile, Load::Ready(_)) {
+            return None;
+        }
+        Some(match &self.panel {
+            Panel::Home => SpaceSubpage::Home,
+            Panel::Content(content) => {
+                let Content {
+                    tab,
+                    kind,
+                    collection,
+                    ..
+                } = content;
+                if let Some((id, title)) = collection {
+                    SpaceSubpage::Collection {
+                        tab: *tab,
+                        kind: *kind,
+                        id: *id,
+                        title: title.clone(),
+                    }
+                } else {
+                    SpaceSubpage::Content {
+                        tab: *tab,
+                        kind: *kind,
+                    }
+                }
+            }
+            Panel::Medals(_) => SpaceSubpage::Medals,
+            Panel::Account => SpaceSubpage::Account(self.account.as_ref()?.0.read(cx).section()),
+        })
+    }
+
+    pub fn restore_subpage(
+        &mut self,
+        subpage: SpaceSubpage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.profile, Load::Ready(_)) {
+            self.pending_subpage = Some(subpage);
+        } else if !self.apply_subpage(subpage, window, cx) {
+            self.apply_link(window, cx);
+        }
     }
 
     pub fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -316,14 +390,15 @@ impl SpaceView {
         }
         self.profile = Load::Ready(profile);
         if initial {
-            self.apply_link(window, cx);
+            if let Some(subpage) = self.pending_subpage.take() {
+                self.restore_subpage(subpage, window, cx);
+            } else {
+                self.apply_link(window, cx);
+            }
         }
     }
 
     fn apply_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Load::Ready(profile) = &self.profile else {
-            return;
-        };
         let preferred = match self.link.section {
             SpaceSection::Home => None,
             SpaceSection::Dynamics => Some((SpaceTab::Dynamics, ContentKind::Dynamics)),
@@ -335,65 +410,98 @@ impl SpaceView {
             SpaceSection::Courses => Some((SpaceTab::Courses, ContentKind::Courses)),
         };
         if let Some((tab, kind)) = preferred
-            && profile
-                .tabs
-                .iter()
-                .any(|entry| entry.kind == tab && entry.sections.contains(&kind))
+            && self.apply_subpage(SpaceSubpage::Content { tab, kind }, window, cx)
         {
-            self.open_kind(tab, kind, window, cx);
             return;
         }
-        let default = profile
-            .default_tab
-            .filter(|default| profile.tabs.iter().any(|tab| tab.kind == *default))
-            .or_else(|| profile.tabs.first().map(|tab| tab.kind));
-        if let Some(tab) = default {
-            self.open_tab(tab, window, cx);
-        }
-        self.unavailable_tab = preferred.is_some();
-    }
-
-    fn open_tab(&mut self, kind: SpaceTab, window: &mut Window, cx: &mut Context<Self>) {
         let Load::Ready(profile) = &self.profile else {
             return;
         };
-        let first = profile
-            .tabs
-            .iter()
-            .find(|tab| tab.kind == kind)
-            .and_then(|tab| tab.sections.first())
-            .copied();
-        self.unavailable_tab = false;
-        if kind != SpaceTab::Home
-            && let Some(first) = first
-        {
-            self.open_kind(kind, first, window, cx);
-        } else {
-            self.panel = Panel::Home;
-            cx.notify();
-        }
+        let default = profile
+            .default_tab
+            .and_then(|default| profile.tabs.iter().find(|tab| tab.kind == default))
+            .or_else(|| profile.tabs.first())
+            .map_or(SpaceSubpage::Home, |tab| {
+                SpaceSubpage::for_tab(tab.kind, &tab.sections)
+            });
+        self.apply_subpage(default, window, cx);
+        self.unavailable_tab = preferred.is_some();
+        cx.notify();
     }
 
-    fn open_kind(
+    fn apply_subpage(
+        &mut self,
+        subpage: SpaceSubpage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Load::Ready(profile) = &self.profile else {
+            return false;
+        };
+        let available = match &subpage {
+            SpaceSubpage::Home => true,
+            SpaceSubpage::Content { tab, kind } | SpaceSubpage::Collection { tab, kind, .. } => {
+                profile
+                    .tabs
+                    .iter()
+                    .any(|entry| entry.kind == *tab && entry.sections.contains(kind))
+                    || (*tab == SpaceTab::Home
+                        && profile.previews.iter().any(|(preview, _)| preview == kind))
+            }
+            SpaceSubpage::Medals => profile.medals_visible,
+            SpaceSubpage::Account(_) => self.viewer == Some(self.link.uid),
+        };
+        if !available {
+            return false;
+        }
+        self.unavailable_tab = false;
+        let unchanged = self.subpage(cx).as_ref() == Some(&subpage);
+        if !unchanged {
+            self.scroll.set_offset(Default::default());
+        }
+        match subpage {
+            SpaceSubpage::Account(section) => self.open_account(section, window, cx),
+            _ if unchanged => {}
+            SpaceSubpage::Home => self.panel = Panel::Home,
+            SpaceSubpage::Content { tab, kind } => {
+                self.open_content(tab, kind, None, window, cx);
+            }
+            SpaceSubpage::Collection {
+                tab,
+                kind,
+                id,
+                title,
+            } => {
+                self.open_content(tab, kind, Some((id, title)), window, cx);
+            }
+            SpaceSubpage::Medals => self.load_medals(cx),
+        }
+        cx.notify();
+        true
+    }
+
+    fn open_content(
         &mut self,
         tab: SpaceTab,
         kind: ContentKind,
+        collection: Option<(CollectionId, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.unavailable_tab = false;
-        self.panel = Panel::Content(Content::new(tab, kind));
-        if let Some(label) = search_label(kind) {
+        if collection.is_none()
+            && let Some(label) = search_label(kind)
+        {
             self.input.update(cx, |input, cx| {
                 input.set_placeholder(label, window, cx);
                 input.set_value("", window, cx);
             });
         }
+        self.panel = Panel::Content(Content::new(tab, kind, collection));
         self.load_content(cx);
     }
 
-    fn open_collection(
-        &mut self,
+    fn select_collection(
+        &self,
         tab: SpaceTab,
         kind: ContentKind,
         collection: CollectionId,
@@ -419,10 +527,12 @@ impl SpaceView {
             }));
             return;
         }
-        let mut content = Content::new(tab, kind);
-        content.collection = Some((collection, title.to_owned()));
-        self.panel = Panel::Content(content);
-        self.load_content(cx);
+        cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Collection {
+            tab,
+            kind,
+            id: collection,
+            title: title.to_owned(),
+        }));
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
@@ -495,7 +605,7 @@ impl SpaceView {
         cx.notify();
     }
 
-    fn open_medals(&mut self, cx: &mut Context<Self>) {
+    fn load_medals(&mut self, cx: &mut Context<Self>) {
         let uid = self.link.uid;
         let viewer = self.viewer;
         let api = crate::application(cx);
@@ -515,28 +625,40 @@ impl SpaceView {
         cx.notify();
     }
 
-    fn open_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_account(
+        &mut self,
+        section: AccountSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(uid) = self.viewer.filter(|uid| *uid == self.link.uid) else {
             return;
         };
-        self.account.get_or_insert_with(|| {
+        let (account, _) = self.account.get_or_insert_with(|| {
             let view = cx.new(|cx| {
-                let mut view = SpaceAccountView::new(uid, window, cx);
+                let mut view = SpaceAccountView::new(uid, section, window, cx);
                 view.set_palette(self.palette, cx);
                 view
             });
             let events = cx.subscribe_in(
                 &view,
                 window,
-                |view, _, _: &SpaceAccountEvent, window, cx| {
-                    let client = current_client(crate::application(cx), view.viewer);
-                    view.fetch_profile(client, window, cx);
+                |view, _, event: &SpaceAccountEvent, window, cx| match *event {
+                    SpaceAccountEvent::ProfileChanged => {
+                        let client = current_client(crate::application(cx), view.viewer);
+                        view.fetch_profile(client, window, cx);
+                    }
+                    SpaceAccountEvent::SelectSection(section) => {
+                        if matches!(view.panel, Panel::Account) {
+                            cx.emit(SpaceEvent::SelectSubpage(SpaceSubpage::Account(section)));
+                        }
+                    }
                 },
             );
             (view, events)
         });
+        account.update(cx, |view, cx| view.restore_section(section, window, cx));
         self.panel = Panel::Account;
-        cx.notify();
     }
 }
 

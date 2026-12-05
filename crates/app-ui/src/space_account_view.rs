@@ -20,8 +20,9 @@ use gpui_kit::{
 
 use crate::ui::{self, Load, Palette};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Section {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Section {
+    #[default]
     Profile,
     Privacy,
     Devices,
@@ -125,12 +126,14 @@ enum SectionData {
 
 pub enum SpaceAccountEvent {
     ProfileChanged,
+    SelectSection(Section),
 }
 
 pub struct SpaceAccountView {
     uid: NonZeroU64,
     palette: Palette,
     section: Section,
+    pending_section: Option<Section>,
     data: Load<SectionData>,
     pending: Option<Task<()>>,
     status: Option<String>,
@@ -144,7 +147,12 @@ pub struct SpaceAccountView {
 impl EventEmitter<SpaceAccountEvent> for SpaceAccountView {}
 
 impl SpaceAccountView {
-    pub fn new(uid: NonZeroU64, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        uid: NonZeroU64,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let nickname = cx.new(|cx| InputState::new(window, cx).placeholder("输入昵称"));
         let signature = cx.new(|cx| TextareaState::new(window, cx).placeholder("输入个性签名"));
         let birthday = cx.new(|cx| InputState::new(window, cx).placeholder("YYYY-MM-DD"));
@@ -156,7 +164,8 @@ impl SpaceAccountView {
         let mut view = Self {
             uid,
             palette: Palette::LIGHT,
-            section: Section::Profile,
+            section,
+            pending_section: None,
             data: Load::Loading,
             pending: None,
             status: None,
@@ -166,8 +175,20 @@ impl SpaceAccountView {
             sex: Sex::default(),
             _input_changes: input_changes,
         };
-        view.load(Section::Profile, window, cx);
+        view.load(section, window, cx);
         view
+    }
+
+    pub fn section(&self) -> Section {
+        self.section
+    }
+
+    pub fn restore_section(&mut self, section: Section, window: &Window, cx: &mut Context<Self>) {
+        if self.busy() {
+            self.pending_section = (self.section != section).then_some(section);
+        } else if self.section != section {
+            self.load(section, window, cx);
+        }
     }
 
     pub fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
@@ -202,11 +223,20 @@ impl SpaceAccountView {
             let _ = view.update_in(cx, |this, window, cx| {
                 this.pending = None;
                 finish(this, result, window, cx);
+                this.apply_pending_section(window, cx);
                 cx.notify();
             });
         });
         self.pending = Some(task);
         cx.notify();
+    }
+
+    fn apply_pending_section(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.busy()
+            && let Some(section) = self.pending_section.take()
+        {
+            self.load(section, window, cx);
+        }
     }
 
     fn load(&mut self, section: Section, window: &Window, cx: &mut Context<Self>) {
@@ -348,6 +378,7 @@ impl SpaceAccountView {
                     Ok(Err(_)) => this.status = Some("无法打开头像文件选择器。".into()),
                     _ => {}
                 }
+                this.apply_pending_section(window, cx);
                 cx.notify();
             });
         }));
@@ -625,8 +656,8 @@ impl Render for SpaceAccountView {
                             .when(
                                 !locked && section != candidate,
                                 |button| {
-                                    button.on_click(cx.listener(move |this, _, window, cx| {
-                                        this.load(candidate, window, cx)
+                                    button.on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(SpaceAccountEvent::SelectSection(candidate));
                                     }))
                                 },
                             )

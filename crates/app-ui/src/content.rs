@@ -208,12 +208,9 @@ impl MainView {
         let scale = self.settings.scale();
         let inset = INSET * scale;
         let inner = (width - 2. * inset).max(1.);
-        if let PageContent::Settings {
-            input, sections, ..
-        } = &state.content
-        {
+        if let Page::Settings(section) = page {
             return self
-                .settings_page(input, sections, state, width, palette, window, cx)
+                .settings_page(section, state, width, palette, window, cx)
                 .into_any_element();
         }
         let browse = matches!(

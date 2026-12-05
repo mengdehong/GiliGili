@@ -34,13 +34,14 @@ use crate::ui::settings::{CONTROL_RADIUS, SECTION_PADDING, control_border, hint,
 
 use crate::{
     MainView, PageContent, downloads,
-    navigation::Library,
+    mine::MineSubpage,
+    navigation::{Library, MineTab, Page, Subpage},
     settings_view::DataSettings,
     ui::{self, Palette, page},
 };
 
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
-enum Tab {
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OfflineTab {
     #[default]
     Cached,
     Queue,
@@ -48,7 +49,7 @@ enum Tab {
 
 pub struct CachePage {
     query: Entity<InputState>,
-    tab: Tab,
+    tab: OfflineTab,
     selection: Option<BTreeSet<Key>>,
     inspect: Option<Key>,
     _events: [Subscription; 2],
@@ -89,7 +90,7 @@ impl CachePage {
             });
             RefCell::new(Self {
                 query,
-                tab: Tab::Cached,
+                tab: OfflineTab::default(),
                 selection: None,
                 inspect: None,
                 _events: [changed, queue],
@@ -97,11 +98,11 @@ impl CachePage {
         })
     }
 
-    pub fn show_queue(&mut self) {
-        self.set_tab(Tab::Queue);
+    pub(crate) fn tab(&self) -> OfflineTab {
+        self.tab
     }
 
-    fn set_tab(&mut self, tab: Tab) -> bool {
+    fn set_tab(&mut self, tab: OfflineTab) -> bool {
         if self.tab == tab {
             return false;
         }
@@ -130,7 +131,7 @@ impl CachePathEditor {
     }
 }
 
-impl Tab {
+impl OfflineTab {
     fn includes(self, entry: &Entry) -> bool {
         (self == Self::Cached) == (entry.state == State::Complete)
     }
@@ -143,6 +144,28 @@ enum GroupKey {
 }
 
 impl MainView {
+    pub(crate) fn open_offline_queue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_page_with_subpage(
+            Page::Mine(MineTab::Library(Library::Offline)),
+            Subpage::Mine(MineSubpage::Offline(OfflineTab::Queue)),
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn restore_offline_subpage(&mut self, tab: OfflineTab, cx: &mut Context<Self>) {
+        let Some(page) = self.current_page() else {
+            return;
+        };
+        let PageContent::Offline(cache) = &page.content else {
+            return;
+        };
+        if cache.borrow_mut().set_tab(tab) {
+            page.reset_scroll();
+            cx.notify();
+        }
+    }
+
     pub(crate) fn offline(&self) -> &Rc<RefCell<CachePage>> {
         match &self.current_page().expect("offline page is active").content {
             PageContent::Offline(page) => page,
@@ -185,34 +208,30 @@ impl MainView {
         let tab = cache.tab;
         let cached = entries
             .iter()
-            .filter(|entry| Tab::Cached.includes(entry))
+            .filter(|entry| OfflineTab::Cached.includes(entry))
             .count();
         let tabs = [
-            ("cached-tab", Tab::Cached, format!("已缓存 · {cached}")),
+            (
+                "cached-tab",
+                OfflineTab::Cached,
+                format!("已缓存 · {cached}"),
+            ),
             (
                 "downloading-tab",
-                Tab::Queue,
+                OfflineTab::Queue,
                 format!("下载任务 · {}", entries.len() - cached),
             ),
         ];
         header = header.filter(page::underline_tabs("offline-tabs").children(
             tabs.into_iter().map(|(id, target, label)| {
                 page::underline_tab(id, label, tab == target, palette).on_click(cx.listener(
-                    move |view, _, _, cx| {
-                        if view.offline().borrow_mut().set_tab(target)
-                            && let Some(page) = view.current_page()
-                        {
-                            page.scroll.set_offset(Default::default());
-                        }
-                        if target == Tab::Cached {
-                            downloads::global(cx).update(cx, |queue, cx| queue.check_media(cx));
-                        }
-                        cx.notify();
+                    move |view, _, window, cx| {
+                        view.open_subpage(Subpage::Mine(MineSubpage::Offline(target)), window, cx);
                     },
                 ))
             }),
         ));
-        if tab == Tab::Cached && cached > 0 {
+        if tab == OfflineTab::Cached && cached > 0 {
             let checking = queue.checking_media();
             header = header.tool(
                 page::icon_button(
@@ -265,11 +284,11 @@ impl MainView {
         let list = if visible.is_empty() {
             let (icon, title) = match (query.is_empty(), tab) {
                 (false, _) => (IconName::Search, "没有匹配的缓存"),
-                (true, Tab::Cached) => (IconName::HardDrive, "暂无已缓存媒体"),
-                (true, Tab::Queue) => (IconName::Download, "下载队列为空"),
+                (true, OfflineTab::Cached) => (IconName::HardDrive, "暂无已缓存媒体"),
+                (true, OfflineTab::Queue) => (IconName::Download, "下载队列为空"),
             };
             page::empty_state(icon, title, None, palette)
-        } else if tab == Tab::Queue {
+        } else if tab == OfflineTab::Queue {
             div().flex().flex_col().children(
                 visible
                     .into_iter()
@@ -311,7 +330,10 @@ impl MainView {
         cx: &Context<Self>,
     ) -> Div {
         let mut groups: BTreeMap<(GroupKey, Kind), Vec<&Entry>> = BTreeMap::new();
-        for entry in entries.iter().filter(|entry| Tab::Cached.includes(entry)) {
+        for entry in entries
+            .iter()
+            .filter(|entry| OfflineTab::Cached.includes(entry))
+        {
             groups
                 .entry((group_key(entry), entry.options.kind()))
                 .or_default()
@@ -384,7 +406,7 @@ impl MainView {
     fn cache_batch_actions(
         visible: &[&Entry],
         selection: &BTreeSet<Key>,
-        tab: Tab,
+        tab: OfflineTab,
         busy: bool,
         palette: Palette,
         cx: &Context<Self>,
@@ -405,7 +427,7 @@ impl MainView {
                     .text_color(rgb(palette.muted))
                     .whitespace_nowrap(),
             )
-            .when(tab == Tab::Cached, |actions| {
+            .when(tab == OfflineTab::Cached, |actions| {
                 let keys = selected.clone();
                 actions.child(
                     page::icon_button("batch-cache-update", IconName::RefreshCw, "批量更新")

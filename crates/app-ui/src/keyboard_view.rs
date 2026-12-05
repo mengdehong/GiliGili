@@ -26,7 +26,7 @@ use crate::{
 impl MainView {
     pub(crate) fn shortcut_context(&self) -> &'static str {
         match self.history.current() {
-            Route::List(Page::Section(Destination::Settings), _) => "Global Settings",
+            Route::List(Page::Settings(_), _) => "Global Settings",
             Route::Detail { .. } | Route::Live { .. } => "Global PlayerPage",
             _ => "Global",
         }
@@ -159,18 +159,14 @@ impl MainView {
             Shortcut::Back => self.history.route_at_offset(-1).is_some(),
             Shortcut::Forward => self.history.route_at_offset(1).is_some(),
             Shortcut::ToggleSidebar => self.settings.navigation.layout == NavigationLayout::Sidebar,
-            Shortcut::Search => {
-                !matches!(route, Route::List(Page::Section(Destination::Settings), _))
-            }
+            Shortcut::Search => !matches!(route, Route::List(Page::Settings(_), _)),
             Shortcut::RefreshPage => matches!(
                 route,
                 Route::List(
                     Page::Home(_)
+                        | Page::Messages(_)
                         | Page::Section(
-                            Destination::Live
-                                | Destination::Anime
-                                | Destination::Search
-                                | Destination::Messages
+                            Destination::Live | Destination::Anime | Destination::Search
                         ),
                     _
                 ) | Route::Dynamics { .. }

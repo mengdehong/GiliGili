@@ -25,7 +25,7 @@ use crate::{
 };
 
 use super::{
-    Body, Discussion, DiscussionTab, DynamicsEvent, DynamicsView, Listing, Reader, Screen,
+    Body, Discussion, DiscussionTab, DynamicsEvent, DynamicsView, FeedTab, Listing, Reader, Screen,
     actions::ReactionKind, compose::ComposeMode,
 };
 
@@ -221,7 +221,10 @@ impl DynamicsView {
 
     pub(crate) fn toolbar_tabs(&self, entity: &Entity<Self>) -> Vec<ToolbarTab> {
         let Body::Feed {
-            listing, picker, ..
+            tab,
+            listing,
+            picker,
+            ..
         } = &self.body
         else {
             return Vec::new();
@@ -231,20 +234,16 @@ impl DynamicsView {
         }
         let followed = *picker || matches!(listing.source, Source::Followed(_));
         let mut tabs = [
-            (Source::All, "全部"),
-            (Source::Video, "投稿"),
-            (Source::Pgc, "番剧"),
+            (FeedTab::All, "全部"),
+            (FeedTab::Video, "投稿"),
+            (FeedTab::Pgc, "番剧"),
         ]
         .into_iter()
-        .map(|(source, label)| {
+        .map(|(target, label)| {
             let entity = entity.downgrade();
-            ToolbarTab::new(
-                label,
-                !followed && source == listing.source,
-                move |_, _, cx| {
-                    let _ = entity.update(cx, |view, cx| view.choose_feed(source, None, cx));
-                },
-            )
+            ToolbarTab::new(label, !followed && target == *tab, move |_, _, cx| {
+                let _ = entity.update(cx, |_, cx| cx.emit(DynamicsEvent::SelectFeed(target)));
+            })
         })
         .collect::<Vec<_>>();
         let entity = entity.downgrade();
@@ -360,6 +359,7 @@ impl DynamicsView {
                 picker,
                 followed,
                 person,
+                ..
             } => div()
                 .flex()
                 .flex_col()

@@ -23,9 +23,10 @@ use gpui_kit::{
 
 use crate::{
     InterfaceFonts, MainView,
+    browse_nav::BrowseSubpage,
     content::{CardGrid, PaginationTrigger, browse_sections},
     gallery::{VideoCardMenu, VideoCreator},
-    navigation::{HomeTab, Page},
+    navigation::{HomeTab, Page, Subpage},
     preferences::feed::FeedPrefs,
     shortcuts::GridCommand,
     ui::{
@@ -73,12 +74,14 @@ impl MainView {
                     }
                     HomeTab::Popular => {
                         let active = self.home_feed().borrow().popular;
-                        if let Some(category) = super::super::adjacent_category(
-                            &[Popular::Videos, Popular::Weekly, Popular::Classics],
-                            active,
-                            direction,
-                        ) {
-                            self.select_popular(category, cx);
+                        if let Some(category) =
+                            super::super::adjacent_category(&Popular::ALL, active, direction)
+                        {
+                            self.open_subpage(
+                                Subpage::Browse(BrowseSubpage::Popular(category)),
+                                window,
+                                cx,
+                            );
                         }
                     }
                     _ => return false,
@@ -317,8 +320,12 @@ impl MainView {
                 palette,
             )
             .on_click(cx.listener(move |view, _, window, cx| {
-                view.open_page(Page::Home(HomeTab::Popular), window, cx);
-                view.select_popular(page, cx);
+                let tab = Subpage::Browse(BrowseSubpage::Popular(page));
+                if ranking {
+                    view.open_page_with_subpage(Page::Home(HomeTab::Popular), tab, window, cx);
+                } else {
+                    view.open_subpage(tab, window, cx);
+                }
             }))
         };
         div()

@@ -1,6 +1,7 @@
 mod blacklist;
 
 pub(crate) use blacklist::Blacklist;
+use blacklist::BlacklistTab;
 
 use app_core::{RequestError, accounts::Purpose, links::SpaceLink};
 use gpui_kit::{
@@ -20,13 +21,13 @@ use gpui_kit::{
 use crate::{
     MainView, PageContent, PageState, Settings,
     account_view::{self, AccountChanges},
-    favorites_view::Location,
+    favorites_view::{FavoritesTab, Location},
     library_view::LibraryList,
     navigation::{
-        Library, MineTab, Page, Route,
+        Library, MineTab, Page, Route, Subpage,
         chrome::{INSET, content_width},
     },
-    offline_view::CachePage,
+    offline_view::{CachePage, OfflineTab},
     relations_view::{OwnRelationsTab, RelationsEvent, RelationsView},
     space_view::SpaceView,
     ui::{
@@ -35,6 +36,35 @@ use crate::{
         secondary_sidebar,
     },
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MineSubpage {
+    Connections(OwnRelationsTab),
+    Favorites(FavoritesTab),
+    Offline(OfflineTab),
+    Blacklist(BlacklistTab),
+}
+
+impl MineSubpage {
+    pub(crate) fn page(self) -> MineTab {
+        match self {
+            Self::Connections(_) => MineTab::Connections,
+            Self::Favorites(_) => MineTab::Library(Library::Favorites),
+            Self::Offline(_) => MineTab::Library(Library::Offline),
+            Self::Blacklist(_) => MineTab::Blacklist,
+        }
+    }
+
+    pub(crate) fn default_for(page: MineTab) -> Option<Self> {
+        Some(match page {
+            MineTab::Connections => Self::Connections(OwnRelationsTab::default()),
+            MineTab::Library(Library::Favorites) => Self::Favorites(FavoritesTab::default()),
+            MineTab::Library(Library::Offline) => Self::Offline(OfflineTab::default()),
+            MineTab::Blacklist => Self::Blacklist(BlacklistTab::default()),
+            _ => return None,
+        })
+    }
+}
 
 pub(crate) struct Layout {
     tab: MineTab,
@@ -73,7 +103,7 @@ enum AccountPageView {
     },
     Connections {
         view: Entity<RelationsView>,
-        _events: Subscription,
+        _events: [Subscription; 2],
     },
 }
 
@@ -100,6 +130,60 @@ impl Settings {
 }
 
 impl MainView {
+    pub(crate) fn mine_subpage(&self, cx: &Context<Self>) -> Option<MineSubpage> {
+        let Route::List(Page::Mine(tab), page) = self.history.current() else {
+            return None;
+        };
+        match (tab, &page.content) {
+            (MineTab::Connections, _) => Some(MineSubpage::Connections(
+                self.mine_connections()
+                    .and_then(|view| view.read(cx).own_tab())
+                    .unwrap_or_else(|| self.connection_tab()),
+            )),
+            (MineTab::Library(Library::Favorites), PageContent::Favorites { view, .. }) => {
+                Some(MineSubpage::Favorites(view.read(cx).tab()))
+            }
+            (MineTab::Library(Library::Offline), PageContent::Offline(cache)) => {
+                Some(MineSubpage::Offline(cache.borrow().tab()))
+            }
+            (MineTab::Blacklist, _) => Some(MineSubpage::Blacklist(self.blacklist.tab())),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn restore_mine_subpage(
+        &mut self,
+        tab: MineSubpage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.history.current(), Route::List(Page::Mine(page), _) if *page == tab.page())
+        {
+            return;
+        }
+        match tab {
+            MineSubpage::Connections(tab) => {
+                if let Some(view) = self.mine_connections() {
+                    view.update(cx, |view, cx| view.select_own_tab(tab, cx));
+                }
+            }
+            MineSubpage::Favorites(tab) => {
+                if let Some(view) = self.current_favorites() {
+                    view.update(cx, |view, cx| view.set_tab(tab, cx));
+                }
+            }
+            MineSubpage::Offline(tab) => self.restore_offline_subpage(tab, cx),
+            MineSubpage::Blacklist(tab) => self.restore_blacklist_subpage(tab, window, cx),
+        }
+    }
+
+    fn connection_tab(&self) -> OwnRelationsTab {
+        match self.history.subpage() {
+            Some(Subpage::Mine(MineSubpage::Connections(tab))) => tab,
+            _ => OwnRelationsTab::default(),
+        }
+    }
+
     pub(crate) fn mine_content(
         tab: MineTab,
         window: &mut Window,
@@ -142,6 +226,7 @@ impl MainView {
         let PageContent::MineAccount(account) = &page.content else {
             return;
         };
+        let connection_tab = self.connection_tab();
         let revision = AccountChanges::revision(cx, Purpose::Main);
         let mut account = account.borrow_mut();
         let replace = account
@@ -160,23 +245,34 @@ impl MainView {
                     }
                     _ => {
                         let view = cx.new(|cx| {
-                            RelationsView::for_connections(
-                                uid,
-                                OwnRelationsTab::Following,
-                                window,
-                                cx,
-                            )
+                            RelationsView::for_connections(uid, connection_tab, window, cx)
                         });
-                        let events =
-                            cx.subscribe_in(&view, window, |view, sender, event, window, cx| {
+                        let events = cx.subscribe_in(
+                            &view,
+                            window,
+                            |view, sender, event: &RelationsEvent, window, cx| {
                                 if view.mine_connections().as_ref() == Some(sender) {
                                     let RelationsEvent::OpenSpace(uid) = *event;
                                     view.open_space(SpaceLink::home(uid), window, cx);
                                 }
-                            });
+                            },
+                        );
+                        let tabs = cx.subscribe_in(
+                            &view,
+                            window,
+                            |view, sender, tab: &OwnRelationsTab, window, cx| {
+                                if view.mine_connections().as_ref() == Some(sender) {
+                                    view.open_subpage(
+                                        Subpage::Mine(MineSubpage::Connections(*tab)),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            },
+                        );
                         AccountPageView::Connections {
                             view,
-                            _events: events,
+                            _events: [events, tabs],
                         }
                     }
                 })
@@ -193,7 +289,10 @@ impl MainView {
                     view.update(cx, |view, cx| view.activate(window, cx));
                 }
                 AccountPageView::Connections { view, .. } => {
-                    view.update(cx, |view, cx| view.activate(cx));
+                    view.update(cx, |view, cx| {
+                        view.select_own_tab(connection_tab, cx);
+                        view.activate(cx);
+                    });
                 }
             }
         }
@@ -229,10 +328,12 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_page(Page::Mine(MineTab::Connections), window, cx);
-        if let Some(connections) = self.mine_connections() {
-            connections.update(cx, |view, cx| view.select_own_tab(tab, cx));
-        }
+        self.open_page_with_subpage(
+            Page::Mine(MineTab::Connections),
+            Subpage::Mine(MineSubpage::Connections(tab)),
+            window,
+            cx,
+        );
     }
 
     pub(crate) fn mine_page(
