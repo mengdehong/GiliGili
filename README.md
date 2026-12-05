@@ -35,7 +35,7 @@ GiliGili 是一个用 Rust 和 GPUI 构建的第三方哔哩哔哩桌面客户�
 
 GiliGili 是出于个人兴趣开发的第三方哔哩哔哩客户端，供学习、研究和测试使用。使用时请遵守适用法律和平台规则。[哔哩哔哩用户使用协议](https://www.bilibili.com/blackboard/account-useragreement.html)
 
-客户端展示的视频、直播、弹幕等内容的相关权利归各自的权利人所有。软件按 MIT 许可证提供。[MIT 许可证全文](LICENSE)
+客户端展示的视频、直播、弹幕等内容的相关权利归各自的权利人所有。软件按 [MIT 许可证](LICENSE) 提供。
 
 ## 致谢
 
