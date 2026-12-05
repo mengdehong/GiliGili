@@ -63,7 +63,7 @@ pub struct WindowPrefs {
 impl Default for WindowPrefs {
     fn default() -> Self {
         Self {
-            system_titlebar: true,
+            system_titlebar: false,
             tray: false,
             close: if cfg!(target_os = "macos") {
                 CloseBehavior::KeepRunning
@@ -249,7 +249,7 @@ impl<T: DesktopView> Desktop<T> {
         let (defaults, decorations) = if desktop.prefs.uses_system_titlebar() {
             (WindowOptions::default(), WindowDecorations::Server)
         } else {
-            (TitleBar::window_options(), WindowDecorations::Client)
+            (TitleBar::window_options(), WindowDecorations::Automatic)
         };
         let mut options = WindowOptions {
             window_bounds: Some(bounds),

@@ -728,7 +728,8 @@ impl MainView {
             .h(px(TOP_HEIGHT * self.settings.scale()))
             .bg(rgb(palette.chrome))
             .border_b_1()
-            .border_color(rgb(palette.border));
+            .border_color(rgb(palette.border))
+            .window_controls_divider(rgb(palette.border));
         if cfg!(any(target_os = "linux", target_os = "macos")) {
             titlebar.pl(inset)
         } else {

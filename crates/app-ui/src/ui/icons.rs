@@ -197,7 +197,7 @@ icons! {
     "volume-x" => "sound-off",
     "warning-circle" => "warning-circle",
     "window-close" => "xmark",
-    "window-maximize" => "maximize",
+    "window-maximize" => "square",
     "window-minimize" => "minus",
     "window-restore" => "copy",
     "x" => "xmark",
