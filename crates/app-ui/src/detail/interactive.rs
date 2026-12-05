@@ -8,7 +8,10 @@ use app_core::{
     links::Bvid,
 };
 
-use crate::ui::{self, Load};
+use crate::{
+    playback::update_in_owner_window,
+    ui::{self, Load},
+};
 use media_core::playback::{Command, Phase, Start, Status};
 
 use super::{DetailView, Playback};
@@ -115,7 +118,7 @@ impl DetailView {
                 .background_executor()
                 .spawn(async move { api.interactive().interaction(bvid, cid) })
                 .await;
-            let _ = view.update_in(cx, |view, window, cx| {
+            let _ = update_in_owner_window(&view, cx, |view, window, cx| {
                 view.interaction.request = None;
                 match result {
                     Ok((graph, node)) => {
@@ -256,7 +259,7 @@ impl DetailView {
                     (graph, result)
                 })
                 .await;
-            let _ = view.update_in(cx, |view, window, cx| {
+            let _ = update_in_owner_window(&view, cx, |view, window, cx| {
                 view.interaction.request = None;
                 match result {
                     Ok(node) => {

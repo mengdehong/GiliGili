@@ -10,7 +10,7 @@ pub(crate) use platform::media_session::{Command, Playback};
 use platform::media_session::{self, Snapshot, Source};
 
 use media_core::playback::{AudioGate, Mode, Phase, Player, Status};
-use crate::preferences::media::WindowAudio;
+use crate::{playback::update_in_owner_window, preferences::media::WindowAudio};
 
 #[derive(Clone, Copy, PartialEq, Eq, gpui_kit::Action)]
 #[action(no_json)]
@@ -386,10 +386,10 @@ impl Track {
                 if !selected {
                     continue;
                 }
-                if view
-                    .update_in(cx, |view, window, cx| handle(view, command, window, cx))
-                    .is_err()
-                {
+                let dispatched = update_in_owner_window(&view, cx, |view, window, cx| {
+                    handle(view, command, window, cx);
+                });
+                if dispatched.is_err() {
                     break;
                 }
             }

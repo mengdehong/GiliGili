@@ -1,11 +1,19 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    Context, Div, Entity, ObjectFit, Pixels, RenderImage, Size, Window, div, img, prelude::*, px,
-    size,
+    AsyncWindowContext, Context, Div, Entity, ObjectFit, Pixels, RenderImage, Size, WeakEntity,
+    Window, div, img, prelude::*, px, size,
 };
 use media_core::playback::{BgraImage, Frame, PictureFit, Player, SharedFrame};
 use smallvec::smallvec;
+
+pub(crate) fn update_in_owner_window<T: 'static, R>(
+    view: &WeakEntity<T>,
+    cx: &mut AsyncWindowContext,
+    update: impl FnOnce(&mut T, &mut Window, &mut Context<T>) -> R,
+) -> gpui_kit::Result<R> {
+    cx.update(|window, cx| view.update(cx, |view, cx| update(view, window, cx)))?
+}
 
 #[derive(Clone)]
 pub(crate) struct RenderedFrame {

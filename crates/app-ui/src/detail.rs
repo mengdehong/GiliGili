@@ -54,7 +54,7 @@ use app_core::{
     streams::StreamOptions,
 };
 
-use crate::playback::{VideoFrame, render_frame};
+use crate::playback::{VideoFrame, render_frame, update_in_owner_window};
 
 use crate::{
     Incognito, LocalHistory,
@@ -911,7 +911,7 @@ impl DetailView {
                     }
                 })
                 .await;
-            let _ = view.update_in(cx, |view, window, cx| {
+            let _ = update_in_owner_window(&view, cx, |view, window, cx| {
                 match media {
                     Ok((media, last_part)) => {
                         let mut start = start;
@@ -1035,10 +1035,10 @@ impl DetailView {
                     initial: start,
                     _updates: cx.spawn_in(window, async move |view, cx| {
                         while let Some(update) = updates.next().await {
-                            if view
-                                .update_in(cx, |view, window, cx| view.receive(update, window, cx))
-                                .is_err()
-                            {
+                            let received = update_in_owner_window(&view, cx, |view, window, cx| {
+                                view.receive(update, window, cx);
+                            });
+                            if received.is_err() {
                                 break;
                             }
                         }

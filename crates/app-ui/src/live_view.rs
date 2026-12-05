@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 use media_core::playback::{PictureFit, VideoOptions};
 
-use crate::playback::VideoFrame;
+use crate::playback::{VideoFrame, update_in_owner_window};
 
 use crate::{
     CurrentSettings,
@@ -545,7 +545,7 @@ impl LiveView {
                         Ok::<_, RequestError>((room, account))
                     })
                     .await;
-                let _ = view.update_in(cx, |view, window, cx| {
+                let _ = update_in_owner_window(&view, cx, |view, window, cx| {
                     let State::Loading { paused, retry, .. } = view.state else {
                         return;
                     };
@@ -637,7 +637,7 @@ impl LiveView {
             paused,
             _updates: cx.spawn_in(window, async move |view, cx| {
                 while let Some(update) = updates.next().await {
-                    let advanced = view.update_in(cx, |view, window, cx| {
+                    let advanced = update_in_owner_window(&view, cx, |view, window, cx| {
                         view.update_playback(update, retry, window, cx)
                     });
                     if !matches!(advanced, Ok(true)) {
