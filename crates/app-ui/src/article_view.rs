@@ -24,7 +24,7 @@ use gpui_kit::{
 use url::Url;
 
 use crate::{
-    OpenSpace, ShareMessage,
+    OpenContentLink, OpenSpace, ShareMessage,
     account_view::AccountChanges,
     comments::{CommentCountChanged, CommentsView},
     dynamics_view::{
@@ -34,10 +34,6 @@ use crate::{
     gallery::{OpenLightbox, PicturePresentation},
     ui::{self, Palette, Read},
 };
-
-#[derive(gpui_kit::Action, Clone, PartialEq)]
-#[action(no_json)]
-pub(crate) struct OpenArticleLink(pub(crate) Url);
 
 pub(crate) enum ArticleEvent {
     Comments(Content, Url),
@@ -702,7 +698,7 @@ fn text_block(index: usize, kind: TextKind, spans: &[ArticleSpan], palette: Pale
         .child(TextView::html(("article-text", index), html).on_link_click(
             |link, _, window, cx| {
                 if let Ok(url) = Url::parse(link) {
-                    window.dispatch_action(Box::new(OpenArticleLink(url)), cx);
+                    window.dispatch_action(Box::new(OpenContentLink(url)), cx);
                 }
             },
         ))

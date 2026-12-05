@@ -3,7 +3,7 @@ use std::{num::NonZeroU64, time::Duration};
 use app_core::{
     comments::Source as CommentSource,
     dynamics::{MediaKind, MediaTarget, Reservation, ReservationControl, ReservationToggle},
-    links::CommentAnchor,
+    links::{CommentAnchor, LinkTarget},
 };
 use chrono::{DateTime, Local};
 use serde_json::{Value, json};
@@ -172,7 +172,7 @@ fn reservation(card: &Value) -> Option<Reservation> {
     let button_number =
         |key: &str| number(&button[key]).and_then(|value| u32::try_from(value).ok());
     let control = if let Some(url) =
-        first_text(&[&button["jump_url"], &card["jump_url"]]).and_then(web_url)
+        first_text(&[&button["jump_url"], &card["jump_url"]]).and_then(content_url)
     {
         ReservationControl::Link {
             url,
@@ -354,7 +354,7 @@ fn segment(node: &Value) -> Option<Segment> {
     }
     let label = first_text(&[&node["text"], &node["orig_text"]])?;
     let id = ident(&node["rid"]);
-    let url = text(&node["jump_url"]).and_then(web_url);
+    let url = text(&node["jump_url"]).and_then(content_url);
     match kind {
         "RICH_TEXT_NODE_TYPE_VOTE" => None,
         "RICH_TEXT_NODE_TYPE_LOTTERY" => Some(Segment::Lottery {
@@ -396,7 +396,7 @@ fn segment(node: &Value) -> Option<Segment> {
         "RICH_TEXT_NODE_TYPE_BV" | "RICH_TEXT_NODE_TYPE_AV" => {
             link(label, url.or_else(|| video_url(&node["rid"], &node["rid"])))
         }
-        _ => link(label, url.or_else(|| web_url(label))),
+        _ => link(label, url.or_else(|| content_url(label))),
     }
 }
 
@@ -487,7 +487,7 @@ fn media(major: &Value, extra: &Value, author: Option<&Person>) -> Option<Media>
 }
 
 fn original_media(item: &Value, id: DynamicId) -> Option<Media> {
-    let url = text(&item["basic"]["jump_url"]).and_then(web_url)?;
+    let url = text(&item["basic"]["jump_url"]).and_then(content_url)?;
     let target = if matches!(
         item["type"].as_str(),
         Some("DYNAMIC_TYPE_DRAW" | "DYNAMIC_TYPE_WORD" | "DYNAMIC_TYPE_FORWARD")
@@ -517,7 +517,7 @@ fn media_card(card: &Value, fallback: Option<Url>) -> Option<Media> {
         &card["desc"],
     ])?;
     let url = first_text(&[&card["jump_url"], &card["button"]["jump_url"]])
-        .and_then(web_url)
+        .and_then(content_url)
         .or(fallback);
     let game = card["desc1"] == "游戏"
         || url
@@ -613,6 +613,17 @@ fn video_url(bvid: &Value, aid: &Value) -> Option<Url> {
         return web_url(&format!("{SITE}video/{bvid}"));
     }
     web_url(&format!("{SITE}video/av{}", ident(aid)?))
+}
+
+fn content_url(raw: &str) -> Option<Url> {
+    if let Some(url) = web_url(raw) {
+        return Some(url);
+    }
+    if let Some(LinkTarget::Short(url)) = LinkTarget::from_web(raw) {
+        return Some(url);
+    }
+    LinkTarget::parse_app_url(raw)?;
+    Url::parse(raw).ok()
 }
 
 fn web_url(raw: &str) -> Option<Url> {
@@ -711,6 +722,26 @@ mod tests {
         let original = forwarded.original.unwrap();
         assert!(original.commercial);
         assert!(original.original.unwrap().commercial);
+    }
+
+    #[test]
+    fn preserves_supported_app_jump_urls_in_rich_content() {
+        let app = "bilibili://video/123?p=2&t=37";
+        let node = |url| {
+            json!({
+                "type": "RICH_TEXT_NODE_TYPE_WEB",
+                "text": "相关视频",
+                "jump_url": url,
+            })
+        };
+        assert!(matches!(
+            segment(&node(app)),
+            Some(Segment::Link { url, .. }) if url.as_str() == app
+        ));
+        assert!(matches!(
+            segment(&node("bilibili://unsupported/123")),
+            Some(Segment::Text(_))
+        ));
     }
 
     #[test]

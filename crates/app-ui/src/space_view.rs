@@ -440,6 +440,12 @@ impl SpaceView {
         };
         let available = match &subpage {
             SpaceSubpage::Home => true,
+            SpaceSubpage::Collection {
+                tab: SpaceTab::Uploads,
+                kind: ContentKind::Collections,
+                id: CollectionId::Series(_),
+                ..
+            } => true,
             SpaceSubpage::Content { tab, kind } | SpaceSubpage::Collection { tab, kind, .. } => {
                 profile
                     .tabs

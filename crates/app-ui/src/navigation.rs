@@ -1,4 +1,5 @@
 pub(crate) mod chrome;
+pub(crate) mod links;
 mod subpages;
 pub(crate) mod swipe;
 

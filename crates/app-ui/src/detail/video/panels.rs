@@ -37,9 +37,8 @@ use gpui_kit::{
 use qrcode::QrCode;
 
 use crate::{
-    LocalHistory, ShareMessage,
+    LocalHistory, OpenContentLink, ShareMessage,
     account_view::AccountChanges,
-    article_view::OpenArticleLink,
     gallery::{VideoCardMenu, VideoCreator},
     ui::{self, Load},
 };
@@ -1825,7 +1824,7 @@ impl DetailView {
                     .children((!byline.is_empty()).then(|| self.video_caption(&byline)))
                     .on_click(move |_, window, cx| {
                         let url = ArticleSource::Read(id).url();
-                        window.dispatch_action(Box::new(OpenArticleLink(url)), cx);
+                        window.dispatch_action(Box::new(OpenContentLink(url)), cx);
                     })
             });
             div()

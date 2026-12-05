@@ -16,14 +16,14 @@ use gpui_kit::{
 
 use app_core::{
     history::SearchHint,
-    links::{FavoriteFolderLink, LinkTarget, SpaceLink},
+    links::LinkTarget,
     search::{Category, SearchItem},
 };
 
 use crate::{
     content::list_playback_buttons,
     gallery::{VideoCardMenu, VideoCreator},
-    navigation::chrome::ToolbarButton,
+    navigation::{chrome::ToolbarButton, links::NativePageLink},
     ui,
 };
 use url::Url;
@@ -44,46 +44,40 @@ impl Render for SearchView {
             24. * scale
         });
         let uid = numeric_uid(self.input.read(cx).value().trim());
-        let feedback = (uid.is_some() || self.link_request.is_some() || self.notice.is_some())
-            .then(|| {
-                div()
-                    .flex_none()
-                    .bg(rgb(self.palette.surface))
-                    .border_b_1()
-                    .border_color(rgb(self.palette.border))
-                    .px(inset)
-                    .py_2()
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(1280. * scale))
-                            .mx_auto()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .children(uid.map(|uid| {
-                                div().flex().child(
-                                    ui::button("open-uid", "打开 UID 主页", false).on_click(
-                                        cx.listener(move |view, _, _, cx| {
-                                            view.open_target(
-                                                LinkTarget::Page(LinkTarget::user_home(uid)),
-                                                None,
-                                                None,
-                                                false,
-                                                cx,
-                                            );
-                                        }),
-                                    ),
-                                )
-                            }))
-                            .children(
-                                self.link_request
-                                    .as_ref()
-                                    .map(|_| self.note("正在解析短链接…")),
+        let feedback = (uid.is_some() || self.notice.is_some()).then(|| {
+            div()
+                .flex_none()
+                .bg(rgb(self.palette.surface))
+                .border_b_1()
+                .border_color(rgb(self.palette.border))
+                .px(inset)
+                .py_2()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(1280. * scale))
+                        .mx_auto()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .children(uid.map(|uid| {
+                            div().flex().child(
+                                ui::button("open-uid", "打开 UID 主页", false).on_click(
+                                    cx.listener(move |view, _, _, cx| {
+                                        view.open_target(
+                                            LinkTarget::Page(LinkTarget::user_home(uid)),
+                                            None,
+                                            None,
+                                            false,
+                                            cx,
+                                        );
+                                    }),
+                                ),
                             )
-                            .children(self.notice.as_ref().map(|notice| self.note(notice.clone()))),
-                    )
-            });
+                        }))
+                        .children(self.notice.as_ref().map(|notice| self.note(notice.clone()))),
+                )
+        });
         let suggestions = &self.suggestions.words;
         let body = match &self.results {
             Some(results) => self.results_panel(results, cx).into_any_element(),
@@ -555,11 +549,7 @@ impl SearchView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let external = matches!(&item.target, LinkTarget::Page(url)
-            if crate::PlaybackLink::from_url(url).is_none()
-                && FavoriteFolderLink::from_url(url).is_none()
-                && app_core::article::ArticleSource::from_url(url).is_none()
-                && SpaceLink::from_url(url).is_none()
-                && app_core::comments::Source::from_url(url).is_none());
+            if NativePageLink::from_url(url).is_none());
         let width = self.grid.width;
         let stacked = width < 320.;
         let accent = self.palette.accent;

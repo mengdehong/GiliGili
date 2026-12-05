@@ -335,13 +335,27 @@ impl DynamicsView {
                     }),
                 )
             }
-            Body::Topic { topic, .. } => row.child(heading(format!("#{}#", topic.name))).child(
-                flow()
-                    .child(self.refresh_button(cx))
-                    .child(self.compose_button(Some(topic.clone()), busy, cx)),
-            ),
+            Body::Topic { topic, .. } => row
+                .child(heading(if topic.name.is_empty() {
+                    "话题".into()
+                } else {
+                    format!("#{}#", topic.name)
+                }))
+                .child(
+                    flow()
+                        .child(self.refresh_button(cx))
+                        .child(self.compose_button(
+                            Some(topic.clone()),
+                            busy || topic.name.is_empty(),
+                            cx,
+                        )),
+                ),
             Body::Folded(topic, _) => row
-                .child(heading(format!("#{}# 折叠的动态", topic.name)))
+                .child(heading(if topic.name.is_empty() {
+                    "折叠的动态".into()
+                } else {
+                    format!("#{}# 折叠的动态", topic.name)
+                }))
                 .child(self.refresh_button(cx)),
             Body::Post(..) => row.child(heading("动态详情")).child(
                 ui::page::icon_button("dynamic-refresh", IconName::RefreshCw, "刷新")

@@ -25,7 +25,6 @@ mod video;
 use std::{
     num::{NonZeroU32, NonZeroU64},
     path::{Path, PathBuf},
-    sync::LazyLock,
     time::{Duration, Instant},
 };
 
@@ -57,8 +56,9 @@ use app_core::{
 use crate::playback::{VideoFrame, render_frame, update_in_owner_window};
 
 use crate::{
-    Incognito, LocalHistory,
+    Incognito, LocalHistory, OpenContentLink,
     comments::CommentsView,
+    content_links,
     download_panel::DownloadPanel,
     media_session::{
         self, Command as MediaCommand, MenuAction, MenuControls, MenuItemState, TrackCommand,
@@ -2144,7 +2144,7 @@ impl DetailView {
 
         let view = cx.weak_entity();
         let open_link = view.clone();
-        let body = if let Some(markup) = description_markup(description) {
+        let body = if let Some(markup) = content_links::description_markup(description) {
             TextView::html("description-text", markup)
                 .selectable(true)
                 .on_link_click(move |link, _, window, cx| {
@@ -2154,11 +2154,8 @@ impl DetailView {
                     {
                         let _ = open_link
                             .update(cx, |view, cx| view.seek_to_timestamp(seconds, window, cx));
-                    } else if let Ok(url) = url::Url::parse(link) {
-                        window.dispatch_action(
-                            Box::new(crate::article_view::OpenArticleLink(url)),
-                            cx,
-                        );
+                    } else if let Some(url) = content_links::parse(link) {
+                        window.dispatch_action(Box::new(OpenContentLink(url)), cx);
                     }
                 })
                 .into_any_element()
@@ -2580,68 +2577,6 @@ fn local_title(path: &Path) -> String {
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
         .into_owned()
-}
-
-fn description_markup(description: &str) -> Option<String> {
-    static LINKS: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(
-            r#"(?i:https?://)[^\s<>"'，。！？；：、）】》]+|[0-9]{1,3}:(?:[0-5][0-9]:)?[0-5][0-9]"#,
-        )
-        .expect("valid description link pattern")
-    });
-    let escaped = |text: &str| {
-        text.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
-    };
-    let mut html = String::from("<p>");
-    let mut end = 0;
-    for part in LINKS.find_iter(description) {
-        let text = part.as_str();
-        let (label, href) = if text.contains("://") {
-            let label = text.trim_end_matches(['.', ',', '!', '?', ';', ')', ']', '}']);
-            let Ok(url) = url::Url::parse(label) else {
-                continue;
-            };
-            if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
-                continue;
-            }
-            (label, String::from(url))
-        } else {
-            let in_number = |character: char| character.is_ascii_digit() || character == ':';
-            if description[..part.start()]
-                .chars()
-                .next_back()
-                .is_some_and(in_number)
-                || description[part.end()..]
-                    .chars()
-                    .next()
-                    .is_some_and(in_number)
-            {
-                continue;
-            }
-            let Some(seconds) = text.split(':').try_fold(0_u64, |seconds, value| {
-                Some(seconds * 60 + value.parse::<u64>().ok()?)
-            }) else {
-                continue;
-            };
-            (text, format!("#time-{seconds}"))
-        };
-        html.push_str(&escaped(&description[end..part.start()]).replace('\n', "<br>"));
-        html.push_str(&format!(
-            "<a href=\"{}\">{}</a>",
-            escaped(&href),
-            escaped(label)
-        ));
-        end = part.start() + label.len();
-    }
-    if end == 0 {
-        return None;
-    }
-    html.push_str(&escaped(&description[end..]).replace('\n', "<br>"));
-    html.push_str("</p>");
-    Some(html)
 }
 
 fn timestamp(seconds: f64) -> String {

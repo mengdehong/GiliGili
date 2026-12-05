@@ -5,6 +5,7 @@ mod browser;
 mod browse_nav;
 mod comments;
 mod content;
+mod content_links;
 mod desktop;
 mod detail;
 mod diagnostics;
@@ -63,14 +64,14 @@ use app_core::{
     Application, Episode, VideoCard,
     article::ArticleSource,
     comments::Source as CommentSource,
-    dynamics::{AlbumId, DetailTarget, DynamicId},
+    dynamics::{DetailTarget, DynamicId},
     favorites::SubscriptionId,
-    links::{Bvid, CommentAnchor, FavoriteFolderLink, LinkTarget, SpaceLink, VideoId, VideoLink},
+    links::{Bvid, CommentAnchor, LinkTarget, SpaceLink, VideoId, VideoLink},
     messages::ShareCard,
     offline::{Key, MediaAvailability},
-    pgc::{Season, SeasonLink},
+    pgc::Season,
 };
-use article_view::{ArticleEvent, ArticleView, OpenArticleLink};
+use article_view::{ArticleEvent, ArticleView};
 use comments::CommentsView;
 use content::HomeFeeds;
 use detail::{DanmakuPreferences, DetailView, OpenRelated, SearchText, SeasonEvent};
@@ -86,6 +87,7 @@ use messages_view::{MessageEvent, MessagesView};
 use navigation::{
     Destination, History, HomeTab, Library, MessageTab, MineTab, Page, Route, Subpage,
     chrome::Sidebar,
+    links::{LinkPlayback, PlaybackLink},
     swipe::{HistorySwipe, SwipeCue},
 };
 use offline_view::CachePage;
@@ -170,26 +172,15 @@ struct OpenSpace(SpaceLink);
 
 #[derive(gpui_kit::Action, Clone, PartialEq)]
 #[action(no_json)]
+pub(crate) struct OpenContentLink(pub(crate) url::Url);
+
+#[derive(gpui_kit::Action, Clone, PartialEq)]
+#[action(no_json)]
 pub(crate) struct ShareMessage(pub(crate) ShareCard);
 
 #[derive(gpui_kit::Action, Clone, PartialEq)]
 #[action(no_json)]
 pub(crate) struct MessageUser(pub(crate) NonZeroU64, pub(crate) String);
-
-#[derive(Clone)]
-pub(crate) enum PlaybackLink {
-    Live(NonZeroU64),
-    Season(SeasonLink, Option<Duration>),
-}
-
-impl PlaybackLink {
-    fn from_url(url: &url::Url) -> Option<Self> {
-        live_view::room_from_url(url).map(Self::Live).or_else(|| {
-            SeasonLink::from_url(url)
-                .map(|link| Self::Season(link, VideoLink::playback_offset(url)))
-        })
-    }
-}
 
 struct LocalHistory(Result<Box<dyn HistoryRepository>, String>);
 
@@ -367,8 +358,8 @@ struct MainView {
     maintenance: settings_view::MaintenanceSettings,
     live_input: Entity<InputState>,
     live_input_invalid: bool,
-    season_request: Option<Task<()>>,
-    playback_link_status: Option<String>,
+    link_request: Option<Task<()>>,
+    link_status: Option<String>,
     favorite_picker: settings_view::FavoritePicker,
     blacklist: mine::Blacklist,
     comment_keywords: settings_view::PreferenceKeywords,
@@ -596,8 +587,8 @@ impl MainView {
             maintenance,
             live_input,
             live_input_invalid: false,
-            season_request: None,
-            playback_link_status: None,
+            link_request: None,
+            link_status: None,
             favorite_picker: settings_view::FavoritePicker::default(),
             blacklist,
             comment_keywords,
@@ -765,7 +756,7 @@ impl MainView {
 
     fn open_window(&mut self, cx: &mut Context<Self>) {
         if let Err(error) = desktop::open_browser(cx) {
-            self.playback_link_status = Some(format!("无法打开新窗口。{error}"));
+            self.link_status = Some(format!("无法打开新窗口。{error}"));
             cx.notify();
         }
     }
@@ -799,6 +790,7 @@ impl MainView {
     }
 
     fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_pending_link(cx);
         self.navigate(Destination::Search, window, cx);
         if let Some(search) = self.current_search() {
             search.update(cx, |search, cx| search.focus(window, cx));
@@ -899,18 +891,22 @@ impl MainView {
                                     cx,
                                 );
                             }
-                            OpenContent::Page(url) => {
-                                view.open_link_target(&LinkTarget::Page(url.clone()), window, cx)
+                            OpenContent::Link { target, play_now } => {
+                                view.open_link_target_with_playback(
+                                    target,
+                                    LinkPlayback {
+                                        play_now: *play_now,
+                                        ..Default::default()
+                                    },
+                                    window,
+                                    cx,
+                                );
                             }
                             OpenContent::NewWindow(target) => {
+                                view.cancel_pending_link(cx);
                                 view.open_link_in_new_window(target.clone(), window, cx);
                             }
-                            OpenContent::CancelPendingPlayback => {
-                                view.season_request.take();
-                                if view.playback_link_status.take().is_some() {
-                                    cx.notify();
-                                }
-                            }
+                            OpenContent::CancelPendingLink => view.cancel_pending_link(cx),
                         }
                     },
                 );
@@ -1135,70 +1131,6 @@ impl MainView {
         }
     }
 
-    fn open_content_url(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = LinkTarget::parse(address) {
-            self.open_link_target(&target, window, cx);
-        } else {
-            browser::open(address, cx);
-        }
-    }
-
-    fn open_link_target(
-        &mut self,
-        target: &LinkTarget,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match target {
-            LinkTarget::Video(link) => {
-                self.open_detail(link.clone(), None, None, None, false, window, cx)
-            }
-            LinkTarget::VideoComment(link, anchor) => {
-                self.open_detail(link.clone(), None, None, Some(*anchor), false, window, cx)
-            }
-            LinkTarget::Page(url) => {
-                if let Some(link) = PlaybackLink::from_url(url) {
-                    self.open_playback_link(link, None, window, cx);
-                } else if let Some(FavoriteFolderLink(id)) = FavoriteFolderLink::from_url(url) {
-                    self.open_favorites(
-                        favorites_view::Location::Detail {
-                            id: SubscriptionId::Folder(id),
-                            title: "收藏夹".into(),
-                            origin: favorites_view::DetailOrigin::Folder,
-                        },
-                        window,
-                        cx,
-                    );
-                } else if let Some(space) = SpaceLink::from_url(url) {
-                    self.open_space(space, window, cx);
-                } else if let Some(source) = ArticleSource::from_url(url) {
-                    self.open_article(source, CommentAnchor::parse(url), window, cx);
-                } else if let Some(id) = AlbumId::from_url(url) {
-                    self.open_dynamics(DynamicsScreen::Post(DetailTarget::Album(id)), window, cx);
-                } else if let Some(source) = CommentSource::from_url(url) {
-                    self.open_comments(source, url.clone(), window, cx);
-                } else {
-                    browser::open(url.as_str(), cx);
-                }
-            }
-            LinkTarget::Short(url) => browser::open(url.as_str(), cx),
-        }
-    }
-
-    fn open_space(&mut self, link: SpaceLink, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.history.current(), Route::Space { view, .. } if view.read(cx).link() == link)
-        {
-            return;
-        }
-        self.leave_current(window, cx);
-        let (view, events) = Self::space_view(link, false, window, cx);
-        self.history.push(Route::Space {
-            view,
-            _events: Rc::new(events),
-        });
-        self.show_current(window, cx);
-    }
-
     fn space_view(
         link: SpaceLink,
         mine: bool,
@@ -1281,7 +1213,7 @@ impl MainView {
     ) {
         let title = season.title.clone();
         let Some(playback) = detail::SeasonPlayback::new(season) else {
-            self.playback_link_status = Some(format!("{title} 暂无可播放分集。"));
+            self.link_status = Some(format!("{title} 暂无可播放分集。"));
             cx.notify();
             return;
         };
@@ -1295,52 +1227,7 @@ impl MainView {
     }
 
     fn open_pgc_url(&mut self, url: &url::Url, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(link @ PlaybackLink::Season(..)) = PlaybackLink::from_url(url) {
-            self.open_playback_link(link, None, window, cx);
-        }
-    }
-
-    fn open_playback_link(
-        &mut self,
-        link: PlaybackLink,
-        start: Option<Duration>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (source, offset) = match link {
-            PlaybackLink::Live(room) => {
-                self.open_live(room, window, cx);
-                return;
-            }
-            PlaybackLink::Season(source, offset) => (source, offset),
-        };
-        let name = if source.is_course() {
-            "课堂"
-        } else {
-            "作品"
-        };
-        self.playback_link_status = Some(format!("正在打开{name}…"));
-        let api = crate::application(cx);
-        self.season_request = Some(cx.spawn_in(window, async move |view, cx| {
-            let season = cx
-                .background_executor()
-                .spawn(async move {
-                    let account = api.playback_account()?;
-                    api.seasons().season(source, account.cookie.as_ref())
-                })
-                .await;
-            let _ = view.update_in(cx, |view, window, cx| {
-                view.season_request.take();
-                match season {
-                    Ok(season) => view.open_season(season, start.or(offset), window, cx),
-                    Err(error) => {
-                        view.playback_link_status = Some(format!("无法打开{name}。{error}"));
-                        cx.notify();
-                    }
-                }
-            });
-        }));
-        cx.notify();
+        self.open_link_target(&LinkTarget::Page(url.clone()), window, cx);
     }
 
     fn open_live(&mut self, room: NonZeroU64, window: &mut Window, cx: &mut Context<Self>) {
@@ -1549,8 +1436,7 @@ impl MainView {
         if let Route::Article { view, .. } = self.history.current() {
             view.update(cx, |article, _| article.deactivate());
         }
-        self.season_request.take();
-        self.playback_link_status = None;
+        self.cancel_pending_link(cx);
         self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
         let route = self.history.current();
         let background = match route {
@@ -1584,9 +1470,6 @@ impl MainView {
             )
         {
             window.toggle_fullscreen();
-        }
-        if let Some(search) = self.current_search() {
-            search.update(cx, |search, _| search.cancel_link_request());
         }
     }
 
@@ -1745,6 +1628,7 @@ impl MainView {
     }
 
     fn travel(&mut self, direction: isize, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_pending_link(cx);
         self.cancel_history_swipe(cx);
         if self.close_gallery(Some(window), cx) {
             return;
@@ -2257,7 +2141,7 @@ impl Render for MainView {
                     }
                 }),
             )
-            .on_action(cx.listener(|view, action: &OpenArticleLink, window, cx| {
+            .on_action(cx.listener(|view, action: &OpenContentLink, window, cx| {
                 view.open_content_url(action.0.as_str(), window, cx);
             }))
             .on_action(cx.listener(|view, action: &OpenSpace, window, cx| {
@@ -2329,7 +2213,7 @@ impl Render for MainView {
                         .min_h_0()
                         .flex()
                         .flex_col()
-                        .children(self.playback_link_status.as_ref().map(|status| {
+                        .children(self.link_status.as_ref().map(|status| {
                             div()
                                 .px_4()
                                 .py_2()

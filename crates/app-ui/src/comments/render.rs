@@ -5,7 +5,6 @@ use std::{
 };
 
 use app_core::{
-    article::ArticleSource,
     comments::{Action, Comment, Emote, Pin, Sort, Source, Vote},
     links::{CommentAnchor, SpaceLink},
 };
@@ -37,8 +36,7 @@ use super::{
 };
 use crate::ui::{self, Load};
 use crate::{
-    CurrentSettings, OpenSpace,
-    article_view::OpenArticleLink,
+    CurrentSettings, OpenContentLink, OpenSpace,
     download_panel::{DownloadPanel, bangumi_source},
     settings_view::shortcut_keycaps,
     shortcuts::{
@@ -171,7 +169,6 @@ impl Render for CommentsView {
                         None,
                         &content.description,
                         &content.emotes,
-                        &BTreeMap::new(),
                         &BTreeMap::new(),
                         cx,
                     ))
@@ -735,14 +732,7 @@ impl CommentsView {
             .map(|name| format!("@{name}"))
             .chain(row.links.keys().cloned())
             .collect();
-        let mentions = self.resources(
-            Some(id),
-            &row.message,
-            &BTreeMap::new(),
-            &row.mentions,
-            &BTreeMap::new(),
-            cx,
-        );
+        let mentions = self.resources(Some(id), &row.message, &BTreeMap::new(), &row.mentions, cx);
         let card = div()
             .id(("comment-card", id.get() as usize))
             .group("comment-card")
@@ -1206,13 +1196,8 @@ impl CommentsView {
             .tooltip(url.as_str().to_owned())
             .icon(Icon::new(IconName::Link2).size(px(14.)))
             .child(div().min_w_0().truncate().child(label))
-            .child(Icon::new(IconName::ExternalLink).size(px(12.)))
             .on_click(move |_, window, cx| {
-                if ArticleSource::from_url(&url).is_some() {
-                    window.dispatch_action(Box::new(OpenArticleLink(url.clone())), cx);
-                } else {
-                    crate::browser::open(url.as_str(), cx);
-                }
+                window.dispatch_action(Box::new(OpenContentLink(url.clone())), cx);
             })
     }
 
@@ -1577,10 +1562,9 @@ impl CommentsView {
         message: &str,
         emotes: &BTreeMap<String, Emote>,
         mentions: &BTreeMap<String, Id>,
-        links: &BTreeMap<String, String>,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        if emotes.is_empty() && mentions.is_empty() && links.is_empty() {
+        if emotes.is_empty() && mentions.is_empty() {
             return None;
         }
         let mut emotes = emotes
@@ -1627,24 +1611,6 @@ impl CommentsView {
                         .on_click(move |_, window, cx| {
                             window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(uid))), cx);
                         })
-                }))
-                .children(links.iter().filter_map(|(title, url)| {
-                    let url = format::web_link(url)?;
-                    Some(
-                        Button::new(format!("comment-link-{title}"))
-                            .ghost()
-                            .label(title.clone())
-                            .on_click(move |_, window, cx| {
-                                if ArticleSource::from_url(&url).is_some() {
-                                    window.dispatch_action(
-                                        Box::new(OpenArticleLink(url.clone())),
-                                        cx,
-                                    );
-                                } else {
-                                    crate::browser::open(url.as_str(), cx);
-                                }
-                            }),
-                    )
                 }))
                 .children(hint.map(|hint| {
                     div()

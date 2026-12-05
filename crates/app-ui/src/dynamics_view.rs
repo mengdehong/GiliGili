@@ -734,7 +734,10 @@ impl DynamicsView {
                         .await;
                     let _ = view.update(cx, |view, cx| {
                         view.request.take();
-                        if let Body::Topic { details, .. } = &mut view.body {
+                        if let Body::Topic { topic, details, .. } = &mut view.body {
+                            if let Ok(detail) = &result {
+                                *topic = detail.topic.clone();
+                            }
                             *details = result.into();
                         }
                         cx.notify();

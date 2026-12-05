@@ -2,16 +2,12 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, HashSet},
     num::NonZeroU64,
-    sync::LazyLock,
 };
 
 use chrono::{DateTime, Datelike, Local, NaiveDateTime};
-use regex::Regex;
 use url::Url;
 
-static WEB_LINK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:https?://|b23\.tv/)[a-z0-9%/_~:?#\[\]@!$&'()*+,;=.-]+").unwrap()
-});
+use crate::content_links;
 
 pub(super) fn comment_links<'a>(
     message: &'a str,
@@ -19,29 +15,16 @@ pub(super) fn comment_links<'a>(
 ) -> (Cow<'a, str>, Vec<(String, Url)>) {
     let supplied: Vec<_> = supplied
         .iter()
-        .filter_map(|(label, url)| Some((label.as_str(), web_link(url)?)))
+        .filter_map(|(label, url)| Some((label.as_str(), content_links::parse(url)?)))
         .collect();
     let mut links = Vec::new();
     let mut seen = HashSet::new();
     let mut body = String::new();
     let mut consumed = 0;
-    for matched in WEB_LINK.find_iter(message) {
-        let raw = matched
-            .as_str()
-            .trim_end_matches(['.', ',', ';', '!', '?', ')', ']']);
-        let address = if raw
-            .get(..7)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("b23.tv/"))
-        {
-            Cow::Owned(format!("https://{raw}"))
-        } else {
-            Cow::Borrowed(raw)
-        };
-        let Some(url) = web_link(&address) else {
-            continue;
-        };
-        body.push_str(message[consumed..matched.start()].trim_end_matches([' ', '\t']));
-        consumed = matched.start() + raw.len();
+    for (range, url) in content_links::in_comment(message) {
+        let raw = &message[range.clone()];
+        body.push_str(message[consumed..range.start].trim_end_matches([' ', '\t']));
+        consumed = range.end;
         if seen.insert(url.clone()) {
             let label = supplied
                 .iter()
@@ -64,16 +47,13 @@ pub(super) fn comment_links<'a>(
     (text, links)
 }
 
-pub(super) fn web_link(input: &str) -> Option<Url> {
-    let url = Url::parse(input).ok()?;
-    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some()).then_some(url)
-}
-
 fn link_label(label: &str) -> String {
     label
         .split_once("://")
         .filter(|(scheme, _)| {
-            scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+            ["http", "https", "bilibili"]
+                .iter()
+                .any(|prefix| scheme.eq_ignore_ascii_case(prefix))
         })
         .map_or(label, |(_, address)| address)
         .to_owned()
@@ -558,6 +538,26 @@ mod tests {
         assert_eq!(body, "首曝，预告见。");
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].1.as_str(), url);
+    }
+
+    #[test]
+    fn comment_links_include_recognized_app_urls_from_messages_and_the_api() {
+        let raw = "bilibili://video/123?p=2&t=37";
+        let message = format!("预告见 {raw}。bilibili://unsupported/123");
+        let supplied = BTreeMap::from([
+            ("预告".into(), raw.into()),
+            ("作者".into(), "bilibili://space/456".into()),
+            ("忽略".into(), "other://example.org/".into()),
+        ]);
+        let (body, links) = comment_links(&message, &supplied);
+        assert_eq!(body, "预告见。bilibili://unsupported/123");
+        assert_eq!(
+            links
+                .iter()
+                .map(|(label, url)| (label.as_str(), url.as_str()))
+                .collect::<Vec<_>>(),
+            [("预告", raw), ("作者", "bilibili://space/456")]
+        );
     }
 
     #[test]

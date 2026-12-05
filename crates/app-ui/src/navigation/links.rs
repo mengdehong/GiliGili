@@ -1,0 +1,424 @@
+use std::{num::NonZeroU64, rc::Rc, time::Duration};
+
+use app_core::{
+    article::ArticleSource,
+    comments::Source as CommentSource,
+    dynamics::{AlbumId, DetailTarget, Topic},
+    favorites::SubscriptionId,
+    links::{
+        CommentAnchor, FavoriteFolderLink, LinkTarget, PageLink, SpaceLink, SpaceSection, VideoLink,
+    },
+    pgc::SeasonLink,
+    space::content::{CollectionId, ContentKind, SpaceTab},
+};
+use gpui_kit::{Context, Window};
+
+use crate::{
+    MainView, application, browser, dynamics_view::Screen as DynamicsScreen, favorites_view,
+    live_view, space_view::SpaceSubpage,
+};
+
+use super::{Destination, Library, MineTab, Page, Route, Subpage};
+
+#[derive(Clone)]
+pub(crate) enum PlaybackLink {
+    Live(NonZeroU64),
+    Season(SeasonLink, Option<Duration>),
+}
+
+impl PlaybackLink {
+    fn from_url(url: &url::Url) -> Option<Self> {
+        live_view::room_from_url(url).map(Self::Live).or_else(|| {
+            SeasonLink::from_url(url)
+                .map(|link| Self::Season(link, VideoLink::playback_offset(url)))
+        })
+    }
+}
+
+pub(crate) enum NativePageLink {
+    Playback(PlaybackLink),
+    FavoriteFolder(NonZeroU64),
+    Page(PageLink),
+    Space(SpaceLink),
+    Article(ArticleSource),
+    Album(AlbumId),
+    Comments(CommentSource),
+}
+
+impl NativePageLink {
+    pub(crate) fn from_url(url: &url::Url) -> Option<Self> {
+        if let Some(link) = PlaybackLink::from_url(url) {
+            if matches!(link, PlaybackLink::Season(..))
+                && CommentAnchor::parse(url).is_some()
+                && let Some(source) = CommentSource::from_url(url)
+            {
+                return Some(Self::Comments(source));
+            }
+            return Some(Self::Playback(link));
+        }
+        FavoriteFolderLink::from_url(url)
+            .map(|FavoriteFolderLink(id)| Self::FavoriteFolder(id))
+            .or_else(|| PageLink::from_url(url).map(Self::Page))
+            .or_else(|| SpaceLink::from_url(url).map(Self::Space))
+            .or_else(|| ArticleSource::from_url(url).map(Self::Article))
+            .or_else(|| AlbumId::from_url(url).map(Self::Album))
+            .or_else(|| CommentSource::from_url(url).map(Self::Comments))
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LinkPlayback {
+    pub(crate) play_now: bool,
+    pub(crate) history_start: Option<Duration>,
+}
+
+impl MainView {
+    pub(crate) fn open_content_url(
+        &mut self,
+        address: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = LinkTarget::parse(address) {
+            self.open_link_target(&target, window, cx);
+        } else {
+            self.cancel_pending_link(cx);
+            browser::open(address, cx);
+        }
+    }
+
+    pub(crate) fn open_link_target(
+        &mut self,
+        target: &LinkTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_link_target_with_playback(target, LinkPlayback::default(), window, cx);
+    }
+
+    pub(crate) fn open_link_target_with_playback(
+        &mut self,
+        target: &LinkTarget,
+        playback: LinkPlayback,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_pending_link(cx);
+        if let LinkTarget::Short(url) = target {
+            self.open_short_link(url.clone(), playback, window, cx);
+        } else if !self.open_resolved_link_target(target, playback, window, cx)
+            && let LinkTarget::Page(url) = target
+        {
+            browser::open(url.as_str(), cx);
+        }
+    }
+
+    fn open_short_link(
+        &mut self,
+        original: url::Url,
+        playback: LinkPlayback,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let api = application(cx);
+        let short = original.clone();
+        self.link_status = Some("正在解析短链接…".into());
+        self.link_request = Some(cx.spawn_in(window, async move |view, cx| {
+            let target = cx
+                .background_executor()
+                .spawn(async move { api.links().resolve_short_link(&short) })
+                .await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.link_request.take();
+                view.link_status = None;
+                if !target.is_ok_and(|target| {
+                    view.open_resolved_link_target(&target, playback, window, cx)
+                }) {
+                    browser::open(original.as_str(), cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_pending_link(&mut self, cx: &mut Context<Self>) {
+        self.link_request.take();
+        if self.link_status.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn open_resolved_link_target(
+        &mut self,
+        target: &LinkTarget,
+        playback: LinkPlayback,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match target {
+            LinkTarget::Video(link) => {
+                let mut link = link.clone();
+                link.start = playback.history_start.or(link.start);
+                self.open_detail(
+                    link,
+                    None,
+                    None,
+                    None,
+                    playback.play_now || playback.history_start.is_some(),
+                    window,
+                    cx,
+                );
+            }
+            LinkTarget::VideoComment(link, anchor) => {
+                self.open_detail(
+                    link.clone(),
+                    None,
+                    None,
+                    Some(*anchor),
+                    playback.play_now,
+                    window,
+                    cx,
+                );
+            }
+            LinkTarget::Page(url) => {
+                let Some(page) = NativePageLink::from_url(url) else {
+                    return false;
+                };
+                match page {
+                    NativePageLink::Playback(link) => {
+                        self.open_playback_link(link, playback.history_start, window, cx)
+                    }
+                    NativePageLink::FavoriteFolder(id) => self.open_favorite_folder(id, window, cx),
+                    NativePageLink::Page(link) => self.open_page_link(link, window, cx),
+                    NativePageLink::Space(link) => self.open_space(link, window, cx),
+                    NativePageLink::Article(source) => {
+                        self.open_article(source, CommentAnchor::parse(url), window, cx)
+                    }
+                    NativePageLink::Album(id) => self.open_dynamics(
+                        DynamicsScreen::Post(DetailTarget::Album(id)),
+                        window,
+                        cx,
+                    ),
+                    NativePageLink::Comments(source) => {
+                        self.open_comments(source, url.clone(), window, cx)
+                    }
+                }
+            }
+            LinkTarget::Short(_) => return false,
+        }
+        true
+    }
+
+    fn open_page_link(&mut self, link: PageLink, window: &mut Window, cx: &mut Context<Self>) {
+        match link {
+            PageLink::Topic(id) => self.open_dynamics(
+                DynamicsScreen::Topic(Topic {
+                    id,
+                    name: String::new(),
+                }),
+                window,
+                cx,
+            ),
+            PageLink::SpaceCollection { uid, id } => {
+                self.open_space_collection(uid, id, window, cx)
+            }
+            PageLink::WatchLater => self.open_page(
+                Page::Mine(MineTab::Library(Library::WatchLater)),
+                window,
+                cx,
+            ),
+            PageLink::History => {
+                self.open_page(Page::Mine(MineTab::Library(Library::History)), window, cx)
+            }
+            PageLink::Search(keyword) => {
+                self.navigate(Destination::Search, window, cx);
+                if let Some(search) = self.current_search() {
+                    search.update(cx, |search, cx| search.search_text(&keyword, window, cx));
+                }
+            }
+        }
+    }
+
+    fn open_space_collection(
+        &mut self,
+        uid: NonZeroU64,
+        id: CollectionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use favorites_view::DetailOrigin;
+
+        let (id, title, origin) = match id {
+            CollectionId::Season(id) => (
+                SubscriptionId::Season(id),
+                "视频合集",
+                DetailOrigin::Member(uid),
+            ),
+            CollectionId::SubscribedSeason(id) => (
+                SubscriptionId::Season(id),
+                "视频合集",
+                DetailOrigin::Subscription,
+            ),
+            CollectionId::Favorite(id) => return self.open_favorite_folder(id, window, cx),
+            CollectionId::Series(_) | CollectionId::Article(_) => {
+                let (section, kind, title) = match id {
+                    CollectionId::Series(_) => (
+                        SpaceSection::Collections,
+                        ContentKind::Collections,
+                        "视频系列",
+                    ),
+                    _ => (
+                        SpaceSection::Articles,
+                        ContentKind::ArticleCollections,
+                        "专栏文集",
+                    ),
+                };
+                self.open_space_at(
+                    SpaceLink { uid, section },
+                    Some(SpaceSubpage::Collection {
+                        tab: SpaceTab::Uploads,
+                        kind,
+                        id,
+                        title: title.into(),
+                    }),
+                    window,
+                    cx,
+                );
+                return;
+            }
+        };
+        self.open_favorites(
+            favorites_view::Location::Detail {
+                id,
+                title: title.into(),
+                origin,
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn open_favorite_folder(
+        &mut self,
+        id: NonZeroU64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_favorites(
+            favorites_view::Location::Detail {
+                id: SubscriptionId::Folder(id),
+                title: "收藏夹".into(),
+                origin: favorites_view::DetailOrigin::Folder,
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(crate) fn open_space(
+        &mut self,
+        link: SpaceLink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_space_at(link, None, window, cx);
+    }
+
+    fn open_space_at(
+        &mut self,
+        link: SpaceLink,
+        subpage: Option<SpaceSubpage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let subpage = subpage.map(Subpage::Space);
+        if matches!(self.history.current(), Route::Space { view, .. } if view.read(cx).link() == link)
+        {
+            if let Some(subpage) = subpage {
+                self.open_subpage(subpage, window, cx);
+                return;
+            }
+            if !matches!(
+                self.history.subpage(),
+                Some(Subpage::Space(SpaceSubpage::Collection { .. }))
+            ) {
+                return;
+            }
+        }
+        self.leave_current(window, cx);
+        let (view, events) = Self::space_view(link, false, window, cx);
+        self.history.push_at(
+            Route::Space {
+                view,
+                _events: Rc::new(events),
+            },
+            subpage,
+        );
+        self.show_current(window, cx);
+    }
+
+    pub(crate) fn open_playback_link(
+        &mut self,
+        link: PlaybackLink,
+        start: Option<Duration>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_pending_link(cx);
+        let (source, offset) = match link {
+            PlaybackLink::Live(room) => {
+                self.open_live(room, window, cx);
+                return;
+            }
+            PlaybackLink::Season(source, offset) => (source, offset),
+        };
+        let name = if source.is_course() {
+            "课堂"
+        } else {
+            "作品"
+        };
+        self.link_status = Some(format!("正在打开{name}…"));
+        let api = crate::application(cx);
+        self.link_request = Some(cx.spawn_in(window, async move |view, cx| {
+            let season = cx
+                .background_executor()
+                .spawn(async move {
+                    let account = api.playback_account()?;
+                    api.seasons().season(source, account.cookie.as_ref())
+                })
+                .await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.link_request.take();
+                match season {
+                    Ok(season) => view.open_season(season, start.or(offset), window, cx),
+                    Err(error) => {
+                        view.link_status = Some(format!("无法打开{name}。{error}"));
+                        cx.notify();
+                    }
+                }
+            });
+        }));
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opens_season_comments_only_when_the_link_has_an_anchor() {
+        let video = "https://www.bilibili.com/bangumi/play/ep250435";
+        let regular = url::Url::parse(video).unwrap();
+        let comment = url::Url::parse(&format!("{video}?comment_root_id=123#reply123")).unwrap();
+        assert!(matches!(
+            NativePageLink::from_url(&regular),
+            Some(NativePageLink::Playback(PlaybackLink::Season(..)))
+        ));
+        assert!(matches!(
+            NativePageLink::from_url(&comment),
+            Some(NativePageLink::Comments(CommentSource::Episode(id))) if id.get() == 250_435
+        ));
+    }
+}

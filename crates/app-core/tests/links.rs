@@ -3,8 +3,13 @@ use std::time::Duration;
 
 use app_core::{
     comments::Source,
-    links::{Bvid, CommentAnchor, LinkTarget, SpaceLink, SpaceSection, VideoId, VideoLink},
+    links::{
+        Bvid, CommentAnchor, FavoriteFolderLink, LinkTarget, PageLink, SpaceLink, SpaceSection,
+        VideoId, VideoLink,
+    },
+    space::content::CollectionId,
 };
+use url::Url;
 
 #[test]
 fn desktop_activation_accepts_only_one_bilibili_app_url() {
@@ -137,15 +142,202 @@ fn opens_mobile_video_links_with_the_requested_part_and_timestamp() {
 
 #[test]
 fn opens_shared_favorite_folder_links() {
+    let id = NonZeroU64::new(12_345_678).unwrap();
     let web = "https://www.bilibili.com/medialist/detail/ml12345678";
-    for input in [web, "bilibili://medialist/detail/12345678"] {
+    for (input, expected) in [
+        (web, Url::parse(web).unwrap()),
+        (
+            "bilibili://medialist/detail/12345678",
+            Url::parse(web).unwrap(),
+        ),
+        (
+            "bilibili://medialist/detail/12345678?from=share#items",
+            Url::parse(&format!("{web}?from=share#items")).unwrap(),
+        ),
+    ] {
         assert_eq!(
             LinkTarget::parse(input),
-            Some(LinkTarget::Page(url::Url::parse(web).unwrap())),
+            Some(LinkTarget::Page(expected)),
             "{input}"
         );
     }
-    assert!(LinkTarget::parse("https://www.bilibili.com/medialist/detail/ml0").is_none());
+    for input in [
+        web,
+        "https://www.bilibili.com/list/ml12345678?spm_id_from=share#items",
+        "https://space.bilibili.com/123/favlist?fid=12345678",
+        "https://space.bilibili.com/123/favlist?fid=12345678&ftype=create",
+    ] {
+        let url = Url::parse(input).unwrap();
+        assert_eq!(
+            FavoriteFolderLink::from_url(&url),
+            Some(FavoriteFolderLink(id))
+        );
+        assert_eq!(LinkTarget::from_web(input), Some(LinkTarget::Page(url)));
+    }
+    for input in [
+        "https://www.bilibili.com/medialist/detail/ml0",
+        "https://www.bilibili.com/list/ml-12345678",
+        "https://space.bilibili.com/0/favlist?fid=12345678",
+        "https://space.bilibili.com/123/favlist?fid=0",
+        "https://space.bilibili.com/123/favlist?fid=%2B1",
+        "https://space.bilibili.com/123/favlist?fid=12345678&ftype=collect&ctype=21",
+        "https://space.bilibili.com.example/123/favlist?fid=12345678",
+    ] {
+        let url = Url::parse(input).unwrap();
+        assert_eq!(FavoriteFolderLink::from_url(&url), None, "{input}");
+    }
+
+    let subscribed = "https://space.bilibili.com/123/favlist?fid=12345678&ftype=collect&ctype=21";
+    assert!(
+        matches!(LinkTarget::from_web(subscribed), Some(LinkTarget::Page(url))
+            if SpaceLink::from_url(&url).is_some_and(|space| space.section == SpaceSection::Favorites))
+    );
+    assert_eq!(
+        LinkTarget::from_web(
+            "https://www.bilibili.com/list/ml12345678?oid=170001&bvid=BV1B7411m7LV&p=2"
+        ),
+        None
+    );
+}
+
+#[test]
+fn keeps_supported_page_addresses_including_query_and_fragment() {
+    let uid = NonZeroU64::new(123).unwrap();
+    let id = NonZeroU64::new(456).unwrap();
+    for (input, expected) in [
+        (
+            "https://www.bilibili.com/v/topic/detail/?topic_id=456&spm_id_from=share#comments",
+            PageLink::Topic(id),
+        ),
+        (
+            "https://space.bilibili.com/123/lists/456?type=season&spm_id_from=share#items",
+            PageLink::SpaceCollection {
+                uid,
+                id: CollectionId::Season(id),
+            },
+        ),
+        (
+            "https://space.bilibili.com/123/lists/456/?type=series",
+            PageLink::SpaceCollection {
+                uid,
+                id: CollectionId::Series(id),
+            },
+        ),
+        (
+            "https://space.bilibili.com/123/channel/collectiondetail?sid=456",
+            PageLink::SpaceCollection {
+                uid,
+                id: CollectionId::Season(id),
+            },
+        ),
+        (
+            "https://space.bilibili.com/123/channel/seriesdetail?sid=456",
+            PageLink::SpaceCollection {
+                uid,
+                id: CollectionId::Series(id),
+            },
+        ),
+        ("https://www.bilibili.com/watchlater", PageLink::WatchLater),
+        (
+            "https://www.bilibili.com/watchlater/#/list",
+            PageLink::WatchLater,
+        ),
+        (
+            "https://www.bilibili.com/watchlater/list",
+            PageLink::WatchLater,
+        ),
+        (
+            "https://www.bilibili.com/list/watchlater",
+            PageLink::WatchLater,
+        ),
+        (
+            "https://www.bilibili.com/account/history",
+            PageLink::History,
+        ),
+        (
+            "https://search.bilibili.com/all?keyword=%E5%8A%A8%E7%94%BB+%2B+Rust",
+            PageLink::Search("动画 + Rust".into()),
+        ),
+        (
+            "https://search.bilibili.com/zh-Hans/all?keyword=Rust",
+            PageLink::Search("Rust".into()),
+        ),
+    ] {
+        let url = Url::parse(input).unwrap();
+        assert_eq!(PageLink::from_url(&url), Some(expected), "{input}");
+        assert_eq!(
+            LinkTarget::from_web(input),
+            Some(LinkTarget::Page(url)),
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn rejects_ambiguous_or_invalid_native_page_links() {
+    for input in [
+        "https://www.bilibili.com/v/topic/detail?topic_id=0",
+        "https://www.bilibili.com/v/topic/detail?topic_id=18446744073709551616",
+        "https://www.bilibili.com/v/topic/detail?topic_id=%2B456",
+        "https://www.bilibili.com/v/topic/detail?topic=456",
+        "https://www.bilibili.com/v/topic/detail/embed?topic_id=456",
+        "https://www.bilibili.com/ignored/../v/topic/detail?topic_id=456",
+        "https://space.bilibili.com/123/lists/0?type=season",
+        "https://space.bilibili.com/0/lists/456?type=series",
+        "https://space.bilibili.com/123/lists/456",
+        "https://space.bilibili.com/123/lists/456?type=article",
+        "https://space.bilibili.com/123/channel/collectiondetail?sid=-456",
+        "https://space.bilibili.com/123/channel/seriesdetail?sid=0",
+        "https://www.bilibili.com/watchlater/#/av456",
+        "https://www.bilibili.com/list/watchlater?bvid=BV1B7411m7LV",
+        "https://search.bilibili.com/all?keyword=+",
+        "https://search.bilibili.com/video?keyword=Rust",
+        "https://search.bilibili.com.example/all?keyword=Rust",
+        "https://www.bilibili.com/all?keyword=Rust",
+        "https://example.org@search.bilibili.com/all?keyword=Rust",
+        "https://search.bilibili.com:444/all?keyword=Rust",
+        "ftp://search.bilibili.com/all?keyword=Rust",
+    ] {
+        assert_eq!(LinkTarget::from_web(input), None, "{input}");
+    }
+    for input in [
+        "https://example.org@search.bilibili.com/all?keyword=Rust",
+        "https://search.bilibili.com:444/all?keyword=Rust",
+        "ftp://search.bilibili.com/all?keyword=Rust",
+    ] {
+        assert_eq!(
+            PageLink::from_url(&Url::parse(input).unwrap()),
+            None,
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn recognizes_the_official_short_link_hosts_without_widening_the_code_syntax() {
+    for host in [
+        "b23.tv",
+        "bili22.cn",
+        "bili23.cn",
+        "bili33.cn",
+        "bili2233.cn",
+    ] {
+        let input = format!("https://{host}/Ab_c-123?share_source=copy");
+        assert_eq!(
+            LinkTarget::from_web(&input),
+            Some(LinkTarget::Short(url::Url::parse(&input).unwrap())),
+        );
+        for input in [
+            format!("https://{host}.example/Ab_c-123"),
+            format!("https://{host}@example.org/Ab_c-123"),
+            format!("https://{host}:444/Ab_c-123"),
+            format!("https://{host}/nested/Ab_c-123"),
+            format!("https://{host}/../Ab_c-123"),
+            format!("https://{host}/%41b_c-123"),
+        ] {
+            assert_eq!(LinkTarget::from_web(&input), None, "{input}");
+        }
+    }
 }
 
 #[test]

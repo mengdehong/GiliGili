@@ -1,11 +1,20 @@
-use crate::{RequestError, SITE};
+use crate::{RequestError, SITE, space::content::CollectionId};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     fmt,
     num::{NonZeroU32, NonZeroU64},
     time::Duration,
 };
 use url::Url;
+
+pub const SHORT_LINK_HOSTS: [&str; 5] = [
+    "b23.tv",
+    "bili22.cn",
+    "bili23.cn",
+    "bili33.cn",
+    "bili2233.cn",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String")]
@@ -168,6 +177,61 @@ pub enum LinkTarget {
     Short(Url),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageLink {
+    Topic(NonZeroU64),
+    SpaceCollection { uid: NonZeroU64, id: CollectionId },
+    WatchLater,
+    History,
+    Search(String),
+}
+
+impl PageLink {
+    pub fn from_url(url: &Url) -> Option<Self> {
+        let (host, path) = web_page(url)?;
+        let path = path.strip_suffix('/').unwrap_or(path);
+        match (host, path) {
+            ("space.bilibili.com", path) => {
+                let (uid, path) = path.split_once('/')?;
+                let uid = number(uid)?;
+                let id = match path {
+                    "channel/collectiondetail" => {
+                        CollectionId::Season(number(&query_param(url, "sid")?)?)
+                    }
+                    "channel/seriesdetail" => {
+                        CollectionId::Series(number(&query_param(url, "sid")?)?)
+                    }
+                    _ => {
+                        let id = number(path.strip_prefix("lists/")?)?;
+                        match query_param(url, "type")?.as_ref() {
+                            "season" => CollectionId::Season(id),
+                            "series" => CollectionId::Series(id),
+                            _ => return None,
+                        }
+                    }
+                };
+                Some(Self::SpaceCollection { uid, id })
+            }
+            ("search.bilibili.com", "all" | "zh-Hans/all") => {
+                let keyword = query_param(url, "keyword")?;
+                (!keyword.trim().is_empty()).then(|| Self::Search(keyword.into_owned()))
+            }
+            (host, path) if is_main_host(host) => match path {
+                "v/topic/detail" => number(&query_param(url, "topic_id")?).map(Self::Topic),
+                "watchlater" | "watchlater/list" | "list/watchlater"
+                    if matches!(url.fragment(), None | Some("" | "/list"))
+                        && !has_video_locator(url) =>
+                {
+                    Some(Self::WatchLater)
+                }
+                "account/history" => Some(Self::History),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FavoriteFolderLink(pub NonZeroU64);
 
@@ -175,16 +239,32 @@ impl FavoriteFolderLink {
     const PATH: &str = "medialist/detail/ml";
 
     pub fn from_url(url: &Url) -> Option<Self> {
-        if !matches!(url.scheme(), "http" | "https")
-            || !is_main_host(url.host_str()?)
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.port().is_some()
-        {
+        let (host, path) = web_page(url)?;
+        if is_main_host(host) {
+            let path = page_path(path);
+            let id = match path.strip_prefix(Self::PATH) {
+                Some(id) => id,
+                None if !has_video_locator(url) => path.strip_prefix("list/ml")?,
+                None => return None,
+            };
+            return number(id).map(Self);
+        }
+        if host != "space.bilibili.com" {
             return None;
         }
-        let id = page_path(url.path().strip_prefix('/')?).strip_prefix(Self::PATH)?;
-        number(id).map(Self)
+        let path = path.strip_suffix('/').unwrap_or(path);
+        let (uid, "favlist") = path.split_once('/')? else {
+            return None;
+        };
+        number(uid)?;
+        if url.query_pairs().any(|(name, value)| match name.as_ref() {
+            "ftype" => value != "create",
+            "ctype" => true,
+            _ => false,
+        }) {
+            return None;
+        }
+        number(&query_param(url, "fid")?).map(Self)
     }
 
     pub fn to_url(self) -> Url {
@@ -368,7 +448,8 @@ impl LinkTarget {
             ["live", id] => format!("live.bilibili.com/{id}"),
             ["space", id] => format!("space.bilibili.com/{id}"),
             ["medialist", "detail", id] => {
-                return Some(Self::Page(FavoriteFolderLink(number(id)?).to_url()));
+                let url = FavoriteFolderLink(number(id)?).to_url();
+                return Self::from_web(&format!("{url}{suffix}"));
             }
             ["article", id] if number(id).is_some() => format!("www.bilibili.com/read/cv{id}"),
             ["article", id] if prefixed_number(id, &["cv"]) => {
@@ -461,8 +542,9 @@ impl LinkTarget {
         }
         let segments: Vec<_> = path.split('/').collect();
         let short = match (host, segments.as_slice()) {
-            ("b23.tv", [code])
-                if !code.is_empty()
+            (host, [code])
+                if SHORT_LINK_HOSTS.contains(&host)
+                    && !code.is_empty()
                     && code.len() <= 64
                     && code.bytes().all(|byte| {
                         byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
@@ -474,7 +556,13 @@ impl LinkTarget {
             ("live.bilibili.com" | "t.bilibili.com", [id]) if number(id).is_some() => false,
             ("live.bilibili.com", ["blanc", id]) if number(id).is_some() => false,
             (_, _) if super::pgc::SeasonLink::from_url(&url).is_some() => false,
-            (_, _) if FavoriteFolderLink::from_url(&url).is_some() => false,
+            (_, _)
+                if url.path().strip_prefix('/') == Some(raw_path)
+                    && (PageLink::from_url(&url).is_some()
+                        || FavoriteFolderLink::from_url(&url).is_some()) =>
+            {
+                false
+            }
             (host, ["dynamic", id]) if is_main_host(host) && number(id).is_some() => false,
             (_, _) if super::article::ArticleSource::from_url(&url).is_some() => false,
             _ => return None,
@@ -556,6 +644,31 @@ pub fn web_url(input: &str) -> Option<(Url, &str)> {
     }
     let url = Url::parse(&format!("{scheme}://{address}")).ok()?;
     (url.port().is_none()).then_some((url, path.split(['?', '#']).next()?))
+}
+
+fn web_page(url: &Url) -> Option<(&str, &str)> {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return None;
+    }
+    Some((url.host_str()?, url.path().strip_prefix('/')?))
+}
+
+fn query_param<'a>(url: &'a Url, key: &str) -> Option<Cow<'a, str>> {
+    url.query_pairs()
+        .find_map(|(name, value)| (name == key).then_some(value))
+}
+
+fn has_video_locator(url: &Url) -> bool {
+    url.query_pairs().any(|(name, _)| {
+        matches!(
+            name.as_ref(),
+            "aid" | "bvid" | "cid" | "oid" | "p" | "t" | "start_progress"
+        )
+    })
 }
 
 pub fn is_main_host(host: &str) -> bool {

@@ -3,6 +3,7 @@ use std::{
     num::NonZeroU64,
 };
 
+use app_core::links::LinkTarget;
 use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
@@ -61,12 +62,7 @@ pub(super) fn reply(value: &Value) -> Option<Comment> {
         )
         .collect();
     let links = object_entries(&content["jump_url"])
-        .filter_map(|(label, data)| {
-            let url = text(&data["pc_url"])
-                .or_else(|| text(&data["url"]))
-                .or_else(|| text(data))?;
-            Some((label.to_owned(), public_url(url)?))
-        })
+        .filter_map(|(label, data)| Some((label.to_owned(), jump_url(data)?)))
         .collect();
     let message = content["message"].as_str().unwrap_or_default();
     let commercial = commercial_url(message)
@@ -342,6 +338,27 @@ fn asset(value: &Value) -> Option<String> {
     super::super::https_url(&normalized).map(|url| url.into())
 }
 
+fn jump_url(data: &Value) -> Option<String> {
+    let mut app = None;
+    let mut fallback = None;
+    for raw in [&data["pc_url"], &data["url"], data, &data["app_url"]]
+        .into_iter()
+        .filter_map(text)
+    {
+        if let Some(url) = public_url(raw) {
+            if LinkTarget::from_web(&url).is_some() {
+                return Some(url);
+            }
+            fallback.get_or_insert(url);
+        } else if let Some(LinkTarget::Short(url)) = LinkTarget::from_web(raw) {
+            return Some(url.into());
+        } else if app.is_none() && LinkTarget::parse_app_url(raw).is_some() {
+            app = Some(raw.to_owned());
+        }
+    }
+    app.or(fallback)
+}
+
 fn public_url(text: &str) -> Option<String> {
     let mut url = match text.strip_prefix("//") {
         Some(path) => Url::parse(&format!("https://{path}")),
@@ -383,6 +400,32 @@ mod tests {
             comment.mentions.get("用户").map(|uid| uid.get()),
             Some(9007199254740993)
         );
+    }
+
+    #[test]
+    fn maps_comment_jump_targets_without_losing_app_only_links() {
+        let app = "bilibili://video/123?p=2&t=37";
+        let comment = reply(&json!({
+            "rpid": 42,
+            "content": {
+                "jump_url": {
+                    "占位": {"pc_url": "//www.bilibili.com/", "app_url": app},
+                    "网页": {"pc_url": "//www.bilibili.com/video/av123", "app_url": app},
+                    "客户端": {"app_url": app},
+                    "外部": {"pc_url": "https://example.org/"},
+                    "忽略": {"app_url": "bilibili://unsupported/123"}
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(comment.links["占位"], app);
+        assert_eq!(
+            comment.links["网页"],
+            "https://www.bilibili.com/video/av123"
+        );
+        assert_eq!(comment.links["客户端"], app);
+        assert_eq!(comment.links["外部"], "https://example.org/");
+        assert!(!comment.links.contains_key("忽略"));
     }
 
     #[test]

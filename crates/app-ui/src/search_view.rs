@@ -48,9 +48,12 @@ pub(crate) enum OpenContent {
         anchor: Option<CommentAnchor>,
         play_now: bool,
     },
-    Page(url::Url),
+    Link {
+        target: LinkTarget,
+        play_now: bool,
+    },
     NewWindow(LinkTarget),
-    CancelPendingPlayback,
+    CancelPendingLink,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -208,7 +211,6 @@ pub struct SearchView {
     category: Category,
     filters: SearchFilters,
     results: Option<Results>,
-    link_request: Option<Task<()>>,
     suggestions: Suggestions,
     options_open: bool,
     history: Result<History, String>,
@@ -241,7 +243,6 @@ impl SearchView {
             category: Category::default(),
             filters: SearchFilters::new(window, cx),
             results: None,
-            link_request: None,
             suggestions: Suggestions::default(),
             options_open: false,
             history: cx
@@ -316,13 +317,8 @@ impl SearchView {
 
     fn clear_input_feedback(&mut self, cx: &mut Context<Self>) {
         self.suggestions = Suggestions::default();
-        self.cancel_link_request();
-        cx.emit(OpenContent::CancelPendingPlayback);
+        cx.emit(OpenContent::CancelPendingLink);
         self.notice = None;
-    }
-
-    pub fn cancel_link_request(&mut self) {
-        self.link_request.take();
     }
 
     pub fn search_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -688,25 +684,8 @@ impl SearchView {
                 anchor: Some(anchor),
                 play_now,
             }),
-            LinkTarget::Page(url) => cx.emit(OpenContent::Page(url)),
-            LinkTarget::Short(url) => {
-                let api = crate::application(cx);
-                self.link_request = Some(cx.spawn(async move |view, cx| {
-                    let target = cx
-                        .background_executor()
-                        .spawn(async move { api.links().resolve_short_link(&url) })
-                        .await;
-                    let _ = view.update(cx, |view, cx| {
-                        view.link_request.take();
-                        match target {
-                            Ok(target) => view.open_target(target, None, None, play_now, cx),
-                            Err(error) => {
-                                view.notice = Some(format!("打开短链接失败。{error}"));
-                                cx.notify();
-                            }
-                        }
-                    });
-                }));
+            LinkTarget::Page(_) | LinkTarget::Short(_) => {
+                cx.emit(OpenContent::Link { target, play_now });
             }
         }
         cx.notify();

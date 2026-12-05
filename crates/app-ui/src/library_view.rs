@@ -6,7 +6,6 @@ use std::{collections::BTreeSet, num::NonZeroU64, time::Duration};
 use app_core::{
     Application, Episode, RequestError,
     accounts::Purpose,
-    comments::Source,
     links::LinkTarget,
     list::{Cursor, HistoryCategory, List, ListItem, ListKey, ListPage, Progress, WatchLaterQuery},
 };
@@ -19,9 +18,9 @@ use http::HeaderValue;
 use media_core::playlist::Playlist;
 
 use crate::{
-    MainView, PageContent, PlaybackLink,
+    MainView, PageContent,
     account_view::AccountChanges,
-    navigation::Library,
+    navigation::{Library, links::LinkPlayback},
     ui::{Palette, Read},
 };
 
@@ -391,15 +390,16 @@ impl MainView {
                     LinkTarget::VideoComment(link, anchor) => {
                         view.open_detail(link.clone(), None, None, Some(*anchor), *play_now, window, cx);
                     }
-                    LinkTarget::Page(url) | LinkTarget::Short(url) => {
-                        if let Some(link) = PlaybackLink::from_url(url) {
-                            let start = history.then(|| progress.map_or(Duration::ZERO, Progress::start));
-                            view.open_playback_link(link, start, window, cx);
-                        } else if let Some(source) = Source::from_url(url) {
-                            view.open_comments(source, url.clone(), window, cx);
-                        } else {
-                            crate::browser::open(url.as_str(), cx);
-                        }
+                    LinkTarget::Page(_) | LinkTarget::Short(_) => {
+                        view.open_link_target_with_playback(
+                            target,
+                            LinkPlayback {
+                                play_now: *play_now,
+                                history_start: history.then(|| progress.map_or(Duration::ZERO, Progress::start)),
+                            },
+                            window,
+                            cx,
+                        );
                     }
                 },
             }
