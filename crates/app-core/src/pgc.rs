@@ -58,7 +58,7 @@ impl SeasonLink {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PlaybackEpisode {
     Bangumi(NonZeroU64),
     Course { id: NonZeroU64, aid: NonZeroU64 },

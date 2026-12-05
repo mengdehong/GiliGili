@@ -1,8 +1,8 @@
 use media_core::playlist::Playlist;
 mod account_view;
 mod article_view;
-mod browser;
 mod browse_nav;
+mod browser;
 mod comments;
 mod content;
 mod content_links;
@@ -911,7 +911,7 @@ impl MainView {
                             } => {
                                 view.open_detail(
                                     link.clone(),
-                                    card.clone(),
+                                    card.clone().map(Into::into),
                                     playlist.clone(),
                                     *anchor,
                                     *play_now,
@@ -1214,7 +1214,7 @@ impl MainView {
     fn open_detail(
         &mut self,
         link: VideoLink,
-        card: Option<VideoCard>,
+        preview: Option<detail::DetailPreview>,
         playlist: Option<Playlist<Episode>>,
         anchor: Option<CommentAnchor>,
         play_now: bool,
@@ -1225,7 +1225,7 @@ impl MainView {
         let detail = cx.new(|cx| {
             let mut detail = DetailView::new(
                 link,
-                card,
+                preview,
                 playlist,
                 anchor,
                 play_now,
@@ -1413,7 +1413,7 @@ impl MainView {
                         part: None,
                         start: None,
                     };
-                    view.open_detail(link, Some(card), None, None, event.play_now, window, cx);
+                    view.open_detail(link, Some(card.into()), None, None, event.play_now, window, cx);
                 }
             },
         );
@@ -1511,7 +1511,10 @@ impl MainView {
     fn playback_route(&self) -> Option<&Route> {
         match self.history.current() {
             route @ (Route::Detail { .. } | Route::Live { .. }) => Some(route),
-            _ => self.background_playback.as_ref().map(|playback| &playback.0),
+            _ => self
+                .background_playback
+                .as_ref()
+                .map(|playback| &playback.0),
         }
     }
 

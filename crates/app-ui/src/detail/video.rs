@@ -338,11 +338,15 @@ impl DetailView {
                                 .rounded_full()
                                 .overflow_hidden()
                                 .bg(rgb(self.palette.hover))
-                                .child(if let Some(url) = &video.owner_avatar {
-                                    ui::avatar(Some(url)).into_any_element()
-                                } else {
-                                    video_icon("user", 18.).into_any_element()
-                                }),
+                                .child(
+                                    if let Some(url) = &video.owner_avatar
+                                        && !self.starting_video(cx)
+                                    {
+                                        ui::avatar(Some(url)).into_any_element()
+                                    } else {
+                                        video_icon("user", 18.).into_any_element()
+                                    },
+                                ),
                         )
                         .child(
                             div()

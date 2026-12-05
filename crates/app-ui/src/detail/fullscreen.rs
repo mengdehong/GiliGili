@@ -375,7 +375,12 @@ impl DetailView {
                         window.on_next_frame(move |window, cx| {
                             let _ = view.update(cx, |view, cx| {
                                 let width = view.content_width.min(1000.);
-                                if let Some(comments) = view.comments_for_video(width, window, cx) {
+                                if let Some(comments) = view.comments_for_video(
+                                    width,
+                                    super::CommentsAccess::Requested,
+                                    window,
+                                    cx,
+                                ) {
                                     comments.update(cx, |comments, cx| {
                                         comments.scroll_to_top(window, cx);
                                     });

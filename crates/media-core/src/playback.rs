@@ -1,3 +1,4 @@
+mod startup;
 pub mod stream;
 
 use std::{
@@ -15,6 +16,7 @@ use async_io::Timer;
 use futures_util::future::{Either, select};
 use serde::{Deserialize, Serialize};
 
+pub use startup::{StartupStage, StartupTrace};
 pub use video_frame::{BgraImage, SharedFrame, Target};
 
 use crate::{playlist::EndBehavior, source::Source};
@@ -283,6 +285,7 @@ pub struct Options {
     pub video: VideoOptions,
     pub output: OutputOptions,
     pub target: Option<Target>,
+    pub startup_trace: Option<StartupTrace>,
 }
 
 #[derive(Clone, Default, PartialEq)]

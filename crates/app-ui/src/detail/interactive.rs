@@ -137,6 +137,7 @@ impl DetailView {
                         );
                     }
                     Err(error) => {
+                        view.end_startup(media_core::playback::StartupStage::PlaybackFailed);
                         view.playback = Playback::failed(error);
                         cx.notify();
                     }

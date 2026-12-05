@@ -289,6 +289,7 @@ impl LoginTarget {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub struct PlaybackAccount {
     pub authenticated: bool,
     pub uid: Option<NonZeroU64>,

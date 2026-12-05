@@ -17,6 +17,7 @@ pub(crate) mod pip;
 pub(crate) mod screenshot;
 mod seek;
 mod segments;
+mod startup;
 mod subtitles;
 pub(crate) use subtitles::caption as subtitle_caption;
 mod timeline;
@@ -50,7 +51,7 @@ use app_core::{
     history::{PlaybackSettings, ResumePoint},
     links::{Bvid, CommentAnchor, VideoId, VideoLink},
     pgc::SeasonLink,
-    streams::StreamOptions,
+    streams::CatalogRequest,
 };
 
 use crate::playback::{FrameOutput, VideoFrame, render_frame, update_in_owner_window};
@@ -92,7 +93,9 @@ use input::{HeldKey, PlaybackScroll, SeekJump};
 use interactive::InteractiveState;
 use media::{MediaState, ResolvedPlayback};
 use media_core::{
-    playback::{Command, Phase, Player, PlayerOptions, Start, Status, Update},
+    playback::{
+        Command, Phase, Player, PlayerOptions, Start, StartupStage, StartupTrace, Status, Update,
+    },
     source::Source,
 };
 use offline::CachedPlayback;
@@ -100,6 +103,7 @@ pub(crate) use pgc::{SeasonEvent, SeasonPlayback};
 use screenshot::Screenshot;
 use seek::SeekInput;
 use segments::Segments;
+use startup::{PrefetchedCatalog, fetch_catalog, resolve_catalog, traced};
 use subtitles::Subtitles;
 use timeline::Timeline;
 pub(crate) use video::VideoIdentity;
@@ -186,7 +190,7 @@ struct ReadyVideo {
 
 impl ReadyVideo {
     fn new(detail: VideoDetail, link: &VideoLink, cx: &gpui_kit::App) -> Self {
-        let saved = Self::read_position(&detail, cx);
+        let saved = Self::read_position(&detail.bvid, cx);
         let start = PlaybackStart::resolve(&detail, link, saved.as_ref().ok().copied().flatten());
         Self {
             detail,
@@ -195,20 +199,13 @@ impl ReadyVideo {
         }
     }
 
-    fn read_position(
-        detail: &VideoDetail,
-        cx: &gpui_kit::App,
-    ) -> Result<Option<ResumePoint>, String> {
+    fn read_position(bvid: &Bvid, cx: &gpui_kit::App) -> Result<Option<ResumePoint>, String> {
         if cx.global::<Incognito>().is_enabled() {
             return Ok(None);
         }
         cx.global::<LocalHistory>()
             .store()
-            .and_then(|store| {
-                store
-                    .resume(&detail.bvid)
-                    .map_err(|error| error.to_string())
-            })
+            .and_then(|store| store.resume(bvid).map_err(|error| error.to_string()))
             .map_err(|error| format!("无法读取本地播放进度。{error}"))
     }
 
@@ -325,6 +322,11 @@ enum Playback {
     },
 }
 
+enum CommentsAccess {
+    Automatic,
+    Requested,
+}
+
 impl Playback {
     fn failed(error: RequestError) -> Self {
         Self::Failed { error, retry: None }
@@ -335,6 +337,17 @@ pub struct SearchText(pub String);
 pub struct OpenRelated {
     pub card: VideoCard,
     pub play_now: bool,
+}
+
+pub(crate) struct DetailPreview {
+    pub card: VideoCard,
+    pub cid: Option<NonZeroU64>,
+}
+
+impl From<VideoCard> for DetailPreview {
+    fn from(card: VideoCard) -> Self {
+        Self { card, cid: None }
+    }
 }
 
 enum DetailSource {
@@ -375,6 +388,7 @@ pub struct DetailView {
     play_on_load: bool,
     return_playback: Option<ReturnPlayback>,
     playback: Playback,
+    startup_trace: Option<StartupTrace>,
     private_playback: bool,
     settings: PlaybackSettings,
     options: PlayerOptions,
@@ -413,6 +427,7 @@ pub struct DetailView {
     seek_revision: u64,
     metadata_request: Option<Task<()>>,
     playback_request: Option<Task<()>>,
+    prefetched_catalog: Option<PrefetchedCatalog>,
     scroll: ScrollHandle,
     comments: Option<Entity<CommentsView>>,
     comment_link: Option<(VideoId, CommentAnchor)>,
@@ -437,9 +452,9 @@ impl EventEmitter<MediaChange> for DetailView {}
 impl EventEmitter<SeasonEvent> for DetailView {}
 
 impl DetailView {
-    pub fn new(
+    pub(crate) fn new(
         link: VideoLink,
-        card: Option<VideoCard>,
+        preview: Option<DetailPreview>,
         playlist: Option<Playlist<Episode>>,
         anchor: Option<CommentAnchor>,
         play_now: bool,
@@ -447,9 +462,12 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let hint = preview
+            .as_ref()
+            .and_then(|preview| Some((preview.card.bvid.clone(), preview.cid?)));
         let mut view = Self::build(
             DetailSource::Video(link),
-            card,
+            preview.map(|preview| preview.card),
             playlist,
             anchor,
             play_now,
@@ -458,7 +476,7 @@ impl DetailView {
             cx,
         );
         view.play_on_load |= view.options.autoplay;
-        view.fetch_detail(window, cx);
+        view.fetch_detail_with_hint(hint, window, cx);
         view
     }
 
@@ -597,6 +615,7 @@ impl DetailView {
             play_on_load: play_now,
             return_playback: None,
             playback: Playback::Idle,
+            startup_trace: None,
             private_playback: false,
             settings: PlaybackSettings::default(),
             options: PlayerOptions::default(),
@@ -635,6 +654,7 @@ impl DetailView {
             seek_revision: 0,
             metadata_request: None,
             playback_request: None,
+            prefetched_catalog: None,
             scroll,
             comments: None,
             comment_link,
@@ -657,25 +677,78 @@ impl DetailView {
     }
 
     fn fetch_detail(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.fetch_detail_with_hint(None, window, cx);
+    }
+
+    fn fetch_detail_with_hint(
+        &mut self,
+        hint: Option<(Bvid, NonZeroU64)>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(link) = self.source.video_link().cloned() else {
             return;
         };
         self.detail = Load::Loading;
+        self.prefetched_catalog = None;
         self.reset_session_controls();
         self.tools = VideoTools::default();
+        let trace = self.play_on_load.then(StartupTrace::begin).flatten();
+        self.startup_trace = trace;
         let api = self.api.clone();
         let id = link.id.clone();
         let start = link.start;
+        let hint = hint
+            .filter(|_| {
+                self.play_on_load
+                    && link.part.is_none()
+                    && (start.is_some() || !cx.global::<Incognito>().is_enabled())
+            })
+            .and_then(|(bvid, cid)| {
+                let cid = if start.is_some() {
+                    cid
+                } else {
+                    ReadyVideo::read_position(&bvid, cx)
+                        .ok()?
+                        .map_or(cid, |saved| saved.cid)
+                };
+                Some((bvid, cid))
+            });
+        let guest_1080 = self.media_prefs.guest_1080;
         let handle = window.window_handle();
         self.metadata_request = Some(cx.spawn(async move |view, cx| {
-            let detail = cx
-                .background_executor()
+            let executor = cx.background_executor().clone();
+            let detail = executor
+                .clone()
                 .spawn(async move {
                     let account = api.playback_account()?;
-                    let detail = api.catalog().detail_for_playback(
-                        &id,
-                        account.cookie.as_ref(),
-                        account.authenticated,
+                    let prefetched = hint.map(|(bvid, cid)| {
+                        PrefetchedCatalog::spawn(
+                            CatalogRequest {
+                                bvid,
+                                cid,
+                                episode: None,
+                                account: account.clone(),
+                                guest_1080,
+                                translation: None,
+                            },
+                            api.clone(),
+                            trace,
+                            &executor,
+                        )
+                    });
+                    let detail = traced(
+                        trace,
+                        StartupStage::DetailRequested,
+                        StartupStage::DetailResolved,
+                        StartupStage::DetailFailed,
+                        || {
+                            api.catalog().detail_for_playback(
+                                &id,
+                                account.cookie.as_ref(),
+                                account.authenticated,
+                            )
+                        },
                     )?;
                     let season = detail
                         .redirected_episode
@@ -684,13 +757,13 @@ impl DetailView {
                                 .season(SeasonLink::Episode(episode), account.cookie.as_ref())
                         })
                         .transpose()?;
-                    Ok((detail, season))
+                    Ok((detail, season, prefetched))
                 })
                 .await;
             let autoplay = view
                 .update(cx, |view, cx| {
                     match detail {
-                        Ok((_, Some(work))) => {
+                        Ok((_, Some(work), _)) => {
                             if let Some((season, mut link)) = SeasonPlayback::new(work) {
                                 link.start = start;
                                 view.source = DetailSource::Video(link);
@@ -703,14 +776,28 @@ impl DetailView {
                                 ));
                             }
                         }
-                        Ok((detail, None)) => {
-                            view.detail = Load::Ready(ReadyVideo::new(detail, &link, cx));
+                        Ok((detail, None, prefetched)) => {
+                            let video = ReadyVideo::new(detail, &link, cx);
+                            if view.play_on_load
+                                && !video.detail.interactive
+                                && let Ok(start) = video.start
+                            {
+                                view.prefetched_catalog = prefetched.filter(|prefetch| {
+                                    prefetch.request.bvid == video.detail.bvid
+                                        && prefetch.request.cid == start.cid
+                                });
+                            }
+                            view.detail = Load::Ready(video);
                             view.update_lists();
                             view.refresh_video_relation(cx);
                         }
                         Err(error) => view.detail = Load::Failed(error),
                     }
                     let ready = matches!(view.detail, Load::Ready(_));
+                    if !ready || matches!(&view.detail, Load::Ready(video) if video.start.is_err())
+                    {
+                        view.end_startup(StartupStage::PlaybackFailed);
+                    }
                     cx.notify();
                     ready && view.play_on_load
                 })
@@ -783,6 +870,7 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let prefetched = self.prefetched_catalog.take();
         let Load::Ready(video) = &self.detail else {
             return;
         };
@@ -849,6 +937,8 @@ impl DetailView {
             self.private_playback = cx.global::<Incognito>().is_enabled();
         }
         let translation = self.media.selected_translation();
+        let trace = self.startup_trace.or_else(StartupTrace::begin);
+        self.startup_trace = trace;
         if !resume_online {
             self.prefetch_danmaku_target(start.position.unwrap_or_default(), cx);
         }
@@ -890,21 +980,19 @@ impl DetailView {
                             };
                             let account = api.playback_account()?;
                             let profile = prefs.stream_profile().clone();
-                            api.streams()
-                                .stream_catalog(
-                                    &request_bvid,
-                                    last_part.map_or(cid, |(cid, _)| cid),
-                                    episode,
-                                    StreamOptions {
-                                        guest_1080: prefs.guest_1080,
-                                        authenticated: account.authenticated,
-                                        cookie: account.cookie.as_ref(),
-                                        translation: translation.as_ref(),
-                                    },
-                                )
-                                .map(|catalog| {
-                                    (ResolvedPlayback::Online(catalog, profile), last_part)
-                                })
+                            let request = CatalogRequest {
+                                bvid: request_bvid,
+                                cid: last_part.map_or(cid, |(cid, _)| cid),
+                                episode,
+                                account,
+                                guest_1080: prefs.guest_1080,
+                                translation,
+                            };
+                            let catalog = resolve_catalog(prefetched, &request, trace, || {
+                                fetch_catalog(&request, &api, trace)
+                            })
+                            .await?;
+                            Ok((ResolvedPlayback::Online(catalog, profile), last_part))
                         }
                     }
                 })
@@ -946,6 +1034,7 @@ impl DetailView {
                         view.start_player(source, title, start, window, cx);
                     }
                     Err(error) => {
+                        view.end_startup(StartupStage::PlaybackFailed);
                         view.clear_timeline(cx);
                         view.playback = Playback::Failed { error, retry };
                     }
@@ -985,6 +1074,7 @@ impl DetailView {
         self.media.reset_quality_monitor();
         let mut output = self.media_prefs.output(false, self.super_resolution(cx));
         output.volume = self.player_volume();
+        self.startup_trace = self.startup_trace.or_else(StartupTrace::begin);
         let options = media_core::playback::Options {
             start,
             mode: if self.media.audio_only {
@@ -995,6 +1085,7 @@ impl DetailView {
             video: self.video_options(),
             output,
             target: window.video_target(),
+            startup_trace: self.startup_trace,
         };
         let mode = options.mode;
         let previous_checkpoint = match &self.playback {
@@ -1044,6 +1135,7 @@ impl DetailView {
                 }
             }
             Err(error) => {
+                self.end_startup(StartupStage::PlaybackFailed);
                 self.clear_timeline(cx);
                 Playback::Failed {
                     error: RequestError::Retryable(format!("无法启动播放器（{error}）。")),
@@ -1052,6 +1144,12 @@ impl DetailView {
             }
         };
         cx.notify();
+    }
+
+    fn end_startup(&mut self, stage: StartupStage) -> Option<StartupTrace> {
+        let trace = self.startup_trace.take()?;
+        trace.mark(stage);
+        Some(trace)
     }
 
     pub(crate) fn focus_player(&self, window: &Window, cx: &mut Context<Self>) {
@@ -1281,9 +1379,14 @@ impl DetailView {
             _ => None,
         };
         self.playback_request.take();
+        self.prefetched_catalog = None;
         self.playback = Playback::Idle;
+        self.end_startup(StartupStage::PlaybackCancelled);
         self.media.clear_streams();
         self.media.reset_picture();
+        self.frame.update(cx, |frame, _| {
+            frame.end_first_paint(StartupStage::PlaybackCancelled);
+        });
         if let Some(window) = window {
             self.frame
                 .update(cx, |frame, cx| frame.replace(None, window, cx));
@@ -1308,8 +1411,8 @@ impl DetailView {
         if let Load::Ready(video) = &mut self.detail
             && let Some(link) = self.source.video_link()
         {
-            video.saved =
-                cached_position.map_or_else(|| ReadyVideo::read_position(&video.detail, cx), Ok);
+            video.saved = cached_position
+                .map_or_else(|| ReadyVideo::read_position(&video.detail.bvid, cx), Ok);
             video.select_start(link);
             if self.season.is_none() && self.cached.is_none() {
                 self.update_lists();
@@ -1368,8 +1471,14 @@ impl DetailView {
         }
         if let Some(frame) = update.frame {
             let first_frame = self.frame.read(cx).current.is_none();
-            self.frame
-                .update(cx, |surface, cx| surface.replace(Some(frame), window, cx));
+            let trace = self.end_startup(StartupStage::FirstFrameReceived);
+            let owner = cx.entity_id();
+            self.frame.update(cx, |surface, cx| {
+                surface.replace(Some(frame), window, cx);
+                if first_frame || trace.is_some() {
+                    surface.track_first_paint(trace, owner);
+                }
+            });
             if first_frame && update.status.is_none() {
                 self.sync_menu_controls(window, cx);
                 cx.notify();
@@ -1403,8 +1512,10 @@ impl DetailView {
                     retry,
                 };
                 self.clear_timeline(cx);
-                self.frame
-                    .update(cx, |surface, cx| surface.replace(None, window, cx));
+                self.frame.update(cx, |surface, cx| {
+                    surface.end_first_paint(StartupStage::PlaybackFailed);
+                    surface.replace(None, window, cx);
+                });
                 if let Some(position) = position
                     && let Load::Ready(video) = &mut self.detail
                     && let Ok(start) = &mut video.start
@@ -1434,10 +1545,13 @@ impl DetailView {
                 self.save_position(position, cx);
             }
             if matches!(phase, Phase::Failed(_)) {
+                self.end_startup(StartupStage::PlaybackFailed);
                 self.cancel_player_input(cx);
                 self.cancel_segment_preview();
                 self.release_segment_effects();
                 self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
+            } else if self.media.audio_only && !matches!(phase, Phase::Loading) {
+                self.startup_trace = None;
             }
             if confirmed && !finished {
                 self.update_danmaku(cx);
@@ -1764,7 +1878,9 @@ impl DetailView {
 impl Render for DetailView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_inline_danmaku(window, cx);
-        self.ensure_related_videos(cx);
+        if !self.starting_video(cx) || self.sidebar_tab == Some(SidebarTab::Recommendations) {
+            self.ensure_related_videos(cx);
+        }
         let fullscreen = self.is_player_fullscreen(window);
         self.sync_online_viewers(window.visibility().is_visible(), cx);
         let root = div()
@@ -1872,7 +1988,8 @@ impl Render for DetailView {
         } else {
             stage_width
         };
-        let comments = self.comments_for_video(comment_width, window, cx);
+        let comments =
+            self.comments_for_video(comment_width, CommentsAccess::Automatic, window, cx);
         let header = self
             .season_header(cx)
             .unwrap_or_else(|| self.video_header(cx))
@@ -2067,9 +2184,29 @@ impl DetailView {
         }
     }
 
+    fn starting_video(&self, cx: &App) -> bool {
+        !self.media.audio_only
+            && match &self.playback {
+                Playback::Idle => {
+                    self.play_on_load
+                        && match &self.detail {
+                            Load::Ready(video) => video.start.is_ok(),
+                            Load::Loading => true,
+                            Load::Failed(_) => false,
+                        }
+                }
+                Playback::Resolving => true,
+                Playback::Active { status, .. } => {
+                    status.phase != Phase::Ended && self.frame.read(cx).waiting_for_first_paint()
+                }
+                Playback::Failed { .. } => false,
+            }
+    }
+
     fn comments_for_video(
         &mut self,
         width: f32,
+        access: CommentsAccess,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<CommentsView>> {
@@ -2097,6 +2234,12 @@ impl DetailView {
             .as_ref()
             .is_none_or(|view| view.read(cx).subject() != Some(subject))
         {
+            if matches!(access, CommentsAccess::Automatic)
+                && anchor.is_none()
+                && self.starting_video(cx)
+            {
+                return None;
+            }
             let content = Content {
                 subject,
                 title: video.detail.title.clone(),

@@ -1,10 +1,12 @@
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui_kit::{
-    AsyncWindowContext, Context, Div, Entity, ObjectFit, Pixels, RenderImage, Size, WeakEntity,
-    Window, div, img, prelude::*, px, size,
+    AsyncWindowContext, Context, Div, Entity, EntityId, ObjectFit, Pixels, RenderImage, Size,
+    WeakEntity, Window, canvas, div, img, prelude::*, px, size,
 };
-use media_core::playback::{BgraImage, Frame, PictureFit, Player, SharedFrame};
+use media_core::playback::{
+    BgraImage, Frame, PictureFit, Player, SharedFrame, StartupStage, StartupTrace,
+};
 use smallvec::smallvec;
 
 pub(crate) fn update_in_owner_window<T: 'static, R>(
@@ -61,6 +63,13 @@ impl RenderedFrame {
 #[derive(Default)]
 pub(crate) struct VideoFrame {
     pub(crate) current: Option<RenderedFrame>,
+    first_paint: Option<Rc<FirstPaint>>,
+}
+
+struct FirstPaint {
+    trace: Option<StartupTrace>,
+    owner: EntityId,
+    scheduled: Cell<bool>,
 }
 
 impl VideoFrame {
@@ -70,21 +79,80 @@ impl VideoFrame {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if frame.is_none() {
+            self.first_paint = None;
+        }
         if let Some(old) = std::mem::replace(&mut self.current, frame.map(RenderedFrame::new)) {
             cx.drop_image(old.image, Some(window));
         }
         cx.notify();
     }
+
+    pub(crate) fn waiting_for_first_paint(&self) -> bool {
+        self.current.is_none() || self.first_paint.is_some()
+    }
+
+    pub(crate) fn track_first_paint(&mut self, trace: Option<StartupTrace>, owner: EntityId) {
+        self.first_paint = Some(Rc::new(FirstPaint {
+            trace,
+            owner,
+            scheduled: Cell::default(),
+        }));
+    }
+
+    pub(crate) fn end_first_paint(&mut self, stage: StartupStage) {
+        if let Some(paint) = self.first_paint.take()
+            && !paint.scheduled.get()
+            && let Some(trace) = paint.trace
+        {
+            trace.mark(stage);
+        }
+    }
 }
 
 impl Render for VideoFrame {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let frame = cx.weak_entity();
         div()
+            .relative()
             .size_full()
             .children(self.current.as_ref().map(|frame| {
                 img(frame.image.clone())
                     .size_full()
                     .object_fit(ObjectFit::Fill)
+            }))
+            .children(self.first_paint.clone().map(|paint| {
+                canvas(
+                    |_, _, _| (),
+                    move |_, _, window, _| {
+                        if paint.scheduled.replace(true) {
+                            return;
+                        }
+                        if let Some(trace) = paint.trace {
+                            trace.mark(StartupStage::FirstFramePaintPass);
+                        }
+                        window.on_next_frame(move |_, cx| {
+                            let completed = frame
+                                .update(cx, |frame, _| {
+                                    if frame
+                                        .first_paint
+                                        .as_ref()
+                                        .is_some_and(|current| Rc::ptr_eq(current, &paint))
+                                    {
+                                        frame.first_paint = None;
+                                        return true;
+                                    }
+                                    false
+                                })
+                                .unwrap_or(false);
+                            if completed {
+                                cx.notify(paint.owner);
+                            }
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0()
             }))
     }
 }

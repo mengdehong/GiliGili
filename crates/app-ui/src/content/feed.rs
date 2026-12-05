@@ -869,7 +869,10 @@ impl MainView {
         };
         if let Some(playlist) = Playlist::new(entries, index, order) {
             let (card, id) = cards[index];
-            let preview = card.preview();
+            let preview = card.preview().map(|video| crate::detail::DetailPreview {
+                card: video,
+                cid: card.cid,
+            });
             state.selected = Some(id.clone());
             drop(feed_state);
             self.open_detail(

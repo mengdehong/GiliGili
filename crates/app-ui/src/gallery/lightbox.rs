@@ -24,7 +24,7 @@ use media_core::{
 use smallvec::SmallVec;
 
 use crate::{
-    playback::{VideoFrame, render_frame},
+    playback::{FrameOutput, VideoFrame, render_frame},
     preferences::media::MediaPrefs,
     ui::{self, Palette},
 };
@@ -262,6 +262,7 @@ impl Lightbox {
             video: Default::default(),
             output,
             target: window.video_target(),
+            startup_trace: None,
         };
         let backend = crate::playback_backend(cx);
         self.motion = Some(
@@ -376,7 +377,7 @@ impl Lightbox {
             motion.status.display_size,
             &motion.frame,
             [viewport.width.into(), height.into()],
-            window.scale_factor(),
+            FrameOutput::Window(window),
         );
         Some(
             div()

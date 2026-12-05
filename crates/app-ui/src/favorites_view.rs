@@ -1100,7 +1100,7 @@ impl MainView {
                     } => {
                         view.open_detail(
                             link.clone(),
-                            Some(card.clone()),
+                            Some(card.clone().into()),
                             None,
                             None,
                             *play_now,

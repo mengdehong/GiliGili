@@ -608,6 +608,7 @@ impl LiveView {
             video: VideoOptions::default(),
             output,
             target: window.video_target(),
+            startup_trace: None,
         };
         let mode = options.mode;
         let title = self.title();

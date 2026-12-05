@@ -14,7 +14,7 @@ use libmpv2::{Error as MpvError, Mpv, events::Event, mpv_end_file_reason, mpv_er
 use media_core::{
     playback::{
         AudioGate, Backend, Buffer, Command, Mode, Options, Phase, PlaybackInfo, Player, Reporter,
-        Status, SubtitleFile, Updates, VideoSync,
+        StartupStage, StartupTrace, Status, SubtitleFile, Updates, VideoSync,
         stream::{PositionSample, Retry, StreamError, StreamEvent, StreamState},
     },
     source::{LocalTracks, MediaCandidate, Source, TrackVolume},
@@ -90,6 +90,9 @@ impl Backend for MpvBackend {
         options: Options,
         user_agent: &'static str,
     ) -> io::Result<(Box<dyn Player>, Updates)> {
+        if let Some(trace) = options.startup_trace {
+            trace.mark(StartupStage::BackendStarted);
+        }
         let (commands, receiver) = mpsc::channel();
         let (updates, reporter) = Updates::channel();
         let audio = AudioGate::default();
@@ -183,7 +186,11 @@ fn run(
         video,
         output,
         target,
+        mut startup_trace,
     } = options;
+    if let Some(trace) = startup_trace {
+        trace.mark(StartupStage::WorkerStarted);
+    }
     let audio_only = matches!(mode, Mode::Audio | Mode::Live { audio_only: true });
     let live = matches!(mode, Mode::Live { .. });
     let (candidates, referer, gain) = match media {
@@ -208,6 +215,9 @@ fn run(
             (vec![MediaCandidate { url, audio: None }], None, 0.)
         }
     };
+    if let Some(trace) = startup_trace {
+        trace.mark(StartupStage::MpvConfigStarted);
+    }
     let mpv = Mpv::with_initializer(|init| {
         init.set_property("config", "no")?;
         if audio_only {
@@ -255,6 +265,9 @@ fn run(
         Ok(())
     })
     .map_err(|error| format!("无法启动播放器（{error}）。"))?;
+    if let Some(trace) = startup_trace {
+        trace.mark(StartupStage::MpvConfigured);
+    }
     let mut renderer = (!audio_only)
         .then(|| {
             Renderer::new(
@@ -266,6 +279,11 @@ fn run(
         })
         .transpose()
         .map_err(|error| format!("无法初始化视频画面（{error}）。"))?;
+    if renderer.is_some()
+        && let Some(trace) = startup_trace
+    {
+        trace.mark(StartupStage::RendererReady);
+    }
 
     let mut last_error = "没有可用的播放地址。".to_string();
     let mut subtitle = SubtitlePlayback::default();
@@ -287,8 +305,11 @@ fn run(
         let mut stream = StreamState::new(video, candidate.audio.is_some() || !video);
         let mut position = start.position;
         loop {
+            if let Some(trace) = startup_trace {
+                trace.mark(StartupStage::CandidateStarted);
+            }
             reporter.begin_attempt();
-            match play_url(
+            let result = play_url(
                 &mpv,
                 &mut renderer,
                 commands,
@@ -299,7 +320,14 @@ fn run(
                 &mut geometry,
                 &mut stream,
                 &mut mute,
-            ) {
+                &mut startup_trace,
+            );
+            if result.is_err()
+                && let Some(trace) = startup_trace
+            {
+                trace.mark(StartupStage::CandidateFailed);
+            }
+            match result {
                 Ok(()) => return Ok(()),
                 Err(PlayFailure::Render(error))
                     if renderer.as_ref().is_some_and(Renderer::has_gpu_output) =>
@@ -315,6 +343,9 @@ fn run(
                             )
                         },
                     )?);
+                    if let Some(trace) = startup_trace {
+                        trace.mark(StartupStage::RendererFallbackReady);
+                    }
                     eprintln!("GPU 视频输出失败（{error}），正在使用软件输出恢复播放");
                 }
                 Err(error) => {
@@ -400,6 +431,7 @@ fn play_url(
     geometry: &mut VideoGeometry,
     stream: &mut StreamState,
     mute: &mut PlayerMute,
+    startup_trace: &mut Option<StartupTrace>,
 ) -> Result<(), PlayFailure> {
     let stream_error = |error| format!("无法播放媒体流（{error}）。");
     let mut file_options = Vec::new();
@@ -416,6 +448,9 @@ fn play_url(
         &[&candidate.url, "replace", "-1", &file_options],
     )
     .map_err(stream_error)?;
+    if let Some(trace) = *startup_trace {
+        trace.mark(StartupStage::LoadfileSent);
+    }
     let mut status = Status::default();
     let started = Instant::now();
     let mut next_status = started;
@@ -493,6 +528,9 @@ fn play_url(
             })?;
             match event {
                 Event::FileLoaded => {
+                    if let Some(trace) = *startup_trace {
+                        trace.mark(StartupStage::MpvFileLoaded);
+                    }
                     if subtitle.file.is_some() {
                         subtitle.apply(mpv);
                     }
@@ -528,20 +566,29 @@ fn play_url(
             None
         };
         if stream.waiting_for_playback() && frame.is_some() {
+            if pending_frame.is_none()
+                && let Some(trace) = *startup_trace
+            {
+                trace.mark(StartupStage::FirstFrameProduced);
+            }
             pending_frame = frame.take();
         }
-        match stream.prepare(now.duration_since(started), pending_frame.is_some(), || {
+        let prepared = stream.prepare(now.duration_since(started), pending_frame.is_some(), || {
             mpv.get_property::<i64>("aid").is_ok_and(|track| track >= 1)
-        }) {
-            Ok(true) => frame = pending_frame.take(),
-            Ok(false) => {}
+        });
+        let trace_to_release = match prepared {
+            Ok(true) => {
+                frame = pending_frame.take();
+                startup_trace.take()
+            }
+            Ok(false) => None,
             Err(error) => {
                 if error == StreamError::Timeout {
                     let _ = mpv.command("stop", &[]);
                 }
                 return Err(error.to_string().into());
             }
-        }
+        };
         let status_update = if stream.should_report(now >= next_status) {
             next_status = now + STATUS_INTERVAL;
             let (mut current, mut sample, observed_at) = read_status(mpv);
@@ -574,7 +621,15 @@ fn play_url(
         } else {
             None
         };
-        reporter.publish(status_update, frame.filter(|_| stream.ready()));
+        let frame = frame.filter(|_| stream.ready());
+        if let Some(trace) = trace_to_release {
+            trace.mark(if frame.is_some() {
+                StartupStage::FirstFrameReleased
+            } else {
+                StartupStage::AudioReady
+            });
+        }
+        reporter.publish(status_update, frame);
     }
     Ok(())
 }

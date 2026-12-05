@@ -11,7 +11,10 @@ use url::Url;
 pub use live::{LiveArea, LiveRoom, LiveRoomInfo, LiveStream};
 pub use quality::{Rebuffering, RebufferingPhase, VideoQualityPreference};
 
-use crate::{RequestError, links::Bvid, pgc::PlaybackEpisode, segments::PgcSegment};
+use crate::{
+    RequestError, accounts::PlaybackAccount, links::Bvid, pgc::PlaybackEpisode,
+    segments::PgcSegment,
+};
 
 macro_rules! qualities {
     ($name:ident, $default:ident, {$($variant:ident = $code:literal => $label:literal),+ $(,)?}) => {
@@ -146,6 +149,32 @@ pub struct StreamOptions<'a> {
     pub authenticated: bool,
     pub cookie: Option<&'a HeaderValue>,
     pub translation: Option<&'a AudioTranslation>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct CatalogRequest {
+    pub bvid: Bvid,
+    pub cid: NonZeroU64,
+    pub episode: Option<PlaybackEpisode>,
+    pub account: PlaybackAccount,
+    pub guest_1080: bool,
+    pub translation: Option<AudioTranslation>,
+}
+
+impl CatalogRequest {
+    pub fn fetch(&self, streams: &dyn StreamsPort) -> Result<StreamCatalog, RequestError> {
+        streams.stream_catalog(
+            &self.bvid,
+            self.cid,
+            self.episode,
+            StreamOptions {
+                guest_1080: self.guest_1080,
+                authenticated: self.account.authenticated,
+                cookie: self.account.cookie.as_ref(),
+                translation: self.translation.as_ref(),
+            },
+        )
+    }
 }
 
 pub struct VideoTrack {
