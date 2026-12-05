@@ -82,10 +82,19 @@ impl VideoFrame {
         if frame.is_none() {
             self.first_paint = None;
         }
-        if let Some(old) = std::mem::replace(&mut self.current, frame.map(RenderedFrame::new)) {
+        let new = frame.map(RenderedFrame::new);
+        let presented = self.first_paint.is_none()
+            && self
+                .current
+                .as_ref()
+                .zip(new.as_ref())
+                .is_some_and(|(old, new)| cx.present_video_image(&old.image, &new.image, window));
+        if let Some(old) = std::mem::replace(&mut self.current, new) {
             cx.drop_image(old.image, Some(window));
         }
-        cx.notify();
+        if !presented {
+            cx.notify();
+        }
     }
 
     pub(crate) fn waiting_for_first_paint(&self) -> bool {

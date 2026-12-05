@@ -5937,6 +5937,61 @@ impl Window {
         });
     }
 
+    pub(crate) fn replace_video_image(
+        &mut self,
+        previous: &RenderImage,
+        next: &RenderImage,
+    ) -> Result<bool> {
+        let Some(next_frame) = next.video_frame() else {
+            return Ok(false);
+        };
+        if !self.invalidator.not_drawing() {
+            return Err(anyhow!("cannot replace video while drawing"));
+        }
+
+        let scene = &mut self.rendered_frame.scene;
+        #[cfg(target_os = "macos")]
+        let changed = {
+            let Some(video_frame::SharedFrame::CoreVideo(previous)) = previous.video_frame() else {
+                return Ok(false);
+            };
+            let video_frame::SharedFrame::CoreVideo(next) = next_frame;
+            scene.replace_video_surface(previous, next)
+        };
+
+        #[cfg(not(target_os = "macos"))]
+        let changed = {
+            let key = |image: &RenderImage| {
+                RenderImageParams {
+                    image_id: image.id,
+                    frame_index: 0,
+                }
+                .into()
+            };
+            let Some(previous) = self
+                .sprite_atlas
+                .get_or_insert_with(key(previous), &mut || Ok(None))?
+            else {
+                return Ok(false);
+            };
+            if !scene.has_atlas_tile(previous) {
+                return Ok(false);
+            }
+            let next = self
+                .sprite_atlas
+                .get_or_insert_video_frame(key(next), next_frame.clone())?
+                .context("video frame is not available for presentation")?;
+            scene.replace_video_tile(previous, next);
+            true
+        };
+
+        if changed {
+            self.needs_present.set(true);
+            self.platform_window.schedule_frame();
+        }
+        Ok(changed)
+    }
+
     /// Removes an image from the sprite atlas.
     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
         for frame_index in 0..data.frame_count() {

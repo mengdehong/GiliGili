@@ -3371,6 +3371,32 @@ impl App {
         self.platform.can_select_mixed_files_and_dirs()
     }
 
+    #[allow(missing_docs)]
+    pub fn present_video_image(
+        &mut self,
+        previous: &RenderImage,
+        next: &RenderImage,
+        window: &mut Window,
+    ) -> bool {
+        if self.window_update_stack.len() > 1
+            || previous.video_frame().is_none()
+            || next.video_frame().is_none()
+            || previous.size(0) != next.size(0)
+        {
+            return false;
+        }
+        let Ok(mut changed) = window.replace_video_image(previous, next) else {
+            return false;
+        };
+        for other in self.windows.values_mut().flatten() {
+            match other.replace_video_image(previous, next) {
+                Ok(replaced) => changed |= replaced,
+                Err(_) => return false,
+            }
+        }
+        changed
+    }
+
     /// Removes an image from the sprite atlas on all windows.
     ///
     /// If the current window is being updated, it will be removed from `App.windows`, you can use `current_window` to specify the current window.
