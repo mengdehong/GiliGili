@@ -9,6 +9,26 @@ pub struct Profile {
 pub struct ProfileSummary {
     pub avatar: Option<String>,
     pub level: Option<u8>,
+    pub coin_balance: Option<CoinBalance>,
+}
+
+#[derive(Clone, Copy)]
+pub struct CoinBalance(f64);
+
+impl CoinBalance {
+    pub fn new(value: f64) -> Option<Self> {
+        (value.is_finite() && value >= 0.).then_some(Self(value))
+    }
+
+    pub fn covers(self, amount: crate::video::CoinAmount) -> bool {
+        self.0 >= f64::from(amount.count())
+    }
+}
+
+impl std::fmt::Display for CoinBalance {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
 #[derive(Clone, Eq, PartialEq)]

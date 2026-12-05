@@ -286,11 +286,11 @@ pub(crate) fn open_add_account(window: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn open_guest_login(purpose: Purpose, window: &mut Window, cx: &mut App) {
-    login::open(
-        LoginIntent::ForPurpose(LoginTarget::for_account(purpose, None), None),
-        window,
-        cx,
-    );
+    login_for_purpose(LoginTarget::for_account(purpose, None), window, cx);
+}
+
+pub(crate) fn login_for_purpose(target: LoginTarget, window: &mut Window, cx: &mut App) {
+    login::open(LoginIntent::ForPurpose(target, None), window, cx);
 }
 
 #[derive(Default)]

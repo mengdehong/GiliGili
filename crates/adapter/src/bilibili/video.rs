@@ -319,8 +319,13 @@ impl VideoActions for Api {
         account: &VideoAccount<'_>,
         amount: CoinAmount,
         also_like: bool,
-    ) -> Result<(), RequestError> {
-        self.post_video::<serde::de::IgnoredAny>(
+    ) -> Result<Option<bool>, RequestError> {
+        #[derive(Deserialize)]
+        struct CoinReceipt {
+            like: Option<bool>,
+        }
+
+        let response = self.post_video::<Box<RawValue>>(
             "/x/web-interface/coin/add",
             target,
             account,
@@ -329,9 +334,16 @@ impl VideoActions for Api {
                 ("multiply", amount.count().to_string()),
                 ("select_like", u8::from(also_like).to_string()),
             ],
-        )?
-        .checked()?;
-        Ok(())
+        )?;
+        match response.code {
+            -104 => Err(RequestError::Unavailable("硬币余额不足。".into())),
+            34005 => Err(RequestError::Unavailable("已达此视频的投币上限。".into())),
+            _ => Ok(response.checked()?.and_then(|receipt| {
+                serde_json::from_str::<CoinReceipt>(receipt.get())
+                    .ok()?
+                    .like
+            })),
+        }
     }
 
     fn triple_video(
@@ -339,7 +351,7 @@ impl VideoActions for Api {
         target: &VideoTarget,
         account: &VideoAccount<'_>,
     ) -> Result<TripleOutcome, RequestError> {
-        self.post_video::<WireTripleOutcome>(
+        let response = self.post_video::<WireTripleOutcome>(
             "/x/web-interface/archive/like/triple",
             target,
             account,
@@ -352,9 +364,11 @@ impl VideoActions for Api {
                 ("spmid", "333.788.0.0".into()),
                 ("statistics", r#"{"appId":100,"platform":5}"#.into()),
             ],
-        )?
-        .into_data()
-        .map(Into::into)
+        )?;
+        if response.code == -104 {
+            return Err(RequestError::Unavailable("硬币余额不足。".into()));
+        }
+        response.into_data().map(Into::into)
     }
 
     fn video_folders(

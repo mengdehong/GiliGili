@@ -76,6 +76,24 @@ pub enum VoteAction {
     Undislike,
 }
 
+impl VoteAction {
+    pub fn toggle_like(vote: Vote) -> Self {
+        if vote == Vote::Like {
+            Self::Unlike
+        } else {
+            Self::Like
+        }
+    }
+
+    pub fn vote(self) -> Vote {
+        match self {
+            Self::Like => Vote::Like,
+            Self::Dislike => Vote::Dislike,
+            Self::Unlike | Self::Undislike => Vote::None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum CoinAmount {
     One,
@@ -104,6 +122,12 @@ pub struct TripleOutcome {
     pub coins_added: Option<u8>,
 }
 
+impl Relation {
+    pub fn tripled(self) -> bool {
+        self.vote == Vote::Like && self.coins > 0 && self.favorited
+    }
+}
+
 pub trait VideoActions {
     fn video_tags(&self, bvid: &Bvid) -> Result<Vec<Tag>, RequestError>;
 
@@ -128,7 +152,7 @@ pub trait VideoActions {
         account: &VideoAccount<'_>,
         amount: CoinAmount,
         also_like: bool,
-    ) -> Result<(), RequestError>;
+    ) -> Result<Option<bool>, RequestError>;
 
     fn triple_video(
         &self,

@@ -1,6 +1,7 @@
+mod reactions;
+
 use gpui_kit::component::Disableable;
 use std::{
-    f32::consts::PI,
     num::NonZeroU64,
     time::{Duration, Instant},
 };
@@ -13,16 +14,13 @@ use app_core::{
     video::{CoinAmount, Relation, VideoAccount, VideoStats, VideoTarget, Vote, VoteAction},
 };
 use gpui_kit::{
-    AnyElement, Bounds, Context, DispatchPhase, Hsla, KeyDownEvent, KeyUpEvent, LineCap, LineJoin,
-    MouseButton, MouseExitEvent, MouseMoveEvent, PathBuilder, PathStyle, Pixels, Stateful,
-    StrokeOptions, Task, Window,
-    base::FocusableExt,
-    canvas,
+    AnyElement, Context, Task, Window, canvas,
     component::{
         ActiveTheme, Icon, WindowExt,
-        button::{Button, ButtonCustomVariant, ButtonVariants},
+        button::Button,
+        notification::{Notification, NotificationDelivery},
     },
-    div, point,
+    div,
     prelude::*,
     px, rgb,
 };
@@ -30,9 +28,9 @@ use http::HeaderValue;
 
 use crate::{account_view::AccountChanges, ui::Load};
 
-use super::{ActionSite, DetailView, Panel, PanelOrigin, button_row, fade_in};
-
-const REACTION_RADIUS: f32 = 6.;
+use super::{ActionSite, DetailView, Panel, PanelOrigin, fade_in};
+pub(super) use reactions::Reaction;
+use reactions::{ReactionEffect, ReactionState, TripleFeedback};
 
 pub(crate) struct VideoIdentity {
     session: Session,
@@ -41,10 +39,12 @@ pub(crate) struct VideoIdentity {
 
 impl VideoIdentity {
     pub(crate) fn selected(api: &Application) -> Result<Option<Self>, RequestError> {
-        let (session, buvid) = api
+        let selection = api
             .read_account(Purpose::Main, app_core::accounts::AccountScope::SavedOnly)
-            .and_then(|account| account.require_saved("请选择主账号。"))
             .map_err(|error| RequestError::Retryable(format!("无法读取互动账号。{error}")))?;
+        let (session, buvid) = selection
+            .require_saved("请重新登录互动使用的主账号。")
+            .map_err(RequestError::SignIn)?;
         Ok(session.map(|session| Self {
             cookie: session.cookie_header(buvid.as_ref()),
             session,
@@ -85,97 +85,64 @@ enum Viewer {
 pub(super) struct ActionState {
     viewer: Viewer,
     account_revision: u64,
-    owner_following: Option<bool>,
-    owner_follow_request: Option<Task<()>>,
+    owner_follow: OwnerFollow,
     relation_request: Option<Task<()>>,
-    change_request: Option<Task<()>>,
+    change_request: Option<PendingChange>,
     confirmation: Option<ReactionConfirmation>,
     confirmation_id: usize,
     confirmation_timer: Option<Task<()>>,
-    coin_confirmation: Option<(CoinAmount, Instant)>,
     vote_confirmation: Option<(VoteAction, Instant)>,
-    triple_hold: Option<TripleHold>,
-    like_release: Option<Task<()>>,
-    like_key: Option<String>,
-    triple_finish: Option<TripleFinish>,
+    reactions: ReactionState,
 }
 
-const TRIPLE_HOLD: Duration = Duration::from_millis(680);
-const TRIPLE_CANCEL: Duration = Duration::from_millis(120);
-const TRIPLE_SETTLE: Duration = Duration::from_millis(210);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TripleInput {
-    Pointer,
-    Key,
-    LikeShortcut,
+#[derive(Default)]
+struct OwnerFollow {
+    following: bool,
+    request: OwnerFollowRequest,
 }
 
-struct TripleHold {
-    input: TripleInput,
-    started_at: Instant,
-    _complete: Task<()>,
-}
-
-impl TripleHold {
-    fn progress(&self) -> f32 {
-        (self.started_at.elapsed().as_secs_f32() / TRIPLE_HOLD.as_secs_f32()).min(1.)
-    }
-}
-
-enum TripleFinish {
-    Cancelled { at: Instant, progress: f32 },
-    Completed(Instant),
-}
-
-struct TripleFrame {
-    progress: f32,
-    opacity: f32,
-    offset: f32,
-}
-
-impl TripleFrame {
-    fn charging(progress: f32) -> Self {
-        Self {
-            progress,
-            opacity: 1.,
-            offset: 0.,
+impl OwnerFollow {
+    fn account_changed(&mut self) {
+        self.following = false;
+        if matches!(self.request, OwnerFollowRequest::Reading { .. }) {
+            self.request = OwnerFollowRequest::Idle;
         }
     }
 }
 
-impl TripleFinish {
-    fn frame(&self) -> Option<TripleFrame> {
-        let (at, duration) = match self {
-            Self::Cancelled { at, .. } => (at, TRIPLE_CANCEL),
-            Self::Completed(at) => (at, TRIPLE_SETTLE),
-        };
-        let time = at.elapsed().as_secs_f32() / duration.as_secs_f32();
-        if time >= 1. {
-            return None;
-        }
-        Some(match self {
-            Self::Cancelled { progress, .. } => TripleFrame {
-                progress: *progress,
-                opacity: 1. - time,
-                offset: 0.,
-            },
-            Self::Completed(_) => TripleFrame {
-                progress: 1.,
-                opacity: 1. - time.powi(3),
-                offset: 2. * (time * 4. * PI).sin() * (1. - time).powi(2),
-            },
-        })
-    }
+#[derive(Default)]
+enum OwnerFollowRequest {
+    #[default]
+    Idle,
+    Reading {
+        _task: Task<()>,
+    },
+    Writing {
+        _task: Task<()>,
+    },
 }
 
-fn triple_key(key: &str) -> bool {
-    matches!(key, "space" | "enter")
+struct PendingChange {
+    reaction: Option<PendingReaction>,
+    _task: Task<()>,
+}
+
+#[derive(Clone, Copy)]
+enum PendingReaction {
+    Like(Vote),
+    Triple,
 }
 
 impl ActionState {
     pub(super) fn signed_in(&self) -> bool {
         matches!(self.viewer, Viewer::Signed { .. })
+    }
+
+    fn owner_follow_pending(&self) -> bool {
+        matches!(
+            self.owner_follow.request,
+            OwnerFollowRequest::Writing { .. }
+        )
     }
 }
 
@@ -200,6 +167,25 @@ pub(super) enum Change {
 }
 
 impl Change {
+    fn feedback_target(&self) -> Option<Reaction> {
+        match self {
+            Self::ToggleLike | Self::Triple => Some(Reaction::Like),
+            Self::Coin { .. } => Some(Reaction::Coin),
+            _ => None,
+        }
+    }
+
+    fn pending_reaction(&self, previous: Option<Relation>) -> Option<PendingReaction> {
+        match self {
+            Self::ToggleLike => {
+                let vote = VoteAction::toggle_like(previous?.vote).vote();
+                Some(PendingReaction::Like(vote))
+            }
+            Self::Triple => Some(PendingReaction::Triple),
+            _ => None,
+        }
+    }
+
     fn needs_relation(&self) -> bool {
         matches!(
             self,
@@ -230,28 +216,29 @@ impl Change {
         let mut close_panel = false;
         let feedback = match self {
             Self::ToggleLike | Self::ToggleDislike => {
-                let action = match (matches!(self, Self::ToggleLike), relation.vote) {
-                    (true, Vote::Like) => VoteAction::Unlike,
-                    (true, _) => VoteAction::Like,
-                    (false, Vote::Dislike) => VoteAction::Undislike,
-                    (false, _) => VoteAction::Dislike,
+                let action = match self {
+                    Self::ToggleLike => VoteAction::toggle_like(relation.vote),
+                    _ if relation.vote == Vote::Dislike => VoteAction::Undislike,
+                    _ => VoteAction::Dislike,
                 };
                 api.video_actions()
                     .set_video_vote(target, account, action)?;
-                relation.vote = match action {
-                    VoteAction::Like => Vote::Like,
-                    VoteAction::Dislike => Vote::Dislike,
-                    VoteAction::Unlike | VoteAction::Undislike => Vote::None,
-                };
+                relation.vote = action.vote();
                 Some(Feedback::Vote(action))
             }
             Self::Coin { amount, also_like } => {
-                api.video_actions()
+                let liked = api
+                    .video_actions()
                     .coin_video(target, account, amount, also_like)?;
                 relation.coins += amount.count();
                 if also_like {
-                    relation.vote = Vote::Like;
+                    if let Some(true) = liked {
+                        relation.vote = Vote::Like;
+                    } else if let Ok(current) = episode_relation(api, target, account, episode) {
+                        relation.vote = current.vote;
+                    }
                 }
+                close_panel = true;
                 Some(Feedback::Coin(amount))
             }
             Self::Triple => {
@@ -259,33 +246,30 @@ impl Change {
                     Some(episode) => api.seasons().triple_season_episode(episode, account)?,
                     None => api.video_actions().triple_video(target, account)?,
                 };
+                let before = relation;
                 if result.liked {
                     relation.vote = Vote::Like;
                 }
-                if result.coined {
-                    if let Some(added) = result.coins_added {
-                        relation.coins = relation.coins.saturating_add(added);
-                    } else if let Ok(current) = episode_relation(api, target, account, episode) {
-                        relation.coins = current.coins;
-                    }
+                let coin_total = if !result.coined {
+                    Some(relation.coins)
+                } else if let Some(added) = result.coins_added {
+                    Some(relation.coins.saturating_add(added))
+                } else {
+                    episode_relation(api, target, account, episode)
+                        .ok()
+                        .map(|current| current.coins)
+                };
+                if let Some(total) = coin_total {
+                    relation.coins = total;
                 }
                 relation.favorited |= result.favorited;
-                let completed: Vec<_> = [
-                    (result.liked, "点赞"),
-                    (result.coined, "投币"),
-                    (result.favorited, "收藏"),
-                ]
-                .into_iter()
-                .filter_map(|(done, label)| done.then_some(label))
-                .collect();
-                match completed.len() {
-                    0 => return Err(RequestError::Unavailable("平台未完成三连中的操作。".into())),
-                    3 => Some(Feedback::Triple),
-                    _ => Some(Feedback::Reaction(format!(
-                        "三连已完成 {}",
-                        completed.join("、")
-                    ))),
+                let feedback = TripleFeedback::new(before, relation, coin_total.is_none());
+                if !feedback.changed() {
+                    return Err(RequestError::Unavailable(
+                        "未完成三连，请检查投币余额或稍后再试。".into(),
+                    ));
                 }
+                Some(Feedback::Triple(feedback))
             }
             Self::QuickFavorite(default) => {
                 let folders = api.video_actions().video_folders(target, account)?;
@@ -374,7 +358,7 @@ struct Receipt {
 enum Feedback {
     Coin(CoinAmount),
     Vote(VoteAction),
-    Triple,
+    Triple(TripleFeedback),
     Reaction(String),
     Toast(String),
 }
@@ -402,12 +386,12 @@ impl DetailView {
             self.tools.actions.account_revision = revision;
             self.tools.actions.relation_request = None;
             self.tools.actions.viewer = Viewer::Guest;
-            self.tools.actions.owner_following = None;
-            self.tools.actions.owner_follow_request = None;
-            if matches!(
-                self.tools.panel,
-                Some(Panel::Folders(_) | Panel::Coins { .. })
-            ) {
+            self.tools.actions.owner_follow.account_changed();
+            self.tools.actions.reactions = ReactionState::default();
+            if let Some(change) = &mut self.tools.actions.change_request {
+                change.reaction = None;
+            }
+            if matches!(self.tools.panel, Some(Panel::Folders(_) | Panel::Coins(_))) {
                 self.tools.close_panel();
             }
             cx.notify();
@@ -422,6 +406,17 @@ impl DetailView {
             Err(error) => self.tools.actions.viewer = Viewer::Failed(error),
         }
         cx.notify();
+    }
+
+    pub(super) fn refresh_coin_relation(
+        &mut self,
+        identity: VideoIdentity,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.tools.actions.viewer, Viewer::Signed { mid, state: Load::Loading } if mid == identity.mid())
+        {
+            self.load_video_relation(identity, cx);
+        }
     }
 
     fn load_video_relation(&mut self, identity: VideoIdentity, cx: &mut Context<Self>) {
@@ -476,6 +471,18 @@ impl DetailView {
         }
     }
 
+    fn displayed_vote(&self, confirmed: Vote) -> Vote {
+        self.tools
+            .actions
+            .change_request
+            .as_ref()
+            .and_then(|request| request.reaction)
+            .map_or(confirmed, |reaction| match reaction {
+                PendingReaction::Like(vote) => vote,
+                PendingReaction::Triple => confirmed,
+            })
+    }
+
     pub(in crate::detail) fn video_shortcuts_available(&self) -> bool {
         self.video_target().is_some() && !self.video_busy()
     }
@@ -487,6 +494,54 @@ impl DetailView {
     pub(super) fn show_video_error(&mut self, error: impl ToString, cx: &mut Context<Self>) {
         self.tools.error = Some(error.to_string());
         cx.notify();
+    }
+
+    pub(super) fn reject_reaction(
+        &mut self,
+        reaction: Reaction,
+        error: RequestError,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tools
+            .actions
+            .reactions
+            .show(ReactionEffect::Rejected(reaction));
+        let mut toast =
+            Notification::error(error.to_string()).delivery(NotificationDelivery::InApp);
+        if error.needs_sign_in() {
+            toast = toast.action(|_, _, _| {
+                Button::new("reaction-sign-in")
+                    .child("去登录")
+                    .on_click(|_, window, cx| {
+                        match app_core::accounts::LoginTarget::selected(
+                            &crate::application(cx),
+                            Purpose::Main,
+                        ) {
+                            Ok(target) => {
+                                crate::account_view::login_for_purpose(target, window, cx)
+                            }
+                            Err(error) => window.push_notification(error, cx),
+                        }
+                    })
+            });
+        }
+        window.push_notification(toast, cx);
+        cx.notify();
+    }
+
+    fn show_change_error(
+        &mut self,
+        reaction: Option<Reaction>,
+        error: RequestError,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(reaction) = reaction {
+            self.reject_reaction(reaction, error, window, cx);
+        } else {
+            self.show_video_error(error, cx);
+        }
     }
 
     pub(super) fn run_video_change(
@@ -501,9 +556,10 @@ impl DetailView {
         let Some(target) = self.video_target() else {
             return;
         };
+        let feedback_target = change.feedback_target();
         let identity = match VideoIdentity::required(&self.api) {
             Ok(identity) => identity,
-            Err(error) => return self.show_video_error(error, cx),
+            Err(error) => return self.show_change_error(feedback_target, error, window, cx),
         };
         let mid = identity.mid();
         if !change.from_account(mid) {
@@ -522,8 +578,14 @@ impl DetailView {
             {
                 self.load_video_relation(identity, cx);
             }
-            return self.show_video_error("正在确认互动状态，请稍后重试。", cx);
+            return self.show_change_error(
+                feedback_target,
+                RequestError::Retryable("正在确认互动状态，请稍后重试。".into()),
+                window,
+                cx,
+            );
         }
+        self.cancel_triple_hold(cx);
         self.tools.error = None;
         self.tools.actions.confirmation = None;
         self.tools.actions.confirmation_timer = None;
@@ -531,8 +593,15 @@ impl DetailView {
         let episode = self.bangumi_episode();
         let account_revision = AccountChanges::revision(cx, Purpose::Main);
         let panel_revision = self.tools.panel_revision;
-        let coin = matches!(change, Change::Coin { .. });
-        self.tools.actions.change_request = Some(cx.spawn_in(window, async move |view, cx| {
+        let reaction = change.pending_reaction(previous);
+        if let Some(PendingReaction::Like(vote)) = reaction {
+            let previous_count = self.video().and_then(|video| video.stats.as_ref()?.likes);
+            self.tools.actions.reactions.show(ReactionEffect::Like {
+                selected: vote == Vote::Like,
+                previous_count,
+            });
+        }
+        let task = cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -561,529 +630,71 @@ impl DetailView {
                         if receipt.relation.is_none() || !same_account {
                             view.refresh_video_relation(cx);
                         }
-                        if receipt.close_panel && view.tools.panel_revision == panel_revision {
+                        if receipt.close_panel
+                            && same_account
+                            && view.tools.panel_revision == panel_revision
+                        {
                             view.close_video_panel_after_change(window, cx);
                         }
                         if same_account && let Some(feedback) = receipt.feedback {
                             match feedback {
-                                Feedback::Coin(amount) => {
-                                    view.tools.actions.coin_confirmation =
-                                        Some((amount, Instant::now()));
-                                }
+                                Feedback::Coin(amount) => view
+                                    .tools
+                                    .actions
+                                    .reactions
+                                    .show(ReactionEffect::Coin(amount.count())),
                                 Feedback::Reaction(message) => {
                                     view.confirm_reaction(Some(message), cx)
                                 }
                                 Feedback::Toast(message) => window.push_notification(message, cx),
-                                Feedback::Vote(action) => {
+                                Feedback::Vote(
+                                    action @ (VoteAction::Dislike | VoteAction::Undislike),
+                                ) => {
                                     view.tools.actions.vote_confirmation =
                                         Some((action, Instant::now()));
                                 }
-                                Feedback::Triple => {
-                                    view.tools.actions.triple_finish =
-                                        Some(TripleFinish::Completed(Instant::now()));
-                                    if cx.reduce_motion()
-                                        || (view.is_player_fullscreen(window)
-                                            && (!view.options.show_interactions
-                                                || !view.fullscreen.visible
-                                                || view.controls_locked(window)))
-                                    {
-                                        view.confirm_reaction(None, cx);
-                                    }
+                                Feedback::Vote(_) => {}
+                                Feedback::Triple(feedback) => {
+                                    window.push_notification(
+                                        Notification::success(feedback.message())
+                                            .delivery(NotificationDelivery::InApp),
+                                        cx,
+                                    );
+                                    view.tools
+                                        .actions
+                                        .reactions
+                                        .show(ReactionEffect::Triple(feedback));
                                 }
                             }
                         }
                     }
                     Err(error) => {
-                        if same_account {
-                            view.tools.error = Some(if coin {
-                                "投币失败。".into()
-                            } else {
-                                error.to_string()
-                            });
-                        } else {
+                        if !same_account {
                             view.refresh_video_relation(cx);
+                        } else if matches!(reaction, Some(PendingReaction::Like(_)))
+                            && !error.needs_sign_in()
+                        {
+                            view.tools.actions.reactions.clear_effect();
+                        } else {
+                            view.show_change_error(feedback_target, error, window, cx);
                         }
                     }
                 }
                 cx.notify();
             });
-        }));
-        cx.notify();
-    }
-
-    pub(in crate::detail) fn reaction_buttons(
-        &self,
-        site: ActionSite,
-        compact: bool,
-        cx: &Context<Self>,
-    ) -> Option<Stateful<gpui_kit::Div>> {
-        let video = self.video()?;
-        video.aid()?;
-        let relation = self.relation().unwrap_or_default();
-        let buttons = self.action_buttons(site, cx);
-        let stats = video.stats.as_ref();
-        let error = match &self.tools.actions.viewer {
-            Viewer::Failed(error)
-            | Viewer::Signed {
-                state: Load::Failed(error),
-                ..
-            } => Some(error),
-            _ => None,
-        };
-        let liked = relation.vote == Vote::Like;
-        let favorited = relation.favorited;
-        let tripled = liked && relation.coins > 0 && favorited;
-
-        Some(
-            button_row()
-                .id("video-reactions")
-                .gap_1()
-                .child(
-                    self.reaction_button(
-                        "video-like",
-                        "thumbs-up",
-                        "点赞",
-                        stats.and_then(|s| s.likes),
-                        liked,
-                        compact,
-                    )
-                    .toggled(liked)
-                    .children(self.vote_confirmation(false, cx))
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.run_video_change(Change::ToggleLike, window, cx)
-                    })),
-                )
-                .child(
-                    self.coin_popover(
-                        site,
-                        self.reaction_button(
-                            "video-coin",
-                            "coins",
-                            "投币",
-                            stats.and_then(|s| s.coins),
-                            relation.coins > 0,
-                            compact,
-                        )
-                        .track_focus(&buttons.coin)
-                        .when(relation.coins >= CoinAmount::LIMIT, |button| {
-                            button.tooltip(format!("已投满 {} 枚", CoinAmount::LIMIT))
-                        })
-                        .children(self.coin_confirmation(cx)),
-                        cx,
-                    ),
-                )
-                .child(self.favorite_buttons(
-                    site,
-                    favorited,
-                    stats.and_then(|s| s.favorites),
-                    compact,
-                    cx,
-                ))
-                .child(self.triple_button(tripled, compact, cx))
-                .children(error.map(|error| {
-                    button_row()
-                        .child(self.video_caption(&error.to_string()))
-                        .child(
-                            self.video_button("retry-video-relation", "重试互动状态", false)
-                                .on_click(
-                                    cx.listener(|view, _, _, cx| view.refresh_video_relation(cx)),
-                                ),
-                        )
-                })),
-        )
-    }
-
-    fn favorite_buttons(
-        &self,
-        site: ActionSite,
-        favorited: bool,
-        count: Option<u64>,
-        compact: bool,
-        cx: &Context<Self>,
-    ) -> Stateful<gpui_kit::Div> {
-        const GROUP: &str = "video-favorite-split";
-
-        let buttons = self.action_buttons(site, cx);
-        let open = matches!(self.video_panel_at(site), Some(Panel::Folders(_)));
-        let ink: Hsla = rgb(self.palette.ink).into();
-        let tint = if cx.theme().is_dark() {
-            rgb(0xffffff).into()
-        } else {
-            ink
-        };
-        let surface = tint.opacity(0.06);
-        let divider = tint.opacity(0.12);
-        let inner_radius = px(REACTION_RADIUS - 1.);
-        let segment = ButtonCustomVariant::new(cx)
-            .hover(tint.opacity(0.08))
-            .active(tint.opacity(0.12));
-        let favorite_color = if favorited {
-            rgb(self.palette.accent).into()
-        } else {
-            ink
-        };
-        let arrow_color = if open {
-            ink
-        } else {
-            rgb(self.palette.muted).into()
-        };
-        let favorite = self
-            .reaction_button(
-                "video-favorite",
-                if favorited { "star-fill" } else { "star" },
-                "收藏",
-                count,
-                false,
-                compact,
-            )
-            .custom(segment.foreground(favorite_color))
-            .rounded(px(0.))
-            .rounded_tl(inner_radius)
-            .rounded_bl(inner_radius)
-            .pr_1p5()
-            .toggled(favorited)
-            .track_focus(&buttons.favorite)
-            .on_click(cx.listener(move |view, _, window, cx| {
-                let origin = PanelOrigin::new(site, &view.action_buttons(site, cx).favorite);
-                view.favorite_video(origin, window, cx);
-            }));
-        let focus_ring = cx.theme().ring;
-        let arrow = self
-            .tool_button(
-                "choose-folders",
-                if open { "chevron-up" } else { "chevron-down" },
-                "选择收藏夹",
-                false,
-            )
-            .custom(segment.foreground(arrow_color))
-            .rounded(px(0.))
-            .rounded_tr(inner_radius)
-            .rounded_br(inner_radius)
-            .w(px(24.))
-            .p_0()
-            .when(open, |arrow| arrow.bg(tint.opacity(0.10)))
-            .disabled(self.video_busy())
-            .focus_ring(false)
-            .focus_visible(move |style| style.border_1().border_color(focus_ring))
-            .track_focus(&buttons.folders);
-
-        div()
-            .id(GROUP)
-            .group(GROUP)
-            .flex()
-            .items_center()
-            .flex_none()
-            .rounded(px(REACTION_RADIUS))
-            .border_1()
-            .border_color(gpui_kit::transparent_black())
-            .hover(move |style| style.bg(surface))
-            .when(open, |group| {
-                group.bg(surface).border_color(tint.opacity(0.10))
-            })
-            .child(favorite)
-            .child(
-                div()
-                    .id("divider")
-                    .h(px(16.))
-                    .w(px(1.))
-                    .flex_none()
-                    .group_hover(GROUP, move |style| style.bg(divider))
-                    .when(open, |line| line.bg(divider)),
-            )
-            .child(self.folders_popover(site, arrow, cx))
-    }
-
-    fn triple_button(
-        &self,
-        tripled: bool,
-        compact: bool,
-        cx: &Context<Self>,
-    ) -> Stateful<gpui_kit::Div> {
-        let hold = self.tools.actions.triple_hold.as_ref();
-        let reduce_motion = cx.reduce_motion();
-        let frame = if let Some(hold) = hold {
-            Some(TripleFrame::charging(if reduce_motion {
-                1.
-            } else {
-                hold.progress()
-            }))
-        } else if reduce_motion {
-            None
-        } else {
-            self.tools
-                .actions
-                .triple_finish
-                .as_ref()
-                .and_then(TripleFinish::frame)
-        };
-        let offset = frame.as_ref().map_or(0., |frame| frame.offset);
-        let trace = frame.map(|frame| {
-            canvas(
-                |_, _, _| {},
-                move |bounds, _, window, _| {
-                    paint_triple_trace(bounds, &frame, window);
-                    if !reduce_motion {
-                        window.request_animation_frame();
-                    }
-                },
-            )
-            .absolute()
-            .inset_0()
         });
-        let accent: Hsla = rgb(self.palette.accent).into();
-        let button = self
-            .reaction_button("triple-video", "flash", "长按三连", None, false, compact)
-            .tooltip("按住完成点赞、投币和收藏")
-            .custom(
-                ButtonCustomVariant::new(cx)
-                    .foreground(accent)
-                    .hover(accent.opacity(0.20))
-                    .active(accent.opacity(0.24)),
-            )
-            .rounded(px(REACTION_RADIUS))
-            .bg(accent.opacity(if tripled { 0.18 } else { 0.12 }))
-            .border_1()
-            .border_color(accent.opacity(0.16))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, _, window, cx| {
-                    view.begin_triple_hold(TripleInput::Pointer, window, cx);
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|view, _, _, cx| {
-                    view.release_triple_hold(TripleInput::Pointer, cx);
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|view, _, _, cx| {
-                    view.release_triple_hold(TripleInput::Pointer, cx);
-                }),
-            )
-            .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
-                if triple_key(&event.keystroke.key) {
-                    if !event.is_held {
-                        view.begin_triple_hold(TripleInput::Key, window, cx);
-                    }
-                    cx.stop_propagation();
-                }
-            }))
-            .on_key_up(cx.listener(|view, event: &KeyUpEvent, _, cx| {
-                if triple_key(&event.keystroke.key) {
-                    view.release_triple_hold(TripleInput::Key, cx);
-                    cx.stop_propagation();
-                }
-            }));
-        let pointer = hold
-            .filter(|hold| hold.input == TripleInput::Pointer)
-            .map(|_| {
-                let view = cx.weak_entity();
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, _| {
-                        let on_move = view.clone();
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                            if phase == DispatchPhase::Capture && !bounds.contains(&event.position)
-                            {
-                                let _ = on_move.update(cx, |view, cx| {
-                                    view.release_triple_hold(TripleInput::Pointer, cx)
-                                });
-                            }
-                        });
-                        window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
-                            if phase == DispatchPhase::Capture {
-                                let _ = view.update(cx, |view, cx| {
-                                    view.release_triple_hold(TripleInput::Pointer, cx)
-                                });
-                            }
-                        });
-                    },
-                )
-                .absolute()
-                .inset_0()
-            });
-        div()
-            .id("triple-hold")
-            .relative()
-            .left(px(offset))
-            .child(button)
-            .children(trace)
-            .children(pointer)
-    }
-
-    fn begin_triple_hold(
-        &mut self,
-        input: TripleInput,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.video_busy() || self.tools.actions.triple_hold.is_some() {
-            return;
-        }
-        let actions = &mut self.tools.actions;
-        actions.triple_finish = None;
-        actions.triple_hold = Some(TripleHold {
-            input,
-            started_at: Instant::now(),
-            _complete: cx.spawn_in(window, async move |view, cx| {
-                cx.background_executor().timer(TRIPLE_HOLD).await;
-                let _ = view.update_in(cx, Self::finish_triple_hold);
-            }),
+        self.tools.actions.change_request = Some(PendingChange {
+            reaction,
+            _task: task,
         });
         cx.notify();
     }
 
-    fn finish_triple_hold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tools.actions.like_release.is_some() {
-            return;
-        }
-        if window.is_window_active() || self.player_window.in_pip() {
-            self.tools.actions.triple_hold.take();
-            self.triple_video(window, cx);
-            cx.notify();
-        } else {
-            self.cancel_triple_hold(cx);
-        }
-    }
-
-    fn release_triple_hold(&mut self, input: TripleInput, cx: &mut Context<Self>) {
-        if self
-            .tools
-            .actions
-            .triple_hold
-            .as_ref()
-            .is_some_and(|hold| hold.input == input)
-        {
-            self.cancel_triple_hold(cx);
-        }
-    }
-
-    pub(in crate::detail) fn begin_like_shortcut(
-        &mut self,
-        key: &str,
-        is_held: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.tools.actions.like_key.as_deref() == Some(key) {
-            if self.tools.actions.like_release.take().is_some()
-                && self
-                    .tools
-                    .actions
-                    .triple_hold
-                    .as_ref()
-                    .is_some_and(|hold| hold.started_at.elapsed() >= TRIPLE_HOLD)
-            {
-                self.finish_triple_hold(window, cx);
-            }
-            return;
-        }
-        if is_held || !self.video_shortcuts_available() {
-            return;
-        }
-        self.begin_triple_hold(TripleInput::LikeShortcut, window, cx);
-        if self
-            .tools
-            .actions
-            .triple_hold
-            .as_ref()
-            .is_some_and(|hold| hold.input == TripleInput::LikeShortcut)
-        {
-            self.tools.actions.like_key = Some(key.to_owned());
-        }
-    }
-
-    pub(in crate::detail) fn release_like_shortcut(
-        &mut self,
-        key: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.tools.actions.like_key.as_deref() != Some(key) {
-            return false;
-        }
-        if cx.compositor_name() == "X11" {
-            self.tools.actions.like_release = Some(cx.spawn_in(window, async move |view, cx| {
-                cx.background_executor()
-                    .timer(crate::ui::player::input::X11_RELEASE_DELAY)
-                    .await;
-                let _ =
-                    view.update_in(cx, |view, window, cx| view.finish_like_shortcut(window, cx));
-            }));
-        } else {
-            self.finish_like_shortcut(window, cx);
-        }
-        true
-    }
-
-    fn finish_like_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tools.actions.like_key.take();
-        self.tools.actions.like_release.take();
-        if self
-            .tools
-            .actions
-            .triple_hold
-            .as_ref()
-            .is_some_and(|hold| hold.input == TripleInput::LikeShortcut)
-        {
-            self.cancel_triple_hold(cx);
-            self.run_video_change(Change::ToggleLike, window, cx);
-        }
-    }
-
-    pub(in crate::detail) fn cancel_triple_hold(&mut self, cx: &mut Context<Self>) {
-        self.tools.actions.like_key.take();
-        self.tools.actions.like_release.take();
-        if let Some(hold) = self.tools.actions.triple_hold.take() {
-            if !cx.reduce_motion() {
-                self.tools.actions.triple_finish = Some(TripleFinish::Cancelled {
-                    at: Instant::now(),
-                    progress: hold.progress(),
-                });
-            }
-            cx.notify();
-        }
-    }
-
-    fn reaction_button(
-        &self,
-        id: &'static str,
-        icon: &'static str,
-        label: &'static str,
-        count: Option<u64>,
-        selected: bool,
-        compact: bool,
-    ) -> Button {
-        self.tool_button(id, icon, label, selected)
-            .px_2p5()
-            .text_sm()
-            .when(!compact, |button| button.child(label))
-            .when_some(count, |button, count| {
-                let exact = crate::ui::grouped_count(count);
-                let accessible_label = format!("{label} {exact}");
-                button
-                    .tooltip(accessible_label.clone())
-                    .accessibility_label(accessible_label)
-                    .when(!compact, |button| {
-                        button.child(
-                            div()
-                                .font_features(crate::ui::tabular_numbers())
-                                .text_color(rgb(self.palette.muted))
-                                .child(crate::ui::reaction_count(count)),
-                        )
-                    })
-            })
-            .disabled(self.video_busy())
-    }
-
-    fn vote_confirmation(&self, dislike: bool, cx: &Context<Self>) -> Option<gpui_kit::Div> {
+    fn vote_confirmation(&self, cx: &Context<Self>) -> Option<gpui_kit::Div> {
         const DURATION: Duration = Duration::from_millis(260);
-        let (action, at) = self.tools.actions.vote_confirmation?;
-        let applies = dislike == matches!(action, VoteAction::Dislike | VoteAction::Undislike);
+        let (_, at) = self.tools.actions.vote_confirmation?;
         let elapsed = at.elapsed();
-        if !applies || cx.reduce_motion() || elapsed >= DURATION {
+        if cx.reduce_motion() || elapsed >= DURATION {
             return None;
         }
         let opacity = 0.22 * (1. - elapsed.as_secs_f32() / DURATION.as_secs_f32());
@@ -1101,39 +712,14 @@ impl DetailView {
         )
     }
 
-    fn coin_confirmation(&self, cx: &Context<Self>) -> Option<gpui_kit::Div> {
-        const DURATION: Duration = Duration::from_millis(680);
-        let (amount, at) = self.tools.actions.coin_confirmation?;
-        let progress = at.elapsed().as_secs_f32() / DURATION.as_secs_f32();
-        if progress >= 1. {
-            return None;
-        }
-        let motion = !cx.reduce_motion();
-        Some(
-            div()
-                .absolute()
-                .right_1()
-                .bottom_full()
-                .mb(px(if motion { 14. * progress } else { 0. }))
-                .text_color(rgb(self.palette.accent))
-                .opacity(if motion { 1. - progress.powi(3) } else { 1. })
-                .font_features(crate::ui::tabular_numbers())
-                .child(format!("+{}", amount.count()))
-                .child(canvas(
-                    |_, _, _| {},
-                    |_, _, window, _| window.request_animation_frame(),
-                )),
-        )
-    }
-
     pub(in crate::detail) fn dislike_button(&self, cx: &Context<Self>) -> Option<Button> {
         self.video_target()?;
         if self.season.is_some() {
             return None;
         }
-        let disliked = self
-            .relation()
-            .is_some_and(|relation| relation.vote == Vote::Dislike);
+        let confirmed = self.relation().unwrap_or_default();
+        let disliked = self.displayed_vote(confirmed.vote) == Vote::Dislike;
+        let busy = self.video_busy();
         Some(
             self.tool_button(
                 "video-dislike",
@@ -1141,9 +727,12 @@ impl DetailView {
                 if disliked { "取消点踩" } else { "点踩" },
                 disliked,
             )
-            .disabled(self.video_busy())
+            .disabled(busy)
+            .when(busy && !disliked, |button| {
+                button.text_color(cx.theme().secondary_foreground)
+            })
             .toggled(disliked)
-            .children(self.vote_confirmation(true, cx))
+            .children(self.vote_confirmation(cx))
             .on_click(cx.listener(|view, _, window, cx| {
                 view.run_video_change(Change::ToggleDislike, window, cx);
             })),
@@ -1174,32 +763,6 @@ impl DetailView {
         )
     }
 
-    pub(in crate::detail) fn open_coins(
-        &mut self,
-        origin: PanelOrigin,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.video_target().is_none()
-            || self.video_busy()
-            || self
-                .relation()
-                .is_some_and(|relation| !CoinAmount::One.fits(relation.coins))
-        {
-            return;
-        }
-        match VideoIdentity::required(&self.api) {
-            Ok(_) => {
-                self.show_video_panel(Panel::Coins { also_like: true }, Some(origin), window, cx)
-            }
-            Err(error) => self.show_video_error(error, cx),
-        }
-    }
-
-    pub(in crate::detail) fn triple_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_video_change(Change::Triple, window, cx);
-    }
-
     pub(in crate::detail) fn add_to_watch_later(
         &mut self,
         window: &mut Window,
@@ -1212,12 +775,16 @@ impl DetailView {
         let Some(owner) = self.video().and_then(|video| video.owner_id) else {
             return;
         };
-        let actions = &mut self.tools.actions;
-        if self.season.is_some() || owner == mid || actions.owner_follow_request.is_some() {
+        let follow = &mut self.tools.actions.owner_follow;
+        if self.season.is_some()
+            || owner == mid
+            || !matches!(follow.request, OwnerFollowRequest::Idle)
+        {
             return;
         }
         let api = self.api.clone();
-        actions.owner_follow_request = Some(cx.spawn(async move |view, cx| {
+        let account_revision = AccountChanges::revision(cx, Purpose::Main);
+        let task = cx.spawn(async move |view, cx| {
             let following = cx
                 .background_executor()
                 .spawn(async move {
@@ -1232,13 +799,17 @@ impl DetailView {
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                view.tools.actions.owner_follow_request = None;
-                if following.is_some() {
-                    view.tools.actions.owner_following = following;
+                let follow = &mut view.tools.actions.owner_follow;
+                follow.request = OwnerFollowRequest::Idle;
+                if account_revision == AccountChanges::revision(cx, Purpose::Main)
+                    && let Some(following) = following
+                {
+                    follow.following = following;
                 }
                 cx.notify();
             });
-        }));
+        });
+        follow.request = OwnerFollowRequest::Reading { _task: task };
     }
 
     pub(super) fn can_follow_owner(&self, owner: NonZeroU64) -> bool {
@@ -1247,29 +818,36 @@ impl DetailView {
     }
 
     pub(super) fn owner_following(&self) -> bool {
-        self.tools.actions.owner_following == Some(true)
+        self.tools.actions.owner_follow.following
+    }
+
+    pub(super) fn owner_follow_pending(&self) -> bool {
+        self.tools.actions.owner_follow_pending()
     }
 
     pub(in crate::detail) fn toggle_owner_follow(
         &mut self,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(owner) = self.video().and_then(|video| video.owner_id) else {
             return;
         };
-        if self.season.is_some() || self.video_busy() {
+        if !self.can_follow_owner(owner) || self.owner_follow_pending() {
             return;
         }
         let uid = match VideoIdentity::required(&self.api) {
             Ok(identity) => identity.mid(),
-            Err(error) => return self.show_video_error(error, cx),
+            Err(error) => {
+                return window.push_notification(
+                    Notification::error(error.to_string()).delivery(NotificationDelivery::InApp),
+                    cx,
+                );
+            }
         };
-        self.tools.actions.owner_follow_request = None;
-        self.tools.error = None;
         let api = self.api.clone();
         let account_revision = AccountChanges::revision(cx, Purpose::Main);
-        self.tools.actions.change_request = Some(cx.spawn_in(window, async move |view, cx| {
+        let task = cx.spawn_in(window, async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -1294,11 +872,13 @@ impl DetailView {
                 })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
-                view.tools.actions.change_request = None;
-                if account_revision == AccountChanges::revision(cx, Purpose::Main) {
+                let actions = &mut view.tools.actions;
+                actions.owner_follow.request = OwnerFollowRequest::Idle;
+                let current_revision = AccountChanges::revision(cx, Purpose::Main);
+                if account_revision == current_revision {
                     match result {
                         Ok(following) => {
-                            view.tools.actions.owner_following = Some(following);
+                            actions.owner_follow.following = following;
                             if view.is_player_fullscreen(window) {
                                 let message = if following {
                                     "已关注。"
@@ -1308,14 +888,21 @@ impl DetailView {
                                 window.push_notification(message, cx);
                             }
                         }
-                        Err(error) => view.tools.error = Some(error.to_string()),
+                        Err(error) => window.push_notification(
+                            Notification::error(error.to_string())
+                                .delivery(NotificationDelivery::InApp),
+                            cx,
+                        ),
                     }
-                } else {
-                    view.refresh_video_relation(cx);
+                } else if actions.account_revision == current_revision
+                    && let Viewer::Signed { mid, .. } = actions.viewer
+                {
+                    view.load_owner_following(mid, cx);
                 }
                 cx.notify();
             });
-        }));
+        });
+        self.tools.actions.owner_follow.request = OwnerFollowRequest::Writing { _task: task };
         cx.notify();
     }
 
@@ -1398,90 +985,81 @@ impl DetailView {
     }
 }
 
-fn paint_triple_trace(bounds: Bounds<Pixels>, frame: &TripleFrame, window: &mut Window) {
-    const INSET: f32 = 1.5;
-    let width = f32::from(bounds.size.width) - 2. * INSET;
-    let height = f32::from(bounds.size.height) - 2. * INSET;
-    let radius = (REACTION_RADIUS - INSET).min(width / 2.).min(height / 2.);
-    if radius <= 0. || frame.progress <= 0. {
-        return;
-    }
-
-    let horizontal = width - 2. * radius;
-    let vertical = height - 2. * radius;
-    let quarter = PI / 2. * radius;
-    let perimeter = 4. * quarter + 2. * (horizontal + vertical);
-    let end = perimeter * frame.progress;
-    let origin = bounds.origin + point(px(INSET), px(INSET));
-    let sides = [
-        (point(0., radius), point(0., 1.), vertical),
-        (point(radius, height), point(1., 0.), horizontal),
-        (point(width, height - radius), point(0., -1.), vertical),
-        (point(width - radius, 0.), point(-1., 0.), horizontal),
-    ];
-    let at = |distance: f32| {
-        let mut distance = (distance + vertical / 2.).rem_euclid(perimeter);
-        for (start, direction, length) in sides {
-            if distance <= length + quarter {
-                let angle = ((distance - length).max(0.)) / radius;
-                let (sin, cos) = angle.sin_cos();
-                let forward = distance.min(length) + radius * sin;
-                let inward = radius * (1. - cos);
-                let x = start.x + direction.x * forward + direction.y * inward;
-                let y = start.y + direction.y * forward - direction.x * inward;
-                return origin + point(px(x), px(y));
-            }
-            distance -= length + quarter;
-        }
-        origin + point(px(0.), px(radius))
-    };
-    let mut stroke = |start: f32, width: f32, color: Hsla| {
-        let mut path = PathBuilder::default().with_style(PathStyle::Stroke(StrokeOptions {
-            line_width: width,
-            line_cap: LineCap::Round,
-            line_join: LineJoin::Round,
-            ..StrokeOptions::default()
-        }));
-        path.move_to(at(start));
-        let steps = ((end - start) / 1.5).ceil() as usize;
-        for step in 1..=steps {
-            path.line_to(at(start + (end - start) * step as f32 / steps as f32));
-        }
-        if let Ok(path) = path.build() {
-            window.paint_path(path, color.opacity(frame.opacity));
-        }
-    };
-    let cyan: Hsla = rgb(0x60baff).into();
-    let brightness = ((frame.progress - 0.72) / 0.28).max(0.);
-    let tail = (end - 16.).max(0.);
-    if brightness > 0. {
-        stroke(tail, 6., cyan.opacity(0.12 * brightness));
-        stroke(tail, 3.5, cyan.opacity(0.25 * brightness));
-    }
-    stroke(0., 2., cyan);
-    if brightness > 0. {
-        let highlight: Hsla = rgb(0xc5eeff).into();
-        stroke(tail, 2., highlight.opacity(0.46 * brightness));
-    }
-}
-
 fn apply_stats(stats: &mut VideoStats, from: Relation, to: Relation) {
-    fn adjust(value: &mut Option<u64>, from: u8, to: u8) {
-        if let Some(value) = value {
-            *value = value
-                .saturating_sub(u64::from(from.saturating_sub(to)))
-                .saturating_add(u64::from(to.saturating_sub(from)));
-        }
-    }
-    adjust(
-        &mut stats.likes,
+    stats.likes = adjusted_count(
+        stats.likes,
         u8::from(from.vote == Vote::Like),
         u8::from(to.vote == Vote::Like),
     );
-    adjust(&mut stats.coins, from.coins, to.coins);
-    adjust(
-        &mut stats.favorites,
+    stats.coins = adjusted_count(stats.coins, from.coins, to.coins);
+    stats.favorites = adjusted_count(
+        stats.favorites,
         u8::from(from.favorited),
         u8::from(to.favorited),
     );
+}
+
+fn adjusted_count(value: Option<u64>, from: u8, to: u8) -> Option<u64> {
+    value.map(|value| {
+        value
+            .saturating_sub(u64::from(from.saturating_sub(to)))
+            .saturating_add(u64::from(to.saturating_sub(from)))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_in_flight_like_keeps_the_author_follow_available() {
+        let actions = ActionState {
+            change_request: Some(PendingChange {
+                reaction: Some(PendingReaction::Like(Vote::Like)),
+                _task: Task::ready(()),
+            }),
+            ..ActionState::default()
+        };
+        assert_eq!(
+            actions.owner_follow_pending(),
+            false,
+            "点赞请求不应禁用关注"
+        );
+    }
+
+    #[test]
+    fn triple_waits_for_confirmation_and_reports_errors_at_the_like_button() {
+        let change = Change::Triple;
+        assert!(matches!(
+            change.pending_reaction(Some(Relation::default())),
+            Some(PendingReaction::Triple)
+        ));
+        assert!(matches!(change.feedback_target(), Some(Reaction::Like)));
+    }
+
+    #[test]
+    fn like_preview_uses_the_same_count_as_the_confirmed_change() {
+        let before = Relation::default();
+        let optimistic = VoteAction::toggle_like(before.vote).vote();
+        let after = Relation {
+            vote: optimistic,
+            ..before
+        };
+        let mut stats = VideoStats {
+            views: None,
+            danmaku: None,
+            replies: None,
+            favorites: None,
+            coins: None,
+            shares: None,
+            likes: Some(9_999),
+        };
+        let preview = adjusted_count(stats.likes, 0, u8::from(optimistic == Vote::Like));
+        assert_eq!(stats.likes, Some(9_999));
+        apply_stats(&mut stats, before, after);
+        assert_eq!(stats.likes, Some(10_000));
+        assert_eq!(stats.likes, preview);
+        apply_stats(&mut stats, after, before);
+        assert_eq!(stats.likes, Some(9_999));
+    }
 }

@@ -13,23 +13,24 @@ use app_core::{
     favorites::{Folder, FolderDraft},
     links::{VideoId, VideoLink},
     messages::{ShareCard, ShareSource},
+    space::account::CoinBalance,
     video::{AiSummary, CoinAmount, NotePage, Vote},
 };
 use gpui_kit::{
-    Anchor, AnyElement, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Pixels,
-    RenderImage, Stateful, Subscription, Window,
+    Anchor, AnyElement, AvailableSpace, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
+    Pixels, RenderImage, Stateful, Subscription, Window,
     assets::IconName,
-    base::Button as SurfaceButton,
+    base::{Button as SurfaceButton, POPUP_PRIORITY, Placement, Positioner, actions::Cancel},
     canvas,
     component::{
-        ActiveTheme, Disableable, Icon, Sizable, WindowExt,
+        ActiveTheme, Disableable, Icon, Sizable, ThemeStyled, WindowExt,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::{Input, InputEvent, InputState},
         menu::{DropdownMenu, PopupMenuItem},
         popover::Popover,
     },
-    div, img,
+    div, img, point,
     prelude::*,
     px, rgb,
 };
@@ -44,18 +45,49 @@ use crate::{
 };
 
 use super::{
-    ActionSite, Change, DetailView, OpenRelated, VideoIdentity, button_row, fade_in, video_icon,
+    ActionSite, Change, DetailView, OpenRelated, VideoIdentity, actions::Reaction, button_row,
+    fade_in, video_icon,
 };
 use crate::detail::{episodes::SidebarRow, timestamp};
 
 pub(super) enum Panel {
     Details,
     Report,
-    Coins { also_like: bool },
+    Coins(CoinPicker),
     Folders(FolderPicker),
     Share(Share),
     Notes(Notes),
     Summary(Load<AiSummary>),
+}
+
+pub(super) struct CoinPicker {
+    also_like: bool,
+    balance: Load<Option<CoinBalance>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CoinChoice {
+    Waiting,
+    Available,
+    Insufficient,
+    Limit { remaining: u8 },
+}
+
+impl CoinPicker {
+    fn choice(&self, submitted: Option<u8>, amount: CoinAmount) -> CoinChoice {
+        let Some(submitted) = submitted else {
+            return CoinChoice::Waiting;
+        };
+        if !amount.fits(submitted) {
+            return CoinChoice::Limit {
+                remaining: CoinAmount::LIMIT.saturating_sub(submitted),
+            };
+        }
+        if matches!(self.balance, Load::Ready(Some(balance)) if !balance.covers(amount)) {
+            return CoinChoice::Insufficient;
+        }
+        CoinChoice::Available
+    }
 }
 
 pub(super) struct Share {
@@ -65,6 +97,8 @@ pub(super) struct Share {
 }
 
 const SHARE_MENU_GAP: Pixels = px(6.);
+const FOLDER_MENU_GAP: Pixels = px(6.);
+const FOLDER_SEARCH_THRESHOLD: usize = 6;
 
 impl Share {
     fn new(link: VideoLink) -> Self {
@@ -114,6 +148,10 @@ struct FolderSelection {
 }
 
 impl FolderSelection {
+    fn searchable(&self) -> bool {
+        self.folders.len() >= FOLDER_SEARCH_THRESHOLD
+    }
+
     fn changed_count(&self) -> usize {
         self.folders
             .iter()
@@ -171,10 +209,8 @@ impl DetailView {
         if matches!(panel, Panel::Details) && self.tools.tags.is_none() {
             self.load_video_tags(cx);
         }
-        let has_close_button = !matches!(
-            panel,
-            Panel::Details | Panel::Coins { .. } | Panel::Folders(_)
-        );
+        let has_close_button =
+            !matches!(panel, Panel::Details | Panel::Coins(_) | Panel::Folders(_));
         self.tools.panel = Some(panel);
         self.tools.panel_origin = Some(origin);
         self.tools.error = None;
@@ -223,7 +259,7 @@ impl DetailView {
     pub(in crate::detail) fn reaction_popover_open(&self, site: ActionSite) -> bool {
         matches!(
             self.video_panel_at(site),
-            Some(Panel::Coins { .. } | Panel::Folders(_))
+            Some(Panel::Coins(_) | Panel::Folders(_))
         )
     }
 
@@ -313,7 +349,7 @@ impl DetailView {
         let (title, body) = match panel {
             Panel::Details => (None, self.video_details(video, cx)),
             Panel::Report => (Some("举报视频"), self.video_report(video, cx)),
-            Panel::Coins { .. } | Panel::Folders(_) | Panel::Share(_) => return None,
+            Panel::Coins(_) | Panel::Folders(_) | Panel::Share(_) => return None,
             Panel::Notes(notes) => (Some("视频笔记"), self.video_notes(notes, cx)),
             Panel::Summary(summary) if self.video_prefs.ai_summary => (
                 Some("AI 总结"),
@@ -762,28 +798,53 @@ impl DetailView {
             }))
     }
 
-    fn reaction_popover(
-        &self,
-        id: &'static str,
-        site: ActionSite,
-        open: bool,
-        trigger: Button,
-        cx: &Context<Self>,
-    ) -> Popover {
-        let room_below = self.tools.action_layout.get().is_some_and(|layout| {
-            let bottom = layout.buttons_bottom + self.scroll.offset().y;
-            self.scroll.bounds().bottom() - bottom >= px(344.)
-        });
-        let anchor = match (site, room_below) {
-            (ActionSite::Video, true) => Anchor::TopLeft,
-            _ => Anchor::BottomLeft,
+    pub(in crate::detail) fn open_coins(
+        &mut self,
+        origin: PanelOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.video_target().is_none() || self.video_busy() {
+            return;
+        }
+        if self
+            .relation()
+            .is_some_and(|relation| !CoinAmount::One.fits(relation.coins))
+        {
+            self.reject_reaction(
+                Reaction::Coin,
+                RequestError::Unavailable(format!("已投满 {} 枚", CoinAmount::LIMIT)),
+                window,
+                cx,
+            );
+            return;
+        }
+        let identity = match VideoIdentity::required(&self.api) {
+            Ok(identity) => identity,
+            Err(error) => return self.reject_reaction(Reaction::Coin, error, window, cx),
         };
-        Popover::new(id)
-            .anchor(anchor)
-            .offset(SHARE_MENU_GAP)
-            .open(open)
-            .track_focus(self.tools.panel_focus.get_or_init(|| cx.focus_handle()))
-            .trigger(trigger.aria_expanded(open))
+        let mid = identity.mid();
+        if self.relation().is_none() {
+            self.refresh_coin_relation(identity, cx);
+        }
+        self.show_video_panel(
+            Panel::Coins(CoinPicker {
+                also_like: true,
+                balance: Load::Loading,
+            }),
+            Some(origin),
+            window,
+            cx,
+        );
+        self.request_panel(
+            cx,
+            move |api| Ok(api.own_space_client(mid)?.summary()?.coin_balance),
+            |panel, balance| {
+                if let Panel::Coins(picker) = panel {
+                    picker.balance = balance;
+                }
+            },
+        );
     }
 
     pub(super) fn coin_popover(
@@ -792,46 +853,60 @@ impl DetailView {
         trigger: Button,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let also_like = match self.video_panel_at(site) {
-            Some(Panel::Coins { also_like }) => Some(*also_like),
+        let picker = match self.video_panel_at(site) {
+            Some(Panel::Coins(picker)) => Some(picker),
             _ => None,
         };
-        let open = also_like.is_some();
-        if !open
-            && (self.video_busy()
-                || self
-                    .relation()
-                    .is_some_and(|relation| !CoinAmount::One.fits(relation.coins)))
-        {
-            return trigger.into_any_element();
-        }
+        let open = picker.is_some();
         let focus = self.action_buttons(site, cx).coin.clone();
-        let change = cx.listener(move |view, open: &bool, window, cx| {
-            if *open {
-                view.open_coins(PanelOrigin::new(site, &focus), window, cx);
-            } else if matches!(view.video_panel_at(site), Some(Panel::Coins { .. })) {
-                view.dismiss_video_panel(window, cx);
-            }
-        });
-        self.reaction_popover("video-coin-popover", site, open, trigger, cx)
-            .on_open_change(change)
-            .children(also_like.map(|also_like| self.coin_options(also_like, cx)))
+        if !open
+            && self
+                .relation()
+                .is_some_and(|relation| !CoinAmount::One.fits(relation.coins))
+        {
+            return trigger
+                .tooltip(format!("已投满 {} 枚", CoinAmount::LIMIT))
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.open_coins(PanelOrigin::new(site, &focus), window, cx);
+                }))
+                .into_any_element();
+        }
+        Popover::new("video-coin-popover")
+            .anchor(Anchor::BottomCenter)
+            .offset(px(8.))
+            .arrow(true)
+            .open(open)
+            .track_focus(self.tools.panel_focus.get_or_init(|| cx.focus_handle()))
+            .trigger(trigger.aria_expanded(open))
+            .on_open_change(cx.listener(move |view, open: &bool, window, cx| {
+                if *open {
+                    view.open_coins(PanelOrigin::new(site, &focus), window, cx);
+                } else if matches!(view.video_panel_at(site), Some(Panel::Coins(_))) {
+                    view.dismiss_video_panel(window, cx);
+                }
+            }))
+            .children(picker.map(|picker| self.coin_options(picker, cx)))
             .into_any_element()
     }
 
-    fn coin_options(&self, also_like: bool, cx: &Context<Self>) -> Stateful<Div> {
+    fn coin_options(&self, picker: &CoinPicker, cx: &Context<Self>) -> Stateful<Div> {
         let relation = self.relation();
         let submitted = relation.map(|relation| relation.coins);
         let liked = relation.is_some_and(|relation| relation.vote == Vote::Like);
         let accent: gpui_kit::Hsla = rgb(self.palette.accent).into();
         let options = [CoinAmount::One, CoinAmount::Two].map(|amount| {
             let count = amount.count();
-            let label = if submitted == Some(1) && matches!(amount, CoinAmount::One) {
-                "再投 1 枚".into()
-            } else {
-                format!("投 {count} 枚")
+            let choice = picker.choice(submitted, amount);
+            let subtitle = match (&choice, amount) {
+                (CoinChoice::Waiting, _) => "正在确认额度…",
+                (CoinChoice::Limit { remaining: 1 }, _) => "还可补投 1 枚",
+                (CoinChoice::Limit { .. }, _) => "已达投币上限",
+                (CoinChoice::Insufficient, _) => "余额不足",
+                (CoinChoice::Available, CoinAmount::One) => "小小心意",
+                (CoinChoice::Available, CoinAmount::Two) => "大力支持 · 推荐",
             };
-            let enabled = submitted.is_some_and(|submitted| amount.fits(submitted));
+            let enabled = !self.video_busy()
+                && matches!(choice, CoinChoice::Available | CoinChoice::Insufficient);
             SurfaceButton::new(("coin-amount", count as usize))
                 .flex_1()
                 .flex()
@@ -839,7 +914,7 @@ impl DetailView {
                 .items_center()
                 .justify_center()
                 .gap_1()
-                .h(px(70.))
+                .h(px(76.))
                 .rounded_md()
                 .border_1()
                 .border_color(rgb(self.palette.border))
@@ -851,56 +926,73 @@ impl DetailView {
                         .text_color(accent)
                 })
                 .disabled(!enabled)
-                .when(!enabled, |card| card.opacity(0.4))
+                .when(!enabled || choice == CoinChoice::Insufficient, |card| {
+                    card.opacity(0.5)
+                })
                 .child(
                     div()
                         .flex()
+                        .items_center()
                         .gap_1()
-                        .children((0..count).map(|_| video_icon("coins", 18.))),
+                        .child(video_icon("coins", 18.))
+                        .child(format!("{count} 枚")),
                 )
-                .child(label)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(self.palette.muted))
+                        .child(subtitle),
+                )
                 .on_click(
                     cx.listener(move |view, _, window, cx| view.submit_coins(amount, window, cx)),
                 )
         });
+        let balance_text = match &picker.balance {
+            Load::Ready(Some(balance)) => format!("余额 {balance}"),
+            Load::Loading => "余额查询中…".to_owned(),
+            _ => "余额暂不可用".to_owned(),
+        };
         div()
             .id("video-coin-options")
             .track_focus(self.tools.panel_focus.get_or_init(|| cx.focus_handle()))
-            .w(px(224.))
+            .w(px(252.))
             .flex()
             .flex_col()
             .gap_3()
             .text_sm()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("投币支持"))
-            .child(div().flex().gap_2().children(options))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .border_t_1()
-                    .border_color(rgb(self.palette.border))
-                    .pt_2()
-                    .when(liked, |row| row.child(self.video_caption("✓ 已点赞")))
-                    .when(!liked, |row| {
-                        row.child(
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("投币支持 UP 主"),
+                    )
+                    .child(self.video_caption(&balance_text)),
+            )
+            .child(div().flex().gap_2().children(options))
+            .when(!liked, |panel| {
+                panel.child(
+                    div()
+                        .border_t_1()
+                        .border_color(rgb(self.palette.border))
+                        .pt_2()
+                        .child(
                             Checkbox::new("coin-also-like")
-                                .label("同时点赞")
-                                .checked(also_like)
+                                .label("同时点赞视频")
+                                .checked(picker.also_like)
                                 .on_change(cx.listener(|view, checked: &bool, _, cx| {
-                                    if let Some(Panel::Coins { also_like }) = &mut view.tools.panel
-                                    {
-                                        *also_like = *checked;
+                                    if let Some(Panel::Coins(picker)) = &mut view.tools.panel {
+                                        picker.also_like = *checked;
                                         cx.notify();
                                     }
                                 })),
-                        )
-                    })
-                    .child(self.video_caption(&submitted.map_or_else(
-                        || "正在确认投币额度…".into(),
-                        |submitted| format!("已投 {submitted}/{}", CoinAmount::LIMIT),
-                    ))),
-            )
+                        ),
+                )
+            })
             .on_key_down(
                 cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
                     if event.keystroke.modifiers.modified() || event.is_held {
@@ -918,25 +1010,32 @@ impl DetailView {
     }
 
     fn submit_coins(&mut self, amount: CoinAmount, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(Panel::Coins { also_like }), Some(relation)) =
-            (&self.tools.panel, self.relation())
+        let (Some(Panel::Coins(picker)), Some(relation)) = (&self.tools.panel, self.relation())
         else {
             return;
         };
-        if self.video_busy() || !amount.fits(relation.coins) {
+        if self.video_busy() {
+            return;
+        }
+        let error = match picker.choice(Some(relation.coins), amount) {
+            CoinChoice::Waiting => return,
+            CoinChoice::Available => None,
+            CoinChoice::Insufficient => Some("硬币余额不足。".into()),
+            CoinChoice::Limit { remaining: 0 } => Some(format!("已投满 {} 枚", CoinAmount::LIMIT)),
+            CoinChoice::Limit { remaining } => Some(format!("还可补投 {remaining} 枚")),
+        };
+        if let Some(error) = error {
+            self.reject_reaction(Reaction::Coin, RequestError::Unavailable(error), window, cx);
             return;
         }
         self.run_video_change(
             Change::Coin {
                 amount,
-                also_like: *also_like && relation.vote != Vote::Like,
+                also_like: picker.also_like && relation.vote != Vote::Like,
             },
             window,
             cx,
         );
-        if self.video_busy() {
-            self.dismiss_video_panel(window, cx);
-        }
     }
 
     pub(super) fn open_video_folders(
@@ -964,7 +1063,7 @@ impl DetailView {
         self.show_video_panel(
             Panel::Folders(FolderPicker {
                 selection: Load::Loading,
-                query: query.clone(),
+                query,
                 _events: events,
                 editor: None,
                 error: None,
@@ -973,17 +1072,7 @@ impl DetailView {
             window,
             cx,
         );
-        let focus = query.read(cx).focus_handle(cx);
-        let owner = cx.weak_entity();
-        let revision = self.tools.panel_revision;
-        window.on_next_frame(move |window, cx| {
-            if owner
-                .upgrade()
-                .is_some_and(|view| view.read(cx).tools.panel_revision == revision)
-            {
-                window.focus(&focus, cx);
-            }
-        });
+        window.focus(self.tools.panel_focus.get_or_init(|| cx.focus_handle()), cx);
         self.request_panel(
             cx,
             move |api| {
@@ -1012,32 +1101,66 @@ impl DetailView {
     pub(super) fn folders_popover(
         &self,
         site: ActionSite,
-        trigger: Button,
         cx: &Context<Self>,
-    ) -> Popover {
-        let picker = match self.video_panel_at(site) {
-            Some(Panel::Folders(picker)) => Some(picker),
-            _ => None,
+    ) -> Option<impl IntoElement> {
+        let Some(Panel::Folders(picker)) = self.video_panel_at(site) else {
+            return None;
         };
-        let focus = self.action_buttons(site, cx).folders.clone();
-        self.reaction_popover("video-folders-popover", site, picker.is_some(), trigger, cx)
-            .on_open_change(cx.listener(move |view, open: &bool, window, cx| {
-                if *open {
-                    view.open_video_folders(PanelOrigin::new(site, &focus), window, cx);
-                } else if matches!(view.video_panel_at(site), Some(Panel::Folders(_))) {
-                    view.dismiss_video_panel(window, cx);
-                }
-            }))
-            .children(picker.map(|picker| self.folder_options(picker, cx)))
+        let owner = cx.weak_entity();
+        let options = self.folder_options(picker, cx);
+        Some(
+            canvas(
+                move |trigger, window, cx| {
+                    let surface = options
+                        .popover_style(cx)
+                        .p_3()
+                        .role(gpui_kit::Role::Dialog)
+                        .tab_group()
+                        .key_context("PopoverContent")
+                        .on_action({
+                            let owner = owner.clone();
+                            move |_: &Cancel, window, cx| {
+                                _ = owner.update(cx, |view, cx| {
+                                    view.dismiss_video_panel(window, cx);
+                                });
+                            }
+                        })
+                        .on_mouse_down_out(move |event, window, cx| {
+                            if !trigger.contains(&event.position) {
+                                _ = owner.update(cx, |view, cx| {
+                                    view.dismiss_video_panel(window, cx);
+                                });
+                            }
+                        });
+                    let mut popup = Positioner::side(trigger)
+                        .placement(Placement::Bottom)
+                        .margin(px(8.))
+                        .occlude()
+                        .child(div().py(FOLDER_MENU_GAP).child(surface))
+                        .into_any_element();
+                    popup.layout_as_root(AvailableSpace::min_size(), window, cx);
+                    window.defer_draw(popup, point(px(0.), px(0.)), POPUP_PRIORITY, None);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0()
+            .size_full(),
+        )
     }
 
     fn folder_options(&self, picker: &FolderPicker, cx: &Context<Self>) -> Stateful<Div> {
         let busy = self.video_busy();
+        let searchable =
+            matches!(&picker.selection, Load::Ready(selection) if selection.searchable());
+        let query = searchable
+            .then(|| picker.query.read(cx).value())
+            .unwrap_or_default();
         let (rows, changes, ready) = match &picker.selection {
             Load::Loading => (self.video_caption("正在加载收藏夹…"), 0, false),
             Load::Failed(error) => (self.video_caption(&error.to_string()), 0, false),
             Load::Ready(selection) => (
-                self.folder_rows(selection, &picker.query.read(cx).value(), cx),
+                self.folder_rows(selection, &query, cx),
                 selection.changed_count(),
                 true,
             ),
@@ -1045,24 +1168,25 @@ impl DetailView {
         div()
             .id("video-folder-picker")
             .track_focus(self.tools.panel_focus.get_or_init(|| cx.focus_handle()))
-            .w(px(246.))
+            .w(px(180.))
             .flex()
             .flex_col()
             .gap_2()
-            .child(
+            .children(searchable.then(|| {
                 Input::new(&picker.query)
                     .small()
                     .appearance(false)
                     .bordered(false)
                     .focus_bordered(false)
-                    .prefix(video_icon("search", 14.)),
-            )
+                    .prefix(video_icon("search", 14.))
+            }))
             .child(ui::nested_vertical_scroll(
                 div()
                     .id("video-folder-list")
                     .max_h(px(238.))
-                    .border_t_1()
-                    .border_color(rgb(self.palette.border))
+                    .when(searchable, |list| {
+                        list.border_t_1().border_color(rgb(self.palette.border))
+                    })
                     .child(rows),
             ))
             .children(picker.error.as_ref().map(|error| {
@@ -1322,8 +1446,16 @@ impl DetailView {
                                 picker.editor = None;
                                 picker.query.update(cx, |query, cx| {
                                     query.set_value("", window, cx);
-                                    query.focus(window, cx);
+                                    if selection.searchable() {
+                                        query.focus(window, cx);
+                                    }
                                 });
+                                if !selection.searchable() {
+                                    window.focus(
+                                        view.tools.panel_focus.get_or_init(|| cx.focus_handle()),
+                                        cx,
+                                    );
+                                }
                             }
                             Err(error) => picker.error = Some(error.to_string()),
                         }
@@ -1813,4 +1945,50 @@ fn page_choices(
     ]
     .into_iter()
     .filter_map(|(label, page)| Some((label, page?)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coin_cards_distinguish_quota_from_fractional_balance() {
+        let picker = CoinPicker {
+            also_like: true,
+            balance: Load::Ready(CoinBalance::new(1.9)),
+        };
+        assert_eq!(picker.choice(None, CoinAmount::One), CoinChoice::Waiting);
+        assert_eq!(
+            picker.choice(Some(0), CoinAmount::One),
+            CoinChoice::Available
+        );
+        assert_eq!(
+            picker.choice(Some(0), CoinAmount::Two),
+            CoinChoice::Insufficient
+        );
+        assert_eq!(
+            picker.choice(Some(1), CoinAmount::Two),
+            CoinChoice::Limit { remaining: 1 }
+        );
+        assert_eq!(
+            picker.choice(Some(2), CoinAmount::One),
+            CoinChoice::Limit { remaining: 0 }
+        );
+    }
+
+    #[test]
+    fn an_unavailable_balance_does_not_override_the_video_quota() {
+        let picker = CoinPicker {
+            also_like: false,
+            balance: Load::Ready(None),
+        };
+        assert_eq!(
+            picker.choice(Some(0), CoinAmount::Two),
+            CoinChoice::Available
+        );
+        assert_eq!(
+            picker.choice(Some(1), CoinAmount::Two),
+            CoinChoice::Limit { remaining: 1 }
+        );
+    }
 }

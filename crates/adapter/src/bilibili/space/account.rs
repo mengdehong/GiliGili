@@ -154,6 +154,7 @@ impl OwnSpaceSession for OwnSpace {
             mid: Option<u64>,
             face: Option<String>,
             level_info: Option<Level>,
+            money: Option<f64>,
         }
 
         #[derive(Deserialize)]
@@ -183,6 +184,9 @@ impl OwnSpaceSession for OwnSpace {
         Ok(ProfileSummary {
             avatar,
             level: summary.level_info.and_then(|level| level.current_level),
+            coin_balance: summary
+                .money
+                .and_then(app_core::space::account::CoinBalance::new),
         })
     }
 

@@ -91,6 +91,7 @@ struct ActionButtons {
     more: FocusHandle,
     details: FocusHandle,
     share: FocusHandle,
+    like: FocusHandle,
     coin: FocusHandle,
     favorite: FocusHandle,
     folders: FocusHandle,
@@ -106,6 +107,7 @@ impl DetailView {
             more: cx.focus_handle(),
             details: cx.focus_handle(),
             share: cx.focus_handle(),
+            like: cx.focus_handle(),
             coin: cx.focus_handle(),
             favorite: cx.focus_handle(),
             folders: cx.focus_handle(),
@@ -144,7 +146,7 @@ impl DetailView {
         self.video()
             .and_then(|video| video.owner_id)
             .is_some_and(|owner| self.can_follow_owner(owner))
-            && !self.video_busy()
+            && !self.owner_follow_pending()
     }
 
     pub(super) fn video_details_available(&self) -> bool {
@@ -371,7 +373,7 @@ impl DetailView {
                 .filter(|&owner| self.can_follow_owner(owner))
                 .map(|_| {
                     let following = self.owner_following();
-                    let busy = self.video_busy();
+                    let busy = self.owner_follow_pending();
                     ui::chip(
                         "follow-owner",
                         if following { "已关注" } else { "关注" },
