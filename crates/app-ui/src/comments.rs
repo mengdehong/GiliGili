@@ -1,4 +1,5 @@
 mod compose;
+mod export;
 mod format;
 pub(crate) mod inline;
 mod keyboard;
@@ -141,6 +142,7 @@ pub struct CommentsView {
     thread_request: Option<Task<()>>,
     sent: Sent,
     work: Option<Task<()>>,
+    export: Option<gpui_kit::WeakEntity<export::Progress>>,
     checks: Vec<(Id, Task<()>)>,
     width: f32,
     palette: Palette,
@@ -238,6 +240,7 @@ impl CommentsView {
             request: None,
             thread_request: None,
             sent: Sent::Idle,
+            export: None,
             work: None,
             checks: Vec::new(),
             width: f32::from(window.viewport_size().width),
@@ -662,30 +665,15 @@ impl CommentsView {
     }
 
     fn visible(&self, row: &Comment) -> bool {
-        if row
-            .author
-            .id
-            .is_some_and(|id| self.blocked.iter().any(|blocked| blocked.uid == id))
-        {
-            return false;
-        }
-        let text = row.message.trim();
-        let keywords = contains_keyword(&self.prefs.keywords, text);
-        let commercial = self.prefs.hide_commercial && row.commercial;
-        let description = self.prefs.hide_description
-            && self.source.is_none()
-            && !text.is_empty()
-            && self.content().is_some_and(|content| {
-                !content.description.trim().is_empty() && text == content.description.trim()
-            });
-        let mention_limit = self.prefs.mention_limit != 0
-            && row.mentions.len() >= usize::from(self.prefs.mention_limit);
-        let mentions_only = self.prefs.hide_mentions_only
-            && row.pictures.is_empty()
-            && row.emotes.is_empty()
-            && row.links.is_empty()
-            && format::only_mentions(text, &row.mentions);
-        !(keywords || commercial || description || mention_limit || mentions_only)
+        let description = self
+            .source
+            .is_none()
+            .then(|| self.content())
+            .flatten()
+            .map(|content| content.description.as_str());
+        comment_visible(row, &self.prefs, description, |id| {
+            self.blocked.iter().any(|blocked| blocked.uid == id)
+        })
     }
 
     fn check_visibility(&mut self, anchor: CommentAnchor, automatic: bool, cx: &mut Context<Self>) {
@@ -918,6 +906,31 @@ impl CommentsView {
         }
         .url(&self.url)
     }
+}
+
+fn comment_visible(
+    row: &Comment,
+    prefs: &CommentPrefs,
+    description: Option<&str>,
+    is_blocked: impl FnOnce(Id) -> bool,
+) -> bool {
+    if row.author.id.is_some_and(is_blocked) {
+        return false;
+    }
+    let text = row.message.trim();
+    let keywords = contains_keyword(&prefs.keywords, text);
+    let commercial = prefs.hide_commercial && row.commercial;
+    let description = prefs.hide_description
+        && !text.is_empty()
+        && description.is_some_and(|description| text == description.trim());
+    let mention_limit =
+        prefs.mention_limit != 0 && row.mentions.len() >= usize::from(prefs.mention_limit);
+    let mentions_only = prefs.hide_mentions_only
+        && row.pictures.is_empty()
+        && row.emotes.is_empty()
+        && row.links.is_empty()
+        && format::only_mentions(text, &row.mentions);
+    !(keywords || commercial || description || mention_limit || mentions_only)
 }
 
 fn clear_owner_pin(rows: &mut [Comment], id: Id, pin: bool) {
