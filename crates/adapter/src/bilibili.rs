@@ -762,14 +762,15 @@ fn api_error(code: i32, message: Option<String>) -> RequestError {
     match code {
         -101 | -401 => return RequestError::SignIn("请登录或重新登录哔哩哔哩。".into()),
         -111 => return RequestError::Unavailable("操作未完成。".into()),
+        -10403 => {
+            return RequestError::Unavailable(
+                "哔哩哔哩限制了此内容的播放，请在 B 站查看大会员或地区要求。".into(),
+            );
+        }
         _ => {}
     }
     let (retryable, explanation) = match code {
         -403 => (false, "哔哩哔哩限制了此内容的访问"),
-        -10403 => (
-            false,
-            "哔哩哔哩限制了此内容的播放，请在 B 站查看大会员或地区要求（-10403）",
-        ),
         -404 | 62002 | 62004 | 62012 => (false, "此内容在哔哩哔哩上不可用"),
         60004 => (false, "直播间不存在"),
         87008 => (false, "此视频需要付费才能观看"),
@@ -848,6 +849,24 @@ mod tests {
         assert!(!error.needs_sign_in(), "{error:?}");
         assert!(!error.can_retry(), "{error:?}");
         assert_eq!(error.to_string(), "操作未完成。");
+    }
+
+    #[test]
+    fn playback_restriction_shows_guidance_without_the_api_error_code() {
+        for json in [
+            r#"{"code":-10403}"#,
+            r#"{"code":-10403,"message":"播放受限（-10403）"}"#,
+        ] {
+            let error = Envelope::<u64>::decode(serde_json::from_str(json).unwrap())
+                .unwrap()
+                .into_data()
+                .unwrap_err();
+            assert!(matches!(error, RequestError::Unavailable(_)), "{error:?}");
+            assert_eq!(
+                error.to_string(),
+                "哔哩哔哩限制了此内容的播放，请在 B 站查看大会员或地区要求。"
+            );
+        }
     }
 
     #[test]
