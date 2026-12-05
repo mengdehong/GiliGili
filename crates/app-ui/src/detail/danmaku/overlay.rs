@@ -294,7 +294,9 @@ impl Overlay {
                 if interactive {
                     hover::listen(state, window);
                 }
-                if changed || animate {
+                if animate && cfg!(target_os = "macos") {
+                    window.request_animation_frame_while_inactive();
+                } else if changed || animate {
                     window.request_animation_frame();
                 }
             },
