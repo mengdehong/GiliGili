@@ -59,9 +59,9 @@ const MIN_SIDEBAR: f32 = 128.;
 const RAIL: f32 = 65.;
 const MIN_SIDEBAR_VIEWPORT: f32 = 10. * MIN_SIDEBAR;
 const MAX_SIDEBAR_SHARE: f32 = 1. / 15.;
-const SIDEBAR_ROW: f32 = 45.;
+const SIDEBAR_BUTTON_SIZE: f32 = 45.;
 const SIDEBAR_ICON: f32 = 20.;
-const SIDEBAR_INSET: f32 = 12.;
+const SIDEBAR_VERTICAL_INSET: f32 = 12.;
 const SIDEBAR_BUTTON_INSET: f32 = 10.;
 const SIDEBAR_DRAG_THRESHOLD: f64 = 2.;
 const SIDEBAR_SNAP_DURATION: Duration = Duration::from_millis(120);
@@ -336,6 +336,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> Div {
         let scale = self.settings.scale();
+        let horizontal_inset = (Sidebar::rail_width(scale) - SIDEBAR_BUTTON_SIZE * scale) / 2.;
         let SidebarLayout {
             width,
             label_reveal,
@@ -369,7 +370,8 @@ impl MainView {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .p(px(SIDEBAR_INSET * scale))
+                    .py(px(SIDEBAR_VERTICAL_INSET * scale))
+                    .px(px(horizontal_inset))
                     .child(
                         div()
                             .id("sidebar-scroll")
@@ -1390,6 +1392,11 @@ fn nav_button(
     palette: Palette,
 ) -> Button {
     let bottom = sidebar_label_reveal.is_none();
+    let height = if bottom {
+        BOTTOM_HEIGHT
+    } else {
+        SIDEBAR_BUTTON_SIZE
+    };
     let content = div()
         .flex()
         .w_full()
@@ -1398,8 +1405,8 @@ fn nav_button(
         .gap(px(if bottom { 2. } else { 8. } * scale))
         .when(bottom, |content| content.flex_col())
         .when(!bottom, |content| {
-            let inset = SIDEBAR_INSET + SIDEBAR_BUTTON_INSET + SIDEBAR_ICON / 2.;
-            content.pl(px(Sidebar::rail_width(scale) / 2. - inset * scale))
+            let inset = (SIDEBAR_BUTTON_SIZE - SIDEBAR_ICON) / 2. - SIDEBAR_BUTTON_INSET;
+            content.pl(px(inset * scale))
         })
         .child(icon)
         .when(sidebar_label_reveal != Some(0.), |content| {
@@ -1418,7 +1425,7 @@ fn nav_button(
         .ghost()
         .selected(selected)
         .w_full()
-        .h(px(if bottom { BOTTOM_HEIGHT } else { SIDEBAR_ROW } * scale))
+        .h(px(height * scale))
         .px(px(if bottom { 0. } else { SIDEBAR_BUTTON_INSET } * scale))
         .rounded(px(if bottom { 0. } else { 4. }))
         .when(selected, |button| {
