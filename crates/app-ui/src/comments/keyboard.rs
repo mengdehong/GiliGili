@@ -1,7 +1,10 @@
 use app_core::comments::{Comment, Sort, Vote};
 use gpui_kit::{Bounds, Context, FocusHandle, Pixels, Subscription, Window, canvas, point, px};
 
-use crate::{shortcuts::CommentCommand, ui::Load};
+use crate::{
+    shortcuts::{CommentCommand, MovePlayerPane},
+    ui::Load,
+};
 
 use super::{CommentsView, Id, Panel, Thread, thread};
 
@@ -223,7 +226,7 @@ impl CommentsView {
         let reply_target = self.sync_keyboard(window);
         match command {
             CommentCommand::Previous | CommentCommand::Next => {
-                self.move_keyboard(command == CommentCommand::Next, cx);
+                self.move_keyboard(command == CommentCommand::Next, window, cx);
             }
             CommentCommand::Compose => {
                 if self.work.is_none() {
@@ -275,7 +278,7 @@ impl CommentsView {
         }
     }
 
-    fn move_keyboard(&mut self, forward: bool, cx: &mut Context<Self>) {
+    fn move_keyboard(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.keyboard_rows();
         let current = self.keyboard.row();
         let index = rows.iter().position(|(row, _)| Some(*row) == current);
@@ -303,6 +306,8 @@ impl CommentsView {
             self.keyboard.advancing = None;
             self.keyboard.select(row, true);
             cx.notify();
+        } else if !forward && self.player_pane {
+            window.dispatch_action(Box::new(MovePlayerPane::Up), cx);
         }
     }
 
