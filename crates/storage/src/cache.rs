@@ -1,5 +1,5 @@
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::Instant,
 };
 
@@ -23,6 +23,13 @@ struct State {
 }
 
 impl State {
+    fn clear(&mut self) {
+        self.generation += 1;
+        self.entries.clear();
+        self.stats.image_bytes = 0;
+        self.stats.network_bytes = 0;
+    }
+
     fn bytes(&mut self, kind: Kind) -> &mut u64 {
         match kind {
             Kind::Image => &mut self.stats.image_bytes,
@@ -62,33 +69,38 @@ impl MemoryCache {
             generation: 0,
         }))
     }
+
+    fn lock_state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(|error| {
+            let mut state = error.into_inner();
+            state.clear();
+            self.0.clear_poison();
+            state
+        })
+    }
 }
 
 impl ResponseCache for MemoryCache {
     fn stats(&self) -> CacheStats {
-        self.0.lock().unwrap().stats
+        self.lock_state().stats
     }
 
     fn generation(&self) -> u64 {
-        self.0.lock().unwrap().generation
+        self.lock_state().generation
     }
 
     fn clear(&self) {
-        let mut state = self.0.lock().unwrap();
-        state.generation += 1;
-        state.entries.clear();
-        state.stats.image_bytes = 0;
-        state.stats.network_bytes = 0;
+        self.lock_state().clear();
     }
 
     fn set_max_bytes(&self, max_bytes: u64) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.lock_state();
         state.stats.max_bytes = max_bytes.min(NetworkPrefs::MAX_CACHE_BYTES);
         state.prune(0, 0);
     }
 
     fn lookup(&self, key: Key) -> (u64, Option<Arc<[u8]>>) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.lock_state();
         let generation = state.generation;
         let Some((index, _, entry)) = state.entries.get_full(&key) else {
             return (generation, None);
@@ -104,7 +116,7 @@ impl ResponseCache for MemoryCache {
     }
 
     fn store(&self, generation: u64, key: Key, bytes: &[u8], expires: Instant) {
-        let mut state = self.0.lock().unwrap();
+        let mut state = self.lock_state();
         let size = bytes.len() as u64;
         if state.generation != generation
             || size == 0
@@ -132,6 +144,43 @@ impl ResponseCache for MemoryCache {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn poisoned_cache_resets_and_rejects_in_flight_writes() {
+        let image = Key::new(Kind::Image, [0; 32]);
+        let network = Key::new(Kind::Network, [0; 32]);
+        let expires = Instant::now() + Duration::from_secs(60);
+        let cache = MemoryCache::new(16);
+        let generation = cache.generation();
+        cache.store(generation, image, b"image", expires);
+        cache.store(generation, network, b"network", expires);
+
+        let result = std::panic::catch_unwind(|| {
+            let _guard = cache.0.lock().unwrap();
+            panic!("poison cache state");
+        });
+        assert!(result.is_err());
+
+        cache.store(generation, network, b"stale", expires);
+        assert_eq!(
+            cache.stats(),
+            CacheStats {
+                image_bytes: 0,
+                network_bytes: 0,
+                max_bytes: 16,
+            }
+        );
+        assert!(cache.lookup(image).1.is_none());
+        let (recovered, bytes) = cache.lookup(network);
+        assert_ne!(recovered, generation);
+        assert!(bytes.is_none());
+
+        cache.store(recovered, network, b"fresh", expires);
+        assert_eq!(
+            cache.lookup(network).1.as_deref(),
+            Some(b"fresh".as_slice())
+        );
+    }
 
     #[test]
     fn evicts_across_kinds_and_rejects_pre_clear_writes() {
