@@ -1,0 +1,447 @@
+use app_core::links::LinkTarget;
+use gpui_kit::{
+    App, Context, Entity, FocusHandle, SharedString, WeakEntity, Window,
+    component::{
+        WindowExt,
+        command::{Command, CommandItem, CommandState},
+    },
+    div,
+    prelude::*,
+    px, rgb,
+};
+
+use crate::{
+    MainView, PageContent, desktop,
+    detail::VideoCommand,
+    navigation::{Destination, HomeTab, Page, Route},
+    pgc_browse::BrowseKind,
+    preferences::{AppearanceMode, NavigationLayout},
+    settings_view::{render_caps, shortcut_keycaps},
+    shortcuts::{
+        self, COMMENT_REPLIES_CONTEXT, COMMENT_REPLIES_KEY, FIXED, FixedScope, Shortcut,
+        TabCommand, application_shortcuts, player_shortcuts,
+    },
+};
+
+impl MainView {
+    pub(crate) fn shortcut_context(&self) -> &'static str {
+        match self.history.current() {
+            Route::List(Page::Section(Destination::Settings), _) => "Global Settings",
+            Route::Detail { .. } | Route::Live { .. } => "Global PlayerPage",
+            _ => "Global",
+        }
+    }
+
+    pub(crate) fn keyboard_grid_route(&self) -> bool {
+        matches!(
+            self.history.current(),
+            Route::List(
+                Page::Home(_)
+                    | Page::Section(Destination::Live | Destination::Anime | Destination::Search),
+                _
+            )
+        )
+    }
+
+    pub(crate) fn page_focus(&self) -> &FocusHandle {
+        if self.keyboard_grid_route() {
+            &self.grid_focus
+        } else {
+            &self.focus
+        }
+    }
+
+    pub(crate) fn grid_focused(&self, window: &Window, cx: &App) -> bool {
+        self.grid_focus.contains_focused(window, cx)
+    }
+
+    pub(crate) fn grid_owns_focus(&self, window: &Window, cx: &App) -> bool {
+        self.grid_focus.is_focused(window)
+            || self
+                .current_search()
+                .is_some_and(|search| search.read(cx).results_focused(window))
+    }
+
+    pub(crate) fn restore_page_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.history.current() {
+            Route::Detail { view, .. } => {
+                view.update(cx, |view, cx| window.focus(view.keyboard_focus(), cx))
+            }
+            Route::Live { view, .. } => {
+                view.update(cx, |view, cx| window.focus(view.keyboard_focus(), cx))
+            }
+            _ => window.focus(self.page_focus(), cx),
+        }
+    }
+
+    pub(crate) fn focus_page_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_settings_search(window, cx) {
+            return;
+        }
+        if let Route::Dynamics { view, .. } = self.history.current()
+            && let Some(input) = view.read(cx).topic_query().cloned()
+        {
+            input.update(cx, |input, cx| input.focus(window, cx));
+        } else {
+            self.open_search(window, cx);
+        }
+    }
+
+    pub(crate) fn open_link_in_new_window(
+        &mut self,
+        target: LinkTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) = desktop::open_browser_with_link(Some(target), cx) {
+            window.push_notification(format!("无法打开新窗口。{error}"), cx);
+        }
+    }
+
+    pub(crate) fn refresh_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.history.current().clone() {
+            Route::List(Page::Home(HomeTab::Film), _) => self.refresh_pgc(BrowseKind::Film, cx),
+            Route::List(Page::Home(tab), _) => self.refresh_home_tab(tab, cx),
+            Route::List(Page::Section(Destination::Live), _) => self.refresh_live_browse(cx),
+            Route::List(Page::Section(Destination::Anime), _) => {
+                self.refresh_pgc(BrowseKind::Anime, cx)
+            }
+            Route::List(_, page) => match &page.content {
+                PageContent::Search { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
+                PageContent::Messages { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
+                _ => cx.propagate(),
+            },
+            Route::Dynamics { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
+            Route::Detail { view, .. } => view.update(cx, |view, cx| view.refresh_page(window, cx)),
+            Route::Live { view, .. } => view.update(cx, |view, cx| view.refresh_page(window, cx)),
+            Route::Comments(view) => view.update(cx, |view, cx| view.refresh(cx)),
+            Route::PgcReviews(view) => view.update(cx, |view, cx| view.refresh(cx)),
+            _ => cx.propagate(),
+        }
+    }
+
+    pub(crate) fn cycle_player_region(
+        &self,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.history.current() {
+            Route::Detail { view, .. } => view.update(cx, |view, cx| {
+                view.cycle_keyboard_region(backwards, window, cx)
+            }),
+            Route::Live { view, .. } => view.update(cx, |view, cx| {
+                view.cycle_keyboard_region(backwards, window, cx)
+            }),
+            _ => cx.propagate(),
+        }
+    }
+
+    pub(crate) fn open_shortcut_help(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let tabs = self.toolbar_tabs(cx).len();
+        let os = cx.platform_info().os;
+        let route = self.history.current();
+        let comment_replies = shortcuts::has_context(window, COMMENT_REPLIES_CONTEXT);
+        let in_player = |action| match route {
+            Route::Detail { view, .. } => view.read(cx).shortcut_available(action, window, cx),
+            Route::Live { view, .. } => view.read(cx).shortcut_available(action, window, cx),
+            _ => false,
+        };
+        let slots = self.settings.navigation.primary_destinations().count();
+        let application_available = |action| match action {
+            Shortcut::FirstPrimary => slots > 0,
+            Shortcut::SecondPrimary => slots > 1,
+            Shortcut::ThirdPrimary => slots > 2,
+            Shortcut::FourthPrimary => slots > 3,
+            Shortcut::Back => self.history.route_at_offset(-1).is_some(),
+            Shortcut::Forward => self.history.route_at_offset(1).is_some(),
+            Shortcut::ToggleSidebar => self.settings.navigation.layout == NavigationLayout::Sidebar,
+            Shortcut::Search => {
+                !matches!(route, Route::List(Page::Section(Destination::Settings), _))
+            }
+            Shortcut::RefreshPage => matches!(
+                route,
+                Route::List(
+                    Page::Home(_)
+                        | Page::Section(
+                            Destination::Live
+                                | Destination::Anime
+                                | Destination::Search
+                                | Destination::Messages
+                        ),
+                    _
+                ) | Route::Dynamics { .. }
+                    | Route::Detail { .. }
+                    | Route::Live { .. }
+                    | Route::Comments(_)
+                    | Route::PgcReviews(_)
+            ),
+            _ => true,
+        };
+        let fixed_available = |scope| match scope {
+            FixedScope::System => false,
+            FixedScope::Settings => shortcuts::has_context(window, "Settings"),
+            FixedScope::Tabs(TabCommand::Position(index)) => index < tabs,
+            FixedScope::Tabs(TabCommand::Cycle { .. }) => tabs > 1,
+            FixedScope::Grid(command) => {
+                self.grid_focused(window, cx) && self.browse_grid_available(command, cx)
+            }
+            FixedScope::PlayerPage => match route {
+                Route::Detail { view, .. } => view.read(cx).can_cycle_keyboard_pane(window),
+                Route::Live { view, .. } => !view.read(cx).is_player_fullscreen(window),
+                _ => false,
+            },
+            FixedScope::Playback => in_player(Shortcut::SeekForward),
+            FixedScope::PlayerPanes(direction) => match route {
+                Route::Detail { view, .. } => {
+                    view.read(cx).can_move_keyboard_pane(direction, window, cx)
+                }
+                _ => false,
+            },
+            FixedScope::PanePlayback => match route {
+                Route::Detail { view, .. } => view.read(cx).can_seek_from_list(window, cx),
+                _ => false,
+            },
+            FixedScope::DanmakuInput => {
+                matches!(route, Route::Detail { .. }) && in_player(Shortcut::ComposeDanmaku)
+            }
+            FixedScope::SidebarSections(section) => match route {
+                Route::Detail { view, .. } => {
+                    view.read(cx).can_jump_sidebar_section(section, window, cx)
+                }
+                _ => false,
+            },
+            FixedScope::Sidebar => shortcuts::has_context(window, "RightSidebar"),
+            FixedScope::Comments | FixedScope::CommentInput => {
+                shortcuts::has_context(window, "CommentList")
+            }
+            FixedScope::CommentReplies => comment_replies,
+        };
+        let bindings = &self.settings.shortcuts;
+        let configured = player_shortcuts()
+            .filter(|(action, _, _)| in_player(*action))
+            .chain(application_shortcuts().filter(|(action, _, _)| application_available(*action)))
+            .map(|(action, label, defaults)| {
+                let comment_handles_space =
+                    comment_replies && matches!(action, Shortcut::PlayPause | Shortcut::Mute);
+                let keys = bindings
+                    .keys(action, defaults)
+                    .filter(|&key| !comment_handles_space || key != COMMENT_REPLIES_KEY)
+                    .collect::<Vec<_>>();
+                (label, keys)
+            });
+        let (pane_keys, other_keys): (Vec<_>, Vec<_>) = FIXED
+            .iter()
+            .filter(|fixed| fixed_available(fixed.scope))
+            .partition(|fixed| {
+                matches!(
+                    fixed.scope,
+                    FixedScope::PlayerPage
+                        | FixedScope::PlayerPanes(_)
+                        | FixedScope::PanePlayback
+                        | FixedScope::SidebarSections(_)
+                        | FixedScope::Sidebar
+                        | FixedScope::Comments
+                        | FixedScope::CommentReplies
+                        | FixedScope::CommentInput
+                )
+            });
+        let fixed_row = |fixed: &shortcuts::FixedShortcut| {
+            (fixed.label, bindings.fixed_keys(fixed).collect::<Vec<_>>())
+        };
+        let mut rows: Vec<(&str, Vec<&str>)> = Vec::new();
+        let available = pane_keys
+            .into_iter()
+            .map(fixed_row)
+            .chain(configured)
+            .chain(other_keys.into_iter().map(fixed_row));
+        for (label, keys) in available.filter(|(_, keys)| !keys.is_empty()) {
+            if let Some((_, row)) = rows.iter_mut().find(|(name, _)| *name == label) {
+                row.extend(keys);
+            } else {
+                rows.push((label, keys));
+            }
+        }
+        let rows: Vec<_> = rows
+            .into_iter()
+            .map(|(label, keys)| (label, shortcut_keycaps(&keys, os)))
+            .collect();
+
+        let palette = self.palette(window);
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let viewport = window.viewport_size();
+            let columns = if viewport.width >= px(690.) { 2 } else { 1 };
+            dialog.title("快捷键").centered().width(px(736.)).child(
+                div()
+                    .id("shortcut-help-list")
+                    .max_h((viewport.height - px(132.)).max(px(108.)))
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .grid()
+                            .grid_cols(columns)
+                            .gap_x_4()
+                            .children(rows.iter().map(|(label, keys)| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .border_b_1()
+                                    .border_color(rgb(palette.border))
+                                    .py_1p5()
+                                    .child(div().text_sm().child(*label))
+                                    .child(render_caps(keys, cx))
+                            })),
+                    ),
+            )
+        });
+    }
+
+    pub(crate) fn open_command_palette(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let (video, quality) = match self.history.current() {
+            Route::Detail { view, .. } => {
+                let view = view.read(cx);
+                (view.video_commands(window), view.keyboard_quality_choices())
+            }
+            Route::Live { view, .. } => (Vec::new(), view.read(cx).keyboard_quality_choices()),
+            _ => (Vec::new(), Vec::new()),
+        };
+        let owner = cx.weak_entity();
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        let palette = cx.new(|_| CommandPalette {
+            state,
+            owner,
+            video,
+            quality,
+        });
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title("命令面板")
+                .width(px(520.))
+                .child(palette.clone())
+        });
+    }
+}
+
+#[derive(Clone)]
+enum PaletteCommand {
+    Video(VideoCommand),
+    Theme(AppearanceMode),
+    Quality(Option<u32>),
+    Open(LinkTarget),
+    Search(SharedString),
+}
+
+impl PaletteCommand {
+    fn run(&self, view: &mut MainView, window: &mut Window, cx: &mut Context<MainView>) {
+        match self {
+            Self::Video(command) => {
+                if let Route::Detail { view, .. } = view.history.current() {
+                    view.update(cx, |view, cx| view.run_video_command(*command, window, cx));
+                }
+            }
+            Self::Theme(mode) => {
+                view.edit_settings(window, cx, |settings| settings.theme.set_mode(*mode))
+            }
+            Self::Open(target) => view.open_link_target(target, window, cx),
+            Self::Search(query) => {
+                view.open_search(window, cx);
+                if !query.is_empty()
+                    && let Some(search) = view.current_search()
+                {
+                    search.update(cx, |search, cx| search.search_text(query, window, cx));
+                }
+            }
+            Self::Quality(quality) => match view.history.current() {
+                Route::Detail { view, .. } => view.update(cx, |view, cx| {
+                    view.select_keyboard_quality(*quality, window, cx)
+                }),
+                Route::Live { view, .. } => view.update(cx, |view, cx| {
+                    view.select_keyboard_quality(*quality, window, cx)
+                }),
+                _ => {}
+            },
+        }
+    }
+}
+
+struct CommandPalette {
+    state: Entity<CommandState>,
+    owner: WeakEntity<MainView>,
+    video: Vec<VideoCommand>,
+    quality: Vec<(Option<u32>, String)>,
+}
+
+impl Render for CommandPalette {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let query = self.state.read(cx).query(cx);
+        let term = query.trim();
+        let target = LinkTarget::parse(term);
+        let mut entries: Vec<_> = self
+            .video
+            .iter()
+            .map(|&action| {
+                (
+                    CommandItem::new().label(action.label()),
+                    PaletteCommand::Video(action),
+                )
+            })
+            .collect();
+        if term.is_empty() {
+            entries.push((
+                CommandItem::new().label("搜索视频"),
+                PaletteCommand::Search("".into()),
+            ));
+        } else if let Some(target) = target {
+            entries.push((
+                CommandItem::new()
+                    .label("打开链接或视频")
+                    .keywords([query.clone()]),
+                PaletteCommand::Open(target),
+            ));
+        }
+        entries.extend(AppearanceMode::ALL.map(|(mode, label)| {
+            (
+                CommandItem::new().label(format!("主题 · {label}")),
+                PaletteCommand::Theme(mode),
+            )
+        }));
+        entries.extend(self.quality.iter().map(|(quality, label)| {
+            (
+                CommandItem::new().label(format!("画质 · {label}")),
+                PaletteCommand::Quality(*quality),
+            )
+        }));
+        if !term.is_empty() {
+            entries.push((
+                CommandItem::new()
+                    .label(format!("搜索「{term}」"))
+                    .keywords([query.clone()]),
+                PaletteCommand::Search(term.to_owned().into()),
+            ));
+        }
+        let (items, commands): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
+        let palette = cx.weak_entity();
+        let owner = self.owner.clone();
+        Command::new(&self.state)
+            .placeholder("搜索视频、粘贴 BV 号或输入命令")
+            .max_h(px(332.))
+            .items(items)
+            .on_query(move |_, _, cx| {
+                let _ = palette.update(cx, |_, cx| cx.notify());
+            })
+            .on_confirm(move |index, window, cx| {
+                if let Some(command) = commands.get(index.row) {
+                    window.close_dialog(cx);
+                    let _ = owner.update(cx, |view, cx| command.run(view, window, cx));
+                }
+            })
+    }
+}

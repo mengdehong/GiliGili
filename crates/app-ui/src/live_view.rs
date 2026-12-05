@@ -113,6 +113,8 @@ pub struct LiveView {
     info: Option<LiveRoomInfo>,
     state: State,
     focus: FocusHandle,
+    interaction_focus: FocusHandle,
+    fullscreen_chat: bool,
     scroll: ScrollHandle,
     frame: Entity<VideoFrame>,
     player_window: PlayerWindow<Self>,
@@ -192,6 +194,8 @@ impl LiveView {
             info: None,
             state: State::Idle,
             focus,
+            interaction_focus: cx.focus_handle().tab_stop(true),
+            fullscreen_chat: false,
             scroll: ScrollHandle::new(),
             frame: cx.new(|_| VideoFrame::default()),
             player_window: PlayerWindow::default(),
@@ -239,7 +243,9 @@ impl LiveView {
         self.prefs = prefs;
         self.accounts = LiveAccounts::current(cx);
         self.volume.sync_slider(self.prefs.volume, window, cx);
-        window.focus(&self.focus, cx);
+        if !self.chat_composer_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         if matches!(self.state, State::Idle) {
             self.load(window, cx);
         }
@@ -290,6 +296,7 @@ impl LiveView {
         self.controls_hovered = false;
         self.controls_timer.take();
         self.fullscreen_focus = None;
+        self.fullscreen_chat = false;
         self.hint.clear();
         self.volume.reset_input();
         self.screenshot.take();
@@ -416,6 +423,10 @@ impl LiveView {
             self.state = State::Dismissed;
             cx.notify();
         }
+    }
+
+    pub(crate) fn refresh_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load(window, cx);
     }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -567,6 +578,10 @@ impl LiveView {
         if let State::Active(active) = &self.state {
             active.media_track.focus(window, cx);
         }
+    }
+
+    pub(crate) fn keyboard_focus(&self) -> &FocusHandle {
+        &self.focus
     }
 
     fn update_playback(

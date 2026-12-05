@@ -1,4 +1,9 @@
-use std::{cell::RefCell, collections::HashSet, num::NonZeroU32, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    num::{NonZeroU32, NonZeroU64},
+    rc::Rc,
+};
 
 use app_core::{
     Application, RequestError,
@@ -13,6 +18,7 @@ use gpui_kit::{
         WindowExt,
         button::{Button, ButtonVariants},
         input::Input,
+        menu::ContextMenuExt,
     },
     div,
     prelude::*,
@@ -22,11 +28,15 @@ use gpui_kit::{
 use crate::{
     MainView, PageContent, PageState,
     account_view::AccountChanges,
-    content::{BrowseCardLayout, CardGrid, PaginationTrigger},
+    content::{
+        BrowseCardLayout, CardGrid, GridSelection, PaginationTrigger, adjacent_category,
+        browse_sections, copy_link_menu, selection_outline,
+    },
     detail::VideoIdentity,
     live_view::room_from_url,
     navigation::chrome::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab},
     settings_view::Section,
+    shortcuts::GridCommand,
     ui::{
         self, AppendPage, DialogSize, Palette, Read,
         browse::{FilterBar, ScrollArrows, SubTabAlignment, reset_filters, sub_tab, sub_tab_bar},
@@ -118,6 +128,7 @@ pub(crate) struct LiveBrowse {
 
 #[derive(Default)]
 struct RoomList {
+    keyboard: RefCell<GridSelection<NonZeroU64>>,
     rooms: Vec<LiveRoomCard>,
     load: AppendPage,
 }
@@ -344,19 +355,8 @@ impl MainView {
                     "刷新直播",
                     TOOLBAR_BUTTON,
                 )
-                .on_click(Self::live_click(
-                    self.live_page(),
-                    cx,
-                    |_, page, _, cx| {
-                        if page.live().borrow().scope == Scope::Area(None) {
-                            Self::load_live_areas(page, cx);
-                        } else {
-                            page.live().borrow_mut().list = RoomList::default();
-                            page.reset_scroll();
-                            Self::load_live_rooms(page, cx);
-                        }
-                    },
-                )),
+                .tooltip_with_action("刷新当前页面", &crate::RefreshPage, Some("Global"))
+                .on_click(cx.listener(|view, _, _, cx| view.refresh_live_browse(cx))),
             ),
             ToolbarButton::icon(
                 Self::icon_button(
@@ -373,6 +373,94 @@ impl MainView {
         ]
     }
 
+    pub(crate) fn refresh_live_browse(&mut self, cx: &mut Context<Self>) {
+        let page = self.live_page();
+        if page.live().borrow().scope == Scope::Area(None) {
+            Self::load_live_areas(page, cx);
+        } else {
+            page.live().borrow_mut().list = RoomList::default();
+            page.reset_scroll();
+            Self::load_live_rooms(page, cx);
+        }
+    }
+
+    pub(crate) fn live_grid_available(&self, command: GridCommand) -> bool {
+        let state = self.live_page().live().borrow();
+        match command {
+            GridCommand::Top => true,
+            GridCommand::PreviousCategory | GridCommand::NextCategory => {
+                matches!(state.scope, Scope::Area(Some(_)))
+            }
+            _ => state.list.keyboard.borrow().has_items(),
+        }
+    }
+
+    pub(crate) fn navigate_live_grid(
+        &mut self,
+        command: GridCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let page = self.live_page().clone();
+        match command {
+            GridCommand::Top => {
+                page.live().borrow().list.keyboard.borrow_mut().clear();
+                page.reset_scroll();
+            }
+            GridCommand::PreviousCategory | GridCommand::NextCategory => {
+                let state = page.live().borrow();
+                let (Scope::Area(Some(selection)), Read::Ready(areas)) =
+                    (state.scope, &state.areas)
+                else {
+                    return false;
+                };
+                let parents: Vec<_> = areas.iter().map(|area| area.id).collect();
+                let parent = adjacent_category(
+                    &parents,
+                    selection.parent,
+                    command == GridCommand::NextCategory,
+                );
+                drop(state);
+                if let Some(parent) = parent {
+                    Self::select_live_scope(
+                        &page,
+                        Scope::Area(Some(AreaSelection {
+                            parent,
+                            child: None,
+                        })),
+                        cx,
+                    );
+                }
+            }
+            _ => {
+                let state = page.live().borrow();
+                let mut keyboard = state.list.keyboard.borrow_mut();
+                keyboard.sync_focus(window);
+                let room = keyboard.navigate(command);
+                let Some(room) =
+                    room.filter(|room| state.list.rooms.iter().any(|card| card.room == *room))
+                else {
+                    return false;
+                };
+                drop(keyboard);
+                drop(state);
+                match command {
+                    GridCommand::Open => self.open_live(room, window, cx),
+                    GridCommand::OpenInNewWindow => {
+                        if let Some(link) =
+                            LinkTarget::parse(&format!("https://live.bilibili.com/{room}"))
+                        {
+                            self.open_link_in_new_window(link, window, cx);
+                        }
+                    }
+                    _ => self.grid_focus.focus(window, cx),
+                }
+            }
+        }
+        cx.notify();
+        true
+    }
+
     pub(crate) fn live_browse_contents(
         &self,
         grid: CardGrid,
@@ -382,17 +470,17 @@ impl MainView {
     ) -> Div {
         let page = self.live_page();
         let scope = page.live().borrow().scope;
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .when(matches!(scope, Scope::Area(_)), |body| {
-                body.child(Self::live_area_tabs(page, palette, cx))
-                    .children(Self::live_area_filters(page, palette, cx))
-            })
-            .when(scope != Scope::Area(None), |body| {
-                body.child(self.live_room_cards(page, grid, palette, window, cx))
-            })
+        let controls = matches!(scope, Scope::Area(_)).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(Self::live_area_tabs(page, palette, cx))
+                .children(Self::live_area_filters(page, palette, cx))
+        });
+        browse_sections(controls, self.settings.scale()).when(scope != Scope::Area(None), |body| {
+            body.child(self.live_room_cards(page, grid, palette, window, cx))
+        })
     }
 
     fn open_live_room_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -575,6 +663,9 @@ impl MainView {
             AppendPage::Available(_) | AppendPage::Finished => None,
         };
 
+        list.keyboard
+            .borrow_mut()
+            .layout(list.rooms.iter().map(|room| room.room));
         let scope = state.scope;
         let scale = self.settings.scale();
         let body = div()
@@ -586,41 +677,59 @@ impl MainView {
                 let show_status = list.rooms.iter().any(|card| !card.live);
                 let visit = Rc::downgrade(page);
                 let view = cx.weak_entity();
-                body.child(grid.visible_rows(
-                    list.rooms.len(),
-                    layout.height(),
-                    scale,
-                    window,
-                    move |rows, _, cx| {
-                        if rows.is_empty() {
-                            return Vec::new();
-                        }
-                        view.update(cx, |view, cx| {
-                            let Some(page) = view.active_page(&visit) else {
+                body.child(
+                    grid.visible_rows(
+                        list.rooms.len(),
+                        layout.height(),
+                        scale,
+                        window,
+                        move |rows, _, cx| {
+                            if rows.is_empty() {
                                 return Vec::new();
-                            };
-                            let state = page.live().borrow();
-                            let preview = match state.scope {
-                                Scope::Area(_) => state.preview,
-                                _ => Preview::Cover,
-                            };
-                            rows.render(|index| {
-                                Self::live_room_card(
-                                    &page,
-                                    &state.list.rooms[index],
-                                    preview,
-                                    show_status,
-                                    layout,
-                                    scale,
-                                    palette,
-                                    cx,
-                                )
-                                .into_any_element()
+                            }
+                            view.update(cx, |view, cx| {
+                                let Some(page) = view.active_page(&visit) else {
+                                    return Vec::new();
+                                };
+                                let state = page.live().borrow();
+                                let preview = match state.scope {
+                                    Scope::Area(_) => state.preview,
+                                    _ => Preview::Cover,
+                                };
+                                let mut keyboard = state.list.keyboard.borrow_mut();
+                                rows.render(|index| {
+                                    let room = &state.list.rooms[index];
+                                    div()
+                                        .id(("live-room-card", index))
+                                        .relative()
+                                        .child(
+                                            Self::live_room_card(
+                                                &page,
+                                                room,
+                                                preview,
+                                                show_status,
+                                                layout,
+                                                scale,
+                                                palette,
+                                                cx,
+                                            )
+                                            .track_focus(&keyboard.card_focus(&room.room, cx)),
+                                        )
+                                        .when(keyboard.active() == Some(&room.room), |card| {
+                                            card.child(selection_outline(palette))
+                                        })
+                                        .context_menu(copy_link_menu(format!(
+                                            "https://live.bilibili.com/{}",
+                                            room.room
+                                        )))
+                                        .into_any_element()
+                                })
                             })
-                        })
-                        .unwrap_or_default()
-                    },
-                ))
+                            .unwrap_or_default()
+                        },
+                    )
+                    .keyboard(0, &page.scroll, &mut list.keyboard.borrow_mut()),
+                )
             })
             .children(status);
         let Some(next) = list.load.available() else {

@@ -10,8 +10,8 @@ use app_core::{
     search::{Category, Filters, SearchItem},
 };
 use gpui_kit::{
-    AppContext, Context, Entity, FocusHandle, PathPromptOptions, PromptLevel, ScrollAnchor,
-    ScrollHandle, Subscription, Task, Window,
+    AppContext, Context, Entity, EntityId, FocusHandle, Focusable, PathPromptOptions, PromptLevel,
+    ScrollAnchor, ScrollHandle, Subscription, Task, Window,
     base::input::{InlineToken, InputContent, InputEvent, InputState, TextareaState},
     component::WindowExt,
 };
@@ -56,13 +56,26 @@ pub(super) struct Composer {
     lookup: Option<Task<()>>,
     anchor: ScrollAnchor,
     formula: Option<(InputContent, InputContent)>,
-    _events: [Subscription; 3],
+    input_blurs: u64,
+    _events: [Subscription; 4],
+}
+
+pub(super) enum SendOrigin {
+    Button,
+    Shortcut,
+}
+
+#[derive(PartialEq, Eq)]
+struct ComposerFocus {
+    input: EntityId,
+    input_blurs: u64,
 }
 
 struct Submission {
     subject: Subject,
     input: InputContent,
     draft: NewComment,
+    return_to_list: Option<ComposerFocus>,
     paths: Vec<PathBuf>,
 }
 
@@ -74,13 +87,17 @@ impl Composer {
                 .placeholder("写评论…")
         });
         let focus = cx.focus_handle();
+        let input_focus = input.focus_handle(cx);
         let events = [
+            cx.on_blur(&input_focus, window, |view, _, _| {
+                view.composer.input_blurs = view.composer.input_blurs.wrapping_add(1);
+            }),
             cx.on_focus_in(&focus, window, |_, _, cx| cx.notify()),
             cx.on_focus_out(&focus, window, |_, _, _, cx| cx.notify()),
             cx.subscribe_in(&input, window, |view, _, event, window, cx| match event {
                 InputEvent::PressEnter {
                     secondary: true, ..
-                } => view.send(window, cx),
+                } => view.send(SendOrigin::Shortcut, window, cx),
                 InputEvent::Change => cx.notify(),
                 _ => {}
             }),
@@ -100,6 +117,7 @@ impl Composer {
             lookup: None,
             anchor: ScrollAnchor::for_handle(scroll),
             formula: None,
+            input_blurs: 0,
             _events: events,
         }
     }
@@ -117,6 +135,16 @@ impl Composer {
         self.users = None;
     }
 
+    fn active_input(&self, window: &Window, cx: &Context<CommentsView>) -> Option<ComposerFocus> {
+        self.input
+            .focus_handle(cx)
+            .is_focused(window)
+            .then_some(ComposerFocus {
+                input: self.input.entity_id(),
+                input_blurs: self.input_blurs,
+            })
+    }
+
     pub fn math_on(&self, cx: &Context<CommentsView>) -> bool {
         self.formula
             .as_ref()
@@ -132,6 +160,10 @@ impl CommentsView {
             name: row.author.name.clone(),
             author: row.author.id,
         });
+        self.focus_composer(window, cx);
+    }
+
+    pub(super) fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
         scroll_to(&self.composer.anchor, window, cx);
         self.composer
             .input
@@ -340,7 +372,7 @@ impl CommentsView {
         cx.notify();
     }
 
-    pub(super) fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn send(&mut self, origin: SendOrigin, window: &mut Window, cx: &mut Context<Self>) {
         if self.request.is_some()
             || self.thread_request.is_some()
             || self.work.is_some()
@@ -402,6 +434,10 @@ impl CommentsView {
                     pictures: Vec::new(),
                 },
                 paths: self.composer.paths.clone(),
+                return_to_list: match origin {
+                    SendOrigin::Button => None,
+                    SendOrigin::Shortcut => self.composer.active_input(window, cx),
+                },
             },
             window,
             cx,
@@ -483,7 +519,13 @@ impl CommentsView {
                             view.composer.formula = None;
                             view.composer.picker = None;
                         }
+                        let return_to_list = submission.return_to_list.is_some_and(|focus| {
+                            view.composer.active_input(window, cx) == Some(focus)
+                        });
                         let Some(row) = row else {
+                            if return_to_list {
+                                view.focus_keyboard_list(window, cx);
+                            }
                             view.notice =
                                 Some("已发送评论。哔哩哔哩未返回评论详情，可刷新查看。".into());
                             cx.notify();
@@ -514,6 +556,10 @@ impl CommentsView {
                             && view.notice.is_none()
                         {
                             window.push_notification("已发送评论", cx);
+                        }
+                        if return_to_list {
+                            view.keyboard.reset();
+                            view.focus_keyboard_list(window, cx);
                         }
                         if check {
                             view.check_visibility(anchor, true, cx);

@@ -121,6 +121,10 @@ impl LiveView {
     }
 
     pub(crate) fn dismiss_player(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.chat_composer_focused(window, cx) || self.fullscreen_chat {
+            self.return_from_chat(window, cx);
+            return true;
+        }
         if self.close_control_panel() {
             window.focus(&self.focus, cx);
             self.show_controls(window, cx);
@@ -145,10 +149,7 @@ impl LiveView {
             && self.controls_locked
             && !matches!(
                 shortcut,
-                Shortcut::Lock
-                    | Shortcut::Fullscreen
-                    | Shortcut::InAppFullscreen
-                    | Shortcut::Screenshot
+                Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot
             )
         {
             return true;
@@ -158,9 +159,6 @@ impl LiveView {
             Shortcut::Fullscreen if !self.audio_only => {
                 self.change_fullscreen(FullscreenMode::Native, window, cx)
             }
-            Shortcut::InAppFullscreen if !self.audio_only => {
-                self.change_fullscreen(FullscreenMode::InApp, window, cx)
-            }
             Shortcut::VolumeUp => self.on_volume_action(VolumeAction::Step(STEP), window, cx),
             Shortcut::VolumeDown => self.on_volume_action(VolumeAction::Step(-STEP), window, cx),
             Shortcut::Danmaku => self.toggle_danmaku(cx),
@@ -169,14 +167,8 @@ impl LiveView {
                 self.player_window.enter(window, cx)
             }
             Shortcut::Lock if fullscreen => self.toggle_control_lock(window, cx),
-            Shortcut::Screenshot if fullscreen => self.take_screenshot(window, cx),
-            Shortcut::SkipOrCompose => {
-                if fullscreen {
-                    self.toggle_fullscreen(window, cx);
-                }
-                self.focus_chat_composer(window, cx);
-            }
-            Shortcut::TripleOrRefresh => self.load(window, cx),
+            Shortcut::Screenshot if !self.audio_only => self.take_screenshot(window, cx),
+            Shortcut::ComposeDanmaku => self.open_keyboard_chat(window, cx),
             _ => return false,
         }
         if fullscreen && self.is_player_fullscreen(window) {
@@ -199,6 +191,85 @@ impl LiveView {
             }
         }
         true
+    }
+
+    fn open_keyboard_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_control_panel();
+        if self.is_player_fullscreen(window) {
+            self.fullscreen_chat = true;
+        }
+        self.focus_chat_composer(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn return_from_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fullscreen_chat = false;
+        window.focus(&self.focus, cx);
+        self.show_controls(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn cycle_keyboard_region(
+        &mut self,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.player_window.in_pip()
+            || self.is_player_fullscreen(window)
+            || crate::ui::player::input::editing_input(window)
+        {
+            return;
+        }
+        let regions = [&self.focus, &self.interaction_focus, self.chat_region()];
+        let current = regions
+            .iter()
+            .position(|focus| focus.contains_focused(window, cx));
+        let next = match (current, backwards) {
+            (Some(index), true) => (index + regions.len() - 1) % regions.len(),
+            (Some(index), false) => (index + 1) % regions.len(),
+            (None, true) => regions.len() - 1,
+            (None, false) => 0,
+        };
+        window.focus(regions[next], cx);
+        cx.notify();
+    }
+
+    pub(crate) fn shortcut_available(
+        &self,
+        shortcut: Shortcut,
+        window: &Window,
+        cx: &gpui_kit::App,
+    ) -> bool {
+        let fullscreen = self.is_player_fullscreen(window);
+        if crate::ui::player::input::editing_input(window)
+            || !self.focus.is_focused(window)
+            || self.player_window.in_pip()
+        {
+            return false;
+        }
+        if fullscreen
+            && self.controls_locked
+            && !matches!(
+                shortcut,
+                Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot
+            )
+        {
+            return false;
+        }
+        match shortcut {
+            Shortcut::PlayPause => self.active().is_some(),
+            Shortcut::Fullscreen => !self.audio_only,
+            Shortcut::VolumeUp
+            | Shortcut::VolumeDown
+            | Shortcut::Mute
+            | Shortcut::Danmaku
+            | Shortcut::ComposeDanmaku => true,
+            Shortcut::Screenshot => !self.audio_only && self.frame.read(cx).current.is_some(),
+            Shortcut::Pip => !fullscreen && !self.audio_only && self.active().is_some(),
+            Shortcut::Lock => fullscreen,
+            _ => false,
+        }
     }
 
     pub(super) fn player_scroll(

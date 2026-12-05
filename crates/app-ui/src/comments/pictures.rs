@@ -19,6 +19,17 @@ pub(super) struct Thumbnail {
     pub index: usize,
 }
 
+pub(super) fn open(pictures: Arc<[Picture]>, index: usize, window: &mut Window, cx: &mut App) {
+    window.dispatch_action(
+        Box::new(OpenLightbox {
+            pictures,
+            index,
+            presentation: PicturePresentation::Overlay,
+        }),
+        cx,
+    );
+}
+
 struct ThumbnailAsset;
 
 struct Preview {
@@ -156,14 +167,7 @@ impl RenderOnce for Thumbnail {
                     .child(badge)
             }))
             .on_click(move |_, window, cx| {
-                window.dispatch_action(
-                    Box::new(OpenLightbox {
-                        pictures: self.pictures.clone(),
-                        index: self.index,
-                        presentation: PicturePresentation::Overlay,
-                    }),
-                    cx,
-                );
+                open(self.pictures.clone(), self.index, window, cx);
             })
     }
 }

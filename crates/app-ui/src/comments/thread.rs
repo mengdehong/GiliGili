@@ -105,7 +105,7 @@ impl Thread {
         (data.next.filter(|_| scan), selection)
     }
 
-    pub(super) fn layout_rows(&self, rows: &[Row<'_>]) {
+    pub(super) fn layout_rows(&self, rows: &[Row<'_>], keyboard_reveal: Option<Id>) {
         let mut order = self.list_order.borrow_mut();
         let unchanged = order
             .iter()
@@ -118,13 +118,18 @@ impl Thread {
             order.truncate(unchanged);
             order.extend(rows[unchanged..].iter().map(|row| row.comment.id));
         }
-        if let Some(id) = self.reveal.take()
+        let selected = self.reveal.take();
+        if let Some(id) = selected.or(keyboard_reveal)
             && let Some(item_ix) = order.iter().position(|row| *row == id)
         {
-            self.list.scroll_to(ListOffset {
-                item_ix,
-                offset_in_item: px(0.),
-            });
+            if selected.is_none() && self.list.bounds_for_item(item_ix).is_some() {
+                self.list.scroll_to_reveal_item(item_ix);
+            } else {
+                self.list.scroll_to(ListOffset {
+                    item_ix,
+                    offset_in_item: px(0.),
+                });
+            }
         }
     }
 

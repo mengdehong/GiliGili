@@ -24,7 +24,10 @@ use crate::{
         cdn::CdnLines,
         player::{
             self,
-            input::{FullscreenMode, PressedKeys},
+            input::{
+                FullscreenMode, FullscreenTab, HIDDEN_CONTROLS, PressedKeys,
+                focus_revealed_controls,
+            },
             menu::{self, HoverScope, HoverTarget, MenuActivation, MenuEvent},
             pip::{
                 PipAction, PipContent, PipControls, PipKeyResult, PipPlayback, PipSource,
@@ -52,27 +55,26 @@ impl Render for LiveView {
         };
         let root = div()
             .id("live-room")
-            .track_focus(&self.focus)
+            .when(
+                fullscreen
+                    && !self.controls_visible
+                    && !self.controls_locked
+                    && !self.fullscreen_chat,
+                |root| {
+                    root.key_context(HIDDEN_CONTROLS).on_action(cx.listener(
+                        |view, action: &FullscreenTab, window, cx| {
+                            view.show_controls(window, cx);
+                            focus_revealed_controls(action.0, window, cx);
+                        },
+                    ))
+                },
+            )
             .on_key_down(
                 cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "tab"
-                        && view.is_player_fullscreen(window)
-                        && !view.controls_visible
-                        && !view.controls_locked
+                    if !view.focus.is_focused(window)
+                        || view.player_window.in_pip()
+                        || crate::ui::player::input::editing_input(window)
                     {
-                        view.show_controls(window, cx);
-                        let shift = event.keystroke.modifiers.shift;
-                        window.on_next_frame(move |window, cx| {
-                            if shift {
-                                window.focus_prev(cx);
-                            } else {
-                                window.focus_next(cx);
-                            }
-                        });
-                        cx.stop_propagation();
-                        return;
-                    }
-                    if !view.focus.is_focused(window) || view.player_window.in_pip() {
                         return;
                     }
                     let Some(shortcut) = ShortcutBindings::resolve(&event.keystroke, cx) else {
@@ -136,6 +138,20 @@ impl Render for LiveView {
                             )
                         }),
                 )
+                .when(self.fullscreen_chat, |stage| {
+                    stage.child(
+                        div()
+                            .absolute()
+                            .right_3()
+                            .bottom_20()
+                            .w(px(340.).min((viewport.width - px(24.)).max(px(1.))))
+                            .h(px(440.).min((viewport.height - px(104.)).max(px(1.))))
+                            .bg(rgb(palette.surface))
+                            .rounded_md()
+                            .occlude()
+                            .child(self.keyboard_chat_region(cx)),
+                    )
+                })
                 .into_any_element();
         }
 
@@ -176,7 +192,7 @@ impl Render for LiveView {
                     })
                     .children(self.player_window.notice(palette)),
             );
-        let chat = self.chat_panel(cx);
+        let chat = self.keyboard_chat_region(cx);
         let super_chat = self.super_chat_list(cx);
         let root = root.px(px(inset)).py(px(inset));
         if let Some(width) = sidebar {
@@ -251,7 +267,18 @@ impl Render for LiveView {
 }
 
 impl LiveView {
-    fn room_header(&self, cx: &Context<Self>) -> Div {
+    fn keyboard_chat_region(&self, cx: &Context<Self>) -> Stateful<Div> {
+        div()
+            .id("live-chat-region")
+            .track_focus(self.chat_region())
+            .key_context("LiveChat")
+            .focus_visible(|region| region.border_1().border_color(rgb(self.palette.accent)))
+            .size_full()
+            .min_h_0()
+            .child(self.chat_panel(cx))
+    }
+
+    fn room_header(&self, cx: &Context<Self>) -> Stateful<Div> {
         let palette = self.palette;
         let status = match &self.state {
             State::Offline => Some(("未开播", None)),
@@ -261,6 +288,10 @@ impl LiveView {
         };
         let room = self.info.as_ref().map_or(self.room, |info| info.id);
         div()
+            .id("live-interaction-region")
+            .key_context("PlayerInteraction")
+            .track_focus(&self.interaction_focus)
+            .focus_visible(|region| region.border_1().border_color(rgb(palette.accent)))
             .flex()
             .flex_col()
             .gap_1()
@@ -321,6 +352,9 @@ impl LiveView {
                     .child(badge.bg(gpui_kit::rgba(color::OVERLAY)))
             }))
             .id("live-stage")
+            .key_context("Player LivePlayer")
+            .track_focus(&self.focus)
+            .focus_visible(|stage| stage.border_1().border_color(rgb(self.palette.accent)))
             .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
                 if !view.audio_only
                     && !(view.controls_locked && view.is_player_fullscreen(window))
@@ -837,6 +871,37 @@ impl LiveView {
         self.playback_popover(Panel::Volume, trigger, content, cx)
     }
 
+    pub(crate) fn keyboard_quality_choices(&self) -> Vec<(Option<u32>, String)> {
+        self.streams.as_ref().map_or_else(Vec::new, |streams| {
+            streams
+                .qualities
+                .iter()
+                .map(|(code, label)| (Some(*code), label.clone()))
+                .collect()
+        })
+    }
+
+    pub(crate) fn select_keyboard_quality(
+        &mut self,
+        quality: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(code) = quality else {
+            return;
+        };
+        let reload = self.active().is_none()
+            || self
+                .streams
+                .as_ref()
+                .is_none_or(|current| current.quality != code);
+        self.quality = Some(code);
+        self.dismiss_control_menu(window, cx);
+        if reload {
+            self.load(window, cx);
+        }
+    }
+
     fn quality_panel(
         &self,
         streams: &AvailableStreams,
@@ -859,16 +924,7 @@ impl LiveView {
                 )
                 .accessibility_label(label.clone())
                 .on_click(cx.listener(move |view, _, window, cx| {
-                    let reload = view.active().is_none()
-                        || view
-                            .streams
-                            .as_ref()
-                            .is_none_or(|current| current.quality != code);
-                    view.quality = Some(code);
-                    view.dismiss_control_menu(window, cx);
-                    if reload {
-                        view.load(window, cx);
-                    }
+                    view.select_keyboard_quality(Some(code), window, cx);
                 }))
             }))
             .child(
@@ -1265,10 +1321,10 @@ impl PipSource for LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PipKeyResult {
-        if self.playback_key(shortcut, window, cx) {
-            PipKeyResult::Handled
-        } else {
-            PipKeyResult::Ignored
+        match shortcut {
+            Shortcut::ComposeDanmaku if self.player_window.in_pip() => PipKeyResult::RestoreParent,
+            _ if self.playback_key(shortcut, window, cx) => PipKeyResult::Handled,
+            _ => PipKeyResult::Ignored,
         }
     }
 

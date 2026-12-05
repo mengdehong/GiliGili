@@ -46,7 +46,7 @@ use crate::{
 use super::{
     ActionSite, Change, DetailView, OpenRelated, VideoIdentity, button_row, fade_in, video_icon,
 };
-use crate::detail::timestamp;
+use crate::detail::{episodes::SidebarRow, timestamp};
 
 pub(super) enum Panel {
     Details,
@@ -502,7 +502,18 @@ impl DetailView {
         }));
     }
 
-    pub(in crate::detail) fn related_videos(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(in crate::detail) fn related_cards(&self) -> &[VideoCard] {
+        match &self.tools.related {
+            Some(Load::Ready(cards)) if self.season.is_none() => cards,
+            _ => &[],
+        }
+    }
+
+    pub(in crate::detail) fn related_videos(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         self.video()?;
         let data = self.tools.related.as_ref()?;
         Some(
@@ -520,7 +531,7 @@ impl DetailView {
                 )
                 .child(match data {
                     Load::Loading => self.video_caption("加载中"),
-                    Load::Ready(cards) => self.related_video_cards(cards, cx),
+                    Load::Ready(cards) => self.related_video_cards(cards, window, cx),
                     Load::Failed(error) => {
                         div()
                             .flex()
@@ -625,16 +636,62 @@ impl DetailView {
         }
     }
 
-    fn related_video_cards(&self, cards: &[VideoCard], cx: &Context<Self>) -> Div {
+    fn related_video_cards(&self, cards: &[VideoCard], window: &Window, cx: &Context<Self>) -> Div {
         if cards.is_empty() {
             return self.video_caption("暂无相关推荐");
         }
         let hover = self.palette.hover;
+        let accent = rgb(self.palette.accent);
+        let selected = self.keyboard_sidebar_row(window).and_then(|row| {
+            let SidebarRow::Related(id) = row else {
+                return None;
+            };
+            cards.iter().position(|card| card.bvid == id)
+        });
         div()
             .flex()
             .flex_col()
             .gap_2()
-            .children(cards.iter().map(|card| {
+            .when_some(selected, |list, index| {
+                let pending = self.reveal_related_row.clone();
+                let scroll = self.scroll.clone();
+                let row = SidebarRow::Related(cards[index].bvid.clone());
+                let view = cx.weak_entity();
+                list.on_children_prepainted(move |bounds, window, _| {
+                    if !pending.replace(false) {
+                        return;
+                    }
+                    let Some(bounds) = bounds.get(index) else {
+                        return;
+                    };
+                    let viewport = scroll.bounds();
+                    let offset = scroll.offset();
+                    let delta = if bounds.top() < viewport.top() {
+                        viewport.top() - bounds.top()
+                    } else if bounds.bottom() > viewport.bottom() {
+                        (viewport.bottom() - bounds.bottom()).max(viewport.top() - bounds.top())
+                    } else {
+                        return;
+                    };
+                    let row = row.clone();
+                    let view = view.clone();
+                    window.on_next_frame(move |window, cx| {
+                        let _ = view.update(cx, |view, cx| {
+                            if view.episodes_focus.is_focused(window)
+                                && view.sidebar_cursor.as_ref() == Some(&row)
+                                && view.scroll.offset() == offset
+                            {
+                                let mut next = offset;
+                                next.y =
+                                    (next.y + delta).clamp(-view.scroll.max_offset().y, px(0.));
+                                view.scroll.set_offset(next);
+                                cx.notify();
+                            }
+                        });
+                    });
+                })
+            })
+            .children(cards.iter().enumerate().map(|(index, card)| {
                 let data = card.clone();
                 let target = VideoLink {
                     id: VideoId::Bv(card.bvid.clone()),
@@ -655,10 +712,15 @@ impl DetailView {
                     .min_w_0()
                     .p_1()
                     .rounded_md()
+                    .border_1()
+                    .border_color(accent.opacity(0.))
                     .cursor_pointer()
                     .focusable()
                     .tab_stop(true)
                     .hover(move |row| row.bg(rgb(hover)))
+                    .when(selected == Some(index), |row| {
+                        row.border_color(accent).bg(accent.opacity(0.12))
+                    })
                     .child(
                         div()
                             .w(px(96.))
@@ -1376,21 +1438,29 @@ impl DetailView {
             .trigger(trigger)
             .on_open_change(cx.listener(move |view, open: &bool, window, cx| {
                 if *open {
-                    let part = view
-                        .video()
-                        .and_then(|video| view.selected_part().filter(|_| video.parts().len() > 1));
-                    if let Some(link) = view.share_link(part, None) {
-                        view.tools.close_panel();
-                        let origin = PanelOrigin::new(site, &view.action_buttons(site, cx).share);
-                        view.tools.panel = Some(Panel::Share(Share::new(link)));
-                        view.tools.panel_origin = Some(origin);
-                        cx.notify();
-                    }
+                    let origin = PanelOrigin::new(site, &view.action_buttons(site, cx).share);
+                    view.open_video_share(origin, cx);
                 } else if matches!(view.video_panel_at(site), Some(Panel::Share(_))) {
                     view.dismiss_video_panel(window, cx);
                 }
             }))
             .children(share.map(|share| self.video_share(share, video, cx)))
+    }
+
+    pub(in crate::detail) fn open_video_share(
+        &mut self,
+        origin: PanelOrigin,
+        cx: &mut Context<Self>,
+    ) {
+        let part = self
+            .video()
+            .and_then(|video| self.selected_part().filter(|_| video.parts().len() > 1));
+        if let Some(link) = self.share_link(part, None) {
+            self.tools.close_panel();
+            self.tools.panel = Some(Panel::Share(Share::new(link)));
+            self.tools.panel_origin = Some(origin);
+            cx.notify();
+        }
     }
 
     fn select_share(

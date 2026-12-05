@@ -18,7 +18,10 @@ use crate::{
     ui::{self, Load},
 };
 
-use super::{DetailView, ReadyVideo, VideoIdentity, VideoTools};
+use super::{
+    DetailView, ReadyVideo, VideoIdentity, VideoTools,
+    episodes::{SidebarRow, playback_positions},
+};
 
 pub(crate) enum SeasonEvent {
     Open(SeasonLink),
@@ -36,11 +39,11 @@ pub(crate) enum SeasonEvent {
 }
 
 pub(super) struct SeasonPlayback {
-    work: Season,
-    section: usize,
-    shown_section: usize,
-    queue: Playlist<usize>,
-    scroll: ScrollHandle,
+    pub(super) work: Season,
+    pub(super) section: usize,
+    pub(super) shown_section: usize,
+    pub(super) queue: Playlist<usize>,
+    pub(super) scroll: ScrollHandle,
     follow: Follow,
     info_expanded: bool,
 }
@@ -116,7 +119,7 @@ impl DetailView {
         self.refresh_video_relation(cx);
     }
 
-    fn pick_season_episode(
+    pub(super) fn pick_season_episode(
         &mut self,
         section: usize,
         index: usize,
@@ -498,6 +501,7 @@ impl DetailView {
     pub(super) fn season_episodes(
         &self,
         height: Option<f32>,
+        keyboard_row: Option<&SidebarRow>,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let season = self.season.as_ref()?;
@@ -509,12 +513,7 @@ impl DetailView {
         } else {
             Order::Reverse
         };
-        let rows = (0..section.episodes.len()).map(|index| {
-            let index = if reverse {
-                section.episodes.len() - index - 1
-            } else {
-                index
-            };
+        let rows = playback_positions(section.episodes.len(), season.queue.order()).map(|index| {
             let item = &section.episodes[index];
             let selected =
                 season.section == season.shown_section && *season.queue.current() == index;
@@ -529,11 +528,19 @@ impl DetailView {
                 .p_2()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(if selected {
-                    palette.accent
-                } else {
-                    palette.border
-                }))
+                .border_color(rgb(
+                    if selected
+                        || keyboard_row
+                            == Some(&SidebarRow::Season {
+                                section: group,
+                                index,
+                            })
+                    {
+                        palette.accent
+                    } else {
+                        palette.border
+                    },
+                ))
                 .bg(rgb(if selected {
                     palette.hover
                 } else {

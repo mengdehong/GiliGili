@@ -128,6 +128,44 @@ impl DetailView {
         }
     }
 
+    pub(super) fn owner_profile_available(&self) -> bool {
+        self.video().and_then(|video| video.owner_id).is_some()
+    }
+
+    pub(super) fn open_owner_profile(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(mid) = self.video().and_then(|video| video.owner_id) else {
+            return false;
+        };
+        window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(mid))), cx);
+        true
+    }
+
+    pub(super) fn owner_follow_shortcut_available(&self) -> bool {
+        self.video()
+            .and_then(|video| video.owner_id)
+            .is_some_and(|owner| self.can_follow_owner(owner))
+            && !self.video_busy()
+    }
+
+    pub(super) fn video_details_available(&self) -> bool {
+        self.video().is_some()
+    }
+
+    pub(super) fn toggle_video_details(
+        &mut self,
+        origin: PanelOrigin,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if matches!(self.video_panel_at(ActionSite::Video), Some(Panel::Details)) {
+            self.dismiss_video_panel(window, cx);
+            false
+        } else {
+            self.show_video_panel(Panel::Details, Some(origin), window, cx);
+            true
+        }
+    }
+
     fn video_target(&self) -> Option<VideoTarget> {
         if self
             .season
@@ -235,20 +273,9 @@ impl DetailView {
                                 )
                                 .track_focus(&buttons.details)
                                 .on_click(cx.listener(move |view, _, window, cx| {
-                                    if matches!(view.video_panel_at(site), Some(Panel::Details)) {
-                                        view.dismiss_video_panel(window, cx);
-                                    } else {
-                                        let origin = PanelOrigin::new(
-                                            site,
-                                            &view.action_buttons(site, cx).details,
-                                        );
-                                        view.show_video_panel(
-                                            Panel::Details,
-                                            Some(origin),
-                                            window,
-                                            cx,
-                                        );
-                                    }
+                                    let origin =
+                                        PanelOrigin::new(site, &view.action_buttons(site, cx).details);
+                                    view.toggle_video_details(origin, window, cx);
                                 })),
                         ),
                         cx,
@@ -327,10 +354,10 @@ impl DetailView {
                                 .child("UP 主"),
                         ),
                 );
-            if let Some(mid) = video.owner_id {
-                author = author.on_click(move |_, window, cx| {
-                    window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(mid))), cx);
-                });
+            if video.owner_id.is_some() {
+                author = author.on_click(cx.listener(|view, _, window, cx| {
+                    view.open_owner_profile(window, cx);
+                }));
             }
             author
         });

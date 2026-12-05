@@ -56,6 +56,16 @@ impl<T> Playlist<T> {
         self.order = order;
     }
 
+    pub fn append(&mut self, entry: T) {
+        match self.order {
+            Order::Forward => self.entries.push(entry),
+            Order::Reverse => {
+                self.entries.insert(0, entry);
+                self.current_index += 1;
+            }
+        }
+    }
+
     pub fn select(&mut self, index: usize) -> Option<&T> {
         let entry = self.entries.get(index)?;
         self.current_index = index;
@@ -104,6 +114,31 @@ impl<T> Playlist<T> {
                 (next_index < self.entries.len()).then_some(next_index)
             }
             Order::Reverse => self.current_index.checked_sub(1),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EndBehavior, Order, Playlist};
+
+    #[test]
+    fn appending_keeps_the_current_duplicate_and_plays_after_existing_items() {
+        for order in [Order::Forward, Order::Reverse] {
+            let mut queue = Playlist::new(vec!["video", "video", "video"], 1, order).unwrap();
+
+            queue.append("recommendation");
+
+            assert_eq!(queue.order(), order);
+            assert_eq!(queue.current(), &"video");
+            assert_eq!(queue.previous_item(), Some(&"video"));
+            assert_eq!(queue.on_finished(EndBehavior::Advance), Some(&"video"));
+            assert_eq!(queue.on_finished(EndBehavior::Advance), Some(&"video"));
+            assert_eq!(
+                queue.on_finished(EndBehavior::Advance),
+                Some(&"recommendation")
+            );
+            assert_eq!(queue.on_finished(EndBehavior::Advance), None);
         }
     }
 }

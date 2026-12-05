@@ -1,8 +1,9 @@
-use std::{sync::Arc, time::Duration};
+use std::{cell::Cell, sync::Arc, time::Duration};
 
 use app_core::danmaku::{Action, ActionResult, Danmaku, Mode, UserHash, segment_index};
 use gpui_kit::{
-    App, BoxShadow, ClipboardItem, Context, Div, Entity, Pixels, WeakEntity, Window,
+    App, BoxShadow, ClipboardItem, Context, Div, Entity, Pixels, ScrollStrategy,
+    UniformListScrollHandle, WeakEntity, Window,
     base::input::InputState,
     black,
     component::{
@@ -22,7 +23,7 @@ use crate::{
         DetailView, Phase, Playback, Progress, chrome::ControlPanel, episodes::SidebarTab,
         timestamp,
     },
-    shortcuts::Shortcut,
+    shortcuts::{Shortcut, SidebarCommand},
     ui::{ACCENT, Load, player, theme::player as color},
 };
 
@@ -66,6 +67,31 @@ pub(super) struct List {
     page: u64,
     selected: Option<Id>,
     intent: Option<Intent>,
+    initial_row: PageEdge,
+    sidebar_scroll: UniformListScrollHandle,
+    revealed: Cell<Option<(Id, usize)>>,
+}
+
+#[derive(Clone, Copy)]
+enum PageEdge {
+    First,
+    Last,
+}
+
+impl List {
+    fn keyboard_index(&self, rows: &[Danmaku]) -> Option<usize> {
+        self.selected
+            .and_then(|id| rows.iter().position(|row| row.id == id))
+            .or_else(|| match self.initial_row {
+                PageEdge::First => (!rows.is_empty()).then_some(0),
+                PageEdge::Last => rows.len().checked_sub(1),
+            })
+    }
+}
+
+enum ListSurface {
+    Popover,
+    Sidebar { focused: bool },
 }
 
 enum Intent {
@@ -189,7 +215,84 @@ impl DetailView {
         self.danmaku
             .list
             .as_ref()
-            .map(|list| self.render_danmaku_list(list, height, cx))
+            .map(|list| self.render_danmaku_list(list, height, ListSurface::Popover, cx))
+    }
+
+    pub(in crate::detail) fn sidebar_danmaku_list(
+        &self,
+        height: Option<f32>,
+        focused: bool,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        self.danmaku.list.as_ref().map(|list| {
+            self.render_danmaku_list(list, height, ListSurface::Sidebar { focused }, cx)
+        })
+    }
+
+    pub(in crate::detail) fn prepare_sidebar_danmaku(&mut self, cx: &mut Context<Self>) {
+        if self.danmaku.list.is_none() {
+            self.show_danmaku_list(false, cx);
+        }
+        if let Some(list) = &self.danmaku.list {
+            list.revealed.set(None);
+        }
+    }
+
+    pub(in crate::detail) fn keyboard_danmaku_action(
+        &mut self,
+        command: SidebarCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let last = self.danmaku_page_count();
+        let writing = self.danmaku.write.is_some();
+        let Some(list) = &mut self.danmaku.list else {
+            return;
+        };
+        let Some(page) = self.danmaku.pages.get(&list.page) else {
+            return;
+        };
+        let current = list.keyboard_index(&page.rows);
+        if !writing && matches!(page.fetch, Fetch::Ready) {
+            let next = match command {
+                SidebarCommand::Previous if current.unwrap_or(0) == 0 && list.page > 1 => {
+                    Some((list.page - 1, PageEdge::Last))
+                }
+                SidebarCommand::Next
+                    if current == page.rows.len().checked_sub(1)
+                        && last.is_some_and(|last| list.page < last) =>
+                {
+                    Some((list.page + 1, PageEdge::First))
+                }
+                _ => None,
+            };
+            if let Some((page, edge)) = next {
+                self.show_danmaku_page(page, edge, cx);
+                return;
+            }
+        }
+        let Some(current) = current else {
+            return;
+        };
+        let index = match command {
+            SidebarCommand::Previous => current.saturating_sub(1),
+            SidebarCommand::Next => (current + 1).min(page.rows.len() - 1),
+            SidebarCommand::Open => current,
+            _ => return,
+        };
+        let row = &page.rows[index];
+        let position = row.position;
+        if list.selected != Some(row.id) {
+            list.selected = Some(row.id);
+            list.intent = None;
+            self.danmaku.notice = None;
+        }
+        list.revealed.set(None);
+        if command == SidebarCommand::Open {
+            self.seek_to_time(position, window, cx);
+        }
+        self.episodes_anchor.scroll_to(window, cx);
+        cx.notify();
     }
 
     pub(in crate::detail) fn danmaku_feedback(&self, cx: &Context<Self>) -> Option<Div> {
@@ -261,6 +364,10 @@ impl DetailView {
     }
 
     pub(super) fn open_danmaku_list(&mut self, page: u64, cx: &mut Context<Self>) {
+        self.show_danmaku_page(page, PageEdge::First, cx);
+    }
+
+    fn show_danmaku_page(&mut self, page: u64, initial_row: PageEdge, cx: &mut Context<Self>) {
         let page = self
             .danmaku_page_count()
             .map_or(page, |last| page.min(last));
@@ -268,6 +375,9 @@ impl DetailView {
             page,
             selected: None,
             intent: None,
+            initial_row,
+            sidebar_scroll: UniformListScrollHandle::new(),
+            revealed: Cell::new(None),
         });
         self.danmaku.notice = None;
         self.fetch_danmaku_index(false, cx);
@@ -275,7 +385,13 @@ impl DetailView {
         cx.notify();
     }
 
-    fn render_danmaku_list(&self, list: &List, height: Option<f32>, cx: &Context<Self>) -> Div {
+    fn render_danmaku_list(
+        &self,
+        list: &List,
+        height: Option<f32>,
+        surface: ListSurface,
+        cx: &Context<Self>,
+    ) -> Div {
         let state = &self.danmaku;
         let data = state.pages.get(&list.page);
         let (caption, refresh_disabled) = match data.map(|data| &data.fetch) {
@@ -301,6 +417,22 @@ impl DetailView {
         );
         let rows = data.map(|data| data.rows.clone()).unwrap_or_default();
         let selected = list.selected;
+        let keyboard_row = match surface {
+            ListSurface::Sidebar { focused } => {
+                let row = focused
+                    .then(|| list.keyboard_index(&rows))
+                    .flatten()
+                    .map(|index| (rows[index].id, index));
+                if list.revealed.replace(row) != row
+                    && let Some((_, index)) = row
+                {
+                    list.sidebar_scroll
+                        .scroll_to_item(index, ScrollStrategy::Nearest);
+                }
+                row.map(|(id, _)| id)
+            }
+            ListSurface::Popover => None,
+        };
         let weak = cx.weak_entity();
         let video = state.video.clone();
         let palette = self.palette;
@@ -328,6 +460,11 @@ impl DetailView {
                             .cursor_pointer()
                             .when(selected == Some(id), |row| row.bg(rgb(palette.hover)))
                             .hover(move |style| style.bg(rgb(palette.hover)))
+                            .when(keyboard_row == Some(id), |row| {
+                                row.border_1()
+                                    .border_color(rgb(palette.accent))
+                                    .bg(rgb(palette.accent).opacity(0.12))
+                            })
                             .child(
                                 div()
                                     .w(px(70.))
@@ -385,7 +522,10 @@ impl DetailView {
                     .collect::<Vec<_>>()
             })
             .h(px((32. * count as f32).min(height.unwrap_or(224.))))
-            .w_full();
+            .w_full()
+            .when(matches!(surface, ListSurface::Sidebar { .. }), |rows| {
+                rows.track_scroll(&list.sidebar_scroll)
+            });
             div()
                 .id("danmaku-list-scroll")
                 .w_full()

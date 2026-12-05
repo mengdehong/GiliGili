@@ -411,6 +411,11 @@ impl DetailView {
         true
     }
 
+    pub(super) fn manual_skip_available(&self) -> bool {
+        self.manual_segments()
+            .any(|behavior| matches!(behavior, Behavior::Skip(_)))
+    }
+
     fn manual_segment(&self) -> Option<Behavior> {
         self.manual_segments().next()
     }

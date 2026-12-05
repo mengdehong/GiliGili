@@ -95,6 +95,8 @@ pub(super) struct ActionState {
     coin_confirmation: Option<(CoinAmount, Instant)>,
     vote_confirmation: Option<(VoteAction, Instant)>,
     triple_hold: Option<TripleHold>,
+    like_release: Option<Task<()>>,
+    like_key: Option<String>,
     triple_finish: Option<TripleFinish>,
 }
 
@@ -106,6 +108,7 @@ const TRIPLE_SETTLE: Duration = Duration::from_millis(210);
 enum TripleInput {
     Pointer,
     Key,
+    LikeShortcut,
 }
 
 struct TripleHold {
@@ -471,6 +474,10 @@ impl DetailView {
             } => Some(relation),
             _ => None,
         }
+    }
+
+    pub(in crate::detail) fn video_shortcuts_available(&self) -> bool {
+        self.video_target().is_some() && !self.video_busy()
     }
 
     pub(super) fn video_busy(&self) -> bool {
@@ -906,18 +913,23 @@ impl DetailView {
             started_at: Instant::now(),
             _complete: cx.spawn_in(window, async move |view, cx| {
                 cx.background_executor().timer(TRIPLE_HOLD).await;
-                let _ = view.update_in(cx, |view, window, cx| {
-                    if window.is_window_active() {
-                        view.tools.actions.triple_hold.take();
-                        view.triple_video(window, cx);
-                        cx.notify();
-                    } else {
-                        view.cancel_triple_hold(cx);
-                    }
-                });
+                let _ = view.update_in(cx, Self::finish_triple_hold);
             }),
         });
         cx.notify();
+    }
+
+    fn finish_triple_hold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tools.actions.like_release.is_some() {
+            return;
+        }
+        if window.is_window_active() || self.player_window.in_pip() {
+            self.tools.actions.triple_hold.take();
+            self.triple_video(window, cx);
+            cx.notify();
+        } else {
+            self.cancel_triple_hold(cx);
+        }
     }
 
     fn release_triple_hold(&mut self, input: TripleInput, cx: &mut Context<Self>) {
@@ -932,7 +944,82 @@ impl DetailView {
         }
     }
 
+    pub(in crate::detail) fn begin_like_shortcut(
+        &mut self,
+        key: &str,
+        is_held: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tools.actions.like_key.as_deref() == Some(key) {
+            if self.tools.actions.like_release.take().is_some()
+                && self
+                    .tools
+                    .actions
+                    .triple_hold
+                    .as_ref()
+                    .is_some_and(|hold| hold.started_at.elapsed() >= TRIPLE_HOLD)
+            {
+                self.finish_triple_hold(window, cx);
+            }
+            return;
+        }
+        if is_held || !self.video_shortcuts_available() {
+            return;
+        }
+        self.begin_triple_hold(TripleInput::LikeShortcut, window, cx);
+        if self
+            .tools
+            .actions
+            .triple_hold
+            .as_ref()
+            .is_some_and(|hold| hold.input == TripleInput::LikeShortcut)
+        {
+            self.tools.actions.like_key = Some(key.to_owned());
+        }
+    }
+
+    pub(in crate::detail) fn release_like_shortcut(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.tools.actions.like_key.as_deref() != Some(key) {
+            return false;
+        }
+        if cx.compositor_name() == "X11" {
+            self.tools.actions.like_release = Some(cx.spawn_in(window, async move |view, cx| {
+                cx.background_executor()
+                    .timer(crate::ui::player::input::X11_RELEASE_DELAY)
+                    .await;
+                let _ =
+                    view.update_in(cx, |view, window, cx| view.finish_like_shortcut(window, cx));
+            }));
+        } else {
+            self.finish_like_shortcut(window, cx);
+        }
+        true
+    }
+
+    fn finish_like_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tools.actions.like_key.take();
+        self.tools.actions.like_release.take();
+        if self
+            .tools
+            .actions
+            .triple_hold
+            .as_ref()
+            .is_some_and(|hold| hold.input == TripleInput::LikeShortcut)
+        {
+            self.cancel_triple_hold(cx);
+            self.run_video_change(Change::ToggleLike, window, cx);
+        }
+    }
+
     pub(in crate::detail) fn cancel_triple_hold(&mut self, cx: &mut Context<Self>) {
+        self.tools.actions.like_key.take();
+        self.tools.actions.like_release.take();
         if let Some(hold) = self.tools.actions.triple_hold.take() {
             if !cx.reduce_motion() {
                 self.tools.actions.triple_finish = Some(TripleFinish::Cancelled {

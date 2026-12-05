@@ -10,8 +10,8 @@ use app_core::{
     links::{CommentAnchor, SpaceLink},
 };
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Div, FontWeight, HighlightStyle, ObjectFit, Stateful,
-    Window,
+    AnyElement, ClipboardItem, Context, Div, FontWeight, HighlightStyle, KeyContext, ObjectFit,
+    Stateful, Window,
     assets::IconName,
     base::{SelectableText, TextSelection},
     component::{
@@ -30,13 +30,17 @@ use gpui_kit::{
 use url::Url;
 
 use super::{
-    CommentsView, Id, Panel, Thread, ThreadMode, compose::Picker, format, scroll_to, sent::Sent,
+    CommentsView, Id, Panel, Thread, ThreadMode,
+    compose::{Picker, SendOrigin},
+    format, scroll_to,
+    sent::Sent,
 };
 use crate::ui::{self, Load};
 use crate::{
     OpenSpace,
     article_view::OpenArticleLink,
     download_panel::{DownloadPanel, bangumi_source},
+    shortcuts::{COMMENT_REPLIES_CONTEXT, CommentCommand},
 };
 
 const AVATAR_SIZE: f32 = 32.;
@@ -49,12 +53,16 @@ const INLINE_REPLY_LIMIT: usize = 12;
 
 impl Render for CommentsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let can_toggle_replies = self.sync_keyboard(window).is_some();
         if self.scroll_to_selected {
             self.scroll_to_selected = false;
+            self.keyboard.clear_reveal();
             scroll_to(&self.selected_anchor, window, cx);
         }
         if self.source.is_none() {
-            return self.section(window, cx).into_any_element();
+            return self
+                .section(can_toggle_replies, window, cx)
+                .into_any_element();
         }
 
         let shell = div()
@@ -210,7 +218,7 @@ impl Render for CommentsView {
                         !bangumi
                             || self.prefs.show_bangumi
                             || CommentAnchor::parse(&self.url).is_some(),
-                        |body| body.child(self.section(window, cx)),
+                        |body| body.child(self.section(can_toggle_replies, window, cx)),
                     )
                     .into_any_element()
             }
@@ -248,6 +256,7 @@ impl CommentsView {
         self.page = Load::Loading;
         self.panel = Panel::Comments;
         self.selected = None;
+        self.keyboard.reset();
         self.expanded.clear();
         self.notice = None;
         self.row_notice = None;
@@ -261,7 +270,12 @@ impl CommentsView {
         self.start(cx);
     }
 
-    fn section(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
+    fn section(
+        &self,
+        can_toggle_replies: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let show_main = !matches!(self.panel, Panel::Blocked);
         let count = match &self.page {
             Load::Ready(page) if show_main => page.total,
@@ -297,9 +311,7 @@ impl CommentsView {
                     ui::page::icon_button("comments-refresh", IconName::RefreshCw, "刷新")
                         .disabled(busy)
                         .on_click(cx.listener(|view, _, _, cx| {
-                            if !view.sync_reader(cx) {
-                                view.load_page(true, cx);
-                            }
+                            view.refresh(cx);
                         })),
                 )
                 .when(!self.blocked.is_empty(), |bar| {
@@ -371,8 +383,21 @@ impl CommentsView {
                     }))
                     .into_any_element()
             });
+        let mut key_context = KeyContext::default();
+        key_context.add("CommentList");
+        if self.player_pane {
+            key_context.add("PlayerLists");
+        }
+        if can_toggle_replies {
+            key_context.add(COMMENT_REPLIES_CONTEXT);
+        }
         div()
             .id("comment-section")
+            .key_context(key_context)
+            .track_focus(&self.keyboard_focus)
+            .on_action(cx.listener(|view, command: &CommentCommand, window, cx| {
+                view.keyboard_command(*command, window, cx);
+            }))
             .anchor_scroll(Some(self.top.clone()))
             .w_full()
             .min_w_0()
@@ -390,7 +415,7 @@ impl CommentsView {
             .child(rows)
     }
 
-    fn sort_page(&mut self, sort: Sort, cx: &mut Context<Self>) {
+    pub(super) fn sort_page(&mut self, sort: Sort, cx: &mut Context<Self>) {
         if self.sort != sort {
             self.sort = sort;
             if self.inline_thread().is_none() {
@@ -404,17 +429,7 @@ impl CommentsView {
 
     fn main_rows(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let thread = self.inline_thread();
-        let sent_rows = self.sent.rows();
-        let visible: Vec<_> = self
-            .feed_rows()
-            .into_iter()
-            .filter(|row| {
-                self.visible(row)
-                    || self.selected == Some(row.id)
-                    || thread.is_some_and(|thread| thread.root == row.id)
-                    || sent_rows.iter().any(|sent| sent.id == row.id)
-            })
-            .collect();
+        let visible = self.displayed_feed();
         let count = visible.len();
         let status = match &self.page {
             Load::Loading => {
@@ -569,9 +584,7 @@ impl CommentsView {
             }
             Load::Ready(replies) => replies,
         };
-        let rows = thread.rows(usize::from(self.prefs.fold_depth), |row| {
-            self.visible(row) || self.selected == Some(row.id)
-        });
+        let rows = self.displayed_replies(thread);
         let busy = self.thread_request.is_some() || self.work.is_some();
         let controls = flow()
             .pb_2()
@@ -639,7 +652,7 @@ impl CommentsView {
                 )
             });
         let rows = if rows.len() > INLINE_REPLY_LIMIT {
-            thread.layout_rows(&rows);
+            thread.layout_rows(&rows, self.keyboard_row_to_reveal(window));
             let indices: HashMap<_, _> = replies
                 .items
                 .iter()
@@ -770,6 +783,22 @@ impl CommentsView {
         let card = div()
             .id(("comment-card", id.get() as usize))
             .group("comment-card")
+            .relative()
+            .when(self.keyboard_row_focused(id, window), |card| {
+                card.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_2()
+                        .bottom_2()
+                        .w(px(2.))
+                        .rounded_full()
+                        .bg(rgb(palette.accent)),
+                )
+            })
+            .when(self.keyboard_row_to_reveal(window) == Some(id), |card| {
+                card.child(self.keyboard_reveal_marker(id, cx).absolute().inset_0())
+            })
             .when(selected, |card| {
                 card.anchor_scroll(Some(self.selected_anchor.clone()))
                     .bg(rgb(palette.hover))
@@ -898,7 +927,6 @@ impl CommentsView {
         let vote = |target, label, key, icon| {
             let previous = row.vote;
             let active = previous == target;
-            let next = if active { Vote::None } else { target };
             self.action_icon(key, icon, label, active)
                 .when(target == Vote::Like, |button| {
                     button.child(
@@ -909,13 +937,13 @@ impl CommentsView {
                 })
                 .disabled(busy)
                 .on_click(cx.listener(move |view, _, window, cx| {
-                    view.action(id, Action::Vote { previous, next }, window, cx)
+                    view.vote(id, previous, target, window, cx)
                 }))
         };
         let reply = row.clone();
         let inline = self.inline_thread();
         let expanded_thread = inline.is_some_and(|thread| thread.root == id);
-        let can_open = row.root.is_none() && (row.reply_count > 0 || expanded_thread);
+        let can_open = self.can_open_replies(row);
         let mut operations = flow()
             .gap_x_1()
             .child(vote(
@@ -973,12 +1001,7 @@ impl CommentsView {
                         "展开子线程"
                     })
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Panel::Thread(thread) = &mut view.panel
-                            && !thread.open_branches.remove(&id)
-                        {
-                            thread.open_branches.insert(id);
-                        }
-                        cx.notify();
+                        view.toggle_reply_branch(id, cx);
                     })),
             );
         }
@@ -1377,7 +1400,11 @@ impl CommentsView {
                             || self.composer.picking_files.is_some(),
                     )
                     .small()
-                    .on_click(cx.listener(|view, _, window, cx| view.send(window, cx))),
+                    .on_click(
+                        cx.listener(|view, _, window, cx| {
+                            view.send(SendOrigin::Button, window, cx)
+                        }),
+                    ),
                 );
         draft
             .child(

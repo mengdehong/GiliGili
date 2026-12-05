@@ -26,6 +26,7 @@ pub(super) struct Subtitles {
     video: Option<(Bvid, NonZeroU64)>,
     tracks: Vec<Track>,
     selection: Selection,
+    previous_selection: Selection,
     active: Option<usize>,
     revision: u64,
     pending: Option<(usize, Task<()>)>,
@@ -222,6 +223,32 @@ impl DetailView {
                 });
             }),
         ));
+    }
+
+    pub(super) fn captions_available(&self) -> bool {
+        !self.media.audio_only && !self.subtitles.tracks.is_empty()
+    }
+
+    pub(super) fn toggle_captions(&mut self, cx: &mut Context<Self>) {
+        let selection = match self.subtitles.selection {
+            Selection::Off => self.subtitles.previous_selection,
+            Selection::Default
+                if self.subtitles.active.is_none() && self.subtitles.pending.is_none() =>
+            {
+                Selection::Track(0)
+            }
+            selection => {
+                self.subtitles.previous_selection = self
+                    .subtitles
+                    .pending
+                    .as_ref()
+                    .map(|(index, _)| *index)
+                    .or(self.subtitles.active)
+                    .map_or(selection, Selection::Track);
+                Selection::Off
+            }
+        };
+        self.select_subtitle(selection, cx);
     }
 
     fn select_subtitle(&mut self, selection: Selection, cx: &mut Context<Self>) {

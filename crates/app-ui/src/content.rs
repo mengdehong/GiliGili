@@ -6,29 +6,74 @@ mod grid;
 mod resize;
 
 pub(crate) use feed::{HomeFeed, HomeFeeds, local_blocks, related_videos};
-pub(crate) use grid::{BrowseCardLayout, CardGrid};
+pub(crate) use grid::{BrowseCardLayout, CardGrid, GridSelection};
 pub(crate) use resize::{BrowseResize, ReadingPage};
 
 use resize::BrowsePane;
 
-
 use gpui_kit::{
-    Context, Div, ScrollEvent, Window,
-    component::button::Button,
+    App, ClipboardItem, Context, Div, ScrollEvent, Window,
+    component::{
+        button::Button,
+        menu::{PopupMenu, PopupMenuItem},
+    },
     div,
     prelude::*,
-    px,
+    px, rems, rgb,
 };
 
 use crate::{
     MainView, PageContent, PageState,
-    navigation::{
-        Destination, HomeTab, Page,
-        chrome::INSET,
-    },
+    navigation::{Destination, HomeTab, Page, Route, chrome::INSET},
     pgc_browse::BrowseKind,
+    shortcuts::GridCommand,
     ui::{self, Palette},
 };
+
+pub(crate) fn adjacent_category<T: Copy + Eq>(
+    categories: &[T],
+    active: T,
+    next: bool,
+) -> Option<T> {
+    let index = categories.iter().position(|category| *category == active)?;
+    let target = if next {
+        index + 1
+    } else {
+        index.checked_sub(1)?
+    };
+    categories.get(target).copied()
+}
+
+pub(crate) fn selection_outline(palette: Palette) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .border_2()
+        .border_color(rgb(palette.accent))
+        .rounded(px(4.))
+}
+
+pub(crate) fn browse_sections(controls: Option<impl IntoElement>, scale: f32) -> Div {
+    let body = div().flex().flex_col();
+    match controls {
+        Some(controls) => {
+            let spacing = rems(1.25);
+            body.pt(spacing).gap(spacing).child(controls)
+        }
+        None => body.pt(px(INSET * scale)),
+    }
+}
+
+pub(crate) fn copy_link_menu(
+    link: String,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu {
+    move |menu, _, _| {
+        let link = link.clone();
+        menu.item(PopupMenuItem::new("复制链接").on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+        }))
+    }
+}
 
 pub(crate) enum PaginationTrigger {
     AtBottom,
@@ -52,6 +97,54 @@ pub(crate) fn list_playback_buttons<T: 'static>(
 }
 
 impl MainView {
+    pub(crate) fn browse_grid_available(&self, command: GridCommand, cx: &App) -> bool {
+        match self.history.current() {
+            Route::List(Page::Home(tab), _) if tab.has_feed() => {
+                self.home_grid_available(*tab, command)
+            }
+            Route::List(Page::Home(HomeTab::Film), _) => {
+                self.pgc_grid_available(BrowseKind::Film, command)
+            }
+            Route::List(Page::Section(Destination::Anime), _) => {
+                self.pgc_grid_available(BrowseKind::Anime, command)
+            }
+            Route::List(Page::Section(Destination::Live), _) => self.live_grid_available(command),
+            Route::List(Page::Section(Destination::Search), page) => {
+                matches!(&page.content, PageContent::Search { view, .. } if view.read(cx).grid_available(command, cx))
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn navigate_browse_grid(
+        &mut self,
+        command: GridCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self.history.current() {
+            Route::List(Page::Home(tab), _) if tab.has_feed() => {
+                self.navigate_home_feed(*tab, command, window, cx)
+            }
+            Route::List(Page::Home(HomeTab::Film), _) => {
+                self.navigate_pgc_grid(BrowseKind::Film, command, window, cx)
+            }
+            Route::List(Page::Section(Destination::Anime), _) => {
+                self.navigate_pgc_grid(BrowseKind::Anime, command, window, cx)
+            }
+            Route::List(Page::Section(Destination::Live), _) => {
+                self.navigate_live_grid(command, window, cx)
+            }
+            Route::List(Page::Section(Destination::Search), page) => {
+                let PageContent::Search { view, .. } = &page.content else {
+                    return false;
+                };
+                view.update(cx, |view, cx| view.navigate_grid(command, window, cx))
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn active_page(&self, visit: &Weak<PageState>) -> Option<Rc<PageState>> {
         visit.upgrade().filter(|page| {
             self.current_page()
@@ -128,8 +221,8 @@ impl MainView {
             Page::Home(_) | Page::Section(Destination::Anime | Destination::Live)
         );
         let pane = browse.then(|| BrowsePane::new(width, &self.settings));
-        let can_resize = pane.is_some_and(BrowsePane::can_resize)
-            && self.browse_resize_available(window, cx);
+        let can_resize =
+            pane.is_some_and(BrowsePane::can_resize) && self.browse_resize_available(window, cx);
         if !can_resize {
             self.cancel_browse_resize();
         }
@@ -163,11 +256,14 @@ impl MainView {
         let scroll = div()
             .id(format!("{page:?}"))
             .px(px(inset))
-            .py(px(inset))
+            .pb(px(inset))
+            .when(!browse, |scroll| scroll.pt(px(inset)))
             .when(matches!(page, Page::Home(_)), |scroll| {
                 scroll.on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
                     let delta = event.delta.pixel_delta(px(24.)).y;
-                    let Some(state) = view.current_page() else { return };
+                    let Some(state) = view.current_page() else {
+                        return;
+                    };
                     let hide = state.scroll.max_offset().y > px(16.) && delta <= px(-2.);
                     if (hide || delta >= px(2.)) && state.chrome_hidden.get() != hide {
                         state.chrome_hidden.set(hide);
@@ -187,10 +283,7 @@ impl MainView {
                     .map(|bar| bar.w_full().max_w(px(inner)).mx_auto()),
                 _ => None,
             })
-            .child(
-                ui::scroll_area(&state.scroll, scroll)
-                    .children(overlay),
-            )
+            .child(ui::scroll_area(&state.scroll, scroll).children(overlay))
             .into_any_element()
     }
 
@@ -211,5 +304,4 @@ impl MainView {
                 .into_any_element(),
         }
     }
-
 }

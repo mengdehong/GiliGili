@@ -495,6 +495,7 @@ impl Default for Settings {
 impl Settings {
     pub(crate) const DEFAULT_SCALE: u16 = 100;
     pub(crate) const SCALE_RANGE: std::ops::RangeInclusive<u16> = 50..=200;
+    pub(crate) const SCALE_STEP: u16 = 10;
 
     pub(crate) fn normalize(&mut self) {
         self.navigation.normalize();

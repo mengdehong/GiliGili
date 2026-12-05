@@ -3,13 +3,41 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui_kit::{App, KeyDownEvent, KeyUpEvent, ScrollDelta, ScrollEvent, ScrollSource, Window};
+use gpui_kit::{
+    App, KeyBinding, KeyDownEvent, KeyUpEvent, ScrollDelta, ScrollEvent, ScrollSource, Window,
+};
 
 use crate::shortcuts::{Shortcut, release_key};
 
 use super::volume::STEP;
 
 pub(crate) const X11_RELEASE_DELAY: Duration = Duration::from_millis(20);
+
+#[derive(gpui_kit::Action, Clone, PartialEq)]
+#[action(no_json)]
+pub(crate) struct FullscreenTab(pub(crate) bool);
+
+pub(crate) const HIDDEN_CONTROLS: &str = "HiddenPlayerControls";
+
+pub(crate) fn bind_fullscreen_tabs(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", FullscreenTab(false), Some(HIDDEN_CONTROLS)),
+        KeyBinding::new("shift-tab", FullscreenTab(true), Some(HIDDEN_CONTROLS)),
+    ]);
+}
+
+pub(crate) fn focus_revealed_controls(backwards: bool, window: &Window, cx: &App) {
+    let focus = window.focused(cx);
+    crate::ui::after_next_draw(window, move |window, cx| {
+        if window.focused(cx) == focus {
+            if backwards {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+        }
+    });
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FullscreenMode {
@@ -35,6 +63,21 @@ impl FullscreenMode {
             }
         }
     }
+}
+
+pub(crate) fn editing_input(window: &Window) -> bool {
+    window.context_stack().iter().any(|context| {
+        [
+            "Input",
+            "Modal",
+            "Dialog",
+            "PopupMenu",
+            "PopoverContent",
+            "Sheet",
+        ]
+        .iter()
+        .any(|id| context.contains(id))
+    })
 }
 
 #[derive(Default)]

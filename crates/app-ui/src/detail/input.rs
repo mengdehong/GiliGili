@@ -7,7 +7,7 @@ use gpui_kit::{
 use media_core::playback::NORMAL_RATE;
 
 use crate::{
-    shortcuts::{Shortcut, ShortcutBindings, release_key},
+    shortcuts::{MovePlayerPane, SeekInPlayerList, Shortcut, ShortcutBindings, release_key},
     ui::player::{
         input::{ScrollAction, X11_RELEASE_DELAY},
         volume::{STEP, VolumeAction},
@@ -24,6 +24,26 @@ const SCROLL_AXIS_DOMINANCE: f32 = 1.5;
 pub(crate) enum Direction {
     Backward,
     Forward,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlayerPane {
+    Player,
+    Comments,
+    Sidebar,
+}
+
+impl PlayerPane {
+    fn neighbor(self, direction: MovePlayerPane) -> Option<Self> {
+        match (self, direction) {
+            (Self::Player, MovePlayerPane::Down) => Some(Self::Comments),
+            (Self::Player, MovePlayerPane::Right) => Some(Self::Sidebar),
+            (Self::Comments, MovePlayerPane::Up) | (Self::Sidebar, MovePlayerPane::Left) => {
+                Some(Self::Player)
+            }
+            _ => None,
+        }
+    }
 }
 
 pub(super) struct SeekJump {
@@ -187,31 +207,22 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.keystroke.key == "tab"
-            && self.is_player_fullscreen(window)
-            && !self.fullscreen.visible
-            && !self.controls_locked(window)
-        {
-            self.show_controls(window, cx);
-            let shift = event.keystroke.modifiers.shift;
-            window.on_next_frame(move |window, cx| {
-                if shift {
-                    window.focus_prev(cx);
-                } else {
-                    window.focus_next(cx);
-                }
-            });
-            cx.stop_propagation();
+        if self.player_window.in_pip() || crate::ui::player::input::editing_input(window) {
             return;
         }
-        if !self.focus.is_focused(window) || self.player_window.in_pip() {
-            return;
-        }
-        let Some(shortcut) = ShortcutBindings::resolve(&event.keystroke, cx) else {
+        let Some(pane) = self.keyboard_pane(window, cx) else {
             return;
         };
-        if !self.pressed_keys.accept(event, shortcut, cx)
-            || self.screenshot_key(shortcut, event, window, cx)
+        let Some(shortcut) = ShortcutBindings::resolve(&event.keystroke, cx) else {
+            if pane == PlayerPane::Player && self.seek_by_digit(event, window, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        };
+        if pane != PlayerPane::Player && !matches!(shortcut, Shortcut::PlayPause | Shortcut::Mute) {
+            return;
+        }
+        if (shortcut != Shortcut::Like && !self.pressed_keys.accept(event, shortcut, cx))
             || self.playback_key(shortcut, event, window, cx)
         {
             cx.stop_propagation();
@@ -229,10 +240,7 @@ impl DetailView {
         if self.controls_locked(window)
             && !matches!(
                 shortcut,
-                Shortcut::Lock
-                    | Shortcut::Fullscreen
-                    | Shortcut::InAppFullscreen
-                    | Shortcut::Screenshot
+                Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot
             )
         {
             return true;
@@ -244,9 +252,6 @@ impl DetailView {
             Shortcut::PlayPause => self.toggle(window, cx),
             Shortcut::Fullscreen if !self.media.audio_only => {
                 self.change_fullscreen(FullscreenMode::Native, window, cx)
-            }
-            Shortcut::InAppFullscreen if !self.media.audio_only => {
-                self.change_fullscreen(FullscreenMode::InApp, window, cx)
             }
             Shortcut::Theater if self.theater_available(window) => self.toggle_theater(window, cx),
             Shortcut::VolumeUp => self.on_volume_action(VolumeAction::Step(STEP), window, cx),
@@ -269,11 +274,13 @@ impl DetailView {
             Shortcut::RateDown => self.step_rate(Direction::Backward, cx),
             Shortcut::RateUp => self.step_rate(Direction::Forward, cx),
             Shortcut::RateNormal => self.set_shortcut_rate(NORMAL_RATE, cx),
-            Shortcut::RateDouble => self.set_shortcut_rate(200, cx),
             Shortcut::Danmaku => self.toggle_danmaku(cx),
             Shortcut::Mute => self.on_volume_action(VolumeAction::ToggleMute, window, cx),
             Shortcut::Pip if !fullscreen => self.enter_pip(window, cx),
-            Shortcut::Screenshot if !self.media.audio_only => self.take_screenshot(window, cx),
+            Shortcut::Screenshot if !self.media.audio_only => self.save_screenshot(window, cx),
+            Shortcut::Quality if self.keyboard_quality_available(window) => {
+                self.open_keyboard_quality(window, cx);
+            }
             Shortcut::Rotate if !self.media.audio_only => self.rotate_clockwise(cx),
             Shortcut::Repeat => self.toggle_repeat(cx),
             Shortcut::Stats if matches!(self.playback, Playback::Active { .. }) => {
@@ -290,13 +297,17 @@ impl DetailView {
                 }
             }
             Shortcut::Lock if fullscreen => self.toggle_control_lock(window, cx),
-            Shortcut::SkipOrCompose if !self.media.audio_only => {
-                if !self.skip_manual_segment() && self.cached.is_none() {
-                    self.focus_danmaku_input(window, cx);
-                    self.show_controls(window, cx);
+            Shortcut::ComposeDanmaku if !self.media.audio_only && self.cached.is_none() => {
+                self.show_controls(window, cx);
+                self.focus_danmaku_input(window, cx);
+            }
+            Shortcut::SkipSegment if !self.media.audio_only => {
+                if !self.skip_manual_segment() {
+                    return false;
                 }
                 cx.notify();
             }
+            Shortcut::Captions if self.captions_available() => self.toggle_captions(cx),
             Shortcut::Coin => {
                 let origin = self.shortcut_panel_origin(window);
                 self.open_coins(origin, window, cx);
@@ -305,11 +316,22 @@ impl DetailView {
                 let origin = self.shortcut_panel_origin(window);
                 self.favorite_video(origin, window, cx);
             }
+            Shortcut::ToggleOwnerFollow if self.owner_follow_shortcut_available() => {
+                self.toggle_owner_follow(window, cx);
+            }
+            Shortcut::OwnerProfile if self.open_owner_profile(window, cx) => {}
+            Shortcut::VideoDetails if !fullscreen && self.video_details_available() => {
+                let origin = self.shortcut_panel_origin(window);
+                if self.toggle_video_details(origin, window, cx) {
+                    self.interaction_anchor.scroll_to(window, cx);
+                }
+            }
             Shortcut::WatchLater => self.add_to_watch_later(window, cx),
-            Shortcut::Follow => self.toggle_owner_follow(window, cx),
             Shortcut::PreviousEpisode => self.step_episode(Direction::Backward, window, cx),
             Shortcut::NextEpisode => self.step_episode(Direction::Forward, window, cx),
-            Shortcut::TripleOrRefresh => self.triple_video(window, cx),
+            Shortcut::Like => {
+                self.begin_like_shortcut(release_key(&event.keystroke), event.is_held, window, cx)
+            }
             _ => return false,
         }
         if fullscreen && self.is_player_fullscreen(window) {
@@ -317,10 +339,7 @@ impl DetailView {
                 Shortcut::VolumeUp | Shortcut::VolumeDown | Shortcut::Mute => {
                     Some(format!("音量 {}%", self.player_volume().level))
                 }
-                Shortcut::RateDown
-                | Shortcut::RateUp
-                | Shortcut::RateNormal
-                | Shortcut::RateDouble => Some(format!(
+                Shortcut::RateDown | Shortcut::RateUp | Shortcut::RateNormal => Some(format!(
                     "倍速 {}",
                     super::options::rate_label(self.video_options().rate)
                 )),
@@ -340,11 +359,7 @@ impl DetailView {
         if fullscreen
             && matches!(
                 shortcut,
-                Shortcut::Coin
-                    | Shortcut::Favorite
-                    | Shortcut::WatchLater
-                    | Shortcut::Follow
-                    | Shortcut::TripleOrRefresh
+                Shortcut::Coin | Shortcut::Favorite | Shortcut::WatchLater | Shortcut::Like
             )
         {
             self.show_controls(window, cx);
@@ -355,8 +370,12 @@ impl DetailView {
     pub(super) fn on_key_up(
         &mut self,
         event: &gpui_kit::KeyUpEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.release_like_shortcut(release_key(&event.keystroke), window, cx) {
+            return true;
+        }
         let released = self.pressed_keys.release(event);
         let HeldKey::Forward { key, release } = &mut self.held_key else {
             return released;
@@ -373,6 +392,42 @@ impl DetailView {
             self.finish_forward_press(cx);
         }
         true
+    }
+
+    fn seek_by_digit(
+        &mut self,
+        event: &gpui_kit::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.keystroke.modifiers.modified() || self.controls_locked(window) {
+            return false;
+        }
+        let Some(index) = crate::shortcuts::PERCENT_KEYS
+            .iter()
+            .position(|key| *key == event.keystroke.key)
+        else {
+            return false;
+        };
+        let Playback::Active { status, .. } = &self.playback else {
+            return false;
+        };
+        if !self.percent_seek_available() {
+            return false;
+        }
+        if !event.is_held {
+            let position =
+                (index as f64 / crate::shortcuts::PERCENT_KEYS.len() as f64) * status.duration;
+            self.seek_to(position);
+            self.sync_progress_slider(window, cx);
+            cx.notify();
+        }
+        true
+    }
+
+    fn percent_seek_available(&self) -> bool {
+        matches!(&self.playback, Playback::Active { status, .. } if super::seek::can_seek(status))
+            && !self.interaction_waiting()
     }
 
     fn finish_forward_press(&mut self, cx: &mut Context<Self>) {
@@ -438,6 +493,248 @@ impl DetailView {
         true
     }
 
+    pub(super) fn sidebar_available(&self, window: &Window) -> bool {
+        !self.is_player_fullscreen(window)
+            && !self.is_theater(window)
+            && !self.media.audio_only
+            && !matches!(self.source, super::DetailSource::File(_))
+            && self.cached.is_none()
+            && !self.player_window.in_pip()
+    }
+
+    fn keyboard_pane(&self, window: &Window, cx: &gpui_kit::App) -> Option<PlayerPane> {
+        if self.focus.contains_focused(window, cx) {
+            Some(PlayerPane::Player)
+        } else if self.visible_keyboard_comments().is_some_and(|comments| {
+            comments
+                .read(cx)
+                .keyboard_focus()
+                .contains_focused(window, cx)
+        }) {
+            Some(PlayerPane::Comments)
+        } else if self.episodes_focus.contains_focused(window, cx) {
+            Some(PlayerPane::Sidebar)
+        } else {
+            None
+        }
+    }
+
+    fn keyboard_pane_available(&self, pane: PlayerPane, window: &Window) -> bool {
+        match pane {
+            PlayerPane::Player => !self.player_window.in_pip(),
+            PlayerPane::Comments => {
+                !self.is_player_fullscreen(window) && self.visible_keyboard_comments().is_some()
+            }
+            PlayerPane::Sidebar => {
+                self.sidebar_available(window) && self.keyboard_sidebar_available()
+            }
+        }
+    }
+
+    fn focus_keyboard_pane(
+        &mut self,
+        pane: PlayerPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match pane {
+            PlayerPane::Player => {
+                window.focus(&self.focus, cx);
+                self.scroll.set_offset(Default::default());
+                self.show_controls(window, cx);
+            }
+            PlayerPane::Comments => {
+                if let Some(comments) = self.visible_keyboard_comments() {
+                    comments.update(cx, |comments, cx| comments.focus_keyboard_list(window, cx));
+                }
+            }
+            PlayerPane::Sidebar => {
+                window.focus(&self.episodes_focus, cx);
+                self.prepare_keyboard_sidebar(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn move_keyboard_pane(
+        &mut self,
+        direction: &MovePlayerPane,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(target) = self
+            .keyboard_pane(window, cx)
+            .and_then(|pane| pane.neighbor(*direction))
+            && self.keyboard_pane_available(target, window)
+        {
+            self.focus_keyboard_pane(target, window, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    pub(crate) fn can_move_keyboard_pane(
+        &self,
+        direction: MovePlayerPane,
+        window: &Window,
+        cx: &gpui_kit::App,
+    ) -> bool {
+        self.keyboard_pane(window, cx)
+            .and_then(|pane| pane.neighbor(direction))
+            .is_some_and(|pane| self.keyboard_pane_available(pane, window))
+    }
+
+    pub(crate) fn can_cycle_keyboard_pane(&self, window: &Window) -> bool {
+        self.keyboard_pane_available(PlayerPane::Player, window)
+            && [PlayerPane::Comments, PlayerPane::Sidebar]
+                .into_iter()
+                .any(|pane| self.keyboard_pane_available(pane, window))
+    }
+
+    pub(crate) fn can_seek_from_list(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        matches!(
+            self.keyboard_pane(window, cx),
+            Some(PlayerPane::Comments | PlayerPane::Sidebar)
+        ) && self.percent_seek_available()
+    }
+
+    pub(crate) fn cycle_keyboard_region(
+        &mut self,
+        backwards: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.player_window.in_pip() || crate::ui::player::input::editing_input(window) {
+            return;
+        }
+        let regions: Vec<_> = [
+            PlayerPane::Player,
+            PlayerPane::Comments,
+            PlayerPane::Sidebar,
+        ]
+        .into_iter()
+        .filter(|&pane| self.keyboard_pane_available(pane, window))
+        .collect();
+        let focused = self.keyboard_pane(window, cx);
+        let current = regions.iter().position(|&pane| focused == Some(pane));
+        let next = match (current, backwards) {
+            (Some(index), true) => (index + regions.len() - 1) % regions.len(),
+            (Some(index), false) => (index + 1) % regions.len(),
+            (None, true) => regions.len() - 1,
+            (None, false) => 0,
+        };
+        if current != Some(next) {
+            self.focus_keyboard_pane(regions[next], window, cx);
+        }
+    }
+
+    pub(super) fn seek_from_list(
+        &mut self,
+        action: &SeekInPlayerList,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.percent_seek_available() {
+            let seconds = match action {
+                SeekInPlayerList::Backward => -self.settings.seek_seconds,
+                SeekInPlayerList::Forward => self.settings.seek_seconds,
+            };
+            self.seek(seconds, cx);
+        }
+    }
+
+    fn visible_keyboard_comments(
+        &self,
+    ) -> Option<&gpui_kit::Entity<crate::comments::CommentsView>> {
+        let linked = self.source.video_link().is_some_and(|link| {
+            self.comment_link
+                .as_ref()
+                .is_some_and(|(video, _)| *video == link.id)
+        });
+        self.comments.as_ref().filter(|_| {
+            self.cached.is_none()
+                && matches!(&self.detail, crate::ui::Load::Ready(video) if video.detail.aid().is_some())
+                && (linked || self.comments_enabled())
+        })
+    }
+
+    pub(crate) fn refresh_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            self.detail,
+            crate::ui::Load::Failed(_) | crate::ui::Load::Loading
+        ) && self.source.video_link().is_some()
+        {
+            self.fetch_detail(window, cx);
+        }
+        self.refresh_video_relation(cx);
+        self.refresh_season_follow(true, cx);
+        if let Some(comments) = &self.comments {
+            comments.update(cx, |comments, cx| comments.refresh(cx));
+        }
+    }
+
+    pub(crate) fn shortcut_available(
+        &self,
+        shortcut: Shortcut,
+        window: &Window,
+        cx: &gpui_kit::App,
+    ) -> bool {
+        let fullscreen = self.is_player_fullscreen(window);
+        let active = matches!(self.playback, Playback::Active { .. });
+        if crate::ui::player::input::editing_input(window) || self.player_window.in_pip() {
+            return false;
+        }
+        match self.keyboard_pane(window, cx) {
+            Some(PlayerPane::Player) => {}
+            Some(_) if matches!(shortcut, Shortcut::PlayPause | Shortcut::Mute) => {}
+            _ => return false,
+        }
+        if self.controls_locked(window)
+            && !matches!(
+                shortcut,
+                Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot
+            )
+        {
+            return false;
+        }
+        match shortcut {
+            Shortcut::PlayPause => self.playback_available(),
+            Shortcut::Fullscreen | Shortcut::Rotate => !self.media.audio_only,
+            Shortcut::Screenshot => !self.media.audio_only && self.frame.read(cx).current.is_some(),
+            Shortcut::Quality => self.keyboard_quality_available(window),
+            Shortcut::Theater => self.theater_available(window),
+            Shortcut::SeekBackward | Shortcut::SeekForward => {
+                matches!(&self.playback, Playback::Active { status, .. } if super::seek::can_seek(status))
+                    && !self.interaction_waiting()
+            }
+            Shortcut::Stats => active,
+            Shortcut::Lock => fullscreen,
+            Shortcut::Pip => active && !fullscreen && !self.media.audio_only,
+            Shortcut::ComposeDanmaku => {
+                self.danmaku_composer_available() && !self.media.audio_only && self.cached.is_none()
+            }
+            Shortcut::Captions => self.captions_available(),
+            Shortcut::SkipSegment => self.manual_skip_available(),
+            Shortcut::Like | Shortcut::Coin | Shortcut::Favorite | Shortcut::WatchLater => {
+                self.video_shortcuts_available()
+            }
+            Shortcut::ToggleOwnerFollow => self.owner_follow_shortcut_available(),
+            Shortcut::OwnerProfile => self.owner_profile_available(),
+            Shortcut::VideoDetails => !fullscreen && self.video_details_available(),
+            Shortcut::PreviousEpisode | Shortcut::NextEpisode => self.episode_step_available(),
+            Shortcut::CopyTimeLink => self.share_position().is_some(),
+            Shortcut::VolumeUp
+            | Shortcut::VolumeDown
+            | Shortcut::Mute
+            | Shortcut::Danmaku
+            | Shortcut::RateDown
+            | Shortcut::RateUp
+            | Shortcut::RateNormal
+            | Shortcut::Repeat => true,
+            _ => false,
+        }
+    }
+
     pub(crate) fn dismiss_player(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if matches!(self.screenshot, Screenshot::Preview(_)) {
             self.clear_screenshot(cx);
@@ -450,13 +747,18 @@ impl DetailView {
         } else if self.download_panel.is_some() {
             self.download_panel.take();
         } else if !self.close_cast_panel() {
-            if !self.is_player_fullscreen(window) {
-                return self.comments.as_ref().is_some_and(|comments| {
-                    comments.update(cx, |comments, cx| comments.dismiss_panel(window, cx))
-                });
+            let pane = self.keyboard_pane(window, cx);
+            if matches!(pane, Some(PlayerPane::Comments | PlayerPane::Sidebar))
+                || (pane.is_some() && crate::shortcuts::has_context(window, "Input"))
+            {
+                self.focus_keyboard_pane(PlayerPane::Player, window, cx);
+                return true;
             }
-            self.toggle_fullscreen(window, cx);
-            return true;
+            if self.is_player_fullscreen(window) {
+                self.toggle_fullscreen(window, cx);
+                return true;
+            }
+            return false;
         }
         window.focus(&self.focus, cx);
         self.show_controls(window, cx);

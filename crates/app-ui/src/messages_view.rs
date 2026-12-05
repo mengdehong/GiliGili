@@ -507,6 +507,17 @@ impl MessagesView {
         self.header_button(id, label, IconName::RefreshCw)
     }
 
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        match self.screen {
+            Screen::Inbox => {
+                self.load_inbox(true, cx);
+                self.refresh_unread(cx);
+            }
+            Screen::Notices(_) => self.refresh_notices(cx),
+            Screen::Contacts(_) => self.load_contacts(true, cx),
+        }
+    }
+
     fn write_button(&self, id: impl Into<ElementId>, label: &str) -> Button {
         Button::new(id)
             .label(label.to_string())
@@ -692,14 +703,7 @@ impl Render for MessagesView {
             )
             .child(
                 self.refresh_button("refresh-messages", "刷新")
-                    .on_click(cx.listener(|view, _, _, cx| match view.screen {
-                        Screen::Inbox => {
-                            view.load_inbox(true, cx);
-                            view.refresh_unread(cx);
-                        }
-                        Screen::Notices(_) => view.refresh_notices(cx),
-                        Screen::Contacts(_) => view.load_contacts(true, cx),
-                    })),
+                    .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
             )
             .child(
                 self.header_button("messages-settings", "消息设置", IconName::Settings)

@@ -13,7 +13,7 @@ use app_core::{
     },
 };
 use gpui_kit::{
-    AppContext, Context, Entity, ScrollHandle, Subscription, Task, Window,
+    AppContext, Context, Entity, Focusable, ScrollHandle, Subscription, Task, Window,
     base::input::{InputEvent, InputState},
     component::WindowExt,
     px,
@@ -29,6 +29,7 @@ const SEND_CONFIRMATION_DURATION: Duration = Duration::from_millis(1600);
 
 pub(super) struct Chat {
     composer: Entity<InputState>,
+    keyboard_focus: gpui_kit::FocusHandle,
     shield_input: Entity<InputState>,
     scroll: ScrollHandle,
     session: RoomSession,
@@ -167,6 +168,7 @@ impl Chat {
             );
         Self {
             composer,
+            keyboard_focus: cx.focus_handle().tab_stop(true),
             shield_input,
             scroll: ScrollHandle::new(),
             session: RoomSession::default(),
@@ -305,8 +307,22 @@ impl LiveView {
         }
     }
 
+    pub(super) fn chat_region(&self) -> &gpui_kit::FocusHandle {
+        &self.chat.keyboard_focus
+    }
+
+    pub(super) fn chat_composer_focused(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        self.chat
+            .composer
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+    }
+
     pub(super) fn focus_chat_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.chat.composer.update(cx, |input, cx| input.focus(window, cx));
+        self.chat
+            .composer
+            .update(cx, |input, cx| input.focus(window, cx));
     }
 
     fn send_chat(&mut self, emote: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -353,6 +369,9 @@ impl LiveView {
                                 .composer
                                 .update(cx, |input, cx| input.set_value("", window, cx));
                             view.chat.session.reply = None;
+                            if view.chat_composer_focused(window, cx) {
+                                view.return_from_chat(window, cx);
+                            }
                         }
                         view.chat.session.send_confirmation = Some(cx.spawn(async |view, cx| {
                             cx.background_executor()

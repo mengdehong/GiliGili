@@ -141,6 +141,12 @@ impl DetailView {
         let video = !self.media.audio_only;
         let timer = self.timer.read(cx).label();
         let repeat = self.end_behavior() == Some(EndBehavior::RepeatCurrent);
+        let player_settings = cx
+            .global::<CurrentSettings>()
+            .0
+            .shortcuts
+            .keys(Shortcut::PlayerSettings, &[PLAYER_SETTINGS])
+            .next();
         let footer = row(
             button("open-player-preferences", "打开全部播放器设置").on_click(cx.listener(
                 |view, _, window, cx| {
@@ -152,10 +158,9 @@ impl DetailView {
             "settings",
             None,
         )
-        .child(Kbd::label(display_key(
-            PLAYER_SETTINGS,
-            cx.platform_info().os,
-        )));
+        .when_some(player_settings, |row, key| {
+            row.child(Kbd::label(display_key(key, cx.platform_info().os)))
+        });
         div()
             .flex()
             .flex_col()
@@ -317,10 +322,14 @@ impl DetailView {
                         self.segments_button(cx)
                             .map(|button| row(button, "list-video", None)),
                     )
-                    .children(
-                        self.manual_segment_button(cx)
-                            .map(|button| row(button, "skip-next", Some(Shortcut::SkipOrCompose))),
-                    )
+                    .children(self.manual_segment_button(cx).map(|button| {
+                        row(
+                            button,
+                            "skip-next",
+                            self.manual_skip_available()
+                                .then_some(Shortcut::SkipSegment),
+                        )
+                    }))
                     .when(
                         can_list && (fullscreen || (theater_available && self.theater)),
                         |group| group.child(row(self.danmaku_list_button(cx), "chat-lines", None)),
@@ -367,7 +376,7 @@ impl DetailView {
                                 },
                             )),
                             "expand",
-                            Some(Shortcut::InAppFullscreen),
+                            None,
                         ))
                     }),
             )

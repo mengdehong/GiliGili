@@ -91,9 +91,24 @@ impl VideoAssociation {
 }
 
 pub(crate) fn open_browser(cx: &mut App) -> Result<()> {
+    open_browser_with_link(None, cx)
+}
+
+pub(crate) fn open_browser_with_link(
+    target: Option<app_core::links::LinkTarget>,
+    cx: &mut App,
+) -> Result<()> {
     let startup = MainView::prepare(cx);
     Desktop::open_browser(cx, |window, cx| {
-        cx.new(|cx| MainView::new(startup, None, false, window, cx))
+        cx.new(|cx| {
+            let view = MainView::new(startup, None, false, window, cx);
+            if let Some(target) = target {
+                cx.defer_in(window, move |view, window, cx| {
+                    view.open_link_target(&target, window, cx);
+                });
+            }
+            view
+        })
     })
 }
 

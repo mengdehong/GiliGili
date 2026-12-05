@@ -45,7 +45,7 @@ impl MainView {
                 (
                     *Settings::SCALE_RANGE.start(),
                     *Settings::SCALE_RANGE.end(),
-                    10,
+                    Settings::SCALE_STEP,
                 ),
                 "%",
                 cx,

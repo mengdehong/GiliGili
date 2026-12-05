@@ -1,5 +1,6 @@
 use gpui_kit::{
-    Anchor, Context, Div, SharedString, Window,
+    Anchor, Context, Div, FocusHandle, KeyDownEvent, ScrollHandle, SharedString, Window,
+    base::actions::Cancel,
     component::{
         ActiveTheme, Disableable, Icon,
         button::{Button, ButtonCustomVariant, ButtonVariants},
@@ -13,7 +14,7 @@ use media_core::playback::{Phase, Status};
 
 use crate::{
     CurrentSettings,
-    shortcuts::{PLAYER, Shortcut, display_key},
+    shortcuts::{Shortcut, display_key, player_shortcuts},
     ui::{
         player::{
             self,
@@ -49,6 +50,52 @@ pub(super) enum ControlPanel {
     Info,
     Segments,
     DanmakuList,
+}
+
+pub(super) struct KeyboardPicker {
+    pub(in crate::detail) index: usize,
+    scroll: ScrollHandle,
+    origin: FocusHandle,
+}
+
+impl KeyboardPicker {
+    pub(in crate::detail) fn choice(
+        &self,
+        index: usize,
+        selected: bool,
+        content: Div,
+        view: &DetailView,
+        cx: &Context<DetailView>,
+    ) -> Button {
+        player::menu_choice(
+            ("keyboard-picker-choice", index),
+            selected,
+            view.palette,
+            content,
+        )
+        .when(index == self.index, |row| {
+            row.border_1().border_color(rgb(view.palette.accent))
+        })
+        .on_click(
+            cx.listener(move |view, _, window, cx| view.confirm_keyboard_picker(index, window, cx)),
+        )
+    }
+
+    pub(in crate::detail) fn rows(
+        &self,
+        rows: impl IntoIterator<Item = Button>,
+        height: f32,
+    ) -> Div {
+        div().child(
+            player::popover_scroll("player-keyboard-options", 280., height * 0.55)
+                .w_full()
+                .track_scroll(&self.scroll)
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(rows),
+        )
+    }
 }
 
 impl MenuPanel for ControlPanel {
@@ -250,6 +297,7 @@ impl DetailView {
     }
 
     pub(super) fn close_control_panel(&mut self) {
+        self.keyboard_picker = None;
         let closed = self.control_menu.close();
         self.control_panel_closed(closed);
     }
@@ -272,6 +320,9 @@ impl DetailView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if self.control_menu.active() != Some(panel) {
+            self.keyboard_picker = None;
+        }
         let previous = self.control_menu.open(panel);
         self.control_panel_closed(previous);
         if panel == ControlPanel::Cdn {
@@ -285,6 +336,128 @@ impl DetailView {
         cx.notify();
     }
 
+    pub(super) fn open_keyboard_picker(
+        &mut self,
+        panel: ControlPanel,
+        index: usize,
+        origin: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let already_open = self.control_menu.is_open_for(panel);
+        self.close_control_panel();
+        self.open_control_panel(panel, window, cx);
+        let scroll = ScrollHandle::new();
+        scroll.scroll_to_item(index);
+        self.keyboard_picker = Some(KeyboardPicker {
+            index,
+            scroll,
+            origin,
+        });
+        if already_open {
+            window.focus(&self.control_picker_focus, cx);
+        }
+        cx.notify();
+    }
+
+    pub(in crate::detail) fn keyboard_control_origin(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> FocusHandle {
+        let origin = self.focus.clone();
+        window.focus(&origin, cx);
+        self.scroll.set_offset(Default::default());
+        origin
+    }
+
+    fn keyboard_picker_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.modifiers.modified() || !self.control_picker_focus.is_focused(window) {
+            return;
+        }
+        let Some(panel) = self.control_menu.active() else {
+            return;
+        };
+        let len = match panel {
+            ControlPanel::Quality => self.keyboard_quality_choices().len(),
+            ControlPanel::Speed => self.options.rates.len(),
+            ControlPanel::DanmakuStyle => self.danmaku_style_choices().count(),
+            _ => return,
+        };
+        let Some(picker) = &mut self.keyboard_picker else {
+            return;
+        };
+        let index = picker.index.min(len.saturating_sub(1));
+        match event.keystroke.key.as_str() {
+            "up" | "down" if len > 0 => {
+                picker.index = if event.keystroke.key == "up" {
+                    index.saturating_sub(1)
+                } else {
+                    (index + 1).min(len - 1)
+                };
+                picker.scroll.scroll_to_item(picker.index);
+                cx.notify();
+            }
+            "enter" if !event.is_held => {
+                self.confirm_keyboard_picker(index, window, cx);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    pub(super) fn confirm_keyboard_picker(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = &self.keyboard_picker else {
+            return;
+        };
+        let origin = picker.origin.clone();
+        match self.control_menu.active() {
+            Some(ControlPanel::Quality) => {
+                if let Some((quality, _)) = self.keyboard_quality_choices().get(index) {
+                    self.select_keyboard_quality(*quality, window, cx);
+                }
+            }
+            Some(ControlPanel::Speed) => {
+                if let Some(&rate) = self.options.rates.get(index) {
+                    self.set_shortcut_rate(rate, cx);
+                }
+            }
+            Some(ControlPanel::DanmakuStyle) => self.select_danmaku_style(index, window, cx),
+            _ => return,
+        }
+        self.close_keyboard_picker(origin, window, cx);
+    }
+
+    fn cancel_keyboard_picker(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(picker) = &self.keyboard_picker {
+            self.close_keyboard_picker(picker.origin.clone(), window, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    fn close_keyboard_picker(
+        &mut self,
+        origin: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_control_panel();
+        window.focus(&origin, cx);
+        self.show_controls(window, cx);
+        cx.notify();
+    }
+
     fn hover_control_menu(
         &mut self,
         panel: ControlPanel,
@@ -292,6 +465,9 @@ impl DetailView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if self.keyboard_picker.is_some() {
+            return;
+        }
         let target = HoverTarget {
             panel,
             scope: HoverScope::Panel,
@@ -330,7 +506,7 @@ impl DetailView {
     }
 
     pub(super) fn shortcut_label(&self, shortcut: Shortcut, cx: &Context<Self>) -> Option<String> {
-        let defaults = PLAYER.iter().find(|(id, _, _)| *id == shortcut)?.2;
+        let defaults = player_shortcuts().find(|(id, _, _)| *id == shortcut)?.2;
         let key = cx
             .global::<CurrentSettings>()
             .0
@@ -350,6 +526,8 @@ impl DetailView {
         content: Option<Div>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let keyboard = self.keyboard_picker.is_some() && self.control_menu.active() == Some(panel);
+        let track_focus = keyboard || panel == ControlPanel::DanmakuStyle;
         let popover = self
             .control_menu
             .popover(id, panel, trigger, HoverScope::Panel)
@@ -363,8 +541,8 @@ impl DetailView {
             .when(lower_row, |popover| {
                 popover.offset(px(player::CONTROL_SIZE + 10.))
             })
-            .when(panel == ControlPanel::DanmakuStyle, |popover| {
-                popover.track_focus(&self.danmaku_style_focus)
+            .when(track_focus, |popover| {
+                popover.track_focus(&self.control_picker_focus)
             })
             .on_open_change(cx.listener(move |view, opening: &bool, window, cx| {
                 if *opening {
@@ -377,10 +555,24 @@ impl DetailView {
                 }
             }));
         let content = content.map(|content| {
-            player::popover_scroll("control-popover-scroll", width, self.content_height * 0.55)
-                .when(panel == ControlPanel::DanmakuStyle, |content| {
-                    content.track_focus(&self.danmaku_style_focus)
+            div()
+                .id("control-popover-scroll")
+                .w(px(width))
+                .max_w_full()
+                .when(!keyboard, |content| {
+                    content
+                        .max_h(px(self.content_height * 0.55))
+                        .overflow_y_scroll()
                 })
+                .when(track_focus, |content| {
+                    content.track_focus(&self.control_picker_focus)
+                })
+                .when(keyboard, |content| {
+                    content
+                        .on_key_down(cx.listener(Self::keyboard_picker_key))
+                        .on_action(cx.listener(Self::cancel_keyboard_picker))
+                })
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(content)
         });
         let activation = if panel.opens_on_hover() {

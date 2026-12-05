@@ -1,6 +1,6 @@
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, FontWeight, IntoElement, ObjectFit, SharedString,
-    Window,
+    AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, IntoElement, ObjectFit,
+    SharedString, Window,
     accesskit::Role,
     assets::IconName,
     component::{
@@ -104,6 +104,7 @@ impl Render for SearchView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
+                    .track_focus(&self.results_focus)
                     .px(inset)
                     .py_2()
                     .child(
@@ -452,6 +453,15 @@ impl SearchView {
 
     fn results_grid(&self, ready: &ReadyResults, interactive: bool, cx: &Context<Self>) -> Div {
         let mut items = ready.visible_items(self.history.as_ref().ok()).peekable();
+        ready
+            .keyboard
+            .borrow_mut()
+            .layout(items.clone().map(|(index, _)| index));
+        let active = ready.keyboard.borrow().active().copied();
+        let keyboard = ready.keyboard.clone();
+        let scroll = self.scroll.clone();
+        let columns = usize::from(self.grid.columns);
+        let previous_focus = std::mem::take(&mut *ready.card_focus.borrow_mut());
         if items.peek().is_none() {
             return ui::notice(self.palette, "暂无搜索结果", None);
         }
@@ -479,9 +489,26 @@ impl SearchView {
                 },
             )
             .child(
-                self.grid.container().gap_y(px(self.grid.gap)).children(
-                    items.map(|(index, item)| self.result_row(index, item, interactive, cx)),
-                ),
+                self.grid
+                    .container()
+                    .gap_y(px(self.grid.gap))
+                    .on_children_prepainted(move |bounds, _, _| {
+                        keyboard
+                            .borrow_mut()
+                            .track_measured(columns, &scroll, &bounds);
+                    })
+                    .children(items.map(|(index, item)| {
+                        let focus = interactive.then(|| {
+                            let focus = previous_focus
+                                .iter()
+                                .find(|(row, _)| *row == index)
+                                .map(|(_, focus)| focus.clone())
+                                .unwrap_or_else(|| cx.focus_handle().tab_stop(true));
+                            ready.card_focus.borrow_mut().push((index, focus.clone()));
+                            focus
+                        });
+                        self.result_row(index, item, focus, active == Some(index), cx)
+                    })),
             )
     }
 
@@ -523,7 +550,8 @@ impl SearchView {
         &self,
         index: usize,
         item: &SearchItem,
-        interactive: bool,
+        focus: Option<FocusHandle>,
+        selected: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         let external = matches!(&item.target, LinkTarget::Page(url)
@@ -545,7 +573,11 @@ impl SearchView {
             .rounded_lg()
             .bg(rgb(self.palette.surface))
             .border_1()
-            .border_color(rgb(self.palette.border))
+            .border_color(rgb(if selected {
+                accent
+            } else {
+                self.palette.border
+            }))
             .when(stacked, |row| row.flex_col().items_start())
             .children(item.cover.as_ref().map(|cover| {
                 div()
@@ -577,9 +609,9 @@ impl SearchView {
                     }),
             )
             .when(external, |row| row.child(self.note("↗")));
-        if !interactive {
+        let Some(focus) = focus else {
             return element.into_any_element();
-        }
+        };
         let creator = VideoCreator::known(item.uid, item.author.as_deref().unwrap_or_default());
         let target = item.target.clone();
         let video = VideoCardMenu::from_link(&target, &item.title, item.cover.as_deref(), creator)
@@ -597,8 +629,7 @@ impl SearchView {
                 .when(!item.subtitle.is_empty(), |row| {
                     row.aria_description(item.subtitle.clone())
                 })
-                .focusable()
-                .tab_stop(true)
+                .track_focus(&focus)
                 .cursor_pointer()
                 .hover(move |row| row.border_color(rgb(accent)))
                 .focus(move |row| row.border_color(rgb(accent)))

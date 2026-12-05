@@ -242,7 +242,7 @@ impl DetailView {
         true
     }
 
-    pub(super) fn download_button(&self, cx: &Context<Self>) -> Option<Button> {
+    pub(super) fn download_source(&self) -> Option<Source> {
         let Load::Ready(video) = &self.detail else {
             return None;
         };
@@ -255,18 +255,28 @@ impl DetailView {
         {
             return None;
         }
-        let episode = self.bangumi_episode();
-        let source = match episode {
+        Some(match self.bangumi_episode() {
             Some(id) => Source::Episode(id),
             None => Source::Video(VideoLink {
                 id: VideoId::Bv(video.detail.bvid.clone()),
                 part: self.selected_part(),
                 start: None,
             }),
-        };
+        })
+    }
+
+    pub(super) fn open_download_panel(&mut self, source: Source, cx: &mut Context<Self>) {
+        if self.download_panel.is_none() {
+            self.download_panel = Some(cx.new(|cx| DownloadPanel::new(source, cx)));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn download_button(&self, cx: &Context<Self>) -> Option<Button> {
+        let source = self.download_source()?;
         let label = if self.download_panel.is_some() {
             "收起缓存面板"
-        } else if episode.is_some() {
+        } else if matches!(source, Source::Episode(_)) {
             "缓存番剧"
         } else {
             "缓存视频"
@@ -280,7 +290,7 @@ impl DetailView {
             )
             .on_click(cx.listener(move |view, _, _, cx| {
                 if view.download_panel.take().is_none() {
-                    view.download_panel = Some(cx.new(|cx| DownloadPanel::new(source.clone(), cx)));
+                    view.open_download_panel(source.clone(), cx);
                 }
                 cx.notify();
             })),

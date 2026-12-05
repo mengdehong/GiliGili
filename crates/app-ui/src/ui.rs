@@ -569,3 +569,9 @@ impl MediaRow {
             .child(image)
     }
 }
+pub(crate) fn after_next_draw(
+    window: &Window,
+    callback: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    window.on_next_frame(move |window, _| window.on_next_frame(callback));
+}

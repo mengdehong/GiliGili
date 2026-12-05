@@ -25,7 +25,7 @@ pub(crate) use maintenance::MaintenanceSettings;
 pub(crate) use messages::{EditMessagePrefs, MessageSettings};
 pub(crate) use sections::{OpenSettings, Section, Sections, more_settings};
 pub(crate) use segments::SegmentSettings;
-pub(crate) use shortcuts::ShortcutEditor;
+pub(crate) use shortcuts::{ShortcutEditor, render_caps, shortcut_keycaps};
 pub(crate) use updates::AppUpdate;
 
 use std::num::NonZeroU64;
@@ -105,7 +105,6 @@ enum Card {
     Comments,
     Dynamics,
     Window,
-    Shortcuts,
     Links,
     Updates,
     Diagnostics,
@@ -136,9 +135,7 @@ impl Card {
             Self::DanmakuDisplay | Self::DanmakuRules => Section::Danmaku,
             Self::Recommendations | Self::FeedPolicy | Self::FeedFilters => Section::Feed,
             Self::Interactions | Self::Comments | Self::Dynamics => Section::Community,
-            Self::Window | Self::Shortcuts | Self::Links | Self::Updates | Self::Diagnostics => {
-                Section::Desktop
-            }
+            Self::Window | Self::Links | Self::Updates | Self::Diagnostics => Section::Desktop,
             Self::Transport | Self::ProxyAndRetry | Self::RequestCache => Section::Network,
             Self::Files | Self::Backup | Self::WebDav | Self::Reset => Section::Data,
         }
@@ -169,7 +166,6 @@ impl Card {
             Self::Comments => "评论",
             Self::Dynamics => "动态",
             Self::Window => "窗口与托盘",
-            Self::Shortcuts => "快捷键",
             Self::Links => "链接与文件关联",
             Self::Updates => "应用更新",
             Self::Diagnostics => "错误日志",
@@ -200,6 +196,14 @@ impl Card {
             _ => None,
         }
     }
+}
+
+fn settings_heading(label: &'static str, scale: f32) -> Div {
+    div()
+        .text_size(px(20. * scale))
+        .line_height(px(28. * scale))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label)
 }
 
 impl MainView {
@@ -233,6 +237,134 @@ impl MainView {
         let query = search_text.trim().to_lowercase();
         let filtering = !query.is_empty();
         let selected = sections.selected();
+        let shortcut_page = selected == Section::Shortcuts && !filtering;
+        let search = inset_input(input, cx)
+            .prefix(
+                Icon::new(IconName::Search)
+                    .size(px(14. * scale))
+                    .text_color(rgb(palette.muted)),
+            )
+            .when(search_text.is_empty() && !shortcut_page, |search| {
+                search.when_some(
+                    Kbd::binding_for_action(&FocusSettingsSearch, Some("Settings"), window),
+                    |search, key| {
+                        search.suffix(
+                            div()
+                                .flex_none()
+                                .whitespace_nowrap()
+                                .text_size(px(11. * scale))
+                                .text_color(rgb(palette.muted))
+                                .opacity(0.75)
+                                .child(key.appearance(false)),
+                        )
+                    },
+                )
+            })
+            .cleanable(true)
+            .accessibility_id("settings-search");
+        let (sidebar_search, compact_controls) = if let Some(width) = sidebar {
+            (Some((width, search)), None)
+        } else {
+            let controls = reading_column()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap_2()
+                .child(search)
+                .child(sections.picker(cx));
+            (None, Some(controls))
+        };
+        let content = div()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .gap(px(16. * scale))
+            .children(compact_controls)
+            .when(shortcut_page, |layout| {
+                layout.child(
+                    reading_column()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .gap_3()
+                        .child(settings_heading(Section::Shortcuts.label(), scale))
+                        .child(self.shortcut_toolbar(usable_width, palette, cx)),
+                )
+            })
+            .child(ui::scroll_area(
+                &page.scroll,
+                div()
+                    .id("settings-options")
+                    .min_w_0()
+                    .w_full()
+                    .child(if shortcut_page {
+                        reading_column()
+                            .pb(px(INSET * scale))
+                            .child(self.shortcut_cards(palette, cx))
+                    } else {
+                        self.settings_options(
+                            sections,
+                            &query,
+                            row_width,
+                            reading_column(),
+                            palette,
+                            cx,
+                        )
+                    }),
+            ));
+        div()
+            .id("settings")
+            .min_w_0()
+            .min_h_0()
+            .flex_1()
+            .flex()
+            .pl(px(sidebar_inset * scale))
+            .pt(px(INSET * scale))
+            .when_some(sidebar_search, |layout, (width, search)| {
+                layout.child(sections.sidebar(width, search, palette, scale, cx).child(
+                    horizontal_split_handle(
+                        "settings-split",
+                        px(width * scale),
+                        HandleEdge::Trailing,
+                        palette,
+                        window,
+                        cx,
+                        move |view, width, _, cx| {
+                            if let Some(page) = view.current_page()
+                                && let PageContent::Settings { sections, .. } = &page.content
+                                && sections.resize_sidebar(
+                                    width.map(|width| f32::from(width) / scale),
+                                    available,
+                                )
+                            {
+                                cx.notify();
+                            }
+                        },
+                    ),
+                ))
+            })
+            .child(content)
+    }
+
+    fn settings_options(
+        &self,
+        sections: &Sections,
+        query: &str,
+        row_width: f32,
+        reading_column: Div,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let selected = sections.selected();
+        let filtering = !query.is_empty();
+        let settings = &self.settings;
+        let scale = settings.scale();
+        let show_shortcut_link = filtering
+            && ["快捷键", "按键", "组合键"]
+                .iter()
+                .any(|label| label.contains(query));
         let show_accounts = if filtering {
             [Section::Accounts.label(), "登录", "已保存账号", "账号用途"]
                 .into_iter()
@@ -794,12 +926,6 @@ impl MainView {
                     row.when(!settings.window.tray, |row| row.opacity(0.55)),
                 )
             }),
-            row(
-                Card::Shortcuts,
-                "应用与播放器按键",
-                "自定义应用与播放器的快捷键映射",
-                self.shortcut_actions(cx).into_any_element(),
-            ),
             #[cfg(any(target_os = "linux", windows))]
             row(
                 Card::Links,
@@ -1038,174 +1164,91 @@ impl MainView {
         let show_data_notice = cards
             .iter()
             .any(|(card, _)| card.section() == Section::Data || *card == Card::Typography);
-        let search = inset_input(input, cx)
-            .prefix(
-                Icon::new(IconName::Search)
-                    .size(px(14. * scale))
-                    .text_color(rgb(palette.muted)),
-            )
-            .when(search_text.is_empty(), |search| {
-                search.when_some(
-                    Kbd::binding_for_action(&FocusSettingsSearch, Some("Settings"), window),
-                    |search, key| {
-                        search.suffix(
-                            div()
-                                .flex_none()
-                                .whitespace_nowrap()
-                                .text_size(px(11. * scale))
-                                .text_color(rgb(palette.muted))
-                                .opacity(0.75)
-                                .child(key.appearance(false)),
-                        )
-                    },
-                )
-            })
-            .cleanable(true)
-            .accessibility_id("settings-search");
-        let (sidebar_search, compact_controls) = if let Some(width) = sidebar {
-            (Some((width, search)), None)
-        } else {
-            let controls = reading_column()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap_2()
-                .child(search)
-                .child(sections.picker(cx));
-            (None, Some(controls))
-        };
-        let content = div()
-            .min_w_0()
-            .min_h_0()
+        reading_column
             .flex()
-            .flex_1()
             .flex_col()
-            .gap(px(16. * scale))
-            .children(compact_controls)
-            .child(ui::scroll_area(
-                &page.scroll,
-                div().id("settings-options").min_w_0().w_full().child(
-                    reading_column()
-                        .flex()
-                        .flex_col()
-                        .gap(SECTION_GAP)
-                        .pb(px(INSET * scale))
-                        .child(
-                            div()
-                                .text_size(px(20. * scale))
-                                .line_height(px(28. * scale))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(if filtering {
-                                    "搜索结果"
-                                } else {
-                                    selected.label()
-                                }),
-                        )
-                        .children(self.settings_error.as_ref().map(|error| {
-                            div()
-                                .text_sm()
-                                .text_color(rgb(palette.danger.ink))
-                                .child(error.clone())
-                        }))
-                        .when(show_data_notice, |content| {
-                            content.children(
-                                self.data_settings
-                                    .notice()
-                                    .map(|message| hint(message.to_owned(), cx)),
-                            )
-                        })
-                        .when(show_accounts, |content| {
-                            self.account_view
-                                .update(cx, |accounts, cx| accounts.set_palette(palette, cx));
-                            content.child(self.account_view.clone())
-                        })
-                        .when(show_messages, |content| {
-                            content.child(self.message_settings.clone())
-                        })
-                        .when(
-                            cards.is_empty() && !show_accounts && !show_messages,
-                            |rows| {
-                                rows.child(ui::notice(
-                                    palette,
-                                    "没有匹配的设置",
-                                    Some("试试其他关键词。"),
-                                ))
+            .gap(SECTION_GAP)
+            .pb(px(INSET * scale))
+            .child(settings_heading(
+                if filtering {
+                    "搜索结果"
+                } else {
+                    selected.label()
+                },
+                scale,
+            ))
+            .when(show_shortcut_link, |content| {
+                content.child(section(
+                    Section::Shortcuts.label(),
+                    None,
+                    [SettingRow::new(
+                        "应用与播放器按键",
+                        ui::button("open-shortcuts", "打开", false).on_click(cx.listener(
+                            |view, _, window, cx| {
+                                view.select_settings_section(Section::Shortcuts, window, cx);
+                                view.focus_settings_search(window, cx);
                             },
-                        )
-                        .children(cards.into_iter().map(|(card, rows)| {
-                            let note = card
-                                .note(settings)
-                                .map(|text| hint(text, cx).into_any_element());
-                            if card == Card::PlaybackAdvanced && !filtering {
-                                let expanded = sections.playback.read(cx).advanced;
-                                return section_with_heading(
-                                    Self::playback_advanced_heading(
-                                        &sections.playback,
-                                        expanded,
-                                        palette,
-                                        cx,
-                                    ),
-                                    note,
-                                    expanded.then_some(rows),
-                                    cx,
-                                )
-                                .id(card.heading());
-                            }
-                            let detail = match card {
-                                Card::Shortcuts => self
-                                    .shortcut_settings(palette, cx)
-                                    .map(IntoElement::into_any_element),
-                                _ => None,
-                            };
-                            let rows = rows.into_iter().chain(
-                                detail.map(|detail| row_inset().child(detail).id("details")),
-                            );
-                            section(
-                                card.heading(),
-                                if card == Card::PlaybackSpeed && can_reset_rates {
-                                    Some(Self::reset_speed_list(cx))
-                                } else {
-                                    Self::navigation_reset(card, cx).or(note)
-                                },
-                                rows,
-                                cx,
-                            )
-                            .id(card.heading())
-                        })),
-                ),
-            ));
-        div()
-            .id("settings")
-            .min_w_0()
-            .min_h_0()
-            .flex_1()
-            .flex()
-            .pl(px(sidebar_inset * scale))
-            .pt(px(INSET * scale))
-            .when_some(sidebar_search, |layout, (width, search)| {
-                layout.child(sections.sidebar(width, search, palette, scale, cx).child(
-                    horizontal_split_handle(
-                        "settings-split",
-                        px(width * scale),
-                        HandleEdge::Trailing,
-                        palette,
-                        window,
-                        cx,
-                        move |view, width, _, cx| {
-                            if let Some(page) = view.current_page()
-                                && let PageContent::Settings { sections, .. } = &page.content
-                                && sections.resize_sidebar(
-                                    width.map(|width| f32::from(width) / scale),
-                                    available,
-                                )
-                            {
-                                cx.notify();
-                            }
-                        },
-                    ),
+                        )),
+                    )
+                    .render(cx)],
+                    cx,
                 ))
             })
-            .child(content)
+            .children(self.settings_error.as_ref().map(|error| {
+                div()
+                    .text_sm()
+                    .text_color(rgb(palette.danger.ink))
+                    .child(error.clone())
+            }))
+            .when(show_data_notice, |content| {
+                content.children(
+                    self.data_settings
+                        .notice()
+                        .map(|message| hint(message.to_owned(), cx)),
+                )
+            })
+            .when(show_accounts, |content| {
+                self.account_view
+                    .update(cx, |accounts, cx| accounts.set_palette(palette, cx));
+                content.child(self.account_view.clone())
+            })
+            .when(show_messages, |content| content.child(self.message_settings.clone()))
+            .when(
+                cards.is_empty() && !show_accounts && !show_messages && !show_shortcut_link,
+                |rows| {
+                    rows.child(ui::notice(
+                        palette,
+                        "没有匹配的设置",
+                        Some("试试其他关键词。"),
+                    ))
+                },
+            )
+            .children(cards.into_iter().map(|(card, rows)| {
+                let note = card
+                    .note(settings)
+                    .map(|text| hint(text, cx).into_any_element());
+                if card == Card::PlaybackAdvanced && !filtering {
+                    let expanded = sections.playback.read(cx).advanced;
+                    return section_with_heading(
+                        Self::playback_advanced_heading(&sections.playback, expanded, palette, cx),
+                        note,
+                        expanded.then_some(rows),
+                        cx,
+                    )
+                    .id(card.heading());
+                }
+                section(
+                    card.heading(),
+                    if card == Card::PlaybackSpeed && can_reset_rates {
+                        Some(Self::reset_speed_list(cx))
+                    } else {
+                        Self::navigation_reset(card, cx).or(note)
+                    },
+                    rows,
+                    cx,
+                )
+                .id(card.heading())
+            }))
     }
 
     fn playback_advanced_heading(

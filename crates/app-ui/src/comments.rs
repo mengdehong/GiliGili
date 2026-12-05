@@ -1,6 +1,7 @@
 mod compose;
 mod format;
 pub(crate) mod inline;
+mod keyboard;
 mod pictures;
 mod render;
 mod sent;
@@ -31,6 +32,7 @@ use crate::{
     ui::{Load, Palette},
 };
 use compose::Composer;
+use keyboard::KeyboardList;
 use sent::Sent;
 use thread::{Thread, ThreadMode, ThreadTarget};
 
@@ -108,6 +110,9 @@ struct ThreadButtons {
 type SectionHeading = Box<dyn Fn(&App) -> Option<AnyElement>>;
 
 pub struct CommentsView {
+    keyboard_focus: FocusHandle,
+    keyboard: KeyboardList,
+    player_pane: bool,
     api: Application,
     source: Option<Source>,
     url: Url,
@@ -197,7 +202,11 @@ impl CommentsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let keyboard_focus = cx.focus_handle().tab_stop(true);
         let mut view = Self {
+            keyboard: KeyboardList::new(&keyboard_focus, window, cx),
+            keyboard_focus,
+            player_pane: false,
             api: crate::application(cx),
             source,
             url,
@@ -346,6 +355,7 @@ impl CommentsView {
             self.panel = Panel::Comments;
             self.page = Load::Loading;
             self.selected = None;
+            self.keyboard.reset();
             self.row_notice = None;
             self.composer.reset_account();
             self.start(cx);
@@ -375,6 +385,30 @@ impl CommentsView {
         None
     }
 
+    pub(crate) fn as_player_pane(mut self) -> Self {
+        self.player_pane = true;
+        self
+    }
+
+    pub(crate) fn keyboard_focus(&self) -> &FocusHandle {
+        &self.keyboard_focus
+    }
+
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.work.is_some() || self.sync_reader(cx) {
+            return;
+        }
+        if !matches!(self.content, Load::Ready(_)) {
+            self.start(cx);
+        } else if let Panel::Thread(thread) = &mut self.panel {
+            self.keyboard.cancel_advance();
+            thread.data = Load::Loading;
+            self.load_thread(cx);
+        } else {
+            self.load_page(true, cx);
+        }
+    }
+
     fn load_page(&mut self, reset: bool, cx: &mut Context<Self>) {
         self.fetch_page(reset, None, cx);
     }
@@ -384,6 +418,7 @@ impl CommentsView {
             return;
         };
         let offset = if reset {
+            self.keyboard.cancel_advance();
             if !matches!(self.page, Load::Ready(_)) {
                 self.page = Load::Loading;
             }
@@ -419,7 +454,10 @@ impl CommentsView {
                         current.next = page.next;
                         current.total = page.total.or(current.total);
                     }
-                    (Ok(page), _) => view.page = Load::Ready(page),
+                    (Ok(page), _) => {
+                        view.page = Load::Ready(page);
+                        view.keyboard.request_reveal();
+                    }
                     (Err(error), Load::Ready(_)) => view.notice = Some(error.to_string()),
                     (Err(error), _) => view.page = Load::Failed(error),
                 }
@@ -467,6 +505,23 @@ impl CommentsView {
         }
     }
 
+    fn can_open_replies(&self, row: &Comment) -> bool {
+        row.root.is_none()
+            && (row.reply_count > 0
+                || self
+                    .inline_thread()
+                    .is_some_and(|thread| thread.root == row.id))
+    }
+
+    fn toggle_reply_branch(&mut self, id: Id, cx: &mut Context<Self>) {
+        if let Panel::Thread(thread) = &mut self.panel
+            && !thread.open_branches.remove(&id)
+        {
+            thread.open_branches.insert(id);
+        }
+        cx.notify();
+    }
+
     fn open_thread_from_list(&mut self, root: Id, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .inline_thread()
@@ -482,7 +537,9 @@ impl CommentsView {
             selected: self.selected,
         });
         self.open_thread(thread, cx);
-        self.thread_buttons.open.focus(window, cx);
+        if !self.keyboard_focus.is_focused(window) {
+            self.thread_buttons.open.focus(window, cx);
+        }
     }
 
     fn inline_thread(&self) -> Option<&Thread> {
@@ -493,6 +550,7 @@ impl CommentsView {
     }
 
     fn open_thread(&mut self, mut thread: Thread, cx: &mut Context<Self>) {
+        self.keyboard.cancel_advance();
         if let Panel::Thread(current) = &mut self.panel
             && current.root == thread.root
             && thread.return_to.is_none()
@@ -515,6 +573,7 @@ impl CommentsView {
     }
 
     fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keyboard.cancel_advance();
         self.thread_request.take();
         let previous = std::mem::replace(&mut self.panel, Panel::Comments);
         self.composer.reply = None;
@@ -533,13 +592,12 @@ impl CommentsView {
                 scroll.set_offset(origin.offset);
                 window.refresh();
             });
-            if self.feed_rows().into_iter().any(|row| {
-                row.id == thread.root
-                    && row.reply_count > 0
-                    && (self.visible(row)
-                        || self.selected == Some(row.id)
-                        || self.sent.rows().iter().any(|sent| sent.id == row.id))
-            }) {
+            if !self.keyboard_focus.is_focused(window)
+                && self
+                    .displayed_feed()
+                    .into_iter()
+                    .any(|row| row.id == thread.root && row.reply_count > 0)
+            {
                 self.thread_buttons.open.focus(window, cx);
             }
             cx.notify();
@@ -665,6 +723,24 @@ impl CommentsView {
         });
         self.checks.push((id, task));
         cx.notify();
+    }
+
+    fn vote(
+        &mut self,
+        id: Id,
+        previous: Vote,
+        target: Vote,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.request.is_none() && self.thread_request.is_none() {
+            let next = if previous == target {
+                Vote::None
+            } else {
+                target
+            };
+            self.action(id, Action::Vote { previous, next }, window, cx);
+        }
     }
 
     fn action(&mut self, id: Id, action: Action, window: &mut Window, cx: &mut Context<Self>) {

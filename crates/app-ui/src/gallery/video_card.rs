@@ -13,7 +13,7 @@ use gpui_kit::{
     component::{
         Disableable, WindowExt,
         button::Button,
-        menu::{ContextMenuExt, PopupMenuItem},
+        menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
     },
     div,
     prelude::*,
@@ -102,11 +102,22 @@ impl VideoCardMenu {
     }
 
     pub(crate) fn bind(card: Stateful<Div>, video: Option<Self>) -> AnyElement {
-        let Some(video) = video else {
+        if video.is_none() {
             return card.into_any_element();
+        }
+        Self::bind_with_menu(card, video, |menu, _, _| menu)
+    }
+
+    pub(crate) fn bind_with_menu(
+        card: Stateful<Div>,
+        video: Option<Self>,
+        extra: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) -> AnyElement {
+        let Some(video) = video else {
+            return card.context_menu(extra).into_any_element();
         };
         let card = VideoCover::bind(card, video.cover.clone());
-        card.context_menu(move |menu, _, cx| {
+        card.context_menu(move |menu, window, cx| {
             let menu = if let Some(play) = &video.play {
                 let play = play.clone();
                 menu.item(
@@ -154,12 +165,13 @@ impl VideoCardMenu {
                         video.creator.clone(),
                     )),
                 );
-            if let Some(cover) = &video.cover {
+            let menu = if let Some(cover) = &video.cover {
                 menu.separator()
                     .menu("查看封面", Box::new(CoverActivation::Open(cover.clone())))
             } else {
                 menu
-            }
+            };
+            extra(menu, window, cx)
         })
         .into_any_element()
     }

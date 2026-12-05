@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use app_core::{
     feed::{Card, CardTarget, RankCategory, Source},
-    links::{SpaceLink, VideoLink},
+    links::{LinkTarget, SpaceLink, VideoLink},
     list::ListAction,
 };
 use chrono::{DateTime, Local};
@@ -23,10 +23,11 @@ use gpui_kit::{
 
 use crate::{
     InterfaceFonts, MainView,
-    content::{CardGrid, PaginationTrigger},
+    content::{CardGrid, PaginationTrigger, browse_sections},
     gallery::{VideoCardMenu, VideoCreator},
     navigation::{HomeTab, Page},
     preferences::feed::FeedPrefs,
+    shortcuts::GridCommand,
     ui::{
         self, Palette, Read,
         browse::{ScrollArrows, SubTabAlignment, sub_tab, sub_tab_bar},
@@ -36,6 +37,104 @@ use crate::{
 use super::{AppendTrigger, CardFocus, Feed, Popular, Start, Status, actions::Feedback};
 
 impl MainView {
+    pub(crate) fn home_grid_available(&self, tab: HomeTab, command: GridCommand) -> bool {
+        match command {
+            GridCommand::PreviousCategory | GridCommand::NextCategory => {
+                matches!(tab, HomeTab::Ranking | HomeTab::Popular)
+            }
+            GridCommand::Top => true,
+            _ => {
+                let home = self.home_feed().borrow();
+                home.current(tab)
+                    .and_then(|feed| home.lists.get(&feed))
+                    .is_some_and(|state| state.keyboard.borrow().has_items())
+            }
+        }
+    }
+
+    pub(crate) fn navigate_home_feed(
+        &mut self,
+        tab: HomeTab,
+        command: GridCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match command {
+            GridCommand::PreviousCategory | GridCommand::NextCategory => {
+                let direction = command == GridCommand::NextCategory;
+                match tab {
+                    HomeTab::Ranking => {
+                        let active = self.home_feed().borrow().region;
+                        if let Some(category) =
+                            super::super::adjacent_category(&RankCategory::ALL, active, direction)
+                        {
+                            self.select_ranking(category, cx);
+                        }
+                    }
+                    HomeTab::Popular => {
+                        let active = self.home_feed().borrow().popular;
+                        if let Some(category) = super::super::adjacent_category(
+                            &[Popular::Videos, Popular::Weekly, Popular::Classics],
+                            active,
+                            direction,
+                        ) {
+                            self.select_popular(category, cx);
+                        }
+                    }
+                    _ => return false,
+                }
+                return true;
+            }
+            GridCommand::Top => {
+                let home = self.home_feed().borrow();
+                if let Some(state) = home.current(tab).and_then(|feed| home.lists.get(&feed)) {
+                    state.keyboard.borrow_mut().clear();
+                }
+                self.feed_page().reset_scroll();
+                cx.notify();
+                return true;
+            }
+            _ => {}
+        }
+        let (feed, target) =
+            {
+                let home = self.home_feed().borrow();
+                let Some((feed, state)) = home
+                    .current(tab)
+                    .and_then(|feed| home.lists.get(&feed).map(|state| (feed, state)))
+                else {
+                    return false;
+                };
+                let mut keyboard = state.keyboard.borrow_mut();
+                if let Some((target, _)) = home.focus.borrow().iter().find(|(_, focus)| {
+                    focus.play.is_focused(window) || focus.later.is_focused(window)
+                }) {
+                    keyboard.select(target);
+                }
+                let Some(target) = keyboard.navigate(command) else {
+                    return false;
+                };
+                if !state.cards.iter().any(|card| {
+                    card.target == target && self.home_feeds.allows(&self.settings.feed, feed, card)
+                }) {
+                    return false;
+                }
+                (feed, target)
+            };
+        match command {
+            GridCommand::Open => {
+                *self.feed_page().resume_focus.borrow_mut() = Some(self.grid_focus.clone());
+                self.open_card(feed, &target, true, window, cx);
+            }
+            GridCommand::OpenInNewWindow => {
+                self.open_link_in_new_window(card_link(&target), window, cx);
+            }
+            _ => self.grid_focus.focus(window, cx),
+        }
+        cx.notify();
+        true
+    }
+
     pub(crate) fn feed_contents(
         &self,
         tab: HomeTab,
@@ -49,7 +148,7 @@ impl MainView {
             HomeTab::Popular => Some(self.popular_entries(palette, cx)),
             _ => None,
         };
-        div().flex().flex_col().gap_3().children(controls).children(
+        browse_sections(controls, self.settings.scale()).children(
             self.home_feed()
                 .borrow()
                 .current(tab)
@@ -413,6 +512,11 @@ impl MainView {
                     .then_some(index)
             })
             .collect();
+        state.keyboard.borrow_mut().layout(
+            indices
+                .iter()
+                .map(|&index| state.cards[index].target.clone()),
+        );
         let visible_cards = indices.len();
         let any = visible_cards > 0;
         if any {
@@ -426,7 +530,7 @@ impl MainView {
                 .to_owned()
                 .into();
             title_style.font_weight = FeedCardLayout::TITLE_WEIGHT;
-            let cards = |indices: Vec<usize>| {
+            let cards = |first, indices: Vec<usize>| {
                 let heights = indices.chunks(columns).map(|row| {
                     let wraps = row.iter().any(|&index| {
                         card.title_wraps(&state.cards[index].title, &title_style, window)
@@ -485,6 +589,11 @@ impl MainView {
                         .unwrap_or_default()
                     },
                 )
+                .keyboard(
+                    first,
+                    &self.feed_page().scroll,
+                    &mut state.keyboard.borrow_mut(),
+                )
             };
             let marker = state
                 .retained
@@ -498,7 +607,7 @@ impl MainView {
             body = match marker {
                 Some(at) => {
                     let retained = indices.split_off(at);
-                    body.child(cards(indices))
+                    body.child(cards(0, indices))
                         .child(
                             div()
                                 .text_center()
@@ -509,9 +618,9 @@ impl MainView {
                                 .text_color(rgb(palette.muted))
                                 .child("上次看到这里"),
                         )
-                        .child(cards(retained))
+                        .child(cards(at, retained))
                 }
-                None => body.child(cards(indices)),
+                None => body.child(cards(0, indices)),
             };
         }
         match &state.status {
@@ -747,7 +856,7 @@ impl MainView {
         let open = Rc::new(
             cx.listener(move |view, _: &gpui_kit::ClickEvent, window, cx| {
                 *view.feed_page().resume_focus.borrow_mut() = Some(play_focus.clone());
-                view.open_card(feed, &target, window, cx);
+                view.open_card(feed, &target, false, window, cx);
             }),
         );
         let open_cover = open.clone();
@@ -773,6 +882,11 @@ impl MainView {
                     .left(px(6. * scale))
                     .child(ui::badge(palette, label.to_owned(), None, false))
             }));
+        let selected = self.home_feed().borrow().lists[&feed]
+            .keyboard
+            .borrow()
+            .active()
+            == Some(&card.target);
         let element = div()
             .id(("feed-card", index))
             .relative()
@@ -854,115 +968,143 @@ impl MainView {
                     )
                     .child(self.card_menu(feed, card, cx)),
             );
-        VideoCardMenu::bind(element, video)
+        let element = element.when(selected, |element| {
+            element.child(super::super::selection_outline(palette))
+        });
+        let menu = self.card_menu_items(feed, card, video.is_none(), cx);
+        VideoCardMenu::bind_with_menu(element, video, menu)
     }
 
     fn card_menu(&self, feed: Feed, card: &Card, cx: &Context<Self>) -> impl IntoElement {
-        let view = cx.weak_entity();
-        let card = card.clone();
-        let ai = self.settings.video.ai_summary;
-        let accounts = super::AccountRevision::read(cx);
         Button::new("feed-card-more")
             .ghost()
             .with_size(Size::Size(px(28. * self.settings.scale())))
             .icon(IconName::Ellipsis)
             .accessibility_label("更多卡片操作")
             .tooltip("更多")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, cx| {
-                let action = |label, command: MenuAction| {
-                    let view = view.clone();
-                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        let command = command.clone();
-                        let _ = view.update(cx, |view, cx| {
-                            if view.card_accounts_current(accounts, cx) {
-                                command.run(view, window, cx);
-                            }
-                        });
-                    })
-                };
-                if let Some(reason) = &card.reason {
-                    menu = menu.label(reason.clone()).separator();
-                }
-                if let CardTarget::Video(id) = &card.target {
-                    if let Some(bvid) = card.bvid() {
-                        menu = menu.item(action("复制 BV 号", MenuAction::Copy(bvid.to_string())));
-                    }
-                    menu = menu.item(action("加入稍后再看", MenuAction::Later(id.clone())));
-                    if ai {
-                        menu = menu.item(action(
-                            "AI 总结",
-                            MenuAction::Summary(feed, Box::new(card.clone())),
-                        ));
-                    }
-                }
-                if let Feed::Recommended(source) = feed {
-                    if source == Source::App {
-                        if let Some(feedback) = &card.app_feedback {
-                            let view = view.clone();
-                            let feedback = feedback.clone();
-                            let target = card.target.clone();
-                            menu = menu.submenu(
-                                "不感兴趣",
-                                window,
-                                cx,
-                                move |mut menu: PopupMenu, _, _| {
-                                    for reason in &feedback.reasons {
-                                        let view = view.clone();
-                                        let reason = reason.clone();
-                                        let target = target.clone();
-                                        let feedback = feedback.clone();
-                                        menu = menu.item(
-                                            PopupMenuItem::new(reason.label.clone()).on_click(
-                                                move |_, window, cx| {
-                                                    let _ = view.update(cx, |view, cx| {
-                                                        if view.card_accounts_current(accounts, cx)
-                                                        {
-                                                            view.submit_feedback(
-                                                                source,
-                                                                target.clone(),
-                                                                Feedback::App(
-                                                                    feedback.clone(),
-                                                                    reason.clone(),
-                                                                ),
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        }
-                                                    });
-                                                },
-                                            ),
-                                        );
-                                    }
-                                    menu
-                                },
-                            );
+            .dropdown_menu_with_anchor(Anchor::TopRight, self.card_menu_items(feed, card, true, cx))
+    }
+
+    fn card_menu_items(
+        &self,
+        feed: Feed,
+        card: &Card,
+        standalone: bool,
+        cx: &Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let view = cx.weak_entity();
+        let card = card.clone();
+        let ai = self.settings.video.ai_summary;
+        let accounts = super::AccountRevision::read(cx);
+        move |mut menu, window, cx| {
+            let action = |label, command: MenuAction| {
+                let view = view.clone();
+                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    let command = command.clone();
+                    let _ = view.update(cx, |view, cx| {
+                        if view.card_accounts_current(accounts, cx) {
+                            command.run(view, window, cx);
                         }
-                    } else if let Some(aid) = card.aid {
-                        menu = menu.item(action(
-                            "点踩 · 不感兴趣",
-                            MenuAction::Feedback(
-                                source,
-                                card.target.clone(),
-                                Feedback::Dislike(aid),
-                            ),
-                        ));
+                    });
+                })
+            };
+            if let Some(reason) = &card.reason {
+                menu = menu.label(reason.clone()).separator();
+            }
+            if standalone {
+                menu = menu.item(action(
+                    "复制链接",
+                    MenuAction::CopyLink(card_link(&card.target)),
+                ));
+            }
+            if let CardTarget::Video(id) = &card.target {
+                if let Some(bvid) = card.bvid() {
+                    menu = menu.item(action("复制 BV 号", MenuAction::Copy(bvid.to_string())));
+                }
+                if standalone {
+                    menu = menu.item(action("加入稍后再看", MenuAction::Later(id.clone())));
+                }
+                if ai {
+                    menu = menu.item(action(
+                        "AI 总结",
+                        MenuAction::Summary(feed, Box::new(card.clone())),
+                    ));
+                }
+            }
+            if let Feed::Recommended(source) = feed {
+                if source == Source::App {
+                    if let Some(feedback) = &card.app_feedback {
+                        let view = view.clone();
+                        let feedback = feedback.clone();
+                        let target = card.target.clone();
+                        menu = menu.submenu(
+                            "不感兴趣",
+                            window,
+                            cx,
+                            move |mut menu: PopupMenu, _, _| {
+                                for reason in &feedback.reasons {
+                                    let view = view.clone();
+                                    let reason = reason.clone();
+                                    let target = target.clone();
+                                    let feedback = feedback.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(reason.label.clone()).on_click(
+                                            move |_, window, cx| {
+                                                let _ = view.update(cx, |view, cx| {
+                                                    if view.card_accounts_current(accounts, cx) {
+                                                        view.submit_feedback(
+                                                            source,
+                                                            target.clone(),
+                                                            Feedback::App(
+                                                                feedback.clone(),
+                                                                reason.clone(),
+                                                            ),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                });
+                                            },
+                                        ),
+                                    );
+                                }
+                                menu
+                            },
+                        );
                     }
+                } else if let Some(aid) = card.aid {
+                    menu = menu.item(action(
+                        "点踩 · 不感兴趣",
+                        MenuAction::Feedback(source, card.target.clone(), Feedback::Dislike(aid)),
+                    ));
                 }
-                if let Some(uid) = card.owner_id {
-                    menu = menu
-                        .separator()
-                        .item(action("打开 UP 主主页", MenuAction::Creator(uid)))
-                        .item(action(
-                            "本地屏蔽 UP 主",
-                            MenuAction::Hide(uid, card.owner.clone()),
-                        ))
-                        .item(action(
-                            "拉黑 UP 主",
-                            MenuAction::Block(uid, card.owner.clone()),
-                        ));
-                }
-                menu
-            })
+            }
+            if let Some(uid) = card.owner_id {
+                menu = menu
+                    .separator()
+                    .item(action("打开 UP 主主页", MenuAction::Creator(uid)))
+                    .item(action(
+                        "本地屏蔽 UP 主",
+                        MenuAction::Hide(uid, card.owner.clone()),
+                    ))
+                    .item(action(
+                        "拉黑 UP 主",
+                        MenuAction::Block(uid, card.owner.clone()),
+                    ));
+            }
+            menu
+        }
+    }
+}
+
+fn card_link(target: &CardTarget) -> LinkTarget {
+    match target {
+        CardTarget::Video(id) => LinkTarget::Video(VideoLink {
+            id: id.clone(),
+            part: None,
+            start: None,
+        }),
+        CardTarget::Season(url) | CardTarget::Dynamic(url) => LinkTarget::Page(url.clone()),
     }
 }
 
@@ -1018,6 +1160,7 @@ impl FeedCardLayout {
 #[derive(Clone)]
 enum MenuAction {
     Copy(String),
+    CopyLink(LinkTarget),
     Later(app_core::links::VideoId),
     Summary(Feed, Box<Card>),
     Feedback(Source, CardTarget, Feedback),
@@ -1032,6 +1175,15 @@ impl MenuAction {
             Self::Copy(bvid) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(bvid));
                 window.push_notification("已复制 BV 号", cx);
+            }
+            Self::CopyLink(link) => {
+                let url = match link {
+                    LinkTarget::Video(link) => link.to_url(),
+                    LinkTarget::Page(url) => url,
+                    _ => return,
+                };
+                cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
+                window.push_notification("已复制链接", cx);
             }
             Self::Later(id) => view.add_watch_later(id, window, cx),
             Self::Summary(feed, card) => view.open_ai_summary(feed, *card, window, cx),

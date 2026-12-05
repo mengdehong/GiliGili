@@ -1,11 +1,10 @@
-use crate::shortcuts::Shortcut;
 use gpui_kit::component::button::Button;
 
 use std::{fs, path::PathBuf, sync::Arc, time::Duration};
 
 use gpui_kit::{
-    BackgroundExecutor, Context, Div, KeyDownEvent, ObjectFit, Task, Window, component::WindowExt,
-    div, img, prelude::*, px, rgb, rgba,
+    BackgroundExecutor, Context, Div, ObjectFit, Task, Window, component::WindowExt, div, img,
+    prelude::*, px, rgb, rgba,
 };
 use media_core::playback::{BgraImage, Player};
 
@@ -53,33 +52,21 @@ impl DetailView {
         }
     }
 
-    pub(super) fn screenshot_key(
-        &mut self,
-        shortcut: Shortcut,
-        event: &KeyDownEvent,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !matches!(self.screenshot, Screenshot::Preview(_))
-            || !matches!(shortcut, Shortcut::Screenshot | Shortcut::SkipOrCompose)
-        {
-            return false;
-        }
-        if !event.is_held {
-            self.save_screenshot(window, cx);
-        }
-        true
-    }
-
-    fn save_screenshot(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Screenshot::Preview(frame) = &self.screenshot else {
+    pub(super) fn save_screenshot(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let frame = match &self.screenshot {
+            Screenshot::Saving { .. } => return,
+            Screenshot::Preview(frame) => Some(frame.clone()),
+            _ => self.frame.read(cx).current.clone(),
+        };
+        let Some(frame) = frame else {
+            self.screenshot_notice("截图失败，当前画面尚未就绪。".into(), cx);
             return;
         };
         let player = match &self.playback {
             super::Playback::Active { player, .. } => Some(player.as_ref()),
             _ => None,
         };
-        let saving = save_png(frame.clone(), player, cx.background_executor());
+        let saving = save_png(frame, player, cx.background_executor());
         self.clear_screenshot(cx);
         self.screenshot = Screenshot::Saving {
             _task: cx.spawn_in(window, async move |view, cx| {
@@ -172,7 +159,7 @@ impl DetailView {
                                 .justify_between()
                                 .pt_2()
                                 .gap_2()
-                                .child(div().text_sm().child("点击图片或按 S / Enter 保存"))
+                                .child(div().text_sm().child("点击图片或按 S 保存"))
                                 .child(ui::button("close-screenshot", "关闭", false).on_click(
                                     cx.listener(|view, _, _, cx| {
                                         view.clear_screenshot(cx);

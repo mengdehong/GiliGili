@@ -56,7 +56,7 @@ const SEARCH_MAX_WIDTH: f32 = 560.;
 pub(crate) const BOTTOM_HEIGHT: f32 = 56.;
 const SIDEBAR: f32 = 144.;
 const MIN_SIDEBAR: f32 = 128.;
-const RAIL: f32 = 76.;
+const RAIL: f32 = 65.;
 const MIN_SIDEBAR_VIEWPORT: f32 = 10. * MIN_SIDEBAR;
 const MAX_SIDEBAR_SHARE: f32 = 1. / 15.;
 const SIDEBAR_ROW: f32 = 45.;
@@ -589,7 +589,7 @@ impl MainView {
                 button.tooltip_with_action(
                     destination.label(),
                     &NavigatePrimary(position),
-                    Some("GiliGili"),
+                    Some("Global"),
                 )
             },
         )
@@ -657,6 +657,66 @@ impl MainView {
             })
     }
 
+    pub(crate) fn toolbar_tabs(&self, cx: &Context<Self>) -> Vec<ToolbarTab> {
+        match self.history.current() {
+            Route::List(Page::Home(tab), _) => self
+                .settings
+                .navigation
+                .home_views
+                .iter()
+                .filter(|entry| entry.visible)
+                .map(|entry| {
+                    let item = entry.item;
+                    ToolbarTab::new(
+                        item.label(),
+                        item == *tab,
+                        cx.listener(move |view, _, window, cx| {
+                            view.open_page(Page::Home(item), window, cx);
+                        }),
+                    )
+                })
+                .collect(),
+            Route::List(Page::Section(Destination::Live), _) => self.live_toolbar_tabs(cx),
+            Route::List(Page::Section(Destination::Anime), _) => self.anime_toolbar_tabs(cx),
+            Route::Dynamics { view, .. } => view.read(cx).toolbar_tabs(view),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(crate) fn navigate_toolbar(
+        &mut self,
+        command: crate::shortcuts::TabCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::shortcuts::TabCommand;
+        let tabs = self.toolbar_tabs(cx);
+        let index = match command {
+            TabCommand::Position(index) => index,
+            TabCommand::Cycle { backwards } if tabs.len() > 1 => {
+                let count = tabs.len();
+                match (tabs.iter().position(|tab| tab.selected), backwards) {
+                    (Some(index), true) => (index + count - 1) % count,
+                    (Some(index), false) => (index + 1) % count,
+                    (None, true) => count - 1,
+                    (None, false) => 0,
+                }
+            }
+            TabCommand::Cycle { .. } => {
+                cx.propagate();
+                return;
+            }
+        };
+        let Some(tab) = tabs.get(index) else {
+            cx.propagate();
+            return;
+        };
+        let select = tab.select.clone();
+        window.defer(cx, move |window, cx| {
+            select(&ClickEvent::default(), window, cx)
+        });
+    }
+
     pub(crate) fn style_toolbar_titlebar(
         &self,
         titlebar: TitleBar,
@@ -707,11 +767,12 @@ impl MainView {
         {
             actions.push(ToolbarButton::icon(
                 Self::icon_button("global-search", IconName::Search, "搜索", TOOLBAR_BUTTON)
-                    .tooltip_with_action("搜索", &Search, Some("GiliGili"))
+                    .tooltip_with_action("搜索", &Search, Some("Global"))
                     .on_click(cx.listener(|view, _, window, cx| view.open_search(window, cx))),
             ));
         }
-        let tabs = match route {
+        let tabs = self.toolbar_tabs(cx);
+        match route {
             Route::List(Page::Home(tab), state) => {
                 let tab = *tab;
                 if tab == HomeTab::Film {
@@ -727,46 +788,22 @@ impl MainView {
                             "刷新首页",
                             TOOLBAR_BUTTON,
                         )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if tab == HomeTab::Film {
-                                view.refresh_pgc(crate::pgc_browse::BrowseKind::Film, cx);
-                            } else {
-                                view.refresh_home_tab(tab, cx);
-                            }
-                        })),
+                        .tooltip_with_action("刷新当前页面", &crate::RefreshPage, Some("Global"))
+                        .on_click(cx.listener(|view, _, window, cx| view.refresh_page(window, cx))),
                     ));
                 }
-                self.settings
-                    .navigation
-                    .home_views
-                    .iter()
-                    .filter(|entry| entry.visible)
-                    .map(|entry| {
-                        let item = entry.item;
-                        ToolbarTab::new(
-                            item.label(),
-                            item == tab,
-                            cx.listener(move |view, _, window, cx| {
-                                view.open_page(Page::Home(item), window, cx);
-                            }),
-                        )
-                    })
-                    .collect()
             }
             Route::List(Page::Section(Destination::Live), _) => {
                 actions.extend(self.live_toolbar_actions(cx));
-                self.live_toolbar_tabs(cx)
             }
             Route::List(Page::Section(Destination::Anime), _) => {
                 actions.push(self.pgc_refresh_action(cx));
-                self.anime_toolbar_tabs(cx)
             }
             Route::Dynamics { view, .. } => {
                 actions.extend(view.read(cx).toolbar_actions(view));
-                view.read(cx).toolbar_tabs(view)
             }
-            _ => Vec::new(),
-        };
+            _ => {}
+        }
         if let Some(search) = search {
             actions.extend(search.read(cx).toolbar_refresh(cx));
             actions.push(search.read(cx).toolbar_action(search, window));
@@ -904,7 +941,7 @@ impl MainView {
         let history_button = |id, icon, label, direction, action: &dyn Action| {
             ToolbarButton::icon(
                 Self::icon_button(id, icon, label, TOOLBAR_BUTTON)
-                    .tooltip_with_action(label, action, Some("GiliGili"))
+                    .tooltip_with_action(label, action, Some("Global"))
                     .disabled(if direction < 0 {
                         !can_back
                     } else {

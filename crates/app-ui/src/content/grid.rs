@@ -1,9 +1,14 @@
-use std::ops::Range;
+mod keyboard;
+
+use std::{cell::Cell, ops::Range, rc::Rc};
+
+pub(crate) use keyboard::GridSelection;
+use keyboard::KeyboardRows;
 
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Div, Element, ElementId, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, Pixels, Point, Style, Window, div, point,
-    prelude::*, px, relative, size,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Point, ScrollHandle, Style, Window, div,
+    point, prelude::*, px, relative, size,
 };
 
 use crate::{navigation::chrome::CARD_GAP, preferences::Settings};
@@ -56,7 +61,8 @@ impl CardGrid {
         scale: f32,
         window: &Window,
         build: impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
-    ) -> impl IntoElement {
+    ) -> VirtualGrid<impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static>
+    {
         self.visible_rows_with_heights(
             count,
             std::iter::repeat_n(row_height, count.div_ceil(usize::from(self.columns))),
@@ -73,7 +79,8 @@ impl CardGrid {
         scale: f32,
         window: &Window,
         build: impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static,
-    ) -> impl IntoElement {
+    ) -> VirtualGrid<impl Fn(&VisibleRows, &mut Window, &mut App) -> Vec<AnyElement> + 'static>
+    {
         let gap = window.pixel_snap(px(24. * scale));
         let mut offset = px(0.);
         VirtualGrid {
@@ -87,6 +94,7 @@ impl CardGrid {
                 })
                 .collect(),
             build,
+            keyboard: None,
         }
     }
 }
@@ -169,11 +177,33 @@ impl VisibleRows<'_> {
     }
 }
 
-struct VirtualGrid<F> {
+pub(crate) struct VirtualGrid<F> {
     grid: CardGrid,
     count: usize,
-    rows: Vec<GridRow>,
+    rows: Rc<[GridRow]>,
     build: F,
+    keyboard: Option<KeyboardRows>,
+}
+
+impl<F> VirtualGrid<F> {
+    pub(crate) fn keyboard<K: Clone + Eq>(
+        mut self,
+        first: usize,
+        scroll: &ScrollHandle,
+        selection: &mut GridSelection<K>,
+    ) -> Self {
+        let layout = KeyboardRows {
+            first,
+            count: self.count,
+            columns: usize::from(self.grid.columns),
+            rows: self.rows.clone(),
+            bounds: Rc::new(Cell::new(None)),
+            scroll: scroll.clone(),
+        };
+        selection.track(layout.clone());
+        self.keyboard = Some(layout);
+        self
+    }
 }
 
 impl<F> Element for VirtualGrid<F>
@@ -219,6 +249,11 @@ where
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
+        if let Some(layout) = &self.keyboard {
+            let mut origin = bounds.origin;
+            origin.y -= layout.scroll.offset().y;
+            layout.bounds.set(Some(Bounds::new(origin, bounds.size)));
+        }
         let viewport = window.content_mask().bounds;
         let visible = bounds.intersect(&viewport);
         let rows = if visible.size.width > px(0.) && visible.size.height > px(0.) {

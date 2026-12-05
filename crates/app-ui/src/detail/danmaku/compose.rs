@@ -24,15 +24,37 @@ use gpui_kit::{
 use crate::{
     detail::DetailView,
     detail::chrome::ControlPanel,
+    shortcuts::ShowDanmakuStyle,
     ui::{ACCENT, Load, theme::player as color},
 };
 
 use super::panel::{INACTIVE_OPACITY, TOOLBAR_RADIUS};
 use super::{Account, Id, Phase, Playback};
 
-const COLORS: [u32; 8] = [
-    0xffffff, 0xfe5a61, 0xffa136, 0xffda56, 0x6add83, 0x63dddb, 0x5bb5ff, 0xcc93ff,
+const DEFAULT_COLOR: u32 = 0xffffff;
+const COLORS: [(u32, &str); 8] = [
+    (DEFAULT_COLOR, "白色"),
+    (0xfe5a61, "红色"),
+    (0xffa136, "橙色"),
+    (0xffda56, "黄色"),
+    (0x6add83, "绿色"),
+    (0x63dddb, "青色"),
+    (0x5bb5ff, "蓝色"),
+    (0xcc93ff, "紫色"),
 ];
+const MODES: [(SendMode, &str); 3] = [
+    (SendMode::Scroll, "滚动"),
+    (SendMode::Top, "顶部"),
+    (SendMode::Bottom, "底部"),
+];
+const SIZES: [(SendSize, &str); 2] = [(SendSize::Small, "小号"), (SendSize::Standard, "标准")];
+
+#[derive(Clone, Copy)]
+pub(in crate::detail) enum StyleChoice {
+    Position(SendMode),
+    Size(SendSize),
+    Color(SendColor),
+}
 
 pub(super) struct Composer {
     input: Entity<InputState>,
@@ -46,7 +68,8 @@ pub(super) struct Composer {
 impl Composer {
     fn new(window: &mut Window, cx: &mut Context<DetailView>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入弹幕"));
-        let color = cx.new(|cx| ColorPickerState::new(window, cx).default_value(rgb(COLORS[0])));
+        let color =
+            cx.new(|cx| ColorPickerState::new(window, cx).default_value(rgb(DEFAULT_COLOR)));
         let submit = cx.subscribe_in(&input, window, |view, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 view.send_danmaku(window, cx);
@@ -76,7 +99,7 @@ impl Composer {
         if self.vip_color {
             return SendColor::Vip;
         }
-        let color = self.color.read(cx).value().map_or(COLORS[0], |value| {
+        let color = self.color.read(cx).value().map_or(DEFAULT_COLOR, |value| {
             let rgb = value.to_rgb();
             [rgb.r, rgb.g, rgb.b].into_iter().fold(0, |color, channel| {
                 (color << 8) | (channel * 255.).round() as u32
@@ -161,7 +184,13 @@ impl DetailView {
                 .when(dimmed, |row| row.opacity(INACTIVE_OPACITY))
                 .pr_1()
                 .gap_1()
-                .child(div().flex_1().min_w_0().child(input))
+                .child(
+                    div()
+                        .key_context("DanmakuInput")
+                        .flex_1()
+                        .min_w_0()
+                        .child(input),
+                )
                 .child(self.danmaku_send_button(unavailable.is_some(), cx)),
         )
     }
@@ -174,6 +203,23 @@ impl DetailView {
         }
     }
 
+    pub(in crate::detail) fn danmaku_composer_available(&self) -> bool {
+        self.danmaku.composer.is_some()
+            && self.danmaku.write.is_none()
+            && self.danmaku_unavailable().is_none()
+    }
+
+    pub(in crate::detail) fn danmaku_composer_focused(
+        &self,
+        window: &Window,
+        cx: &gpui_kit::App,
+    ) -> bool {
+        self.danmaku
+            .composer
+            .as_ref()
+            .is_some_and(|composer| composer.input.read(cx).focus_handle(cx).is_focused(window))
+    }
+
     pub(in crate::detail) fn focus_danmaku_input(
         &mut self,
         window: &mut Window,
@@ -181,12 +227,87 @@ impl DetailView {
     ) {
         self.close_control_panel();
         self.prepare_inline_danmaku(window, cx);
-        if let Some(composer) = &self.danmaku.composer {
+        if self.danmaku_composer_available()
+            && let Some(composer) = &self.danmaku.composer
+        {
             composer
                 .input
                 .update(cx, |input, cx| input.focus(window, cx));
         }
         cx.notify();
+    }
+
+    pub(in crate::detail) fn show_keyboard_danmaku_style(
+        &mut self,
+        _: &ShowDanmakuStyle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.danmaku_composer_focused(window, cx) || !self.danmaku_composer_available() {
+            cx.propagate();
+            return;
+        }
+        self.open_keyboard_danmaku_style(window, cx);
+    }
+
+    pub(in crate::detail) fn open_keyboard_danmaku_style(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.danmaku_composer_available() {
+            return;
+        }
+        let Some(composer) = &self.danmaku.composer else {
+            return;
+        };
+        let index = MODES
+            .iter()
+            .position(|(mode, _)| *mode == composer.mode)
+            .unwrap_or(0);
+        let origin = composer.input.read(cx).focus_handle(cx);
+        window.focus(&origin, cx);
+        self.load_danmaku_membership(cx);
+        self.open_keyboard_picker(ControlPanel::DanmakuStyle, index, origin, window, cx);
+    }
+
+    pub(in crate::detail) fn danmaku_style_choices(
+        &self,
+    ) -> impl Iterator<Item = (StyleChoice, &'static str)> + use<> {
+        MODES
+            .map(|(mode, label)| (StyleChoice::Position(mode), label))
+            .into_iter()
+            .chain(SIZES.map(|(size, label)| (StyleChoice::Size(size), label)))
+            .chain(COLORS.map(|(color, label)| (StyleChoice::Color(SendColor::Rgb(color)), label)))
+            .chain(
+                matches!(self.danmaku.membership, Some(Load::Ready(true)))
+                    .then_some((StyleChoice::Color(SendColor::Vip), "会员彩色")),
+            )
+    }
+
+    pub(in crate::detail) fn select_danmaku_style(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((choice, _)) = self.danmaku_style_choices().nth(index) else {
+            return;
+        };
+        let Some(composer) = &mut self.danmaku.composer else {
+            return;
+        };
+        match choice {
+            StyleChoice::Position(mode) => composer.mode = mode,
+            StyleChoice::Size(size) => composer.size = size,
+            StyleChoice::Color(SendColor::Vip) => composer.vip_color = true,
+            StyleChoice::Color(SendColor::Rgb(color)) => {
+                composer.vip_color = false;
+                composer
+                    .color
+                    .update(cx, |picker, cx| picker.set_value(rgb(color), window, cx));
+            }
+        }
     }
 
     pub(in crate::detail) fn load_danmaku_membership(&mut self, cx: &mut Context<Self>) {
@@ -243,6 +364,38 @@ impl DetailView {
     }
 
     pub(super) fn render_danmaku_styles(&self, composer: &Composer, cx: &Context<Self>) -> Div {
+        if let Some(picker) = &self.keyboard_picker {
+            let color = composer.color(cx);
+            return picker.rows(
+                self.danmaku_style_choices()
+                    .enumerate()
+                    .map(|(index, (choice, label))| {
+                        let selected = match choice {
+                            StyleChoice::Position(mode) => composer.mode == mode,
+                            StyleChoice::Size(size) => composer.size == size,
+                            StyleChoice::Color(value) => color == value,
+                        };
+                        let content = div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .children(match choice {
+                                StyleChoice::Color(SendColor::Rgb(value)) => Some(
+                                    div()
+                                        .size(px(10.))
+                                        .rounded_full()
+                                        .border_1()
+                                        .border_color(rgb(self.palette.border))
+                                        .bg(rgb(value)),
+                                ),
+                                _ => None,
+                            })
+                            .child(label);
+                        picker.choice(index, selected, content, self, cx)
+                    }),
+                self.content_height,
+            );
+        }
         let state = &self.danmaku;
         let membership = match &state.membership {
             Some(Load::Ready(true)) => Some(
@@ -275,42 +428,34 @@ impl DetailView {
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .children(
-                    [
-                        (SendMode::Scroll, "滚动"),
-                        (SendMode::Top, "顶部"),
-                        (SendMode::Bottom, "底部"),
-                    ]
-                    .map(|(mode, label)| {
-                        crate::ui::chip(label, label, composer.mode == mode, self.palette).on_click(
-                            cx.listener(move |view, _, _, cx| {
-                                if let Some(composer) = &mut view.danmaku.composer {
-                                    composer.mode = mode;
-                                }
-                                cx.notify();
-                            }),
-                        )
-                    }),
-                )
-                .children(
-                    [(SendSize::Small, "小号"), (SendSize::Standard, "标准")].map(
-                        |(size, label)| {
-                            crate::ui::chip(label, label, composer.size == size, self.palette)
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    if let Some(composer) = &mut view.danmaku.composer {
-                                        composer.size = size;
-                                    }
-                                    cx.notify();
-                                }))
-                        },
-                    ),
-                )
+                .children(MODES.map(|(mode, label)| {
+                    crate::ui::chip(label, label, composer.mode == mode, self.palette).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            if let Some(composer) = &mut view.danmaku.composer {
+                                composer.mode = mode;
+                            }
+                            cx.notify();
+                        }),
+                    )
+                }))
+                .children(SIZES.map(|(size, label)| {
+                    crate::ui::chip(label, label, composer.size == size, self.palette).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            if let Some(composer) = &mut view.danmaku.composer {
+                                composer.size = size;
+                            }
+                            cx.notify();
+                        }),
+                    )
+                }))
                 .child(
                     ColorSelect::new(&composer.color)
                         .accessibility_label("弹幕颜色")
                         .small()
                         .w(px(125.))
-                        .featured_colors(COLORS.iter().map(|&color| rgb(color).into()).collect()),
+                        .featured_colors(
+                            COLORS.iter().map(|&(color, _)| rgb(color).into()).collect(),
+                        ),
                 )
                 .children(membership),
         )
@@ -409,9 +554,13 @@ impl DetailView {
                         if let Some(composer) = &state.composer
                             && composer.input.read(cx).value().trim() == draft.text
                         {
+                            let focused = composer.input.read(cx).focus_handle(cx).is_focused(window);
                             composer
                                 .input
                                 .update(cx, |input, cx| input.set_value("", window, cx));
+                            if focused {
+                                window.focus(&view.focus, cx);
+                            }
                         }
                         let row = sent_row(id, uid, draft);
                         let mode = row.mode;
@@ -477,7 +626,7 @@ fn sent_row(id: Id, uid: Id, draft: Draft) -> Danmaku {
         }),
         color: match draft.color {
             SendColor::Rgb(color) => color,
-            SendColor::Vip => COLORS[0],
+            SendColor::Vip => DEFAULT_COLOR,
         },
         colorful: draft.color == SendColor::Vip,
         likes: 0,

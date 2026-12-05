@@ -68,11 +68,41 @@ impl SpeedWheel {
 }
 
 impl DetailView {
+    pub(in crate::detail) fn open_keyboard_speed(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = self.video_options().rate;
+        let index = self
+            .options
+            .rates
+            .iter()
+            .position(|&rate| rate == selected)
+            .unwrap_or(0);
+        let origin = self.keyboard_control_origin(window, cx);
+        self.open_keyboard_picker(ControlPanel::Speed, index, origin, window, cx);
+    }
+
     pub(super) fn speed_menu(&self, width: f32, cx: &Context<Self>) -> Stateful<Div> {
         let selected = self.video_options().rate;
         let label = current_rate_label(selected);
         let scale = cx.global::<CurrentSettings>().0.scale().max(1.);
         let content = (self.control_menu.active() == Some(ControlPanel::Speed)).then(|| {
+            if let Some(picker) = &self.keyboard_picker {
+                return picker.rows(
+                    self.options.rates.iter().enumerate().map(|(index, &rate)| {
+                        picker.choice(
+                            index,
+                            rate == selected,
+                            div().child(rate_label(rate)),
+                            self,
+                            cx,
+                        )
+                    }),
+                    self.content_height,
+                );
+            }
             let owner = cx.weak_entity();
             let panel = div()
                 .id("speed-panel")

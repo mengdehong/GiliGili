@@ -142,15 +142,10 @@ impl PipSource for DetailView {
             _ if !self.player_window.in_pip() && self.playback_key(shortcut, event, window, cx) => {
                 PipKeyResult::Handled
             }
-            Shortcut::SkipOrCompose if !event.is_held && !self.media.audio_only => {
-                if self.skip_manual_segment() {
-                    cx.notify();
-                    PipKeyResult::Handled
-                } else if self.cached.is_none() {
-                    PipKeyResult::RestoreParent
-                } else {
-                    PipKeyResult::Ignored
-                }
+            Shortcut::ComposeDanmaku
+                if !event.is_held && self.cached.is_none() && !self.media.audio_only =>
+            {
+                PipKeyResult::RestoreParent
             }
             Shortcut::PreviousEpisode | Shortcut::NextEpisode if !event.is_held => {
                 let parent = window.window_handle();
@@ -175,8 +170,13 @@ impl PipSource for DetailView {
         &mut self.pressed_keys
     }
 
-    fn pip_key_up(&mut self, event: &KeyUpEvent, cx: &mut Context<Self>) -> bool {
-        self.on_key_up(event, cx)
+    fn pip_key_up(
+        &mut self,
+        event: &KeyUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.on_key_up(event, window, cx)
     }
 
     fn pip_cancel_input(&mut self, cx: &mut Context<Self>) {

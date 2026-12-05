@@ -140,6 +140,13 @@ impl PgcReviews {
         self.viewer.as_ref().ok()?.as_ref().map(VideoIdentity::mid)
     }
 
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.list_request.is_none() && self.write.is_none() {
+            self.load_list(false, cx);
+            self.load_own(cx);
+        }
+    }
+
     fn load_list(&mut self, more: bool, cx: &mut Context<Self>) {
         let cursor = if more {
             if self.list_request.is_some() {
@@ -490,10 +497,9 @@ impl Render for PgcReviews {
                                             .disabled(
                                                 self.list_request.is_some() || self.write.is_some(),
                                             )
-                                            .on_click(cx.listener(|view, _, _, cx| {
-                                                view.load_list(false, cx);
-                                                view.load_own(cx);
-                                            })),
+                                            .on_click(
+                                                cx.listener(|view, _, _, cx| view.refresh(cx)),
+                                            ),
                                     ),
                             ),
                     )

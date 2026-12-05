@@ -5,12 +5,15 @@ mod hints;
 mod render;
 
 use std::{
+    cell::RefCell,
     num::{NonZeroU32, NonZeroU64},
+    rc::Rc,
     time::Duration,
 };
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, Subscription, Task,
+    Window,
     base::input::{InputEvent, InputState},
 };
 
@@ -24,7 +27,11 @@ use app_core::{
 };
 
 use crate::{
-    Incognito, LocalHistory, account_view::AccountChanges, content::CardGrid, ui::Palette,
+    Incognito, LocalHistory,
+    account_view::AccountChanges,
+    content::{CardGrid, GridSelection, adjacent_category},
+    shortcuts::GridCommand,
+    ui::Palette,
 };
 use filters::SearchFilters;
 use hints::BrowseHints;
@@ -42,6 +49,7 @@ pub(crate) enum OpenContent {
         play_now: bool,
     },
     Page(url::Url),
+    NewWindow(LinkTarget),
     CancelPendingPlayback,
 }
 
@@ -88,6 +96,8 @@ enum ResultsState {
 struct ReadyResults {
     page: SearchPage,
     selected_video: Option<usize>,
+    keyboard: Rc<RefCell<GridSelection<usize>>>,
+    card_focus: RefCell<Vec<(usize, FocusHandle)>>,
 }
 
 impl Results {
@@ -205,6 +215,7 @@ pub struct SearchView {
     account_revision: u64,
     notice: Option<String>,
     scroll: ScrollHandle,
+    results_focus: FocusHandle,
     content_width: f32,
     palette: Palette,
     grid: CardGrid,
@@ -240,6 +251,7 @@ impl SearchView {
             account_revision: AccountChanges::revision(cx, Purpose::Recommendations),
             notice: None,
             scroll: ScrollHandle::new(),
+            results_focus: cx.focus_handle(),
             content_width: f32::from(window.viewport_size().width),
             palette: Palette::LIGHT,
             grid: CardGrid {
@@ -324,6 +336,7 @@ impl SearchView {
         self.input
             .update(cx, |input, cx| input.set_value(term.clone(), window, cx));
         self.search_keyword(term, cx);
+        self.results_focus.focus(window, cx);
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -336,6 +349,7 @@ impl SearchView {
             self.notice = Some("无法识别这个链接，请粘贴支持的哔哩哔哩内容链接。".into());
         } else if !term.is_empty() {
             self.search_keyword(term.to_owned(), cx);
+            self.results_focus.focus(window, cx);
         } else if let Some(action) = BrowseHints::entity(cx)
             .read(cx)
             .default_candidate()
@@ -370,6 +384,94 @@ impl SearchView {
             self.change_history(|store| store.record_search(&keyword), cx);
         }
         self.load_page(keyword, NonZeroU32::MIN, cx);
+    }
+
+    pub(crate) fn results_focused(&self, window: &Window) -> bool {
+        self.results_focus.is_focused(window)
+    }
+
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if let Some(results) = &self.results {
+            self.load_page(results.key.keyword.clone(), results.key.page, cx);
+        } else {
+            BrowseHints::entity(cx)
+                .clone()
+                .update(cx, BrowseHints::reload_default);
+        }
+    }
+
+    pub(crate) fn grid_available(&self, command: GridCommand, cx: &App) -> bool {
+        let Some(results) = &self.results else {
+            return false;
+        };
+        match command {
+            GridCommand::PreviousCategory | GridCommand::NextCategory | GridCommand::Top => true,
+            _ => matches!(&results.state, ResultsState::Ready(ready)
+            if results.key.account == SearchAccount::current(cx)
+                && ready.visible_items(self.history.as_ref().ok()).next().is_some()),
+        }
+    }
+
+    pub(crate) fn navigate_grid(
+        &mut self,
+        command: GridCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.grid_available(command, cx) {
+            return false;
+        }
+        match command {
+            GridCommand::Top => {
+                self.scroll.set_offset(Default::default());
+                if let Some(Results {
+                    state: ResultsState::Ready(ready),
+                    ..
+                }) = &self.results
+                {
+                    ready.keyboard.borrow_mut().clear();
+                }
+            }
+            GridCommand::PreviousCategory | GridCommand::NextCategory => {
+                if let Some(category) = adjacent_category(
+                    &Category::ALL,
+                    self.category,
+                    command == GridCommand::NextCategory,
+                ) {
+                    self.select_category(category, cx);
+                }
+            }
+            _ => {
+                let Some(Results {
+                    state: ResultsState::Ready(ready),
+                    ..
+                }) = &self.results
+                else {
+                    return false;
+                };
+                let mut keyboard = ready.keyboard.borrow_mut();
+                if let Some((index, _)) = ready
+                    .card_focus
+                    .borrow()
+                    .iter()
+                    .find(|(_, focus)| focus.is_focused(window))
+                {
+                    keyboard.select(index);
+                }
+                let Some(index) = keyboard.navigate(command) else {
+                    return false;
+                };
+                drop(keyboard);
+                let target = ready.page.items[index].target.clone();
+                match command {
+                    GridCommand::Open => self.open_result(index, &target, true, cx),
+                    GridCommand::OpenInNewWindow => cx.emit(OpenContent::NewWindow(target)),
+                    _ => self.results_focus.focus(window, cx),
+                }
+            }
+        }
+        cx.notify();
+        true
     }
 
     fn select_category(&mut self, category: Category, cx: &mut Context<Self>) {
@@ -432,6 +534,8 @@ impl SearchView {
                                 Ok(page) => ResultsState::Ready(ReadyResults {
                                     page,
                                     selected_video: None,
+                                    keyboard: Rc::default(),
+                                    card_focus: RefCell::default(),
                                 }),
                                 Err(error) => ResultsState::Failed(error),
                             };

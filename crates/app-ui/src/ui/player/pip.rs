@@ -35,7 +35,7 @@ pub(crate) trait PipSource: Sized + 'static {
         cx: &mut Context<Self>,
     ) -> PipKeyResult;
     fn pip_keys(&mut self) -> &mut PressedKeys;
-    fn pip_key_up(&mut self, event: &KeyUpEvent, _: &mut Context<Self>) -> bool {
+    fn pip_key_up(&mut self, event: &KeyUpEvent, _: &mut Window, _: &mut Context<Self>) -> bool {
         self.pip_keys().release(event)
     }
     fn pip_cancel_input(&mut self, _: &mut Context<Self>) {}
@@ -464,9 +464,9 @@ impl<T: PipSource> MiniPlayer<T> {
         let Some(shortcut) = ShortcutBindings::resolve(&event.keystroke, cx) else {
             return;
         };
-        let accepted = self
-            .source
-            .update(cx, |view, cx| view.pip_keys().accept(event, shortcut, cx));
+        let accepted = self.source.update(cx, |view, cx| {
+            shortcut == Shortcut::Like || view.pip_keys().accept(event, shortcut, cx)
+        });
         if !matches!(accepted, Ok(true)) {
             cx.stop_propagation();
             return;
@@ -694,10 +694,10 @@ impl<T: PipSource> Render for MiniPlayer<T> {
             .relative()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event, window, cx| view.key_down(event, window, cx)))
-            .on_key_up(cx.listener(|view, event, _, cx| {
+            .on_key_up(cx.listener(|view, event, window, cx| {
                 if view
                     .source
-                    .update(cx, |source, cx| source.pip_key_up(event, cx))
+                    .update(cx, |source, cx| source.pip_key_up(event, window, cx))
                     .unwrap_or(false)
                 {
                     cx.stop_propagation();

@@ -1,6 +1,7 @@
 use media_core::playlist::Playlist;
 mod cast;
 mod chrome;
+mod commands;
 pub(crate) mod danmaku;
 mod episodes;
 mod fullscreen;
@@ -30,7 +31,7 @@ use std::{
 
 use gpui_kit::{
     ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, MouseButton, ObjectFit,
-    ScrollEvent, ScrollHandle, Subscription, Task, Window, WindowVisibility,
+    ScrollAnchor, ScrollEvent, ScrollHandle, Subscription, Task, Window, WindowVisibility,
     base::{SelectableText, TextSelection},
     component::{
         menu::{ContextMenuExt, PopupMenuItem},
@@ -79,8 +80,9 @@ use crate::{
     },
 };
 pub use danmaku::DanmakuPreferences;
+pub(crate) use commands::VideoCommand;
 use danmaku::DanmakuState;
-use episodes::{EpisodeQueue, SidebarTab};
+use episodes::{EpisodeQueue, SidebarRow, SidebarTab};
 use fullscreen::{Fullscreen, HoldTrigger, SpeedHold};
 use gestures::PendingStageClick;
 use input::{HeldKey, PlaybackScroll, SeekJump};
@@ -346,12 +348,19 @@ pub struct DetailView {
     source: DetailSource,
     card: Option<VideoCard>,
     focus: FocusHandle,
+    interaction_anchor: ScrollAnchor,
+    episodes_anchor: ScrollAnchor,
+    episodes_focus: FocusHandle,
+    sidebar_cursor: Option<SidebarRow>,
+    reveal_related_row: std::rc::Rc<std::cell::Cell<bool>>,
+    episode_scroll: ScrollHandle,
     detail: Load<ReadyVideo>,
     cached: Option<CachedPlayback>,
     season: Option<SeasonPlayback>,
     media: MediaState,
     media_prefs: MediaPrefs,
     download_panel: Option<Entity<DownloadPanel>>,
+    download_focus: FocusHandle,
     episode_queue: EpisodeQueue,
     sidebar_tab: Option<SidebarTab>,
     play_on_load: bool,
@@ -378,12 +387,13 @@ pub struct DetailView {
     cast: cast::Cast,
     paused_while_hidden: bool,
     control_menu: player::menu::ControlMenu<chrome::ControlPanel>,
+    keyboard_picker: Option<chrome::KeyboardPicker>,
     settings_error: Option<String>,
     frame: Entity<VideoFrame>,
     slider: Entity<SliderState>,
     progress_focus: FocusHandle,
     fullscreen_focus: FocusHandle,
-    danmaku_style_focus: FocusHandle,
+    control_picker_focus: FocusHandle,
     timer: Entity<shutdown::Timer>,
     seek_input: SeekInput,
     timeline: Timeline,
@@ -521,19 +531,23 @@ impl DetailView {
         });
         let focus = cx.focus_handle().tab_stop(true);
         window.focus(&focus, cx);
-        let danmaku_style_focus = cx.focus_handle();
+        let control_picker_focus = cx.focus_handle();
         let input_events = [
-            cx.on_focus_out(&danmaku_style_focus, window, |view, _, window, cx| {
-                if view.control_menu.active() == Some(chrome::ControlPanel::DanmakuStyle) {
+            cx.on_focus_out(&control_picker_focus, window, |view, _, window, cx| {
+                if view.keyboard_picker.is_some()
+                    || view.control_menu.active() == Some(chrome::ControlPanel::DanmakuStyle)
+                {
                     view.close_control_panel();
                     view.show_controls(window, cx);
                     cx.notify();
                 }
             }),
-            cx.on_blur(&focus, window, |view, _, cx| view.player_focus_lost(cx)),
+            cx.on_focus_out(&focus, window, |view, _, _, cx| view.player_focus_lost(cx)),
             cx.observe_window_activation(window, |view, window, cx| {
                 if !window.is_window_active() {
-                    if view.control_menu.active() == Some(chrome::ControlPanel::DanmakuStyle) {
+                    if view.keyboard_picker.is_some()
+                        || view.control_menu.active() == Some(chrome::ControlPanel::DanmakuStyle)
+                    {
                         view.close_control_panel();
                         cx.notify();
                     }
@@ -547,17 +561,25 @@ impl DetailView {
         let media_prefs = MediaPrefs::default();
         let volume = VolumeControl::new(media_prefs.volume, window, cx, Self::on_volume_action);
         let shutdown_events = cx.observe(&timer, |_, _, cx| cx.notify());
+        let scroll = ScrollHandle::new();
         let mut view = Self {
             api: crate::application(cx),
             source,
             card,
             focus,
+            interaction_anchor: ScrollAnchor::for_handle(scroll.clone()),
+            episodes_anchor: ScrollAnchor::for_handle(scroll.clone()),
+            episodes_focus: cx.focus_handle().tab_stop(true),
+            sidebar_cursor: None,
+            reveal_related_row: Default::default(),
+            episode_scroll: ScrollHandle::new(),
             detail: Load::Loading,
             cached: None,
             season: None,
             media: MediaState::default(),
             media_prefs,
             download_panel: None,
+            download_focus: cx.focus_handle().tab_stop(true),
             episode_queue: EpisodeQueue::new(playlist, play_now),
             sidebar_tab: None,
             play_on_load: play_now,
@@ -584,12 +606,13 @@ impl DetailView {
             cast: cast::Cast::default(),
             paused_while_hidden: false,
             control_menu: player::menu::ControlMenu::default(),
+            keyboard_picker: None,
             settings_error: None,
             frame: cx.new(|_| VideoFrame::default()),
             slider,
             progress_focus: cx.focus_handle().tab_stop(true),
             fullscreen_focus: cx.focus_handle().tab_stop(true),
-            danmaku_style_focus,
+            control_picker_focus,
             timer,
             seek_input: SeekInput::new(window, cx),
             timeline: Timeline::default(),
@@ -600,7 +623,7 @@ impl DetailView {
             seek_revision: 0,
             metadata_request: None,
             playback_request: None,
-            scroll: ScrollHandle::new(),
+            scroll,
             comments: None,
             comment_link,
             comment_prefs: CommentPrefs::default(),
@@ -797,7 +820,9 @@ impl DetailView {
         self.cancel_segment_preview();
         self.release_segment_effects();
         self.playback = Playback::Resolving;
-        window.focus(&self.focus, cx);
+        if !crate::ui::player::input::editing_input(window) {
+            window.focus(&self.focus, cx);
+        }
         self.frame
             .update(cx, |frame, cx| frame.replace(None, window, cx));
         self.slider
@@ -1020,6 +1045,10 @@ impl DetailView {
         }
     }
 
+    pub(crate) fn keyboard_focus(&self) -> &FocusHandle {
+        &self.focus
+    }
+
     pub(crate) fn is_theater(&self, window: &Window) -> bool {
         self.theater && self.theater_available(window)
     }
@@ -1084,7 +1113,9 @@ impl DetailView {
         } else if matches!(self.playback, Playback::Idle) {
             self.refresh_position(cx);
         }
-        window.focus(&self.focus, cx);
+        if !self.danmaku_composer_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
         match self.return_playback.take() {
             Some(ReturnPlayback::Buffered(resume)) => {
                 if let Playback::Active {
@@ -1606,28 +1637,52 @@ impl Render for DetailView {
         self.sync_online_viewers(window.visibility().is_visible(), cx);
         let root = div()
             .id("video-detail")
-            .track_focus(&self.focus)
+            .key_context("VideoPage")
+            .on_action(cx.listener(Self::move_keyboard_pane))
+            .on_action(cx.listener(Self::seek_from_list))
+            .on_action(cx.listener(Self::show_keyboard_danmaku_style))
             .on_key_down(cx.listener(|view, event, window, cx| view.on_key_down(event, window, cx)))
-            .on_key_up(cx.listener(|view, event, _, cx| {
-                if view.on_key_up(event, cx) {
+            .on_key_up(cx.listener(|view, event, window, cx| {
+                if view.on_key_up(event, window, cx) {
                     cx.stop_propagation();
                 }
             }));
         if fullscreen {
             let viewport = window.viewport_size();
             let size = [f32::from(viewport.width), f32::from(viewport.height)];
+            let player = match (&self.source, &self.detail) {
+                (DetailSource::File(_), _) => Some(self.player(None, size, None, window, cx)),
+                (_, Load::Ready(video)) => video
+                    .start
+                    .as_ref()
+                    .ok()
+                    .map(|start| self.player(Some(*start), size, self.player_cover(), window, cx)),
+                _ => None,
+            };
+            let pane = div()
+                .id("fullscreen-video-content")
+                .size_full()
+                .when(
+                    !self.fullscreen.visible && !self.controls_locked(window),
+                    |pane| {
+                        use crate::ui::player::input::{
+                            FullscreenTab, HIDDEN_CONTROLS, focus_revealed_controls,
+                        };
+                        pane.key_context(HIDDEN_CONTROLS).on_action(cx.listener(
+                            |view, action: &FullscreenTab, window, cx| {
+                                view.show_controls(window, cx);
+                                focus_revealed_controls(action.0, window, cx);
+                            },
+                        ))
+                    },
+                )
+                .child(self.player_pane().size_full().children(player));
             return root
                 .size_full()
                 .relative()
                 .bg(rgb(player_color::CANVAS))
                 .on_mouse_move(cx.listener(|view, _, window, cx| view.show_controls(window, cx)))
-                .children(match (&self.source, &self.detail) {
-                    (DetailSource::File(_), _) => Some(self.player(None, size, None, window, cx)),
-                    (_, Load::Ready(video)) => video.start.as_ref().ok().map(|start| {
-                        self.player(Some(*start), size, self.player_cover(), window, cx)
-                    }),
-                    _ => None,
-                })
+                .child(pane)
                 .into_any_element();
         }
         let scale = cx.global::<crate::CurrentSettings>().0.scale();
@@ -1663,7 +1718,7 @@ impl Render for DetailView {
                 .into_any_element();
             return root
                 .child(
-                    div()
+                    self.player_pane()
                         .w_full()
                         .flex()
                         .flex_col()
@@ -1763,9 +1818,13 @@ impl Render for DetailView {
                 rail = rail.child(self.episode_lists(sidebar_width.is_some(), window, cx));
             }
             if self.season.is_none() {
-                rail = rail.children(self.related_videos(cx));
+                rail = rail.children(self.related_videos(window, cx));
             }
-            rail
+            if self.sidebar_available(window) {
+                self.keyboard_sidebar(rail, window, cx).into_any_element()
+            } else {
+                rail.into_any_element()
+            }
         });
         let (below_player, beside_player) = if let Some(width) = sidebar_width {
             let rail = player::sidebar(width)
@@ -1805,17 +1864,40 @@ impl Render for DetailView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(first)
+            .child(
+                self.player_pane()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(first)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .when(theater, |details| details.px(px(inset)).pb(px(inset)))
+                            .child(second)
+                            .children(self.season_info(cx))
+                            .children(self.video_actions(cx).map(|actions| {
+                                div()
+                                    .id("video-interaction-region")
+                                    .anchor_scroll(Some(self.interaction_anchor.clone()))
+                                    .child(actions)
+                            }))
+                            .children(self.download_panel.clone().map(|panel| {
+                                div()
+                                    .id("video-download-options")
+                                    .track_focus(&self.download_focus)
+                                    .child(panel)
+                            })),
+                    ),
+            )
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_3()
                     .when(theater, |details| details.px(px(inset)).pb(px(inset)))
-                    .child(second)
-                    .children(self.season_info(cx))
-                    .children(self.video_actions(cx))
-                    .children(self.download_panel.clone())
                     .children(below_player)
                     .children(comments),
             );
@@ -1835,6 +1917,20 @@ impl Render for DetailView {
 }
 
 impl DetailView {
+    fn player_pane(&self) -> gpui_kit::Stateful<Div> {
+        div()
+            .id("player-controls-pane")
+            .key_context("PlayerControls")
+            .when(!self.player_window.in_pip(), |pane| pane.track_focus(&self.focus))
+    }
+
+    fn comments_enabled(&self) -> bool {
+        match &self.season {
+            Some(season) => !season.is_course() && self.comment_prefs.show_bangumi,
+            None => self.comment_prefs.show_video,
+        }
+    }
+
     fn comments_for_video(
         &mut self,
         width: f32,
@@ -1850,11 +1946,7 @@ impl DetailView {
             .as_ref()
             .filter(|(video, _)| video == &link.id)
             .map(|(_, anchor)| *anchor);
-        let visible = match &self.season {
-            Some(season) => !season.is_course() && self.comment_prefs.show_bangumi,
-            None => self.comment_prefs.show_video,
-        };
-        if !visible && anchor.is_none() {
+        if !self.comments_enabled() && anchor.is_none() {
             return None;
         }
         let Load::Ready(video) = &self.detail else {
@@ -1885,6 +1977,7 @@ impl DetailView {
             .to_url();
             let view = cx.new(|cx| {
                 CommentsView::inline(content, url, anchor, self.scroll.clone(), window, cx)
+                    .as_player_pane()
             });
             if anchor.is_some() {
                 let view = view.downgrade();
@@ -1962,15 +2055,17 @@ impl DetailView {
     }
 
     fn seek_to_timestamp(&mut self, seconds: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(&self.playback, Playback::Active { status, .. } if status.duration > 0.) {
-            self.seek_to(seconds as f64);
-        } else if let Some(link) =
-            self.share_link(self.selected_part(), Some(Duration::from_secs(seconds)))
-        {
-            self.open_episode(link, window, cx);
-        }
+        self.seek_to_time(Duration::from_secs(seconds), window, cx);
         self.scroll.set_offset(Default::default());
         cx.notify();
+    }
+
+    fn seek_to_time(&mut self, position: Duration, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(&self.playback, Playback::Active { status, .. } if status.duration > 0.) {
+            self.seek_to(position.as_secs_f64());
+        } else if let Some(link) = self.share_link(self.selected_part(), Some(position)) {
+            self.open_episode(link, window, cx);
+        }
     }
 
     fn player_cover(&self) -> Option<&String> {
@@ -2003,7 +2098,7 @@ impl DetailView {
         cover: Option<&String>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Div {
         let fullscreen = self.is_player_fullscreen(window);
         let theater = self.is_theater(window);
         let embedded = !fullscreen && !theater;
@@ -2033,6 +2128,9 @@ impl DetailView {
         }
         let stage = player::stage(size[1], embedded)
             .id("player-stage")
+            .when(window.last_input_was_keyboard() && self.focus.is_focused(window), |stage| {
+                stage.border_1().border_color(rgb(self.palette.accent).opacity(0.7))
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|view, _, window, cx| window.focus(&view.focus, cx)),

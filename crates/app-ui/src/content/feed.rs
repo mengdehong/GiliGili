@@ -129,6 +129,7 @@ enum Status {
 }
 
 struct FeedState {
+    keyboard: RefCell<super::GridSelection<CardTarget>>,
     cards: Vec<Card>,
     next: Option<u32>,
     loaded_cursors: HashSet<u32>,
@@ -306,7 +307,11 @@ impl HomeFeeds {
 
     pub(crate) fn recommendation_source(&self, prefs: &FeedPrefs) -> Source {
         prefs.source.unwrap_or_else(|| {
-            Source::for_account(self.recommendation_account.as_ref().map(|account| account.method))
+            Source::for_account(
+                self.recommendation_account
+                    .as_ref()
+                    .map(|account| account.method),
+            )
         })
     }
 
@@ -618,7 +623,9 @@ impl MainView {
             started: request_started,
             task: request,
         } = match state.initial.take() {
-            Some((initial, request)) if initial == feed && matches!(operation, LoadKind::Initial) => {
+            Some((initial, request))
+                if initial == feed && matches!(operation, LoadKind::Initial) =>
+            {
                 request
             }
             _ => feed.start(operation, cx),
@@ -686,6 +693,7 @@ impl MainView {
             state.lists.insert(
                 feed,
                 FeedState {
+                    keyboard: RefCell::default(),
                     cards: Vec::new(),
                     next: None,
                     loaded_cursors: HashSet::new(),
@@ -749,6 +757,7 @@ impl MainView {
         &mut self,
         feed: Feed,
         target: &CardTarget,
+        play_now: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -757,7 +766,7 @@ impl MainView {
                 feed,
                 Start::Video {
                     id: id.clone(),
-                    play_now: false,
+                    play_now,
                 },
                 window,
                 cx,
@@ -898,6 +907,7 @@ mod tests {
 
     fn ready_feed() -> FeedState {
         FeedState {
+            keyboard: RefCell::default(),
             cards: Vec::new(),
             next: None,
             loaded_cursors: HashSet::new(),

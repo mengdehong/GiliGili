@@ -665,7 +665,7 @@ impl DynamicsView {
         Some(writer.clone())
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         let api = self.api.clone();
         let cookie = self.cookie();
         self.expanded.clear();

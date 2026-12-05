@@ -1,3 +1,4 @@
+mod quality_select;
 mod translation;
 
 use std::{
@@ -10,11 +11,11 @@ use app_core::{
     pgc::PlaybackEpisode,
     streams::{
         AudioTranslation, Rebuffering, RebufferingPhase, Selection, StreamCatalog, VideoQuality,
-        VideoQualityPreference,
+        VideoQualityPreference, VideoTrack,
     },
 };
 use gpui_kit::{
-    Context, Div, ElementId, FontWeight, Task, Window,
+    Context, Div, ElementId, Task, Window,
     assets::IconName,
     base::{Tab, Tabs},
     component::{
@@ -34,6 +35,7 @@ use crate::{
         self,
         cdn::{CdnLines, CdnProbe},
         player::volume::{VolumeAction, VolumeChange},
+        theme::Palette,
     },
 };
 use media_core::{
@@ -72,6 +74,20 @@ struct AutomaticQuality {
 }
 
 impl SelectedStreams {
+    fn video_qualities(&self) -> impl Iterator<Item = &VideoTrack> {
+        let mut seen = std::collections::HashSet::new();
+        self.catalog
+            .video
+            .iter()
+            .filter(move |track| seen.insert(track.quality))
+    }
+
+    fn fixed_quality(&self) -> Option<u32> {
+        self.automatic
+            .is_none()
+            .then(|| self.catalog.video[self.selection.video].quality)
+    }
+
     fn selection_in(&self, catalog: &StreamCatalog, profile: &StreamPrefs) -> Selection {
         let video = &self.catalog.video[self.selection.video];
         let audio = self
@@ -97,11 +113,31 @@ impl SelectedStreams {
     }
 }
 
-fn compact_quality_label(label: &str) -> &str {
-    match label.split_once(' ') {
-        Some((value, "高清" | "准高清" | "标清" | "流畅")) => value,
-        _ => label,
+fn video_quality_label(track: &VideoTrack) -> &str {
+    match VideoQuality::from_code(track.quality) {
+        Some(VideoQuality::P8k) => "8K",
+        Some(VideoQuality::Hdr) => "HDR",
+        Some(VideoQuality::P4k) => "4K",
+        Some(VideoQuality::P1080p60) => "1080P60",
+        Some(VideoQuality::P1080High) => "1080P+",
+        Some(VideoQuality::P1080) => "1080P",
+        Some(VideoQuality::P720p60) => "720P60",
+        Some(VideoQuality::P720) => "720P",
+        Some(VideoQuality::P480) => "480P",
+        Some(VideoQuality::P360) => "360P",
+        Some(VideoQuality::P240) => "240P",
+        _ => &track.label,
     }
+}
+
+fn stream_track<E: Styled>(element: E, palette: Palette) -> E {
+    element
+        .w_full()
+        .p(px(2.))
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.background))
 }
 
 impl MediaState {
@@ -380,6 +416,96 @@ impl DetailView {
         self.restart_selection(window, cx);
     }
 
+    pub(crate) fn keyboard_quality_choices(&self) -> Vec<(Option<u32>, String)> {
+        let Some(streams) = &self.media.streams else {
+            return Vec::new();
+        };
+        if self.media.audio_only {
+            return Vec::new();
+        }
+        std::iter::once((None, "自动".into()))
+            .chain(
+                streams
+                    .video_qualities()
+                    .map(|track| (Some(track.quality), video_quality_label(track).to_owned())),
+            )
+            .collect()
+    }
+
+    pub(in crate::detail) fn keyboard_quality_available(&self, window: &Window) -> bool {
+        self.media.streams.is_some()
+            && !self.media.audio_only
+            && !self.player_window.in_pip()
+            && !self.controls_locked(window)
+    }
+
+    pub(in crate::detail) fn open_keyboard_quality(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.keyboard_quality_available(window) {
+            return;
+        }
+        let Some(streams) = &self.media.streams else {
+            return;
+        };
+        let current = streams.fixed_quality();
+        let index = self
+            .keyboard_quality_choices()
+            .iter()
+            .position(|(choice, _)| *choice == current)
+            .unwrap_or(0);
+        let origin = self.keyboard_control_origin(window, cx);
+        self.open_keyboard_picker(ControlPanel::Quality, index, origin, window, cx);
+    }
+
+    fn keyboard_quality_rows(
+        &self,
+        streams: &SelectedStreams,
+        picker: &super::chrome::KeyboardPicker,
+        cx: &Context<Self>,
+    ) -> Div {
+        let current = streams.fixed_quality();
+        let choices = self.keyboard_quality_choices();
+        picker.rows(
+            choices.iter().enumerate().map(|(index, (choice, label))| {
+                picker.choice(
+                    index,
+                    *choice == current,
+                    div().truncate().child(label.clone()),
+                    self,
+                    cx,
+                )
+            }),
+            self.content_height,
+        )
+    }
+
+    pub(crate) fn select_keyboard_quality(
+        &mut self,
+        quality: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_control_panel();
+        self.apply_quality_choice(quality, window, cx);
+        cx.notify();
+    }
+
+    fn apply_quality_choice(
+        &mut self,
+        quality: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(quality) = quality {
+            self.select_quality(quality, window, cx);
+        } else {
+            self.select_automatic_quality(window, cx);
+        }
+    }
+
     fn select_quality(&mut self, quality: u32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(streams) = &mut self.media.streams else {
             return;
@@ -569,11 +695,9 @@ impl DetailView {
         } else if let Some(streams) = streams {
             (
                 "画质",
-                Some(
-                    streams.catalog.video[streams.selection.video]
-                        .label
-                        .as_str(),
-                ),
+                Some(video_quality_label(
+                    &streams.catalog.video[streams.selection.video],
+                )),
             )
         } else if local_video {
             ("画质", None)
@@ -591,22 +715,27 @@ impl DetailView {
                 )
             },
         );
-        let trigger = ui::player::text_button(
-            "track-settings",
-            label.map_or(kind, compact_quality_label).to_owned(),
-            cx,
-        )
-        .px_2()
-        .max_w(px(92.))
-        .accessibility_label(caption.clone())
-        .when(self.control_menu.active().is_none(), |button| {
-            button.tooltip(caption)
-        });
+        let trigger =
+            ui::player::text_button("track-settings", label.unwrap_or(kind).to_owned(), cx)
+                .px_2()
+                .max_w(px(92.))
+                .accessibility_label(caption.clone())
+                .when(self.control_menu.active().is_none(), |button| {
+                    if let Some(key) = self.shortcut_label(crate::shortcuts::Shortcut::Quality, cx)
+                    {
+                        button.tooltip(format!("{caption}  [{key}]"))
+                    } else {
+                        button.tooltip(caption)
+                    }
+                });
         let content = match self.control_menu.active() {
             Some(ControlPanel::Cdn) => streams.map(|streams| self.cdn_options(streams, cx)),
             Some(ControlPanel::Quality) => Some(streams.map_or_else(
                 || self.super_resolution_options(cx),
-                |streams| self.quality_options(streams, cx),
+                |streams| match &self.keyboard_picker {
+                    Some(picker) => self.keyboard_quality_rows(streams, picker, cx),
+                    None => self.quality_options(streams, cx),
+                },
             )),
             _ => None,
         };
@@ -616,7 +745,7 @@ impl DetailView {
             ControlPanel::Quality,
             false,
             trigger,
-            width.min(232. * scale),
+            width.min(168. * scale),
             content,
             cx,
         ))
@@ -653,8 +782,6 @@ impl DetailView {
         let cdn_hosts = streams.catalog.cdn_hosts(selection);
         let muted = rgb(self.palette.muted);
         let heading = |label| div().text_size(rems(0.85)).text_color(muted).child(label);
-        let mut qualities = std::collections::HashSet::new();
-        let automatic = streams.automatic.is_some();
         div()
             .flex()
             .flex_col()
@@ -663,46 +790,11 @@ impl DetailView {
             .when(!self.media.audio_only, |panel| {
                 panel
                     .child(heading("画质"))
-                    .child(
-                        self.quality_row(
-                            "stream-quality-auto",
-                            "自动",
-                            Some(compact_quality_label(&current.label)),
-                            automatic,
-                        )
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.close_control_panel();
-                            view.select_automatic_quality(window, cx);
-                            cx.notify();
-                        })),
-                    )
-                    .children(streams.catalog.video.iter().filter_map(|track| {
-                        let quality = track.quality;
-                        qualities.insert(quality).then(|| {
-                            let (value, description) = track
-                                .label
-                                .split_once(' ')
-                                .filter(|(value, _)| {
-                                    value.starts_with(|c: char| c.is_ascii_digit())
-                                })
-                                .map_or((track.label.as_str(), None), |(value, description)| {
-                                    (value, Some(description))
-                                });
-                            self.quality_row(
-                                ("stream-quality", quality as usize),
-                                value,
-                                description,
-                                !automatic && quality == current.quality,
-                            )
-                            .on_click(cx.listener(
-                                move |view, _, window, cx| {
-                                    view.close_control_panel();
-                                    view.select_quality(quality, window, cx);
-                                    cx.notify();
-                                },
-                            ))
-                        })
-                    }))
+                    .child(quality_select::QualitySelect::new(
+                        streams,
+                        self.palette,
+                        cx,
+                    ))
             })
             .child(
                 div()
@@ -732,15 +824,24 @@ impl DetailView {
                             )
                             .child(self.audio_quality_control(streams, cx))
                         } else {
-                            row.child(heading("音质"))
-                                .child(div().text_xs().text_color(muted).child("随视频流"))
+                            row.child(heading("音质")).child(
+                                stream_track(div(), self.palette).child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .h_6()
+                                        .px_2()
+                                        .text_sm()
+                                        .text_color(muted)
+                                        .child("随视频流"),
+                                ),
+                            )
                         }
                     }),
             )
             .when(!self.media.audio_only, |panel| {
                 panel.child(
                     div()
-                        .mt_1()
                         .pt_1()
                         .border_t_1()
                         .border_color(rgb(self.palette.border))
@@ -754,7 +855,6 @@ impl DetailView {
                 let name = host.map_or_else(|| "默认".into(), |host| lines.name(host));
                 panel.child(
                     div()
-                        .mt_1()
                         .pt_1()
                         .border_t_1()
                         .border_color(rgb(self.palette.border))
@@ -788,43 +888,6 @@ impl DetailView {
                         ),
                 )
             })
-    }
-
-    fn quality_row(
-        &self,
-        id: impl Into<ElementId>,
-        value: &str,
-        description: Option<&str>,
-        selected: bool,
-    ) -> Button {
-        let muted = rgb(self.palette.muted);
-        ui::player::menu_choice(
-            id,
-            selected,
-            self.palette,
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(
-                    div()
-                        .min_w(rems(3.3))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(value.to_owned()),
-                )
-                .when_some(description, |row, description| {
-                    row.child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(description.to_owned()),
-                    )
-                }),
-        )
-        .accessibility_label(match description {
-            Some(description) => format!("{value} {description}"),
-            None => value.to_owned(),
-        })
     }
 
     fn audio_quality_control(&self, streams: &SelectedStreams, cx: &Context<Self>) -> Tabs {
@@ -863,15 +926,7 @@ impl DetailView {
     }
 
     fn quality_segments(&self, id: &'static str) -> Tabs {
-        Tabs::new(id)
-            .flex()
-            .w_full()
-            .gap(px(2.))
-            .p(px(2.))
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(self.palette.border))
-            .bg(rgb(self.palette.background))
+        stream_track(Tabs::new(id).flex().gap(px(2.)), self.palette)
     }
 
     fn quality_segment(

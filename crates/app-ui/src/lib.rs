@@ -13,6 +13,7 @@ mod dynamics_view;
 mod favorites_view;
 mod gallery;
 mod incognito;
+mod keyboard_view;
 mod library_view;
 mod live_browse;
 mod live_view;
@@ -150,7 +151,9 @@ actions!(
         Search,
         FocusSettingsSearch,
         ShowOffline,
-        RefreshRecommendations,
+        RefreshPage,
+        OpenCommandPalette,
+        ShortcutHelp,
         NewWindow,
         ToggleSidebar
     ]
@@ -336,6 +339,7 @@ struct WindowStartup {
 
 struct MainView {
     focus: FocusHandle,
+    grid_focus: FocusHandle,
     gallery: Option<Entity<Gallery>>,
     lightbox: Option<Entity<Lightbox>>,
     cover_press: Option<CoverPress>,
@@ -556,6 +560,7 @@ impl MainView {
         };
         let mut view = Self {
             focus,
+            grid_focus: cx.focus_handle().tab_stop(true),
             gallery: None,
             lightbox: None,
             cover_press: None,
@@ -570,7 +575,7 @@ impl MainView {
             browse_resize: content::BrowseResize::default(),
             messages,
             message_settings,
-            shortcut_editor: Default::default(),
+            shortcut_editor: settings_view::ShortcutEditor::new(window, cx),
             data_settings,
             player_rate_input: cx.new(|cx| InputState::new(window, cx).placeholder("如 1.3")),
             subtitle_fullscreen_preview: false,
@@ -695,7 +700,7 @@ impl MainView {
         let cache_path_changed = current.offline_cache_path != next.offline_cache_path;
         let window_audio_changed = current.media.window_audio != next.media.window_audio;
         let cache_limit_changed = current.network.cache_max_bytes != next.network.cache_max_bytes;
-        let application_keys_changed = next.shortcuts.application_changed(&current.shortcuts);
+        let shortcuts_changed = next.shortcuts != current.shortcuts;
         if motion_changed {
             ui::theme::reduce_motion(next.reduce_motion, cx);
         }
@@ -715,7 +720,7 @@ impl MainView {
                 .set_cache_max_bytes(next.network.cache_max_bytes);
         }
         cx.global_mut::<CurrentSettings>().0 = next;
-        if application_keys_changed {
+        if shortcuts_changed {
             shortcuts::bind_application_keys(cx);
         }
     }
@@ -844,6 +849,9 @@ impl MainView {
                             }
                             OpenContent::Page(url) => {
                                 view.open_link_target(&LinkTarget::Page(url.clone()), window, cx)
+                            }
+                            OpenContent::NewWindow(target) => {
+                                view.open_link_in_new_window(target.clone(), window, cx);
                             }
                             OpenContent::CancelPendingPlayback => {
                                 view.season_request.take();
@@ -1442,6 +1450,7 @@ impl MainView {
     }
 
     fn leave_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shortcut_editor.cancel_capture();
         self.settings.scale = cx.global::<CurrentSettings>().0.scale;
         self.cancel_browse_resize();
         self.clear_history_swipe_for_page_change(cx);
@@ -1465,7 +1474,9 @@ impl MainView {
                     self.buffered_detail = Some(buffered);
                 }
             }
-            Route::Live { view, .. } => view.update(cx, |view, cx| view.stop(Some(window), cx)),
+            Route::Live { view, .. } => {
+                view.update(cx, |view, cx| view.stop(Some(window), cx));
+            }
             _ => {}
         }
         if window.is_fullscreen()
@@ -1531,13 +1542,16 @@ impl MainView {
     }
 
     pub(crate) fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
+        if window.focused(cx).is_none() {
+            window.focus(self.page_focus(), cx);
+        }
         self.window_events = Some([
             cx.on_focus_lost(window, |view, window, cx| {
-                let focus = window
-                    .focus_lost_restore_target(cx)
-                    .unwrap_or_else(|| view.focus.clone());
-                window.focus(&focus, cx);
+                if let Some(focus) = window.focus_lost_restore_target(cx) {
+                    window.focus(&focus, cx);
+                } else {
+                    view.restore_page_focus(window, cx);
+                }
             }),
             cx.on_focus_out(&self.focus, window, |view, _, _, cx| {
                 view.cancel_history_swipe(cx);
@@ -1575,10 +1589,10 @@ impl MainView {
                 }
                 match view.history.current() {
                     Route::Detail { view, .. } => {
-                        view.update(cx, |player, cx| player.focus_player(window, cx))
+                        view.update(cx, |player, cx| player.focus_player(window, cx));
                     }
                     Route::Live { view, .. } => {
-                        view.update(cx, |player, cx| player.focus_player(window, cx))
+                        view.update(cx, |player, cx| player.focus_player(window, cx));
                     }
                     _ => {}
                 }
@@ -1652,7 +1666,11 @@ impl MainView {
                 .is_some_and(|view| view.update(cx, FavoritesView::dismiss_panel)),
         };
         if !dismissed {
-            self.travel(-1, window, cx);
+            if self.focus.contains_focused(window, cx) && shortcuts::has_context(window, "Input") {
+                self.restore_page_focus(window, cx);
+            } else {
+                self.travel(-1, window, cx);
+            }
         }
     }
 
@@ -1694,15 +1712,15 @@ impl MainView {
                 if let Some(messages) = self.current_messages() {
                     messages.update(cx, |messages, cx| messages.activate(cx));
                 }
-                if let Some(search) = self.current_search() {
-                    search.update(cx, |search, cx| search.focus(window, cx));
-                } else if let Some(focus) = self
+                if let Some(focus) = self
                     .current_page()
                     .and_then(|state| state.resume_focus.borrow_mut().take())
                 {
                     window.focus(&focus, cx);
+                } else if let Some(search) = self.current_search() {
+                    search.update(cx, |search, cx| search.focus(window, cx));
                 } else {
-                    window.focus(&self.focus, cx);
+                    window.focus(self.page_focus(), cx);
                 }
             }
             Route::Detail { view: detail, .. } => detail.update(cx, |detail, cx| {
@@ -1795,7 +1813,7 @@ impl Render for MainView {
         let width = mine
             .as_ref()
             .map_or(width, |layout| layout.detail_width(width));
-        let (page, content) = match self.history.current().clone() {
+        let content = match self.history.current().clone() {
             Route::List(Page::Section(Destination::Search), state) => {
                 let PageContent::Search { view: search, .. } = &state.content else {
                     unreachable!()
@@ -1811,34 +1829,29 @@ impl Render for MainView {
                     &self.settings,
                 );
                 search.update(cx, |search, cx| search.set_layout(width, palette, grid, cx));
-                (
-                    Some(Page::Section(Destination::Search)),
-                    search.clone().into_any_element(),
-                )
+                search.clone().into_any_element()
             }
-            Route::List(page @ Page::Section(Destination::Messages), state) => {
+            Route::List(Page::Section(Destination::Messages), state) => {
                 let PageContent::Messages { view: messages, .. } = &state.content else {
                     unreachable!()
                 };
                 messages.update(cx, |messages, cx| {
                     messages.set_layout(width, scale, palette, self.settings.messages, cx)
                 });
-                (Some(page), messages.clone().into_any_element())
+                messages.clone().into_any_element()
             }
-            Route::List(page, state) => (
-                Some(page),
-                self.page_view(page, &state, width, palette, window, cx)
-                    .into_any_element(),
-            ),
+            Route::List(page, state) => self
+                .page_view(page, &state, width, palette, window, cx)
+                .into_any_element(),
             Route::Detail { view: detail, .. } => {
                 detail.update(cx, |detail, cx| {
                     detail.set_layout(width, height, palette, &self.settings, cx)
                 });
-                (None, detail.into_any_element())
+                detail.into_any_element()
             }
             Route::Live { view, .. } => {
                 view.update(cx, |live, cx| live.set_layout(width, height, palette, cx));
-                (None, view.into_any_element())
+                view.into_any_element()
             }
             Route::Comments(comments) => {
                 comments.update(cx, |comments, cx| {
@@ -1850,15 +1863,15 @@ impl Render for MainView {
                         cx,
                     )
                 });
-                (None, comments.into_any_element())
+                comments.into_any_element()
             }
             Route::Article { view, .. } => {
                 view.update(cx, |article, cx| article.set_layout(width, palette, cx));
-                (None, view.into_any_element())
+                view.into_any_element()
             }
             Route::PgcReviews(view) => {
                 view.update(cx, |reviews, cx| reviews.set_palette(palette, cx));
-                (None, view.into_any_element())
+                view.into_any_element()
             }
             Route::Dynamics { view, .. } => {
                 let reading_scroll = view.read(cx).reading_scroll();
@@ -1873,7 +1886,7 @@ impl Render for MainView {
                 view.update(cx, |dynamics, cx| {
                     dynamics.set_layout(width, column_width, palette, &self.settings, cx)
                 });
-                let content = match rails {
+                match rails {
                     Some(rails) => div()
                         .relative()
                         .flex()
@@ -1885,18 +1898,17 @@ impl Render for MainView {
                         .child(rails)
                         .into_any_element(),
                     None => view.into_any_element(),
-                };
-                (None, content)
+                }
             }
             Route::Space { view, .. } => {
                 view.update(cx, |space, cx| {
                     space.set_layout(width, palette, &self.settings, cx)
                 });
-                (None, view.into_any_element())
+                view.into_any_element()
             }
             Route::Favorites { view, .. } => {
                 view.update(cx, |favorites, cx| favorites.set_layout(width, palette, cx));
-                (None, view.into_any_element())
+                view.into_any_element()
             }
         };
         let content = match mine {
@@ -1970,11 +1982,15 @@ impl Render for MainView {
         .absolute()
         .inset_0();
         let content = div()
+            .id("workspace-content")
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .relative()
+            .when(self.keyboard_grid_route(), |content| {
+                content.key_context("Grid").track_focus(&self.grid_focus)
+            })
             .on_scroll(cx.listener(Self::swipe_history))
             .child(content)
             .child(self.swipe_cue.clone());
@@ -1993,11 +2009,7 @@ impl Render for MainView {
                     .to_owned(),
             )
             .line_height(px(22. * self.settings.scale()))
-            .key_context(if page == Some(Page::Section(Destination::Settings)) {
-                "GiliGili Settings"
-            } else {
-                "GiliGili"
-            })
+            .key_context(self.shortcut_context())
             .track_focus(&self.focus)
             .on_drop(cx.listener(|view, paths: &ExternalPaths, window, cx| {
                 if let [path] = paths.paths() {
@@ -2044,15 +2056,47 @@ impl Render for MainView {
                 }
             }))
             .on_action(cx.listener(|view, _: &NewWindow, _, cx| view.open_window(cx)))
+            .on_action(cx.listener(
+                |view, action: &shortcuts::AdjustInterfaceScale, window, cx| {
+                    let current = cx.global::<CurrentSettings>().0.scale;
+                    let scale = action.value(current);
+                    if scale != current {
+                        view.edit_settings(window, cx, |settings| settings.scale = scale);
+                    }
+                },
+            ))
             .on_action(cx.listener(|view, _: &ToggleSidebar, _, cx| view.toggle_sidebar(cx)))
-            .on_action(cx.listener(|view, _: &RefreshRecommendations, _, cx| {
-                if matches!(
-                    view.history.current(),
-                    Route::List(Page::Home(HomeTab::Recommend), _)
-                ) {
-                    view.refresh_home_tab(HomeTab::Recommend, cx);
-                }
+            .on_action(cx.listener(|view, _: &RefreshPage, window, cx| {
+                view.refresh_page(window, cx);
             }))
+            .on_action(cx.listener(|view, _: &OpenCommandPalette, window, cx| {
+                view.open_command_palette(window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &ShortcutHelp, window, cx| {
+                view.open_shortcut_help(window, cx);
+            }))
+            .on_action(
+                cx.listener(|view, action: &shortcuts::CyclePlayerRegion, window, cx| {
+                    view.cycle_player_region(action.0, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|view, action: &shortcuts::NavigateToolbar, window, cx| {
+                    view.navigate_toolbar(action.0, window, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|view, action: &shortcuts::NavigateGrid, window, cx| {
+                    let native_activation = action.0 == shortcuts::GridCommand::Open
+                        && !view.grid_owns_focus(window, cx);
+                    if native_activation
+                        || !view.grid_focused(window, cx)
+                        || !view.navigate_browse_grid(action.0, window, cx)
+                    {
+                        cx.propagate();
+                    }
+                }),
+            )
             .on_action(cx.listener(|view, action: &OpenArticleLink, window, cx| {
                 view.open_content_url(action.0.as_str(), window, cx);
             }))
@@ -2114,14 +2158,10 @@ impl Render for MainView {
                 }),
             )
             .on_action(cx.listener(|view, _: &FocusSettingsSearch, window, cx| {
-                if let Some(page) = view.current_page()
-                    && let PageContent::Settings { input, .. } = &page.content
-                {
-                    input.update(cx, |input, cx| input.focus(window, cx));
-                }
+                view.focus_settings_search(window, cx);
             }))
             .on_action(cx.listener(|view, _: &Search, window, cx| {
-                view.open_search(window, cx);
+                view.focus_page_search(window, cx);
             }))
             .on_action(cx.listener(|view, _: &ShowOffline, window, cx| {
                 view.open_page(Page::Mine(MineTab::Library(Library::Offline)), window, cx);
@@ -2290,7 +2330,8 @@ pub fn run(
         }
 
         desktop::Desktop::listen(activations, cx);
-        shortcuts::init(cx);
+        shortcuts::bind_application_keys(cx);
+        ui::player::input::bind_fullscreen_tabs(cx);
         gallery::bind_lightbox_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.activate(true);

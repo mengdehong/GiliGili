@@ -43,20 +43,29 @@ pub(crate) enum Section {
     Community,
     Messages,
     Desktop,
+    Shortcuts,
     Network,
     Data,
 }
 
 impl Section {
-    const GROUPS: [(&'static str, [Self; 3]); 4] = [
-        ("偏好", [Self::Accounts, Self::Appearance, Self::Navigation]),
-        ("观看", [Self::Playback, Self::Subtitles, Self::Danmaku]),
-        ("内容", [Self::Feed, Self::Community, Self::Messages]),
-        ("系统", [Self::Desktop, Self::Network, Self::Data]),
+    const GROUPS: &[(&'static str, &'static [Self])] = &[
+        (
+            "偏好",
+            &[Self::Accounts, Self::Appearance, Self::Navigation],
+        ),
+        ("观看", &[Self::Playback, Self::Subtitles, Self::Danmaku]),
+        ("内容", &[Self::Feed, Self::Community, Self::Messages]),
+        (
+            "系统",
+            &[Self::Desktop, Self::Shortcuts, Self::Network, Self::Data],
+        ),
     ];
 
     fn all() -> impl Iterator<Item = Self> {
-        Self::GROUPS.into_iter().flat_map(|(_, sections)| sections)
+        Self::GROUPS
+            .iter()
+            .flat_map(|(_, sections)| sections.iter().copied())
     }
 
     pub(crate) fn label(self) -> &'static str {
@@ -70,9 +79,10 @@ impl Section {
             Self::Feed => "推荐与过滤",
             Self::Community => "评论与动态",
             Self::Messages => "消息",
-            Self::Desktop => "通用与快捷键",
+            Self::Desktop => "通用",
+            Self::Shortcuts => "快捷键",
             Self::Network => "网络",
-            Self::Data => "存储与备份",
+            Self::Data => "数据",
         }
     }
 
@@ -87,7 +97,8 @@ impl Section {
             Self::Feed => sidebar_icon(IconName::SlidersHorizontal),
             Self::Community => sidebar_icon(IconName::MessagesSquare),
             Self::Messages => sidebar_icon(IconName::Inbox),
-            Self::Desktop => sidebar_icon_asset("key-command"),
+            Self::Desktop => sidebar_icon(IconName::Settings),
+            Self::Shortcuts => sidebar_icon_asset("key-command"),
             Self::Network => sidebar_icon(IconName::Globe),
             Self::Data => sidebar_icon(IconName::HardDrive),
         }
@@ -214,7 +225,7 @@ impl Sections {
                     .min_h_0()
                     .overflow_y_scroll()
                     .gap(px(14. * scale))
-                    .children(Section::GROUPS.map(|(heading, sections)| {
+                    .children(Section::GROUPS.iter().map(|&(heading, sections)| {
                         div()
                             .flex()
                             .flex_col()
@@ -229,7 +240,7 @@ impl Sections {
                                     .text_color(rgb(palette.muted))
                                     .child(heading),
                             )
-                            .children(sections.map(|section| {
+                            .children(sections.iter().copied().map(|section| {
                                 let selected = self.selected.get() == section;
                                 Button::new(("settings-section", section as usize))
                                     .accessibility_label(section.label())
@@ -331,7 +342,8 @@ impl MainView {
         else {
             return;
         };
-        if sections.selected.replace(section) != section {
+        let section_changed = sections.selected.replace(section) != section;
+        if section_changed {
             let index = Section::all()
                 .position(|item| item == section)
                 .map(IndexPath::new);
@@ -343,6 +355,9 @@ impl MainView {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
         page.scroll.set_offset(Default::default());
+        if section_changed {
+            self.shortcut_editor.cancel_capture();
+        }
         cx.notify();
     }
 }

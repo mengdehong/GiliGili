@@ -2,6 +2,8 @@ use std::{cell::RefCell, num::NonZeroU32, rc::Rc};
 
 use app_core::{
     Application, RequestError,
+    links::LinkTarget,
+    pgc::SeasonLink,
     pgc_browse::{
         AirDay, CardPage, FilmCategory, IndexCategory, IndexField, IndexFilters, IndexGroup,
         PgcCard,
@@ -12,7 +14,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         button::{Button, ButtonVariants},
-        menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+        menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     },
     div,
     prelude::*,
@@ -21,13 +23,17 @@ use gpui_kit::{
 
 use crate::{
     MainView, PageContent, PageState, PlaybackLink,
-    content::{BrowseCardLayout, CardGrid, PaginationTrigger},
+    content::{
+        BrowseCardLayout, CardGrid, GridSelection, PaginationTrigger, adjacent_category,
+        browse_sections, copy_link_menu, selection_outline,
+    },
     detail::VideoIdentity,
     navigation::{
         Destination, HomeTab, Page, Route,
         chrome::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab, toolbar_tabs_menu},
     },
     settings_view::Section,
+    shortcuts::GridCommand,
     ui::{
         self, AppendPage, Palette, Read,
         browse::{
@@ -74,6 +80,7 @@ enum CardList {
 
 #[derive(Default)]
 pub(crate) struct PgcBrowse {
+    keyboard: RefCell<GridSelection<SeasonLink>>,
     mode: Mode,
     recommendations: PagedCards,
     follows: PagedCards,
@@ -414,7 +421,10 @@ impl MainView {
                     if page.pgc().borrow().mode == mode {
                         return;
                     }
-                    page.pgc().borrow_mut().mode = mode;
+                    let mut state = page.pgc().borrow_mut();
+                    state.mode = mode;
+                    state.keyboard.get_mut().clear();
+                    drop(state);
                     page.reset_scroll();
                     view.enter_pgc(kind, cx);
                     cx.notify();
@@ -457,6 +467,101 @@ impl MainView {
         }
     }
 
+    pub(crate) fn pgc_grid_available(&self, kind: BrowseKind, command: GridCommand) -> bool {
+        let state = self.pgc_page().pgc().borrow();
+        match command {
+            GridCommand::Top => true,
+            GridCommand::PreviousCategory | GridCommand::NextCategory => {
+                state.mode == Mode::Schedule
+                    || (kind == BrowseKind::Film && state.mode == Mode::Cards(CardList::Index))
+            }
+            _ => state.keyboard.borrow().has_items(),
+        }
+    }
+
+    pub(crate) fn navigate_pgc_grid(
+        &mut self,
+        kind: BrowseKind,
+        command: GridCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let page = self.pgc_page().clone();
+        match command {
+            GridCommand::Top => {
+                page.pgc().borrow().keyboard.borrow_mut().clear();
+                page.reset_scroll();
+            }
+            GridCommand::PreviousCategory | GridCommand::NextCategory => {
+                let mut state = page.pgc().borrow_mut();
+                let next = command == GridCommand::NextCategory;
+                match state.mode {
+                    Mode::Cards(CardList::Index) if kind == BrowseKind::Film => {
+                        if let Some(item) =
+                            adjacent_category(&FilmCategory::ALL, state.index.film_category, next)
+                        {
+                            state.index = Index {
+                                film_category: item,
+                                ..Index::default()
+                            };
+                            state.keyboard.get_mut().clear();
+                            drop(state);
+                            page.reset_scroll();
+                            Self::load_pgc_filters(&page, kind, cx);
+                        }
+                    }
+                    Mode::Schedule => {
+                        if let (Some(active), Read::Ready(days)) =
+                            (state.schedule.selected, &state.schedule.days)
+                        {
+                            let dates: Vec<_> = days.iter().map(|day| day.timestamp).collect();
+                            if let Some(date) = adjacent_category(&dates, active, next) {
+                                state.schedule.selected = Some(date);
+                                state.keyboard.get_mut().clear();
+                                page.reset_scroll();
+                            }
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+            _ => {
+                let state = page.pgc().borrow();
+                let mut keyboard = state.keyboard.borrow_mut();
+                keyboard.sync_focus(window);
+                let target = keyboard.navigate(command);
+                let Some(target) = target.filter(|target| {
+                    state
+                        .active_cards()
+                        .iter()
+                        .any(|card| card.target == *target)
+                }) else {
+                    return false;
+                };
+                drop(keyboard);
+                drop(state);
+                match command {
+                    GridCommand::Open => {
+                        self.open_playback_link(
+                            PlaybackLink::Season(target, None),
+                            None,
+                            window,
+                            cx,
+                        );
+                    }
+                    GridCommand::OpenInNewWindow => {
+                        if let Some(link) = LinkTarget::parse(&target.address()) {
+                            self.open_link_in_new_window(link, window, cx);
+                        }
+                    }
+                    _ => self.grid_focus.focus(window, cx),
+                }
+            }
+        }
+        cx.notify();
+        true
+    }
+
     pub(crate) fn pgc_contents(
         &self,
         kind: BrowseKind,
@@ -465,9 +570,15 @@ impl MainView {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        match self.pgc_page().pgc().borrow().mode {
+        let state = self.pgc_page().pgc().borrow();
+        state
+            .keyboard
+            .borrow_mut()
+            .layout(state.active_cards().iter().map(|card| card.target));
+        match state.mode {
             Mode::Cards(CardList::Index) => self.pgc_index(kind, grid, palette, window, cx),
-            Mode::Cards(list) => self.pgc_card_list(kind, list, grid, palette, window, cx),
+            Mode::Cards(list) => browse_sections(None::<Div>, self.settings.scale())
+                .child(self.pgc_card_list(kind, list, grid, palette, window, cx)),
             Mode::Schedule => self.pgc_schedule(grid, palette, window, cx),
         }
     }
@@ -572,7 +683,7 @@ impl MainView {
                 .pgc_index_controls(kind, category, filters, palette, cx)
                 .into_any_element(),
         };
-        div()
+        let controls = div()
             .flex()
             .flex_col()
             .gap_3()
@@ -606,10 +717,13 @@ impl MainView {
                     SubTabAlignment::Start,
                 ))
             })
-            .child(filters)
-            .when(matches!(page.index.filters, Read::Ready(_)), |section| {
+            .child(filters);
+        browse_sections(Some(controls), self.settings.scale()).when(
+            matches!(page.index.filters, Read::Ready(_)),
+            |section| {
                 section.child(self.pgc_card_list(kind, CardList::Index, grid, palette, window, cx))
-            })
+            },
+        )
     }
 
     fn pgc_index_controls(
@@ -755,12 +869,13 @@ impl MainView {
             )
         };
         let Read::Ready(days) = &state.days else {
-            return match &state.days {
+            let notice = match &state.days {
                 Read::Failed(error) => {
                     ui::notice(palette, "时间表加载失败", Some(&error.to_string())).child(refresh())
                 }
                 _ => ui::notice(palette, "正在加载时间表…", None),
             };
+            return browse_sections(None::<Div>, self.settings.scale()).child(notice);
         };
         let contents = match state.selected_day() {
             Some(day) if !day.cards.is_empty() => self.pgc_grid(grid, palette, window, cx),
@@ -790,14 +905,20 @@ impl MainView {
                     palette,
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
-                    view.pgc_page().pgc().borrow_mut().schedule.selected = Some(timestamp);
-                    cx.notify();
+                    let page = view.pgc_page();
+                    let mut state = page.pgc().borrow_mut();
+                    if state.schedule.selected != Some(timestamp) {
+                        state.schedule.selected = Some(timestamp);
+                        state.keyboard.get_mut().clear();
+                        page.reset_scroll();
+                        cx.notify();
+                    }
                 }))
             }),
             ScrollArrows::OnOverflow(palette),
             SubTabAlignment::Start,
         );
-        div().flex().flex_col().gap_3().child(dates).child(contents)
+        browse_sections(Some(dates), self.settings.scale()).child(contents)
     }
 
     fn pgc_grid(
@@ -810,15 +931,13 @@ impl MainView {
         let scale = self.settings.scale();
         let layout = BrowseCardLayout::new(grid.width * 4. / 3., scale, window);
         let page = self.pgc_page();
-        let count = page.pgc().borrow().active_cards().len();
+        let state = page.pgc().borrow();
+        let cards = state.active_cards();
+        let count = cards.len();
         let visit = Rc::downgrade(page);
         let view = cx.weak_entity();
-        div().w_full().child(grid.visible_rows(
-            count,
-            layout.height(),
-            scale,
-            window,
-            move |rows, _, cx| {
+        div().w_full().child(
+            grid.visible_rows(count, layout.height(), scale, window, move |rows, _, cx| {
                 if rows.is_empty() {
                     return Vec::new();
                 }
@@ -828,14 +947,27 @@ impl MainView {
                     };
                     let state = page.pgc().borrow();
                     let cards = state.active_cards();
+                    let mut keyboard = state.keyboard.borrow_mut();
                     rows.render(|index| {
-                        Self::pgc_card(&page, index, &cards[index], layout, scale, palette, cx)
+                        let card = &cards[index];
+                        div()
+                            .id(("pgc-card-menu", index))
+                            .relative()
+                            .child(
+                                Self::pgc_card(&page, index, card, layout, scale, palette, cx)
+                                    .track_focus(&keyboard.card_focus(&card.target, cx)),
+                            )
+                            .when(keyboard.active() == Some(&card.target), |card| {
+                                card.child(selection_outline(palette))
+                            })
+                            .context_menu(copy_link_menu(card.target.address()))
                             .into_any_element()
                     })
                 })
                 .unwrap_or_default()
-            },
-        ))
+            })
+            .keyboard(0, &page.scroll, &mut state.keyboard.borrow_mut()),
+        )
     }
 
     fn pgc_card(
