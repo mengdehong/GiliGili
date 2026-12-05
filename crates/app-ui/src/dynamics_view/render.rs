@@ -164,6 +164,8 @@ impl Render for DynamicsView {
                     .when(!feed && !detail, |viewport| viewport.px(px(inset)))
                     .child(
                         div()
+                            .flex()
+                            .flex_col()
                             .min_h_full()
                             .w_full()
                             .max_w(max_width)
@@ -360,90 +362,97 @@ impl DynamicsView {
                 picker,
                 followed,
                 person,
-            } => div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .children(
-                    person
-                        .as_ref()
-                        .map(|person| self.muted(person.name.clone())),
-                )
-                .when(*picker, |body| {
-                    body.child(
-                        self.section()
-                            .child(
-                                flow()
-                                    .justify_between()
-                                    .child(heading("关注的 UP 主"))
+            } => {
+                let controls =
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .children(
+                            person
+                                .as_ref()
+                                .map(|person| self.muted(person.name.clone())),
+                        )
+                        .when(*picker, |body| {
+                            body.child(
+                                self.section()
                                     .child(
-                                        Button::new("dynamic-mine")
-                                            .ghost()
-                                            .label("我的动态")
-                                            .on_click(
-                                                cx.listener(|view, _, _, cx| view.own_posts(cx)),
+                                        flow()
+                                            .justify_between()
+                                            .child(heading("关注的 UP 主"))
+                                            .child(
+                                                Button::new("dynamic-mine")
+                                                    .ghost()
+                                                    .label("我的动态")
+                                                    .on_click(cx.listener(|view, _, _, cx| {
+                                                        view.own_posts(cx)
+                                                    })),
                                             ),
+                                    )
+                                    .child(flow().children(followed.rows.iter().map(|person| {
+                                        let author = person.clone();
+                                        Button::new(format!("dynamic-up-{}", person.id))
+                                            .ghost()
+                                            .label(person.name.clone())
+                                            .on_click(cx.listener(move |view, _, _, cx| {
+                                                view.choose_feed(
+                                                    Source::Followed(author.id),
+                                                    Some(author.clone()),
+                                                    cx,
+                                                );
+                                            }))
+                                    })))
+                                    .children(followed.error.as_ref().map(|error| {
+                                        let append = error.append;
+                                        let retry = if error.error.needs_sign_in() {
+                                            crate::account_view::login_button(
+                                                "dynamic-up-login",
+                                                Purpose::Main,
+                                                cx,
+                                                move |view, _, cx| {
+                                                    view.load_followed(append, cx);
+                                                },
+                                            )
+                                            .secondary()
+                                        } else {
+                                            Button::new("dynamic-up-retry").label("重试").on_click(
+                                                cx.listener(move |view, _, _, cx| {
+                                                    view.load_followed(append, cx);
+                                                }),
+                                            )
+                                        };
+                                        flow()
+                                            .child(self.muted(error.error.to_string()))
+                                            .child(retry)
+                                    }))
+                                    .when(followed.request.is_some(), |body| {
+                                        body.child(self.muted("正在加载关注列表…"))
+                                    })
+                                    .when(followed.loaded && followed.rows.is_empty(), |body| {
+                                        body.child(self.muted("关注列表为空。"))
+                                    })
+                                    .when(
+                                        followed.next.is_some() && followed.request.is_none(),
+                                        |body| {
+                                            body.child(
+                                                Button::new("dynamic-more-up")
+                                                    .ghost()
+                                                    .label("更多 UP 主")
+                                                    .on_click(cx.listener(|view, _, _, cx| {
+                                                        view.load_followed(true, cx)
+                                                    })),
+                                            )
+                                        },
                                     ),
                             )
-                            .child(flow().children(followed.rows.iter().map(|person| {
-                                let author = person.clone();
-                                Button::new(format!("dynamic-up-{}", person.id))
-                                    .ghost()
-                                    .label(person.name.clone())
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.choose_feed(
-                                            Source::Followed(author.id),
-                                            Some(author.clone()),
-                                            cx,
-                                        );
-                                    }))
-                            })))
-                            .children(followed.error.as_ref().map(|error| {
-                                let append = error.append;
-                                let retry = if error.error.needs_sign_in() {
-                                    crate::account_view::login_button(
-                                        "dynamic-up-login",
-                                        Purpose::Main,
-                                        cx,
-                                        move |view, _, cx| {
-                                            view.load_followed(append, cx);
-                                        },
-                                    )
-                                    .secondary()
-                                } else {
-                                    Button::new("dynamic-up-retry").label("重试").on_click(
-                                        cx.listener(move |view, _, _, cx| {
-                                            view.load_followed(append, cx);
-                                        }),
-                                    )
-                                };
-                                flow()
-                                    .child(self.muted(error.error.to_string()))
-                                    .child(retry)
-                            }))
-                            .when(followed.request.is_some(), |body| {
-                                body.child(self.muted("正在加载关注列表…"))
-                            })
-                            .when(followed.loaded && followed.rows.is_empty(), |body| {
-                                body.child(self.muted("关注列表为空。"))
-                            })
-                            .when(
-                                followed.next.is_some() && followed.request.is_none(),
-                                |body| {
-                                    body.child(
-                                        Button::new("dynamic-more-up")
-                                            .ghost()
-                                            .label("更多 UP 主")
-                                            .on_click(cx.listener(|view, _, _, cx| {
-                                                view.load_followed(true, cx)
-                                            })),
-                                    )
-                                },
-                            ),
-                    )
-                })
-                .child(self.listing(listing, cx)),
-            Body::User(_, listing) | Body::Folded(_, listing) => self.listing(listing, cx),
+                        });
+                self.listing(
+                    listing,
+                    (person.is_some() || *picker).then_some(controls),
+                    cx,
+                )
+            }
+            Body::User(_, listing) | Body::Folded(_, listing) => self.listing(listing, None, cx),
             Body::Post(_, post, discussion) => match post {
                 Load::Loading => ui::notice(self.palette, "正在加载动态…", None)
                     .mx(px(DETAIL_GUTTER))
@@ -587,6 +596,7 @@ impl DynamicsView {
                 div()
                     .flex()
                     .flex_col()
+                    .flex_grow_1()
                     .gap_3()
                     .child(section)
                     .when(!listing.sorts.is_empty(), |body| {
@@ -601,7 +611,7 @@ impl DynamicsView {
                                 )
                         })))
                     })
-                    .child(self.listing(listing, cx))
+                    .child(self.listing(listing, None, cx))
             }
         }
     }
@@ -687,7 +697,7 @@ impl DynamicsView {
             })
     }
 
-    fn listing(&self, listing: &Listing, cx: &Context<Self>) -> Div {
+    fn listing(&self, listing: &Listing, controls: Option<Div>, cx: &Context<Self>) -> Div {
         let state = &listing.posts;
         let mut visible = state
             .rows
@@ -698,7 +708,27 @@ impl DynamicsView {
                 FeedItem::Folded(_) => true,
             })
             .peekable();
-        let empty = visible.peek().is_none();
+        let can_append = state.next.is_some() && state.request.is_none() && state.error.is_none();
+        if visible.peek().is_none()
+            && state.loaded
+            && state.request.is_none()
+            && state.error.is_none()
+            && !can_append
+        {
+            let notice = ui::notice(self.palette, "暂无动态", None);
+            return match controls {
+                Some(controls) => div()
+                    .flex()
+                    .flex_col()
+                    .flex_grow_1()
+                    .gap_3()
+                    .child(controls.flex_basis(px(0.)).flex_grow_1())
+                    .child(notice.flex_none())
+                    .child(div().flex_basis(px(0.)).flex_grow_1()),
+                None => notice.flex_grow_1(),
+            };
+        }
+
         div()
             .flex()
             .flex_col()
@@ -741,9 +771,6 @@ impl DynamicsView {
             .when(state.request.is_some(), |body| {
                 body.child(ui::notice(self.palette, "正在加载动态…", None))
             })
-            .when(state.request.is_none() && state.loaded && empty, |body| {
-                body.child(ui::notice(self.palette, "暂无动态", None))
-            })
             .children(state.error.as_ref().map(|error| {
                 let append = error.append;
                 let retry = if error.error.needs_sign_in() {
@@ -764,18 +791,25 @@ impl DynamicsView {
                 ui::notice(self.palette, "无法加载动态", Some(&error.error.to_string()))
                     .child(retry)
             }))
-            .when(
-                state.next.is_some() && state.request.is_none() && state.error.is_none(),
-                |body| {
-                    body.child(
-                        flow().justify_center().child(
-                            Button::new("dynamic-load-more")
-                                .label("继续加载")
-                                .on_click(cx.listener(|view, _, _, cx| view.load_feed(true, cx))),
-                        ),
-                    )
-                },
-            )
+            .when(can_append, |body| {
+                let view = cx.weak_entity();
+                body.on_children_prepainted(move |children, window, cx| {
+                    let viewport = window.content_mask().bounds;
+                    if viewport.size.height > px(0.)
+                        && children
+                            .last()
+                            .is_none_or(|bounds| bounds.bottom() <= viewport.bottom())
+                    {
+                        let view = view.clone();
+                        window.defer(cx, move |_, cx| {
+                            let _ = view.update(cx, |view, cx| view.load_feed(true, cx));
+                        });
+                    }
+                })
+            })
+            .when_some(controls, |posts, controls| {
+                div().flex().flex_col().gap_3().child(controls).child(posts)
+            })
     }
 
     fn refresh_button(&self, cx: &Context<Self>) -> Button {
