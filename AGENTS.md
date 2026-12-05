@@ -31,19 +31,21 @@ GiliGili is a Bilibili desktop client built with Rust and GPUI.
 
 ## Architecture
 
-DDD Bounded Context + Clean Architecture
+GiliGili uses DDD bounded contexts and Clean Architecture.
 
-1. **The UI does not access the network directly.** All business operations go through the application layer.
-2. **Domain/business models do not depend on platform API DTOs.** Map them through the Adapter layer.
-3. **Business logic does not depend on GPUI.**
-4. **Complex subsystems such as media, downloads, and accounts own their own state machines.**
+* Call application-layer interfaces for business operations. Do not make network requests from `app-ui`.
+* Map external API DTOs in `adapter`. Keep them out of domain and application models.
+* Keep business rules independent of GPUI.
+* Let playback, downloads, and accounts own their state transitions. Run GPUI tasks and update views in `app-ui`.
 
 | Crate | Responsibilities |
 | --- | --- |
-| `app-core` | Use cases, business rules, application state, interface abstractions, task scheduling |
-| `app-ui` | GPUI views/pages, components, interactions, navigation |
-| `adapter` | Bilibili protocol, requests, authentication, DTOs, response mapping, screen casting, HTTP streaming |
-| `media-core` | Playback state, danmaku timeline, subtitles, and other media logic |
-| `media-mpv` | libmpv FFI, rendering backends, and player adaptation |
+| `giligili` | Application entry point that wires the adapter, storage, playback backend, and UI |
+| `app-core` | Use cases, business rules, application state, service and repository interfaces, account sessions, and download scheduling |
+| `app-ui` | GPUI views, controls, interactions, navigation, and tasks. Opens external links in the system browser. |
+| `adapter` | Bilibili requests and authentication, external DTO mapping, casting and its HTTP relay, offline media transfers, and release metadata and downloads |
+| `media-core` | Playback interfaces and state, media sources, playlists, the danmaku clock, and subtitle formatting |
+| `media-mpv` | libmpv integration, media stream loading, and software and GPU frame rendering |
+| `video-frame` | Cross-platform video frame types and native shared frame handles |
 | `storage` | Database, caching, persistence, migrations, backups, and WebDAV |
-| `platform` | System tray, windows, WebView, deep links, system media controls |
+| `platform` | Desktop windows, the system tray, deep links, system media controls, Linux desktop notifications, and update installation |
