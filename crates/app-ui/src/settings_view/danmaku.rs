@@ -1,67 +1,147 @@
 use std::num::NonZeroU64;
 
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, Subscription, Window,
-    base::input::{InputEvent, InputState},
+    AnyElement, App, Context, Div, Entity, FontWeight, Subscription, Window,
+    assets::IconName,
+    base::input::{Escape, InputEvent, InputState},
     component::{
-        Sizable,
-        button::{Button, ButtonVariants},
+        ActiveTheme, ColorName, Sizable, WindowExt,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
+        notification::{Notification, NotificationDelivery},
+        tag::Tag,
     },
     div,
     prelude::*,
-    rgb,
+    rems, rgb,
 };
 use regex::Regex;
 
 use crate::{
-    CurrentSettings, MainView,
+    CurrentSettings, Dismiss, MainView,
     preferences::{
         Settings,
         danmaku::{Numeric, Rule, RuleKind, numeric_settings},
     },
-    ui::Palette,
+    ui::{
+        Palette,
+        page::{icon_button, interactive_row},
+        settings::{
+            CONTROL_HEIGHT, CONTROL_RADIUS, LABEL_SIZE, SECTION_PADDING, control_border, hint,
+            inset_input, row_inset,
+        },
+    },
 };
 
-use crate::ui::settings::inset_input;
-
-use super::{Card, controls::step_control, segmented};
+use super::{
+    Card,
+    controls::{choice, step_control},
+};
 
 const RULE_KINDS: [RuleKind; 3] = [RuleKind::Keyword, RuleKind::Regex, RuleKind::User];
-
 const RULE_CHANGED: &str = "这条规则已更改，请重新选择。";
+pub(super) const RULES_TITLE: &str = "自定义规则";
+const SEGMENTED_RULE_WIDTH: f32 = 480.;
 
-pub(crate) struct RuleEditor {
-    target: Option<(usize, Rule)>,
+struct RuleDraft {
     kind: RuleKind,
     input: Entity<InputState>,
-    error: Option<String>,
     _input_events: Subscription,
 }
 
-impl RuleEditor {
-    fn change(&self, rules: &[Rule], cx: &App) -> Result<(Option<usize>, Rule), String> {
-        let index = match &self.target {
-            None => None,
-            Some((index, original)) if rules.get(*index) == Some(original) => Some(*index),
-            Some(_) => return Err(RULE_CHANGED.into()),
-        };
-        let text = self.input.read(cx).value();
-        let rule = parse_rule(self.kind, text.trim())?;
+impl RuleDraft {
+    fn new(
+        kind: RuleKind,
+        text: String,
+        submit: fn(&mut MainView, &mut Window, &mut Context<MainView>),
+        window: &mut Window,
+        cx: &mut Context<MainView>,
+    ) -> Self {
+        let input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder(rule_placeholder(kind));
+            input.set_value(text, window, cx);
+            input
+        });
+        let input_events = cx.subscribe_in(&input, window, move |view, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                submit(view, window, cx);
+            }
+        });
+        Self {
+            kind,
+            input,
+            _input_events: input_events,
+        }
+    }
+
+    fn set_kind(&mut self, kind: RuleKind, window: &mut Window, cx: &mut App) {
+        self.kind = kind;
+        self.input.update(cx, |input, cx| {
+            input.set_placeholder(rule_placeholder(kind), window, cx);
+        });
+    }
+
+    fn parse(&self, rules: &[Rule], editing: Option<usize>, cx: &App) -> Result<Rule, String> {
+        let rule = parse_rule(self.kind, self.input.read(cx).value().trim())?;
         if rules
             .iter()
             .enumerate()
-            .any(|(current, existing)| Some(current) != index && existing == &rule)
+            .any(|(index, existing)| Some(index) != editing && existing == &rule)
         {
             return Err("这条规则已存在。".into());
         }
-        Ok((index, rule))
+        Ok(rule)
+    }
+}
+
+struct RuleEdit {
+    index: usize,
+    original: Rule,
+    draft: RuleDraft,
+}
+
+impl RuleEdit {
+    fn targets(&self, index: usize, rule: &Rule) -> bool {
+        self.index == index && &self.original == rule
+    }
+
+    fn is_current(&self, rules: &[Rule]) -> bool {
+        rules.get(self.index) == Some(&self.original)
+    }
+}
+
+pub(crate) struct RuleEditor {
+    add: RuleDraft,
+    edit: Option<RuleEdit>,
+}
+
+impl RuleEditor {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<MainView>) -> Self {
+        Self {
+            add: RuleDraft::new(
+                RuleKind::Keyword,
+                String::new(),
+                MainView::add_danmaku_rule,
+                window,
+                cx,
+            ),
+            edit: None,
+        }
+    }
+
+    pub(crate) fn discard_stale(&mut self, rules: &[Rule]) {
+        if self
+            .edit
+            .as_ref()
+            .is_some_and(|edit| !edit.is_current(rules))
+        {
+            self.edit = None;
+        }
     }
 }
 
 impl MainView {
     pub(super) fn danmaku_rows(
         &self,
-        palette: Palette,
         cx: &Context<Self>,
     ) -> Vec<(Card, &'static str, &'static str, AnyElement)> {
         let prefs = &self.settings.danmaku;
@@ -132,54 +212,106 @@ impl MainView {
                 .into_any_element(),
             ))
         }));
-        rows.push((
-            Card::DanmakuRules,
-            "自定义规则",
-            "",
-            self.danmaku_rule_controls(palette, cx).into_any_element(),
-        ));
         rows
     }
 
-    fn danmaku_rule_controls(&self, palette: Palette, cx: &Context<Self>) -> Div {
+    pub(super) fn danmaku_rule_controls(
+        &self,
+        row_width: f32,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> Div {
         let rules = &self.settings.danmaku.rules;
+        let add = &self.danmaku_rule_editor.add;
+        let kinds = choice(
+            "add-danmaku-rule-kind",
+            "新增规则类型",
+            RULE_KINDS.map(|kind| (kind, rule_kind_label(kind))),
+            (add.kind, rule_kind_label(add.kind)),
+            |view, kind, window, cx| {
+                view.danmaku_rule_editor.add.set_kind(kind, window, cx);
+                cx.notify();
+            },
+            cx,
+        )
+        .when(row_width < SEGMENTED_RULE_WIDTH, |choice| {
+            choice.dropdown(RULE_KIND_WIDTH)
+        });
         div()
+            .w_full()
             .flex()
             .flex_col()
-            .gap_2()
             .child(
-                div().flex().child(
-                    Button::new("add-danmaku-rule")
-                        .small()
-                        .secondary()
-                        .outline()
-                        .label("添加规则")
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.open_danmaku_rule(None, window, cx)
-                        })),
-                ),
-            )
-            .children(
-                self.danmaku_rule_editor
-                    .as_ref()
-                    .map(|editor| self.render_danmaku_rule_editor(editor, palette, cx)),
-            )
-            .when(
-                rules.is_empty() && self.danmaku_rule_editor.is_none(),
-                |list| {
-                    list.child(
+                row_inset()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
                         div()
-                            .text_sm()
-                            .text_color(rgb(palette.muted))
-                            .child("尚未添加屏蔽规则。"),
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(LABEL_SIZE)
+                                    .child(RULES_TITLE),
+                            )
+                            .child(hint(format!("{} 条", rules.len()), cx)),
                     )
-                },
+                    .child(hint("匹配到的弹幕将自动隐藏", cx).min_w_0().truncate()),
             )
-            .children(
-                rules
-                    .iter()
-                    .enumerate()
-                    .map(|(index, rule)| self.danmaku_rule_row(index, rule, palette, cx)),
+            .child(
+                div()
+                    .mx(rems(SECTION_PADDING / 14.))
+                    .mb_2()
+                    .p_2()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .rounded(CONTROL_RADIUS)
+                    .bg(cx.theme().foreground.alpha(0.035))
+                    .child(div().flex_none().child(kinds))
+                    .child(
+                        inset_input(&add.input, cx)
+                            .flex_1()
+                            .min_w_0()
+                            .aria_label("新增规则内容")
+                            .accessibility_id("danmaku-rule-add-content"),
+                    )
+                    .child(
+                        Button::new("add-danmaku-rule")
+                            .small()
+                            .primary()
+                            .h(CONTROL_HEIGHT)
+                            .flex_none()
+                            .label("添加")
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.add_danmaku_rule(window, cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .when(rules.is_empty(), |list| {
+                        list.child(
+                            row_inset()
+                                .border_t_1()
+                                .border_color(control_border(cx))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(hint("暂无自定义屏蔽规则", cx)),
+                        )
+                    })
+                    .children(
+                        rules
+                            .iter()
+                            .enumerate()
+                            .map(|(index, rule)| self.danmaku_rule_row(index, rule, palette, cx)),
+                    ),
             )
     }
 
@@ -190,160 +322,197 @@ impl MainView {
         palette: Palette,
         cx: &Context<Self>,
     ) -> Div {
-        let (kind, text) = rule_parts(rule);
-        let original = rule.clone();
-        let removed = rule.clone();
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .text_sm()
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(rgb(palette.muted))
-                    .child(rule_kind_label(kind)),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(text))
-            .child(
-                Button::new(("edit-danmaku-rule", index))
-                    .small()
-                    .secondary()
-                    .outline()
-                    .label("编辑")
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.open_danmaku_rule(Some((index, original.clone())), window, cx);
-                    })),
-            )
-            .child(
-                Button::new(("remove-danmaku-rule", index))
-                    .small()
-                    .danger()
-                    .outline()
-                    .label("删除")
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.remove_danmaku_rule(index, &removed, window, cx);
-                    })),
-            )
-    }
-
-    fn render_danmaku_rule_editor(
-        &self,
-        editor: &RuleEditor,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().flex().child(segmented(
-                "danmaku-rule-kind",
-                RULE_KINDS.map(|kind| (kind, rule_kind_label(kind))),
-                editor.kind,
-                |view, kind, _, cx| {
-                    if let Some(editor) = &mut view.danmaku_rule_editor {
-                        editor.kind = kind;
-                        editor.error = None;
-                        cx.notify();
-                    }
-                },
-                cx,
-            )))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
+        let row = row_inset().flex().items_center().gap_2();
+        let actions = div().flex().flex_none().gap_1();
+        let content = if let Some(edit) = self
+            .danmaku_rule_editor
+            .edit
+            .as_ref()
+            .filter(|edit| edit.targets(index, rule))
+        {
+            let draft = &edit.draft;
+            row.id(("danmaku-rule-edit", index))
+                .on_action(cx.listener(|view, _: &Escape, _, cx| {
+                    view.cancel_danmaku_rule(cx);
+                }))
+                .on_action(cx.listener(|view, _: &Dismiss, _, cx| {
+                    view.cancel_danmaku_rule(cx);
+                }))
+                .bg(cx.theme().ring.alpha(0.05))
+                .child(
+                    div().w(RULE_KIND_WIDTH).flex_none().child(
+                        choice(
+                            "edit-danmaku-rule-kind",
+                            "编辑规则类型",
+                            RULE_KINDS.map(|kind| (kind, rule_kind_label(kind))),
+                            (draft.kind, rule_kind_label(draft.kind)),
+                            |view, kind, window, cx| {
+                                if let Some(edit) = &mut view.danmaku_rule_editor.edit {
+                                    edit.draft.set_kind(kind, window, cx);
+                                    cx.notify();
+                                }
+                            },
+                            cx,
+                        )
+                        .dropdown(RULE_KIND_WIDTH),
+                    ),
+                )
+                .child(
+                    inset_input(&draft.input, cx)
+                        .flex_1()
+                        .min_w_0()
+                        .aria_label("编辑规则内容")
+                        .accessibility_id("danmaku-rule-edit-content")
+                        .when(draft.kind != RuleKind::Keyword, |input| {
+                            input.font_family(cx.theme().mono_font_family.clone())
+                        }),
+                )
+                .child(
+                    actions
+                        .child(
+                            rule_icon("save-danmaku-rule", IconName::Check, "保存规则").on_click(
+                                cx.listener(|view, _, window, cx| {
+                                    view.save_danmaku_rule(window, cx);
+                                }),
+                            ),
+                        )
+                        .child(
+                            rule_icon("cancel-danmaku-rule", IconName::X, "取消编辑").on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.cancel_danmaku_rule(cx);
+                                }),
+                            ),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            let (kind, text) = rule_parts(rule);
+            let original = rule.clone();
+            let removed = rule.clone();
+            interactive_row(("danmaku-rule", index), palette)
+                .child(
+                    row.child(
+                        div().w(RULE_KIND_WIDTH).flex_none().child(
+                            match kind {
+                                RuleKind::Keyword => Tag::secondary(),
+                                RuleKind::Regex => Tag::color(ColorName::Blue),
+                                RuleKind::User => Tag::color(ColorName::Purple),
+                            }
+                            .small()
+                            .w(rems(52. / 14.))
+                            .h(rems(22. / 14.))
+                            .justify_center()
+                            .text_size(rems(12. / 14.))
+                            .rounded(CONTROL_RADIUS)
+                            .child(rule_kind_label(kind)),
+                        ),
+                    )
                     .child(
-                        inset_input(&editor.input, cx)
+                        div()
                             .flex_1()
                             .min_w_0()
-                            .accessibility_id("danmaku-rule-content"),
+                            .text_size(LABEL_SIZE)
+                            .truncate()
+                            .when(kind != RuleKind::Keyword, |text| {
+                                text.font_family(cx.theme().mono_font_family.clone())
+                            })
+                            .child(text),
                     )
                     .child(
-                        Button::new("save-danmaku-rule")
-                            .small()
-                            .secondary()
-                            .outline()
-                            .label("保存规则")
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.save_danmaku_rule(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("cancel-danmaku-rule")
-                            .small()
-                            .secondary()
-                            .outline()
-                            .label("取消")
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.danmaku_rule_editor = None;
-                                cx.notify();
-                            })),
+                        actions
+                            .child(
+                                rule_icon("edit-danmaku-rule", IconName::Pencil, "编辑规则")
+                                    .text_color(cx.theme().muted_foreground)
+                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                        view.open_danmaku_rule(index, &original, window, cx);
+                                    })),
+                            )
+                            .child(
+                                rule_icon("remove-danmaku-rule", IconName::Trash, "删除规则")
+                                    .custom(
+                                        ButtonCustomVariant::new(cx)
+                                            .foreground(cx.theme().muted_foreground)
+                                            .hover_foreground(rgb(palette.danger.ink).into()),
+                                    )
+                                    .on_click(cx.listener(move |view, _, window, cx| {
+                                        view.remove_danmaku_rule(index, &removed, window, cx);
+                                    })),
+                            ),
                     ),
-            )
-            .children(editor.error.as_ref().map(|error| {
-                div()
-                    .text_sm()
-                    .text_color(rgb(palette.danger.ink))
-                    .child(error.clone())
-            }))
+                )
+                .into_any_element()
+        };
+        div()
+            .border_t_1()
+            .border_color(control_border(cx))
+            .child(content)
     }
 
     fn open_danmaku_rule(
         &mut self,
-        target: Option<(usize, Rule)>,
+        index: usize,
+        rule: &Rule,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (kind, text) = target
-            .as_ref()
-            .map_or((RuleKind::Keyword, String::new()), |(_, rule)| {
-                rule_parts(rule)
-            });
-        let input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("输入规则内容");
-            input.set_value(text, window, cx);
-            input.focus(window, cx);
-            input
-        });
-        let input_events = cx.subscribe_in(&input, window, |view, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                view.save_danmaku_rule(window, cx);
-            }
-        });
-        self.danmaku_rule_editor = Some(RuleEditor {
-            target,
-            kind,
-            input,
-            error: None,
-            _input_events: input_events,
+        if cx.global::<CurrentSettings>().0.danmaku.rules.get(index) != Some(rule) {
+            rule_error(RULE_CHANGED, window, cx);
+            return;
+        }
+        let (kind, text) = rule_parts(rule);
+        let draft = RuleDraft::new(kind, text, Self::save_danmaku_rule, window, cx);
+        draft.input.update(cx, |input, cx| input.focus(window, cx));
+        self.danmaku_rule_editor.edit = Some(RuleEdit {
+            index,
+            original: rule.clone(),
+            draft,
         });
         cx.notify();
     }
 
+    fn cancel_danmaku_rule(&mut self, cx: &mut Context<Self>) {
+        self.danmaku_rule_editor.edit = None;
+        cx.notify();
+    }
+
+    fn add_danmaku_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rules = &cx.global::<CurrentSettings>().0.danmaku.rules;
+        let result = self
+            .danmaku_rule_editor
+            .add
+            .parse(rules, None, cx)
+            .and_then(|rule| {
+                self.try_edit_settings(window, cx, |settings| settings.danmaku.rules.push(rule))
+            });
+        match result {
+            Ok(()) => {
+                self.danmaku_rule_editor.add.input.update(cx, |input, cx| {
+                    input.set_value("", window, cx);
+                    input.focus(window, cx);
+                });
+                cx.notify();
+            }
+            Err(error) => rule_error(error, window, cx),
+        }
+    }
+
     fn save_danmaku_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = &mut self.danmaku_rule_editor else {
+        let Some(edit) = &self.danmaku_rule_editor.edit else {
             return;
         };
         let rules = &cx.global::<CurrentSettings>().0.danmaku.rules;
-        let (index, rule) = match editor.change(rules, cx) {
-            Ok(change) => change,
-            Err(error) => {
-                editor.error = Some(error);
-                cx.notify();
-                return;
-            }
-        };
-        editor.error = None;
-        self.edit_settings(window, cx, |settings| match index {
-            Some(index) => settings.danmaku.rules[index] = rule,
-            None => settings.danmaku.rules.push(rule),
+        if !edit.is_current(rules) {
+            self.cancel_danmaku_rule(cx);
+            rule_error(RULE_CHANGED, window, cx);
+            return;
+        }
+        let index = edit.index;
+        let result = edit.draft.parse(rules, Some(index), cx).and_then(|rule| {
+            self.try_edit_settings(window, cx, |settings| settings.danmaku.rules[index] = rule)
         });
-        if self.settings_error.is_none() {
-            self.danmaku_rule_editor = None;
-            cx.notify();
+        match result {
+            Ok(()) => self.cancel_danmaku_rule(cx),
+            Err(error) => rule_error(error, window, cx),
         }
     }
 
@@ -356,38 +525,57 @@ impl MainView {
     ) {
         let rules = &cx.global::<CurrentSettings>().0.danmaku.rules;
         if rules.get(index) != Some(rule) {
-            self.settings_error = Some(RULE_CHANGED.into());
-            cx.notify();
+            rule_error(RULE_CHANGED, window, cx);
             return;
         }
-        let edit_index = self
-            .danmaku_rule_editor
-            .as_ref()
-            .and_then(|editor| editor.target.as_ref())
-            .filter(|(index, rule)| rules.get(*index) == Some(rule))
-            .map(|(index, _)| *index);
-        self.edit_settings(window, cx, |settings| {
+        self.danmaku_rule_editor.discard_stale(rules);
+        if let Err(error) = self.try_edit_settings(window, cx, |settings| {
             settings.danmaku.rules.remove(index);
-        });
-        if self.settings_error.is_none() {
-            if edit_index == Some(index) {
-                self.danmaku_rule_editor = None;
-            } else if let Some(editor) = &mut self.danmaku_rule_editor
-                && let Some((target, _)) = &mut editor.target
-                && edit_index.is_some_and(|edited| edited > index)
-            {
-                *target -= 1;
-            }
-            cx.notify();
+        }) {
+            rule_error(error, window, cx);
+            return;
         }
+        if let Some(edit) = &mut self.danmaku_rule_editor.edit {
+            match edit.index.cmp(&index) {
+                std::cmp::Ordering::Equal => self.danmaku_rule_editor.edit = None,
+                std::cmp::Ordering::Greater => edit.index -= 1,
+                std::cmp::Ordering::Less => {}
+            }
+        }
+        cx.notify();
     }
+}
+
+const RULE_KIND_WIDTH: gpui_kit::Rems = rems(6.5);
+
+fn rule_icon(id: &'static str, icon: IconName, label: &'static str) -> Button {
+    icon_button(id, icon, label)
+        .w(CONTROL_HEIGHT)
+        .h(CONTROL_HEIGHT)
+}
+
+fn rule_error(message: impl Into<gpui_kit::SharedString>, window: &mut Window, cx: &mut App) {
+    window.push_notification(
+        Notification::error(message)
+            .id::<RuleEditor>()
+            .delivery(NotificationDelivery::InApp),
+        cx,
+    );
 }
 
 fn rule_kind_label(kind: RuleKind) -> &'static str {
     match kind {
         RuleKind::Keyword => "关键词",
-        RuleKind::Regex => "正则表达式",
-        RuleKind::User => "用户 UID",
+        RuleKind::Regex => "正则",
+        RuleKind::User => "UID",
+    }
+}
+
+fn rule_placeholder(kind: RuleKind) -> &'static str {
+    match kind {
+        RuleKind::Keyword => "输入关键词，按 Enter 提交…",
+        RuleKind::Regex => "输入正则，如 ^剧透.*",
+        RuleKind::User => "输入纯数字 UID",
     }
 }
 

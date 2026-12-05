@@ -354,7 +354,7 @@ struct MainView {
     data_settings: settings_view::DataSettings,
     player_rate_input: Entity<InputState>,
     subtitle_fullscreen_preview: bool,
-    danmaku_rule_editor: Option<settings_view::RuleEditor>,
+    danmaku_rule_editor: settings_view::RuleEditor,
     cdn_settings: settings_view::CdnSettings,
     maintenance: settings_view::MaintenanceSettings,
     live_input: Entity<InputState>,
@@ -427,6 +427,8 @@ impl MainView {
             if view.settings.webdav.prefs != settings.webdav.prefs {
                 view.data_settings.clear_webdav_check();
             }
+            view.danmaku_rule_editor
+                .discard_stale(&settings.danmaku.rules);
             view.settings = settings.clone();
             view.sync_recommendations(false, cx);
             view.messages.update(cx, |messages, cx| {
@@ -572,7 +574,7 @@ impl MainView {
             data_settings,
             player_rate_input: cx.new(|cx| InputState::new(window, cx).placeholder("如 1.3")),
             subtitle_fullscreen_preview: false,
-            danmaku_rule_editor: None,
+            danmaku_rule_editor: settings_view::RuleEditor::new(window, cx),
             cdn_settings: settings_view::CdnSettings::new(window, cx),
             maintenance,
             live_input,
@@ -648,10 +650,20 @@ impl MainView {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Settings),
     ) {
+        if let Err(error) = self.try_edit_settings(window, cx, edit) {
+            self.settings_error = Some(error);
+        }
+        cx.notify();
+    }
+
+    fn try_edit_settings(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Settings),
+    ) -> Result<(), String> {
         if settings_view::DataSettings::busy(cx) {
-            self.settings_error = Some("应用数据操作正在进行，请稍候。".into());
-            cx.notify();
-            return;
+            return Err("应用数据操作正在进行，请稍候。".into());
         }
         let mut next = cx.global::<CurrentSettings>().0.clone();
         edit(&mut next);
@@ -667,13 +679,13 @@ impl MainView {
                 if window_style_changed {
                     self.apply_theme(window, cx);
                 }
+                Ok(())
             }
             Err(error) => {
                 local_data(cx).record_error("无法保存设置", &error.kind().to_string());
-                self.settings_error = Some(format!("无法保存设置：{error}"));
+                Err(format!("无法保存设置：{error}"))
             }
         }
-        cx.notify();
     }
 
     fn publish_settings(next: Settings, cx: &mut gpui_kit::App) {
@@ -711,7 +723,7 @@ impl MainView {
     fn reload_restored_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = cx.global::<CurrentSettings>().0.clone();
         self.settings_error = None;
-        self.danmaku_rule_editor = None;
+        self.danmaku_rule_editor = settings_view::RuleEditor::new(window, cx);
         let settings = &self.settings;
         self.data_settings.sync(&settings.webdav.prefs, window, cx);
         self.maintenance = settings_view::MaintenanceSettings::new(settings, window, cx);

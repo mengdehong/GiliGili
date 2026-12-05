@@ -936,7 +936,7 @@ impl MainView {
             PlayerRows::default()
         };
         let danmaku = if filtering || selected == Section::Danmaku {
-            self.danmaku_rows(palette, cx)
+            self.danmaku_rows(cx)
         } else {
             Vec::new()
         };
@@ -950,12 +950,19 @@ impl MainView {
             )
             .chain(danmaku)
             .filter_map(|(card, title, description, controls)| {
-                if card == Card::DanmakuRules || title == "字幕预览" {
+                if title == "字幕预览" {
                     group(card, title, description, controls)
                 } else {
                     row(card, title, description, controls)
                 }
             });
+        let danmaku_rules = matches(Card::DanmakuRules, danmaku::RULES_TITLE).then(|| {
+            (
+                Card::DanmakuRules,
+                self.danmaku_rule_controls(row_width, palette, cx)
+                    .id(danmaku::RULES_TITLE),
+            )
+        });
         let rates = custom_rates.and_then(|(add, list)| {
             matches(Card::PlaybackSpeed, CUSTOM_RATE_TITLE).then(|| {
                 (
@@ -1017,6 +1024,7 @@ impl MainView {
             .flatten()
             .chain(navigation)
             .chain(player)
+            .chain(danmaku_rules)
             .chain(rates)
             .chain(skips.into_iter().flatten())
             .chain(media)
