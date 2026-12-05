@@ -765,6 +765,7 @@ impl MainView {
             _ => None,
         };
         let title_search = search.is_some() || topic_search.is_some();
+        let titlebar_controls = titlebar && cfg!(target_os = "windows");
         let home_menu = match route {
             Route::List(Page::Home(tab), _) => self.home_feed_menu(*tab, cx),
             _ => None,
@@ -935,6 +936,7 @@ impl MainView {
                 .h_full()
                 .flex()
                 .items_center()
+                .when(titlebar_controls, |tabs| tabs.occlude())
                 .child(if collapsed {
                     toolbar_tabs_menu("toolbar-tabs-menu", tabs, "切换视图").render(scale)
                 } else {
@@ -987,6 +989,7 @@ impl MainView {
                     .flex()
                     .items_center()
                     .gap(px(gap))
+                    .when(titlebar_controls, |history| history.occlude())
                     .child(history_button(
                         "history-back",
                         IconName::ChevronLeft,
@@ -1009,7 +1012,9 @@ impl MainView {
                     .flex()
                     .items_center()
                     .gap(px(gap))
-                    .when(titlebar && title_search, |actions| actions.occlude())
+                    .when(titlebar_controls || (titlebar && title_search), |actions| {
+                        actions.occlude()
+                    })
                     .children(actions.into_iter().map(|action| action.render(scale))),
             )
     }

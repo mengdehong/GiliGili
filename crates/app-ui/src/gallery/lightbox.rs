@@ -727,6 +727,13 @@ impl Lightbox {
     ) -> TitleBar {
         let ready = self.photo().is_some();
         let still = self.motion.is_none();
+        let controls = || {
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .when(cfg!(target_os = "windows"), |group| group.occlude())
+        };
         let bar = div()
             .flex()
             .items_center()
@@ -737,23 +744,29 @@ impl Lightbox {
             .when_else(
                 self.pictures.len() > 1,
                 |bar| {
-                    bar.child(
-                        icon_control("photo-prev", IconName::ChevronLeft, "上一张 (←)")
-                            .disabled(self.index == 0)
-                            .on_click(cx.listener(|view, _, window, cx| view.turn(-1, window, cx))),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .flex_none()
-                            .font_features(ui::tabular_numbers())
-                            .child(format!("{} / {}", self.index + 1, self.pictures.len())),
-                    )
-                    .child(
-                        icon_control("photo-next", IconName::ChevronRight, "下一张 (→)")
-                            .disabled(self.index + 1 == self.pictures.len())
-                            .on_click(cx.listener(|view, _, window, cx| view.turn(1, window, cx))),
-                    )
+                    let navigation = controls()
+                        .child(
+                            icon_control("photo-prev", IconName::ChevronLeft, "上一张 (←)")
+                                .disabled(self.index == 0)
+                                .on_click(
+                                    cx.listener(|view, _, window, cx| view.turn(-1, window, cx)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .flex_none()
+                                .font_features(ui::tabular_numbers())
+                                .child(format!("{} / {}", self.index + 1, self.pictures.len())),
+                        )
+                        .child(
+                            icon_control("photo-next", IconName::ChevronRight, "下一张 (→)")
+                                .disabled(self.index + 1 == self.pictures.len())
+                                .on_click(
+                                    cx.listener(|view, _, window, cx| view.turn(1, window, cx)),
+                                ),
+                        );
+                    bar.child(navigation)
                 },
                 |bar| {
                     bar.children(resolution.map(|size| {
@@ -765,8 +778,12 @@ impl Lightbox {
                     }))
                 },
             )
-            .children(self.motion_controls(cx))
-            .child(div().flex_1().min_w(px(22.)).h_full())
+            .children(
+                self.motion_controls(cx)
+                    .map(|group| group.when(cfg!(target_os = "windows"), |group| group.occlude())),
+            )
+            .child(div().flex_1().min_w(px(22.)).h_full());
+        let actions = controls()
             .child(
                 icon_control("photo-smaller", IconName::Minus, "缩小 (-)")
                     .disabled(!ready || !still)
@@ -808,7 +825,7 @@ impl Lightbox {
             .pl(px(if cfg!(target_os = "macos") { 78. } else { 8. }))
             .border_b_0()
             .bg(rgb(0x0a0c10))
-            .child(bar)
+            .child(bar.child(actions))
     }
 }
 
