@@ -115,24 +115,22 @@ pub enum HomeTab {
     #[default]
     Recommend,
     Popular,
-    Ranking,
     Film,
 }
 
 impl HomeTab {
-    pub const ALL: [Self; 4] = [Self::Recommend, Self::Popular, Self::Ranking, Self::Film];
+    pub const ALL: [Self; 3] = [Self::Recommend, Self::Popular, Self::Film];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Recommend => "推荐",
             Self::Popular => "热门",
-            Self::Ranking => "排行",
             Self::Film => "影视",
         }
     }
 
     pub fn has_feed(self) -> bool {
-        matches!(self, Self::Recommend | Self::Popular | Self::Ranking)
+        matches!(self, Self::Recommend | Self::Popular)
     }
 }
 
@@ -435,11 +433,18 @@ mod tests {
         let mut history = History::new(home);
         history.push(parent.clone());
         history.remember_subpage(popular(PopularTab::Videos));
+        history.push_at(parent.clone(), Some(popular(PopularTab::Ranking)));
         history.push_at(parent.clone(), Some(popular(PopularTab::Weekly)));
         history.push_at(parent.clone(), Some(popular(PopularTab::Classics)));
 
         assert!(history.travel(-1));
         assert!(history.subpage() == Some(popular(PopularTab::Weekly)));
+        assert!(history.travel(-1));
+        assert!(history.subpage() == Some(popular(PopularTab::Ranking)));
+        assert!(matches!(
+            history.current(),
+            Route::List(Page::Home(HomeTab::Popular), _)
+        ));
         assert!(history.travel(-1));
         assert!(history.subpage() == Some(popular(PopularTab::Videos)));
         assert!(history.travel(-1));

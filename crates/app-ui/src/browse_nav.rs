@@ -1,4 +1,4 @@
-use gpui_kit::Context;
+use gpui_kit::{Context, assets::IconName};
 
 use crate::{
     MainView, PageContent,
@@ -77,12 +77,18 @@ pub(crate) enum PgcCardList {
 pub(crate) enum PopularTab {
     #[default]
     Videos,
+    Ranking,
     Weekly,
     Classics,
 }
 
 impl PopularTab {
-    pub(crate) const ALL: [Self; 3] = [Self::Videos, Self::Weekly, Self::Classics];
+    pub(crate) const ENTRIES: [(Self, &'static str, IconName); 4] = [
+        (Self::Videos, "综合热门", IconName::Activity),
+        (Self::Ranking, "排行榜", IconName::SortDescending),
+        (Self::Weekly, "每周必看", IconName::Calendar),
+        (Self::Classics, "入站必刷", IconName::Star),
+    ];
 }
 
 impl MainView {

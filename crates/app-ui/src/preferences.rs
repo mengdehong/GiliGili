@@ -8,7 +8,7 @@ use app_core::NetworkPrefs;
 use app_core::backup::{BackupSettings, WebDavPrefs};
 use chrono::{DateTime, Utc};
 use gpui_kit::{Window, component::ThemeMode};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::value::StringDeserializer};
 
 use crate::{
     navigation::{Destination, HomeTab, Library, MineTab},
@@ -66,9 +66,23 @@ impl<T: Copy + PartialEq> Placement<T> {
 pub struct NavigationPrefs {
     pub layout: NavigationLayout,
     pub destinations: Vec<Placement<Destination>>,
+    #[serde(deserialize_with = "deserialize_home_views")]
     pub home_views: Vec<Placement<HomeTab>>,
     pub startup: Destination,
     pub(crate) mine_start: MineTab,
+}
+
+fn deserialize_home_views<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Placement<HomeTab>>, D::Error> {
+    Vec::<Placement<String>>::deserialize(deserializer)?
+        .into_iter()
+        .filter(|entry| entry.item != "ranking")
+        .map(|Placement { item, visible }| {
+            let item = HomeTab::deserialize(StringDeserializer::<D::Error>::new(item))?;
+            Ok(Placement { item, visible })
+        })
+        .collect()
 }
 
 impl Default for NavigationPrefs {
@@ -548,7 +562,34 @@ impl BackupSettings for Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppearanceMode, DarkTheme, Settings};
+    use super::{AppearanceMode, DarkTheme, HomeTab, NavigationPrefs, Settings};
+
+    #[test]
+    fn old_ranking_placement_does_not_change_the_remaining_home_views() {
+        let mut navigation: NavigationPrefs = serde_json::from_value(serde_json::json!({
+            "home_views": [
+                { "item": "ranking", "visible": true },
+                { "item": "film", "visible": true },
+                { "item": "popular", "visible": false },
+                { "item": "recommend", "visible": true }
+            ]
+        }))
+        .unwrap();
+        navigation.normalize();
+
+        assert_eq!(
+            navigation
+                .home_views
+                .into_iter()
+                .map(|entry| (entry.item, entry.visible))
+                .collect::<Vec<_>>(),
+            [
+                (HomeTab::Film, true),
+                (HomeTab::Popular, false),
+                (HomeTab::Recommend, true),
+            ]
+        );
+    }
 
     #[test]
     fn settings_without_appearance_use_default_dark_theme() {

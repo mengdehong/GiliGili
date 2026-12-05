@@ -293,7 +293,7 @@ impl MainView {
         cx: &Context<Self>,
     ) -> gpui_kit::AnyElement {
         match tab {
-            HomeTab::Recommend | HomeTab::Popular | HomeTab::Ranking => self
+            HomeTab::Recommend | HomeTab::Popular => self
                 .feed_contents(tab, grid, palette, window, cx)
                 .into_any_element(),
             HomeTab::Film => self

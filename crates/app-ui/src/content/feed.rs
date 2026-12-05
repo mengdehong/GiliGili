@@ -281,9 +281,9 @@ impl HomeFeed {
     fn current(&self, tab: HomeTab) -> Option<Feed> {
         match tab {
             HomeTab::Recommend => Some(Feed::Recommended(self.source)),
-            HomeTab::Ranking => Some(Feed::Ranking(self.region)),
             HomeTab::Popular => match self.popular {
                 Popular::Videos => Some(Feed::Popular),
+                Popular::Ranking => Some(Feed::Ranking(self.region)),
                 Popular::Weekly => match &self.weekly {
                     Read::Ready(weekly) => {
                         weekly.selected().map(|issue| Feed::Weekly(issue.number))
@@ -414,11 +414,15 @@ impl MainView {
         if previous.recommendations != revision.recommendations {
             self.home_feeds.recommendation_account = recommendation_account(cx);
             self.sync_recommendations(true, cx);
-            if let Some(page) = self.history.home_page(HomeTab::Ranking) {
-                let source = page.feed().borrow().source;
-                page.reset_feed(source);
-                if tab == Some(HomeTab::Ranking) {
-                    Self::ensure_home_feed(page, HomeTab::Ranking, cx);
+            if let Some(page) = self.history.home_page(HomeTab::Popular) {
+                let mut feed = page.feed().borrow_mut();
+                feed.lists.retain(|key, _| !matches!(key, Feed::Ranking(_)));
+                let ranking_active =
+                    tab == Some(HomeTab::Popular) && feed.popular == Popular::Ranking;
+                drop(feed);
+                if ranking_active {
+                    page.reset_scroll();
+                    Self::ensure_home_feed(page, HomeTab::Popular, cx);
                 }
             }
         }
@@ -523,7 +527,7 @@ impl MainView {
         if page.feed().borrow().region != region {
             page.feed().borrow_mut().region = region;
             page.reset_scroll();
-            Self::ensure_home_feed(page, HomeTab::Ranking, cx);
+            Self::ensure_home_feed(page, HomeTab::Popular, cx);
             cx.notify();
         }
     }

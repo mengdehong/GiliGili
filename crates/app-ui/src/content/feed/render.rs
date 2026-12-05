@@ -26,7 +26,7 @@ use crate::{
     browse_nav::BrowseSubpage,
     content::{CardGrid, PaginationTrigger, browse_sections},
     gallery::{VideoCardMenu, VideoCreator},
-    navigation::{HomeTab, Page, Subpage},
+    navigation::{HomeTab, Subpage},
     preferences::feed::FeedPrefs,
     shortcuts::GridCommand,
     ui::{
@@ -40,9 +40,7 @@ use super::{AppendTrigger, CardFocus, Feed, Popular, Start, Status, actions::Fee
 impl MainView {
     pub(crate) fn home_grid_available(&self, tab: HomeTab, command: GridCommand) -> bool {
         match command {
-            GridCommand::PreviousCategory | GridCommand::NextCategory => {
-                matches!(tab, HomeTab::Ranking | HomeTab::Popular)
-            }
+            GridCommand::PreviousCategory | GridCommand::NextCategory => tab == HomeTab::Popular,
             GridCommand::Top => true,
             _ => {
                 let home = self.home_feed().borrow();
@@ -62,29 +60,21 @@ impl MainView {
     ) -> bool {
         match command {
             GridCommand::PreviousCategory | GridCommand::NextCategory => {
-                let direction = command == GridCommand::NextCategory;
-                match tab {
-                    HomeTab::Ranking => {
-                        let active = self.home_feed().borrow().region;
-                        if let Some(category) =
-                            super::super::adjacent_category(&RankCategory::ALL, active, direction)
-                        {
-                            self.select_ranking(category, cx);
-                        }
-                    }
-                    HomeTab::Popular => {
-                        let active = self.home_feed().borrow().popular;
-                        if let Some(category) =
-                            super::super::adjacent_category(&Popular::ALL, active, direction)
-                        {
-                            self.open_subpage(
-                                Subpage::Browse(BrowseSubpage::Popular(category)),
-                                window,
-                                cx,
-                            );
-                        }
-                    }
-                    _ => return false,
+                if tab != HomeTab::Popular {
+                    return false;
+                }
+                let active = self.home_feed().borrow().popular;
+                let categories = Popular::ENTRIES.map(|(category, _, _)| category);
+                if let Some(category) = super::super::adjacent_category(
+                    &categories,
+                    active,
+                    command == GridCommand::NextCategory,
+                ) {
+                    self.open_subpage(
+                        Subpage::Browse(BrowseSubpage::Popular(category)),
+                        window,
+                        cx,
+                    );
                 }
                 return true;
             }
@@ -146,12 +136,7 @@ impl MainView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let controls = match tab {
-            HomeTab::Ranking | HomeTab::Popular => {
-                Some(self.popular_entries(tab, grid, palette, cx))
-            }
-            _ => None,
-        };
+        let controls = (tab == HomeTab::Popular).then(|| self.popular_entries(grid, palette, cx));
         browse_sections(controls, self.settings.scale()).children(
             self.home_feed()
                 .borrow()
@@ -267,13 +252,7 @@ impl MainView {
         })
     }
 
-    fn popular_entries(
-        &self,
-        tab: HomeTab,
-        grid: CardGrid,
-        palette: Palette,
-        cx: &Context<Self>,
-    ) -> Div {
+    fn popular_entries(&self, grid: CardGrid, palette: Palette, cx: &Context<Self>) -> Div {
         const FULL_TOOLBAR_WIDTH: f32 = 548.;
         const FULL_TABS_WIDTH: f32 = 328.;
         const COMPACT_TABS_WIDTH: f32 = 276.;
@@ -285,14 +264,13 @@ impl MainView {
         let scale = self.settings.scale();
         let width = grid.width * f32::from(grid.columns) + grid.gap * f32::from(grid.columns - 1);
         let compact = width < FULL_TOOLBAR_WIDTH * scale;
-        let ranking = tab == HomeTab::Ranking;
-        let active = (!ranking).then(|| self.home_feed().borrow().popular);
-        let controls = if ranking {
+        let active = self.home_feed().borrow().popular;
+        let controls = if active == Popular::Ranking {
             Some((
                 RANKING_CONTROL_WIDTH,
                 self.ranking_categories(palette, cx).into_any_element(),
             ))
-        } else if active == Some(Popular::Weekly) {
+        } else if active == Popular::Weekly {
             let control_width = if compact {
                 COMPACT_WEEKLY_CONTROL_WIDTH
             } else {
@@ -311,23 +289,18 @@ impl MainView {
             let available = width / scale - tabs_width - control_width - 2. * CONTROL_GAP;
             available.clamp(0., *control_width) * scale
         });
-        let category = |page, label, icon| {
+        let categories = Popular::ENTRIES.map(|(page, label, icon)| {
             sub_tab(
                 label,
                 label,
                 (!compact).then_some(icon),
-                active == Some(page),
+                active == page,
                 palette,
             )
             .on_click(cx.listener(move |view, _, window, cx| {
-                let tab = Subpage::Browse(BrowseSubpage::Popular(page));
-                if ranking {
-                    view.open_page_with_subpage(Page::Home(HomeTab::Popular), tab, window, cx);
-                } else {
-                    view.open_subpage(tab, window, cx);
-                }
+                view.open_subpage(Subpage::Browse(BrowseSubpage::Popular(page)), window, cx);
             }))
-        };
+        });
         div()
             .flex()
             .items_center()
@@ -337,21 +310,7 @@ impl MainView {
             .child(
                 sub_tab_bar(
                     "popular-entries",
-                    [
-                        category(Popular::Videos, "综合热门", IconName::Activity),
-                        sub_tab(
-                            "popular-ranking",
-                            "排行榜",
-                            (!compact).then_some(IconName::SortDescending),
-                            ranking,
-                            palette,
-                        )
-                        .on_click(cx.listener(|view, _, window, cx| {
-                            view.open_page(Page::Home(HomeTab::Ranking), window, cx)
-                        })),
-                        category(Popular::Weekly, "每周必看", IconName::Calendar),
-                        category(Popular::Classics, "入站必刷", IconName::Star),
-                    ],
+                    categories,
                     palette,
                     SubTabAlignment::Center,
                 )
