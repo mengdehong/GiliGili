@@ -579,25 +579,6 @@ impl MainView {
                 )
                 .into_any_element(),
             ),
-            settings
-                .feed
-                .keep_on_refresh
-                .then(|| {
-                    row(
-                        Card::Recommendations,
-                        "显示「上次看到这里」",
-                        "",
-                        self.settings_toggle(
-                            "show-feed-marker",
-                            "显示「上次看到这里」",
-                            settings.feed.show_marker,
-                            |settings| &mut settings.feed.show_marker,
-                            cx,
-                        )
-                        .into_any_element(),
-                    )
-                })
-                .flatten(),
             row(
                 Card::FeedPolicy,
                 "已关注 UP 主豁免",

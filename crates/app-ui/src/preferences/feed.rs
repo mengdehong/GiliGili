@@ -10,7 +10,6 @@ pub struct FeedPrefs {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<Source>,
     pub keep_on_refresh: bool,
-    pub show_marker: bool,
     pub filters: Filters,
 }
 
@@ -28,7 +27,6 @@ impl Default for FeedPrefs {
         Self {
             source: None,
             keep_on_refresh: true,
-            show_marker: true,
             filters: Filters::default(),
         }
     }

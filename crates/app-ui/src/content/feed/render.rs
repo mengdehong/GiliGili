@@ -555,7 +555,7 @@ impl MainView {
             let marker = state
                 .retained
                 .as_ref()
-                .filter(|_| self.settings.feed.show_marker && self.settings.feed.keep_on_refresh)
+                .filter(|_| self.settings.feed.keep_on_refresh)
                 .and_then(|range| {
                     let split = indices.partition_point(|&index| index < range.start);
                     (split > 0 && indices.get(split).is_some_and(|&index| index < range.end))
