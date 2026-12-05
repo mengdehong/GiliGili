@@ -404,12 +404,13 @@ impl DetailView {
     ) -> Div {
         let state = &self.danmaku;
         let data = state.pages.get(&list.page);
-        let (caption, refresh_disabled) = match data.map(|data| &data.fetch) {
+        let fetch = data.map(|data| &data.fetch);
+        let (caption, refresh_disabled) = match fetch {
             Some(Fetch::Loading { .. }) => ("正在加载弹幕…".into(), true),
             Some(Fetch::Ready) if data.is_some_and(|page| page.closed) => {
                 ("此分 P 已关闭弹幕。".into(), false)
             }
-            Some(Fetch::Failed { error, .. }) => (format!("无法加载弹幕。{error}"), false),
+            Some(Fetch::Failed { .. }) => ("弹幕暂不可用".into(), false),
             Some(Fetch::Ready) => (
                 format!("{} 条弹幕", data.map_or(0, |data| data.rows.len())),
                 false,
@@ -593,15 +594,18 @@ impl DetailView {
                         .child(caption),
                 )
             })
-            .children(match &state.index {
-                Some(Load::Failed(error)) => Some(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(palette.muted))
-                        .child(format!("无法读取弹幕分段。{error}")),
-                ),
-                _ => None,
-            })
+            .when(
+                matches!(state.index, Some(Load::Failed(_)))
+                    && !matches!(fetch, Some(Fetch::Failed { .. })),
+                |panel| {
+                    panel.child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(palette.muted))
+                            .child("弹幕分段暂不可用"),
+                    )
+                },
+            )
             .children(rows_panel)
             .children(
                 list.selected

@@ -108,8 +108,8 @@ impl DetailView {
             .or_else(|| {
                 self.subtitles
                     .catalog_error
-                    .as_ref()
-                    .map(|error| format!("无法读取在线字幕。{error}"))
+                    .is_some()
+                    .then(|| "在线字幕不可用".into())
             })
             .or_else(|| {
                 (self.subtitles.catalog.is_some()

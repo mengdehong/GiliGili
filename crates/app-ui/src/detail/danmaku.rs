@@ -97,7 +97,6 @@ enum Fetch {
     },
     Ready,
     Failed {
-        error: String,
         prefetch: bool,
     },
 }
@@ -646,10 +645,7 @@ impl DetailView {
                         Fetch::Ready
                     }
                     Ok(None) => Fetch::Ready,
-                    Err(error) => Fetch::Failed {
-                        error: error.to_string(),
-                        prefetch,
-                    },
+                    Err(_) => Fetch::Failed { prefetch },
                 };
                 if retry {
                     view.fetch_danmaku_segment(index, SegmentRequest::Load, cx);
