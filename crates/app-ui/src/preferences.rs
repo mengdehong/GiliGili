@@ -168,15 +168,20 @@ impl DarkTheme {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ThemeSelection {
-    #[default]
     System,
     #[serde(untagged)]
     Light(LightTheme),
     #[serde(untagged)]
     Dark(DarkTheme),
+}
+
+impl Default for ThemeSelection {
+    fn default() -> Self {
+        Self::Dark(DarkTheme::default())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -551,6 +556,31 @@ impl BackupSettings for Settings {
         Self {
             offline_cache_path: self.offline_cache_path.clone(),
             ..Self::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppearanceMode, DarkTheme, Settings};
+
+    #[test]
+    fn settings_without_appearance_use_default_dark_theme() {
+        for settings in [Settings::default(), serde_json::from_str("{}").unwrap()] {
+            assert_eq!(settings.theme.mode(), AppearanceMode::Dark);
+            assert_eq!(settings.theme.dark(), DarkTheme::Default);
+        }
+    }
+
+    #[test]
+    fn settings_keep_saved_appearance() {
+        for (appearance, mode) in [
+            ("system", AppearanceMode::System),
+            ("light", AppearanceMode::Light),
+        ] {
+            let settings: Settings =
+                serde_json::from_value(serde_json::json!({ "appearance": appearance })).unwrap();
+            assert_eq!(settings.theme.mode(), mode);
         }
     }
 }
