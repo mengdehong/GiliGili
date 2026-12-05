@@ -471,6 +471,7 @@ impl DetailView {
         let local = crate::content::local_blocks(cx);
         let seen = self.episode_queue.related_seen.clone();
         let client = api.clone();
+        self.episode_queue.related_notice = None;
         self.episode_queue.related_request = Some(cx.spawn_in(window, async move |view, cx| {
             let executor = cx.background_executor();
             let entries =
@@ -509,19 +510,14 @@ impl DetailView {
             let _ = view.update_in(cx, |view, window, cx| {
                 let queue = &mut view.episode_queue;
                 queue.related_request.take();
-                let message = match result {
-                    Ok(Some(link)) => {
-                        queue.source = None;
-                        queue.autoplay = false;
-                        queue.playlist = None;
-                        queue.collection = None;
-                        view.open_episode(link, window, cx);
-                        return;
-                    }
-                    Ok(None) => "暂无可播放的相关推荐。".to_string(),
-                    Err(error) => format!("无法加载相关推荐。{error}"),
-                };
-                queue.related_notice = Some(message);
+                if let Ok(Some(link)) = result {
+                    queue.source = None;
+                    queue.autoplay = false;
+                    queue.playlist = None;
+                    queue.collection = None;
+                    view.open_episode(link, window, cx);
+                    return;
+                }
                 view.exit_fullscreen_on_completion(window, cx);
                 cx.notify();
             });

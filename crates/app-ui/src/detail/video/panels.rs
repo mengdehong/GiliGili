@@ -550,7 +550,11 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> Option<Div> {
         self.video()?;
-        let data = self.tools.related.as_ref()?;
+        let content = match self.tools.related.as_ref()? {
+            Load::Loading => self.video_caption("加载中"),
+            Load::Ready(cards) => self.related_video_cards(cards, window, cx),
+            Load::Failed(_) => return None,
+        };
         Some(
             div()
                 .flex()
@@ -564,23 +568,7 @@ impl DetailView {
                         .font_weight(FontWeight::MEDIUM)
                         .child("相关推荐"),
                 )
-                .child(match data {
-                    Load::Loading => self.video_caption("加载中"),
-                    Load::Ready(cards) => self.related_video_cards(cards, window, cx),
-                    Load::Failed(error) => {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                self.video_caption(&error.to_string())
-                                    .text_color(rgb(self.palette.danger.ink)),
-                            )
-                            .child(ui::button("retry-related", "重试", false).on_click(
-                                cx.listener(|view, _, _, cx| view.load_related_videos(cx)),
-                            ))
-                    }
-                }),
+                .child(content),
         )
     }
 
