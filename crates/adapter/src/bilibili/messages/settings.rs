@@ -1,7 +1,7 @@
 use app_core::messages::MessagesSession;
 use app_core::messages::{
-    ChatSettings, MessageAudience, MessageAudienceSetting, MessagePreference, MessageToggle,
-    ReportReason,
+    ChatSettings, MessageAudience, MessageAudienceSetting, MessageKeywords, MessagePreference,
+    MessageToggle, ReportReason,
 };
 
 use serde::Deserialize;
@@ -15,6 +15,41 @@ use app_core::space::relations::{RelationEdit, RelationshipChange};
 
 const LINK_SETTINGS: &str = "/link_setting/v1/link_setting";
 const FILTER_PATH: &str = "/x/im/link_setting";
+const DEFAULT_KEYWORD_MAX_LENGTH: usize = 20;
+const DEFAULT_KEYWORD_MAX_COUNT: usize = 200;
+
+#[derive(Deserialize)]
+struct WireKeyword {
+    content: String,
+}
+
+#[derive(Deserialize)]
+struct WireKeywords {
+    words: Option<Vec<WireKeyword>>,
+    max_word_length: Option<usize>,
+    max_words_size: Option<usize>,
+}
+
+impl From<WireKeywords> for MessageKeywords {
+    fn from(wire: WireKeywords) -> Self {
+        Self {
+            words: wire
+                .words
+                .unwrap_or_default()
+                .into_iter()
+                .map(|word| word.content)
+                .collect(),
+            max_length: wire
+                .max_word_length
+                .filter(|&limit| limit != 0)
+                .unwrap_or(DEFAULT_KEYWORD_MAX_LENGTH),
+            max_count: wire
+                .max_words_size
+                .filter(|&limit| limit != 0)
+                .unwrap_or(DEFAULT_KEYWORD_MAX_COUNT),
+        }
+    }
+}
 
 const AUDIENCES: [(u64, MessageAudience); 3] = [
     (0, MessageAudience::Everyone),
@@ -24,7 +59,11 @@ const AUDIENCES: [(u64, MessageAudience); 3] = [
 
 #[derive(Clone, Copy)]
 enum WireSetting {
-    Toggle(MessageToggle, u64),
+    Toggle {
+        key: MessageToggle,
+        on: u64,
+        off: u64,
+    },
     Audience(MessageAudienceSetting),
 }
 
@@ -32,9 +71,9 @@ impl WireSetting {
     fn decode(self, value: &Value) -> Option<MessagePreference> {
         let number = number(value);
         match self {
-            Self::Toggle(key, off) => {
+            Self::Toggle { key, on, off } => {
                 let enabled = match number {
-                    Some(1) => true,
+                    Some(number) if number == on => true,
                     Some(number) if number == off => false,
                     _ => value.as_bool()?,
                 };
@@ -48,10 +87,10 @@ impl WireSetting {
 
     fn encode(self, value: MessagePreference) -> Option<u64> {
         match (self, value) {
-            (Self::Toggle(key, off), MessagePreference::Toggle(setting, enabled))
+            (Self::Toggle { key, on, off }, MessagePreference::Toggle(setting, enabled))
                 if key == setting =>
             {
-                Some(if enabled { 1 } else { off })
+                Some(if enabled { on } else { off })
             }
             (Self::Audience(key), MessagePreference::Audience(setting, audience))
                 if key == setting =>
@@ -67,7 +106,11 @@ impl WireSetting {
 
 const MESSAGES: [(WireSetting, &str); 9] = [
     (
-        WireSetting::Toggle(MessageToggle::PrivateAlerts, 3),
+        WireSetting::Toggle {
+            key: MessageToggle::PrivateAlerts,
+            on: 1,
+            off: 3,
+        },
         "msg_notify",
     ),
     (
@@ -79,27 +122,51 @@ const MESSAGES: [(WireSetting, &str); 9] = [
         "set_at",
     ),
     (
-        WireSetting::Audience(MessageAudienceSetting::Like),
+        WireSetting::Toggle {
+            key: MessageToggle::LikeAlerts,
+            on: 0,
+            off: 5,
+        },
         "set_like",
     ),
     (
-        WireSetting::Toggle(MessageToggle::InterceptSuspicious, 0),
+        WireSetting::Toggle {
+            key: MessageToggle::InterceptSuspicious,
+            on: 1,
+            off: 0,
+        },
         "ai_intercept",
     ),
     (
-        WireSetting::Toggle(MessageToggle::ReceiveGroup, 0),
+        WireSetting::Toggle {
+            key: MessageToggle::ReceiveGroup,
+            on: 1,
+            off: 0,
+        },
         "should_receive_group",
     ),
     (
-        WireSetting::Toggle(MessageToggle::FoldGroup, 0),
+        WireSetting::Toggle {
+            key: MessageToggle::FoldGroup,
+            on: 1,
+            off: 0,
+        },
         "is_group_fold",
     ),
     (
-        WireSetting::Toggle(MessageToggle::ReceiveUnfollowed, 0),
+        WireSetting::Toggle {
+            key: MessageToggle::ReceiveUnfollowed,
+            on: 1,
+            off: 0,
+        },
         "receive_unfollow_msg",
     ),
     (
-        WireSetting::Toggle(MessageToggle::FoldUnfollowed, 0),
+        WireSetting::Toggle {
+            key: MessageToggle::FoldUnfollowed,
+            on: 1,
+            off: 0,
+        },
         "show_unfollowed_msg",
     ),
 ];
@@ -262,26 +329,12 @@ impl MessagesClient {
     }
 
     pub fn settings(&self) -> Result<Vec<MessagePreference>, RequestError> {
-        let wire = self.link_settings()?;
-        let fields = wire
-            .as_object()
-            .ok_or_else(|| RequestError::InvalidResponse("无法读取账号消息设置。".into()))?;
-        MESSAGES
-            .iter()
-            .filter_map(|&(setting, field)| {
-                let value = fields.get(field).filter(|value| !value.is_null())?;
-                Some(setting.decode(value).ok_or_else(|| {
-                    RequestError::InvalidResponse(format!("无法读取账号消息设置字段 {field}。"))
-                }))
-            })
-            .collect()
+        decode_settings(&self.link_settings()?)
     }
 
     pub fn set_setting(&self, preference: MessagePreference) -> Result<(), RequestError> {
-        let (field, value) = MESSAGES
-            .iter()
-            .find_map(|&(setting, field)| setting.encode(preference).map(|value| (field, value)))
-            .ok_or_else(|| unavailable("无法更改这项消息设置。"))?;
+        let (field, value) =
+            encode_setting(preference).ok_or_else(|| unavailable("无法更改这项消息设置。"))?;
         self.post(
             VC,
             &format!("{LINK_SETTINGS}/set"),
@@ -290,22 +343,10 @@ impl MessagesClient {
         )
     }
 
-    pub fn keywords(&self) -> Result<Vec<String>, RequestError> {
-        #[derive(Deserialize)]
-        struct Keyword {
-            content: String,
-        }
-        #[derive(Deserialize)]
-        struct Keywords {
-            words: Option<Vec<Keyword>>,
-        }
-        let list: Keywords = self.get(VC, &format!("{FILTER_PATH}/get_block_words"), [], false)?;
-        Ok(list
-            .words
-            .unwrap_or_default()
-            .into_iter()
-            .map(|word| word.content)
-            .collect())
+    pub fn keywords(&self) -> Result<MessageKeywords, RequestError> {
+        let wire: WireKeywords =
+            self.get(VC, &format!("{FILTER_PATH}/get_block_words"), [], false)?;
+        Ok(wire.into())
     }
 
     pub fn add_keyword(&self, keyword: &str) -> Result<(), RequestError> {
@@ -343,6 +384,27 @@ impl MessagesClient {
     }
 }
 
+fn decode_settings(wire: &Value) -> Result<Vec<MessagePreference>, RequestError> {
+    let fields = wire
+        .as_object()
+        .ok_or_else(|| RequestError::InvalidResponse("无法读取账号消息设置。".into()))?;
+    MESSAGES
+        .iter()
+        .filter_map(|&(setting, field)| {
+            let value = fields.get(field).filter(|value| !value.is_null())?;
+            Some(setting.decode(value).ok_or_else(|| {
+                RequestError::InvalidResponse(format!("无法读取账号消息设置字段 {field}。"))
+            }))
+        })
+        .collect()
+}
+
+fn encode_setting(preference: MessagePreference) -> Option<(&'static str, u64)> {
+    MESSAGES
+        .iter()
+        .find_map(|&(setting, field)| setting.encode(preference).map(|value| (field, value)))
+}
+
 fn require_direct(id: ConversationId) -> Result<(), RequestError> {
     if id.is_direct() {
         Ok(())
@@ -360,5 +422,57 @@ fn report_code(value: ReportReason) -> u8 {
         ReportReason::Harassment => 5,
         ReportReason::Fraud => 6,
         ReportReason::Other => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyword_limits_use_the_response_when_present() {
+        let wire = serde_json::from_value::<WireKeywords>(json!({
+            "words": [{"content": "first"}],
+            "max_word_length": 10,
+            "max_words_size": 100,
+        }))
+        .unwrap();
+        let keywords = MessageKeywords::from(wire);
+
+        assert_eq!(keywords.words, ["first"]);
+        assert_eq!((keywords.max_length, keywords.max_count), (10, 100));
+    }
+
+    #[test]
+    fn missing_keyword_limits_use_the_web_defaults() {
+        for response in [
+            json!({}),
+            json!({"max_word_length": null, "max_words_size": null}),
+            json!({"max_word_length": 0, "max_words_size": 0}),
+        ] {
+            let keywords =
+                MessageKeywords::from(serde_json::from_value::<WireKeywords>(response).unwrap());
+            assert_eq!((keywords.max_length, keywords.max_count), (20, 200));
+        }
+    }
+
+    #[test]
+    fn message_settings_load_with_like_alerts_disabled() {
+        for (value, enabled) in [(5, false), (0, true)] {
+            let likes = MessagePreference::Toggle(MessageToggle::LikeAlerts, enabled);
+            let preferences =
+                decode_settings(&json!({"set_comment": 1, "set_like": value})).unwrap();
+            assert_eq!(
+                preferences,
+                [
+                    MessagePreference::Audience(
+                        MessageAudienceSetting::Reply,
+                        MessageAudience::Followed
+                    ),
+                    likes,
+                ]
+            );
+            assert_eq!(encode_setting(likes), Some(("set_like", value)));
+        }
     }
 }

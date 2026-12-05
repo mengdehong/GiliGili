@@ -698,7 +698,7 @@ impl MessagesSession for MessagesClient {
         Self::set_setting(self, preference)
     }
 
-    fn keywords(&self) -> Result<Vec<String>, RequestError> {
+    fn keywords(&self) -> Result<MessageKeywords, RequestError> {
         Self::keywords(self)
     }
 

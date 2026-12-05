@@ -2,8 +2,8 @@ use app_core::{
     RequestError,
     accounts::{LoginTarget, Purpose},
     messages::{
-        MessageAudience, MessageAudienceSetting, MessagePreference, MessageToggle, MessagesClient,
-        NoticeKind,
+        KeywordInputError, MessageAudience, MessageAudienceSetting, MessageKeywords,
+        MessagePreference, MessageToggle, MessagesClient, NoticeKind,
     },
 };
 use gpui_kit::{
@@ -26,7 +26,7 @@ use gpui_kit::{
 
 use crate::{
     CurrentSettings,
-    account_view::{AccountChanges, offer_login},
+    account_view::{AccountChanges, login_button, offer_login},
     messages_view::badge::BadgeSource,
     preferences::MessagePrefs,
     settings_view::{OpenSettings, Section},
@@ -60,7 +60,9 @@ const NOTIFICATION_PREVIEW: &str = "预览消息正文";
 
 const PRIVATE_ALERTS: (MessageToggle, &str, &str) =
     (MessageToggle::PrivateAlerts, "私信提醒", "收到新私信时提醒");
-const AUDIENCE_REMINDERS: [(MessageAudienceSetting, NoticeKind, &str); 3] = [
+const LIKE_ALERTS: (MessageToggle, &str, &str) =
+    (MessageToggle::LikeAlerts, "点赞提醒", "收到点赞时提醒");
+const AUDIENCE_REMINDERS: [(MessageAudienceSetting, NoticeKind, &str); 2] = [
     (
         MessageAudienceSetting::Reply,
         NoticeKind::Reply,
@@ -70,11 +72,6 @@ const AUDIENCE_REMINDERS: [(MessageAudienceSetting, NoticeKind, &str); 3] = [
         MessageAudienceSetting::Mention,
         NoticeKind::Mention,
         "接收谁的提及消息提醒",
-    ),
-    (
-        MessageAudienceSetting::Like,
-        NoticeKind::Like,
-        "接收谁的点赞消息提醒",
     ),
 ];
 const INBOX_TOGGLES: [(MessageToggle, &str, &str); 5] = [
@@ -110,7 +107,7 @@ pub(crate) struct MessageSettings {
     revision: u64,
     started: bool,
     options: Load<Vec<MessagePreference>>,
-    words: Load<Vec<String>>,
+    words: Load<MessageKeywords>,
     input: Entity<InputState>,
     _input_events: Subscription,
     _preferences: Subscription,
@@ -140,7 +137,7 @@ impl MessageSettings {
             .into_iter()
             .chain(BadgeSource::ALL.map(BadgeSource::label))
             .chain(
-                [PRIVATE_ALERTS]
+                [PRIVATE_ALERTS, LIKE_ALERTS]
                     .into_iter()
                     .chain(INBOX_TOGGLES)
                     .flat_map(|(_, title, description)| [title, description]),
@@ -199,6 +196,7 @@ impl MessageSettings {
         if !matches!(self.words, Load::Ready(_)) {
             self.words = Load::Loading;
         }
+        let target = LoginTarget::for_account(Purpose::Main, Some(client.owner()));
         self.request = Some(cx.spawn_in(window, async move |view, cx| {
             let (options, words) = cx
                 .background_executor()
@@ -210,7 +208,7 @@ impl MessageSettings {
                     (options.as_ref().err(), "无法加载账号消息设置"),
                     (words.as_ref().err(), "无法加载消息屏蔽词"),
                 ] {
-                    if let Some(error) = error {
+                    if let Some(error) = error.filter(|error| !error.needs_sign_in()) {
                         window.push_notification(
                             Notification::error(error.to_string())
                                 .title(title)
@@ -221,10 +219,25 @@ impl MessageSettings {
                 }
                 view.options = options.into();
                 view.words = words.into();
+                if view.needs_login() {
+                    offer_login(target, window, cx, Self::reload_after_login);
+                }
                 cx.notify();
             });
         }));
         cx.notify();
+    }
+
+    fn needs_login(&self) -> bool {
+        matches!(&self.options, Load::Failed(error) if error.needs_sign_in())
+            || matches!(&self.words, Load::Failed(error) if error.needs_sign_in())
+    }
+
+    fn reload_after_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_account(window, cx);
+        if !self.started {
+            self.load_settings(window, cx);
+        }
     }
 
     fn run(
@@ -290,10 +303,13 @@ impl MessageSettings {
     }
 
     fn add_keyword(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let keyword = self.input.read(cx).value().trim().to_owned();
-        if keyword.is_empty() {
+        let Load::Ready(keywords) = &self.words else {
             return;
-        }
+        };
+        let value = self.input.read(cx).value();
+        let Ok(keyword) = keywords.candidate(&value).map(str::to_owned) else {
+            return;
+        };
         let request = keyword.clone();
         self.run(
             window,
@@ -439,6 +455,24 @@ impl MessageSettings {
                     )],
                 cx,
             )),
+            Ok(_) if self.needs_login() => root.child(section(
+                ACCOUNT_SETTINGS,
+                None,
+                [row_inset()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(hint("主账号登录已过期", cx))
+                    .child(login_button(
+                        "renew-message-account",
+                        Purpose::Main,
+                        cx,
+                        Self::reload_after_login,
+                    ))],
+                cx,
+            )),
             Ok(_) => root
                 .children(self.sync_status(cx))
                 .child(self.server_settings(cx))
@@ -474,6 +508,7 @@ impl MessageSettings {
                                 self.audience_row(items, key, kind.label(), description, cx)
                             },
                         ))
+                        .chain(self.toggle_row(items, LIKE_ALERTS, cx))
                         .collect::<Vec<_>>();
                 let inbox = INBOX_TOGGLES
                     .into_iter()
@@ -560,13 +595,13 @@ impl MessageSettings {
         let words = match &self.words {
             Load::Loading => hint("正在加载消息屏蔽词…", cx),
             Load::Failed(_) => self.settings_retry("retry-message-words", cx),
-            Load::Ready(words) if words.is_empty() => hint("暂无消息屏蔽词", cx),
-            Load::Ready(words) => {
+            Load::Ready(keywords) if keywords.words.is_empty() => hint("暂无消息屏蔽词", cx),
+            Load::Ready(keywords) => {
                 div()
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .children(words.iter().map(|word| {
+                    .children(keywords.words.iter().map(|word| {
                         let word = word.clone();
                         keyword_chip(format!("remove-keyword-{word}"), &word, self.busy()).on_click(
                             cx.listener(move |view, _, window, cx| {
@@ -576,7 +611,21 @@ impl MessageSettings {
                     }))
             }
         };
-        let add_disabled = self.input.read(cx).value().trim().is_empty() || self.busy();
+        let value = self.input.read(cx).value();
+        let candidate = match &self.words {
+            Load::Ready(keywords) => Some(keywords.candidate(&value)),
+            _ => None,
+        };
+        let add_disabled = !matches!(candidate, Some(Ok(_))) || self.busy();
+        let validation_message = match candidate {
+            Some(Err(KeywordInputError::TooLong { max })) => {
+                Some(format!("每条屏蔽词最多 {max} 个字符。"))
+            }
+            Some(Err(KeywordInputError::TooMany { max })) => {
+                Some(format!("已达到 {max} 条屏蔽词上限。"))
+            }
+            _ => None,
+        };
         let add_button = InputGroupButton::new("add-keyword")
             .label("添加")
             .secondary()
@@ -584,20 +633,25 @@ impl MessageSettings {
             .xsmall()
             .disabled(add_disabled)
             .on_click(cx.listener(|view, _, window, cx| view.add_keyword(window, cx)));
-        let entry = row_inset().child(
-            InputGroup::new("message-keyword-group")
-                .small()
-                .h(CONTROL_HEIGHT)
-                .rounded(CONTROL_RADIUS)
-                .border_color(control_border(cx))
-                .bg(cx.theme().background)
-                .input(Input::new(&self.input).accessibility_id("message-keyword"))
-                .addon(
-                    InputGroupAddon::new("message-keyword-actions")
-                        .align(InputGroupAddonAlignment::InlineEnd)
-                        .child(add_button),
-                ),
-        );
+        let entry = row_inset()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                InputGroup::new("message-keyword-group")
+                    .small()
+                    .h(CONTROL_HEIGHT)
+                    .rounded(CONTROL_RADIUS)
+                    .border_color(control_border(cx))
+                    .bg(cx.theme().background)
+                    .input(Input::new(&self.input).accessibility_id("message-keyword"))
+                    .addon(
+                        InputGroupAddon::new("message-keyword-actions")
+                            .align(InputGroupAddonAlignment::InlineEnd)
+                            .child(add_button),
+                    ),
+            )
+            .children(validation_message.map(|message| hint(message, cx)));
         section(
             KEYWORDS,
             Self::account_aside(cx),
