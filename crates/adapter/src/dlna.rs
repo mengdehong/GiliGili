@@ -4,19 +4,25 @@ mod discovery;
 mod tests;
 
 use std::{
+    io::{self, Read},
     net::{IpAddr, Ipv4Addr},
+    sync::OnceLock,
     time::Duration,
 };
 
 use media_core::source::Media;
 use quick_xml::escape::escape;
+use reqwest::{
+    blocking::{Client, Response},
+    redirect::Policy,
+};
 use roxmltree::Document;
-use ureq::Agent;
 use url::Url;
 
-use crate::cast_relay::{CONTENT_FEATURES, MIME_TYPE, Relay, cdn_agent};
+use crate::cast_relay::{CONTENT_FEATURES, MIME_TYPE, Relay, cdn_client};
 pub(crate) use discovery::discover;
 
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
 const SOAP_NAMESPACE: &str = "http://schemas.xmlsoap.org/soap/envelope/";
 const AV_TRANSPORT: &str = "urn:schemas-upnp-org:service:AVTransport:";
 
@@ -37,7 +43,7 @@ pub(crate) struct Session {
 
 impl Session {
     pub(crate) fn start(device: Device, media: Media, title: &str) -> Result<Self, String> {
-        let relay = Relay::start(device.local.into(), device.address, media, cdn_agent())?;
+        let relay = Relay::start(device.local.into(), device.address, media, cdn_client()?)?;
         Self::play(device, relay, title)
     }
 
@@ -75,18 +81,17 @@ impl Device {
         let body = format!(
             r#"<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="{SOAP_NAMESPACE}" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body><u:{action} xmlns:u="{service}"><InstanceID>0</InstanceID>{args}</u:{action}></s:Body></s:Envelope>"#,
         );
-        let mut response = lan_agent()
-            .post(self.control_url.as_str())
+        let response = lan_client()
+            .map_err(|_| format!("投屏设备未响应 {action}。"))?
+            .post(self.control_url.clone())
+            .timeout(REQUEST_TIMEOUT)
             .header("Content-Type", "text/xml; charset=\"utf-8\"")
             .header("SOAPACTION", format!(r#""{service}#{action}""#))
-            .send(body)
+            .body(body)
+            .send()
             .map_err(|_| format!("投屏设备未响应 {action}。"))?;
         let status = response.status();
-        let text = response
-            .body_mut()
-            .with_config()
-            .limit(64 * 1024)
-            .read_to_string()
+        let text = read_xml(response, 64 * 1024)
             .map_err(|_| format!("无法读取投屏设备的 {action} 响应。"))?;
         if let Ok(document) = Document::parse(&text)
             && let Some(fault) = document
@@ -113,12 +118,30 @@ impl Device {
     }
 }
 
-fn lan_agent() -> Agent {
-    Agent::config_builder()
-        .proxy(None)
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(4)))
-        .build()
-        .new_agent()
+fn lan_client() -> Result<&'static Client, ()> {
+    static CLIENT: OnceLock<Result<Client, reqwest::Error>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .tls_backend_native()
+                .http1_only()
+                .no_proxy()
+                .redirect(Policy::none())
+                .referer(false)
+                .retry(reqwest::retry::never())
+                .pool_idle_timeout(Duration::from_secs(15))
+                .pool_max_idle_per_host(3)
+                .build()
+        })
+        .as_ref()
+        .map_err(|_| ())
+}
+
+fn read_xml(response: Response, limit: usize) -> io::Result<String> {
+    let mut xml = String::new();
+    response.take(limit as u64 + 1).read_to_string(&mut xml)?;
+    if xml.len() > limit {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
+    }
+    Ok(xml)
 }

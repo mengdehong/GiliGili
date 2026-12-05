@@ -2,8 +2,8 @@ use std::{collections::HashSet, num::NonZeroU64};
 
 pub(super) use app_core::pgc::*;
 use app_core::video::{Relation, TripleOutcome, VideoAccount, Vote};
+use http::{HeaderValue, header};
 use serde::Deserialize;
-use ureq::http::{HeaderValue, header};
 
 use super::{API, Api, Envelope, Flag, RequestError, http_error, image_url, links::Bvid};
 

@@ -17,7 +17,7 @@ use super::{
 
 use serde::Deserialize;
 
-use ureq::http::HeaderValue;
+use http::HeaderValue;
 
 const REGION_KEY: &str = "area";
 const STYLE_KEY: &str = "style_id";

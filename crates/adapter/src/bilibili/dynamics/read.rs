@@ -3,9 +3,9 @@ pub(in crate::bilibili) mod response;
 use std::{collections::HashSet, num::NonZeroU64};
 
 use app_core::dynamics::DynamicRead;
+use http::{HeaderValue, header};
 use serde::Deserialize;
 use serde_json::Value;
-use ureq::http::{HeaderValue, header};
 
 use super::{
     AlbumId, DetailTarget, DynamicId, FEATURES, FeedPage, Page, Person, Post, REFERER, Reaction,

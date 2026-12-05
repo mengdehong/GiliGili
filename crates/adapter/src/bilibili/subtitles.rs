@@ -3,10 +3,10 @@ mod bcc;
 use std::{num::NonZeroU64, time::Duration};
 
 use app_core::subtitles::{OnlineTrack, SubtitleFormat, Subtitles};
+use http::{HeaderValue, header};
 use prost::Message;
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use ureq::http::{HeaderValue, header};
 
 use super::{Api, Envelope, RequestError, SITE, http_error, image_url, links::Bvid};
 use crate::bilibili::network::ResponseRead;

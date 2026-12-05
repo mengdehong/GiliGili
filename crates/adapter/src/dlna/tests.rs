@@ -1,5 +1,6 @@
 use std::{
     convert::Infallible,
+    io::{self, BufRead, BufReader, Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener, TcpStream, UdpSocket},
     sync::mpsc,
     thread,
@@ -67,26 +68,34 @@ fn renderer_discovers_and_plays_media_through_the_session_relay() {
 
     let media = Media {
         referer: REFERER.into(),
-        candidates: ["unavailable", "media.mp4"]
+        candidates: ["unavailable", "encoded", "redirect-loop", "redirect"]
             .into_iter()
             .map(|path| MediaCandidate {
-                url: format!("{fixture}/{path}?sign=fixture-only"),
+                url: format!(
+                    "{}/{path}?sign=fixture-only",
+                    fixture.replacen("http://", "http://fixture-user:fixture-password@", 1)
+                ),
                 audio: None,
             })
             .collect(),
     };
-    let agent = ureq::Agent::config_builder()
-        .proxy(None)
-        .http_status_as_error(false)
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .no_gzip()
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(USER_AGENT)
-        .timeout_global(Some(Duration::from_secs(2)))
         .build()
-        .new_agent();
+        .unwrap();
+    let renderer = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
     let relay = Relay::start(
         device.local.into(),
         device.address,
         media.clone(),
-        agent.clone(),
+        client.clone(),
     )
     .unwrap();
     let uri = relay.uri().to_owned();
@@ -119,38 +128,42 @@ fn renderer_discovers_and_plays_media_through_the_session_relay() {
         ACTIONS[1]
     );
 
-    let head = agent.head(&uri).call().unwrap();
+    let head = renderer.head(&uri).send().unwrap();
     assert_eq!(head.status(), StatusCode::OK);
     assert_eq!(head.headers()["content-length"], "6");
-    let ranged_head = agent
+    let ranged_head = renderer
         .head(&uri)
         .header("Range", "bytes=2-4")
-        .call()
+        .send()
         .unwrap();
     assert_eq!(ranged_head.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(ranged_head.headers()["content-range"], "bytes 2-4/6");
-    let refused_head = agent
+    let refused_head = renderer
         .head(&uri)
         .header("Range", "bytes=10-12")
-        .call()
+        .send()
         .unwrap();
     assert_eq!(refused_head.status(), StatusCode::RANGE_NOT_SATISFIABLE);
     assert_eq!(refused_head.headers()["content-range"], "bytes */6");
-    let mut get = agent.get(&uri).header("Range", "bytes=2-4").call().unwrap();
+    let get = renderer
+        .get(&uri)
+        .header("Range", "bytes=2-4")
+        .send()
+        .unwrap();
     assert_eq!(get.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(get.headers()["content-range"], "bytes 2-4/6");
     assert_eq!(get.headers()["content-length"], "3");
-    assert_eq!(get.body_mut().read_to_string().unwrap(), "cde");
-    let refused = agent
+    assert_eq!(get.text().unwrap(), "cde");
+    let refused = renderer
         .get(&uri)
         .header("Range", "bytes=10-12")
-        .call()
+        .send()
         .unwrap();
     assert_eq!(refused.status(), StatusCode::RANGE_NOT_SATISFIABLE);
     assert_eq!(refused.headers()["content-range"], "bytes */6");
     let wrong_path = Url::parse(&uri).unwrap().join("wrong.mp4").unwrap();
     assert_eq!(
-        agent.get(wrong_path.as_str()).call().unwrap().status(),
+        renderer.get(wrong_path.as_str()).send().unwrap().status(),
         StatusCode::NOT_FOUND
     );
 
@@ -168,15 +181,85 @@ fn renderer_discovers_and_plays_media_through_the_session_relay() {
         other_peer.local.into(),
         other_peer.address,
         media,
-        agent.clone(),
+        client.clone(),
     )
     .unwrap();
     let new_uri = new_relay.uri().to_owned();
-    assert!(agent.get(&new_uri).call().is_err());
+    assert!(renderer.get(&new_uri).send().is_err());
     drop(new_relay);
     assert_listener_closed(&new_uri);
     assert!(events.try_recv().is_err());
     shutdown.send(()).unwrap();
+}
+
+#[test]
+fn closing_relay_closes_an_in_flight_media_body() {
+    let listener = TcpListener::bind((LOOPBACK, 0)).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let origin = thread::spawn(move || {
+        for (range, body, content_range, length) in [
+            ("bytes=0-0", "a", "bytes 0-0/5", 1),
+            ("bytes=1-4", "b", "bytes 1-4/5", 4),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut headers = String::new();
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                headers.push_str(&line);
+            }
+            assert!(
+                headers
+                    .to_ascii_lowercase()
+                    .contains(&format!("\r\nrange: {range}\r\n"))
+            );
+            write!(
+                socket,
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {length}\r\nContent-Range: {content_range}\r\nConnection: close\r\n\r\n{body}"
+            )
+            .unwrap();
+            if length > 1 {
+                let read = socket.read(&mut [0; 1]);
+                assert!(
+                    matches!(read, Ok(0))
+                        || read.is_err_and(|error| error.kind() == io::ErrorKind::ConnectionReset)
+                );
+            }
+        }
+    });
+    let relay = Relay::start(
+        LOOPBACK.into(),
+        LOOPBACK.into(),
+        Media {
+            referer: REFERER.into(),
+            candidates: vec![MediaCandidate { url, audio: None }],
+        },
+        reqwest::Client::builder().no_proxy().build().unwrap(),
+    )
+    .unwrap();
+    let renderer = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+    let mut response = renderer
+        .get(relay.uri())
+        .header("Range", "bytes=1-4")
+        .send()
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    let mut first = [0];
+    response.read_exact(&mut first).unwrap();
+    assert_eq!(&first, b"b");
+    assert!(relay.close());
+    origin.join().unwrap();
 }
 
 fn assert_listener_closed(uri: &str) {
@@ -247,7 +330,29 @@ async fn fixture_reply(
             Response::new(Full::default())
         }
         "/unavailable" => http_reply(403, None, ""),
+        "/encoded" => {
+            let mut response = http_reply(206, Some("bytes 0-0/6"), "x");
+            response
+                .headers_mut()
+                .insert("Content-Encoding", "gzip".parse().unwrap());
+            response
+        }
+        "/redirect-loop" | "/redirect" | "/redirect-again" => {
+            assert!(!request.headers().contains_key("authorization"));
+            assert_eq!(request.headers()["referer"], REFERER);
+            let location = match request.uri().path() {
+                "/redirect-loop" => "/redirect-loop",
+                "/redirect" => "/redirect-again",
+                _ => "/media.mp4?sign=fixture-only",
+            };
+            let mut response = http_reply(307, None, "");
+            response
+                .headers_mut()
+                .insert("Location", location.parse().unwrap());
+            response
+        }
         "/media.mp4" => {
+            assert!(!request.headers().contains_key("authorization"));
             assert_eq!(request.uri().query(), Some("sign=fixture-only"));
             assert_eq!(request.headers()["referer"], REFERER);
             assert_eq!(request.headers()["user-agent"], USER_AGENT);

@@ -16,6 +16,7 @@ futures-util.workspace = true
 hmac.workspace = true
 html5ever.workspace = true
 http.workspace = true
+http-body-util.workspace = true
 httpdate.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
@@ -39,9 +40,5 @@ sha2.workspace = true
 socket2.workspace = true
 tokio.workspace = true
 tokio-tungstenite.workspace = true
-ureq.workspace = true
 url.workspace = true
 uuid.workspace = true
-
-[dev-dependencies]
-http-body-util.workspace = true

@@ -11,7 +11,7 @@ use roxmltree::{Document, Node};
 use socket2::{Domain, Protocol, Socket, Type};
 use url::{Host, Url};
 
-use super::{AV_TRANSPORT, Device, lan_agent};
+use super::{AV_TRANSPORT, Device, REQUEST_TIMEOUT, lan_client, read_xml};
 
 const SEARCH_GROUP: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(239, 255, 255, 250), 1900);
 const SEARCH_WINDOW: Duration = Duration::from_millis(2300);
@@ -160,19 +160,16 @@ fn local_url(url: Url, peer: Ipv4Addr) -> Option<Url> {
 }
 
 fn describe(announcement: &Announcement) -> Result<Vec<Device>, String> {
-    let mut response = lan_agent()
-        .get(announcement.location.as_str())
-        .call()
+    let response = lan_client()
+        .map_err(|_| "无法连接投屏设备。")?
+        .get(announcement.location.clone())
+        .timeout(REQUEST_TIMEOUT)
+        .send()
         .map_err(|_| "无法连接投屏设备。")?;
     if !response.status().is_success() {
         return Err("投屏设备返回了无效的描述。".into());
     }
-    let xml = response
-        .body_mut()
-        .with_config()
-        .limit(512 * 1024)
-        .read_to_string()
-        .map_err(|_| "无法读取投屏设备的描述。")?;
+    let xml = read_xml(response, 512 * 1024).map_err(|_| "无法读取投屏设备的描述。")?;
     parse_description(&xml, announcement).ok_or_else(|| "投屏设备描述无效。".into())
 }
 

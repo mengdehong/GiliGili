@@ -2,8 +2,8 @@ use std::io::{Read, Write};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
+use http::{HeaderValue, header};
 use prost::Message;
-use ureq::http::{HeaderValue, header};
 
 use super::{ConversationId, MessagesClient, session_type, timestamp, unavailable};
 use crate::bilibili::{

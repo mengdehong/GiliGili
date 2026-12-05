@@ -11,7 +11,7 @@ use oxicast::{
 };
 use tokio::runtime::{Builder, Runtime};
 
-use crate::cast_relay::{MIME_TYPE, Relay, cdn_agent};
+use crate::cast_relay::{MIME_TYPE, Relay, cdn_client};
 
 const SEARCH_TIME: Duration = Duration::from_secs(4);
 const CONNECT_TIME: Duration = Duration::from_secs(18);
@@ -46,7 +46,7 @@ impl Session {
             .connect(SocketAddr::new(device.ip, device.port))
             .map_err(|error| format!("无法选择投屏网络接口。{error}"))?;
         let local = socket.local_addr().map_err(|error| error.to_string())?.ip();
-        let relay = Relay::start(local, device.ip, media, cdn_agent())?;
+        let relay = Relay::start(local, device.ip, media, cdn_client()?)?;
         let media = MediaInfo::new(relay.uri(), MIME_TYPE).metadata(MediaMetadata::Generic {
             title: Some(title.to_owned()),
             subtitle: None,

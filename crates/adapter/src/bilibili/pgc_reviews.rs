@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 
 use serde::Deserialize;
 
-use ureq::http::{HeaderValue, header};
+use http::{HeaderValue, header};
 
 use url::Url;
 

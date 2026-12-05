@@ -3,6 +3,7 @@ mod cast;
 mod cast_relay;
 mod chromecast;
 mod dlna;
+mod media_http;
 mod offline;
 
 use app_core::{NetworkPrefs, Remote, cache::ResponseCache};

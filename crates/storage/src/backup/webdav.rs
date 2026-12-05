@@ -1,11 +1,14 @@
 use std::time::Duration;
 
-use app_core::backup::{BackupTransfer, WebDavPrefs};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use ureq::{
-    Agent, Body,
-    http::{HeaderValue, Method, Request, Response, StatusCode, header},
-    tls::{RootCerts, TlsConfig, TlsProvider},
+use app_core::{
+    backup::{BackupTransfer, WebDavPrefs},
+    network::ProxyEnvironment,
+};
+use http::{Method, StatusCode, header};
+use reqwest::{
+    Proxy,
+    blocking::{Client, Response},
+    redirect::Policy,
 };
 use url::Url;
 
@@ -21,7 +24,7 @@ impl BackupTransfer for WebDav {
     fn check(&self, prefs: &WebDavPrefs) -> Result<(), String> {
         let directory = destination(prefs, false)?;
         let method = Method::from_bytes(b"PROPFIND").expect("PROPFIND is an HTTP method");
-        let mut response = request(
+        let response = request(
             prefs,
             method,
             &directory,
@@ -31,7 +34,7 @@ impl BackupTransfer for WebDav {
         if response.status() != StatusCode::MULTI_STATUS {
             return Err("服务器未返回 WebDAV 目录信息。".to_owned());
         }
-        let bytes = read_bounded(response.body_mut().as_reader(), MAX_PROPFIND_BYTES)?;
+        let bytes = read_bounded(response, MAX_PROPFIND_BYTES)?;
         if !is_collection(&bytes) {
             return Err("WebDAV 路径不是可访问的目录。".to_owned());
         }
@@ -52,8 +55,8 @@ impl BackupTransfer for WebDav {
 
     fn download(&self, prefs: &WebDavPrefs) -> Result<Vec<u8>, String> {
         let destination = destination(prefs, true)?;
-        let mut response = request(prefs, Method::GET, &destination, None, &[])?;
-        read_bounded(response.body_mut().as_reader(), MAX_JSON_BYTES)
+        let response = request(prefs, Method::GET, &destination, None, &[])?;
+        read_bounded(response, MAX_JSON_BYTES)
     }
 }
 
@@ -99,21 +102,23 @@ fn request(
     url: &Url,
     content_type: Option<&str>,
     body: &[u8],
-) -> Result<Response<Body>, String> {
-    let tls = TlsConfig::builder()
-        .provider(TlsProvider::NativeTls)
-        .root_certs(RootCerts::PlatformVerifier)
-        .build();
-    let agent = Agent::config_builder()
-        .allow_non_standard_methods(true)
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(15)))
-        .tls_config(tls)
-        .build()
-        .new_agent();
-    let mut request = Request::builder().uri(url.as_str());
-    if method.as_str() == "PROPFIND" {
+) -> Result<Response, String> {
+    let mut client = Client::builder()
+        .tls_backend_native()
+        .http1_only()
+        .no_proxy()
+        .redirect(Policy::none())
+        .referer(false)
+        .retry(reqwest::retry::never());
+    if let Some(proxy) = ProxyEnvironment::resolve(|name| std::env::var(name).ok()) {
+        client = client.proxy(Proxy::custom(move |url| proxy.for_target(url)));
+    }
+    let client = client.build().map_err(|_| "无法连接 WebDAV 服务器。")?;
+    let depth = method.as_str() == "PROPFIND";
+    let mut request = client
+        .request(method, url.clone())
+        .timeout(Duration::from_secs(15));
+    if depth {
         request = request.header("depth", "0");
     }
     if let Some(content_type) = content_type {
@@ -130,17 +135,15 @@ fn request(
         {
             return Err("WebDAV 用户名或密码含无效字符。".to_owned());
         }
-        let encoded = STANDARD.encode(format!("{}:{}", prefs.username, prefs.password));
-        let mut auth = HeaderValue::from_str(&format!("Basic {encoded}"))
-            .expect("base64 output is an HTTP header");
-        auth.set_sensitive(true);
-        request = request.header(header::AUTHORIZATION, auth);
+        request = request.basic_auth(&prefs.username, Some(&prefs.password));
     }
     let request = request
-        .method(method)
-        .body(body)
+        .body(body.to_vec())
+        .build()
         .map_err(|_| INVALID_ADDRESS)?;
-    let response = agent.run(request).map_err(|_| "无法连接 WebDAV 服务器。")?;
+    let response = client
+        .execute(request)
+        .map_err(|_| "无法连接 WebDAV 服务器。")?;
     let status = response.status();
     if !status.is_success() {
         return Err(match status {
@@ -193,4 +196,103 @@ fn is_collection(bytes: &[u8]) -> bool {
                                 .any(|node| node.has_tag_name(("DAV:", "collection")))
                         })
             })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        thread,
+    };
+
+    use super::*;
+
+    #[test]
+    fn propfind_and_backup_requests_keep_credentials_on_the_configured_endpoint() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let prefs = WebDavPrefs {
+            address: format!(
+                "http://ignored:password@{}/dav",
+                listener.local_addr().unwrap()
+            ),
+            username: "user".into(),
+            password: "pw".into(),
+            directory: "my files".into(),
+        };
+        let server = thread::spawn(move || {
+            let collection = r#"<d:multistatus xmlns:d="DAV:"><d:response><d:propstat><d:status>HTTP/1.1 200 OK</d:status><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response></d:multistatus>"#;
+            let backup = r#"{"fixture":true}"#;
+            for (method, status, extra_header, output) in [
+                ("PROPFIND", "207 Multi-Status", "", collection),
+                ("PUT", "204 No Content", "", ""),
+                ("GET", "200 OK", "", backup),
+                ("GET", "302 Found", "Location: /not-the-backup\r\n", ""),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut start = String::new();
+                reader.read_line(&mut start).unwrap();
+                let mut headers = http::HeaderMap::new();
+                loop {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    let (key, value) = line.split_once(':').unwrap();
+                    headers.append(
+                        key.parse::<http::HeaderName>().unwrap(),
+                        value.trim().parse().unwrap(),
+                    );
+                }
+                assert_eq!(headers[header::AUTHORIZATION], "Basic dXNlcjpwdw==");
+                let length = headers
+                    .get(header::CONTENT_LENGTH)
+                    .and_then(|value| value.to_str().ok()?.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let mut input = vec![0; length];
+                reader.read_exact(&mut input).unwrap();
+                let path = "/dav/my%20files/";
+                if method == "PROPFIND" {
+                    assert_eq!(start, format!("{method} {path} HTTP/1.1\r\n"));
+                    assert_eq!(headers["depth"], "0");
+                    assert_eq!(input, PROPFIND_BODY.as_bytes());
+                } else {
+                    assert_eq!(
+                        start,
+                        format!(
+                            "{method} {path}{} HTTP/1.1\r\n",
+                            Format::Settings.filename()
+                        )
+                    );
+                    assert_eq!(
+                        input,
+                        if method == "PUT" {
+                            backup.as_bytes()
+                        } else {
+                            b""
+                        }
+                    );
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\n{extra_header}Content-Length: {}\r\nConnection: close\r\n\r\n{output}",
+                    output.len()
+                )
+                .unwrap();
+            }
+        });
+        WebDav.check(&prefs).unwrap();
+        WebDav.upload(&prefs, br#"{"fixture":true}"#).unwrap();
+        assert_eq!(WebDav.download(&prefs).unwrap(), br#"{"fixture":true}"#);
+        assert_eq!(
+            WebDav.download(&prefs).unwrap_err(),
+            "WebDAV 地址发生重定向，请输入服务器的最终地址。"
+        );
+        server.join().unwrap();
+    }
 }

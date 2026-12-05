@@ -4,9 +4,9 @@ use app_core::segments::{
     Action, Category, CommunitySegment, DEFAULT_SERVER, PgcKind, SegmentSpec, Segments, Vote,
     server_url, valid_user_id,
 };
+use http::header;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use ureq::http::header;
 use url::Url;
 
 use super::{Api, RequestError, links::Bvid};

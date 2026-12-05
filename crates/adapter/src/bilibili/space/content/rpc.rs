@@ -1,7 +1,7 @@
 use std::num::NonZeroU64;
 
+use http::header;
 use prost::Message;
-use ureq::http::header;
 
 use crate::bilibili::network::{BODY_LIMIT, ResponseRead};
 use crate::bilibili::{accounts::Session, api_error, http_error, search::nonempty};

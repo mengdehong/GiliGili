@@ -1,7 +1,7 @@
 use std::num::NonZeroU64;
 
+use http::HeaderValue;
 use serde::{Deserialize, de::IgnoredAny};
-use ureq::http::HeaderValue;
 use url::Url;
 
 use super::{Api, LinkTarget, RequestError, SITE, VideoAccount, image, page_target};

@@ -1,37 +1,38 @@
 use std::{
     convert::Infallible,
-    io::{self, Read},
+    io,
     net::{IpAddr, TcpListener},
-    pin::Pin,
     sync::Arc,
-    task::{Context, Poll},
     thread,
     time::Duration,
 };
 
+use futures_util::stream;
+use http_body_util::{BodyExt, Empty, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{
     Method, Request, Response, StatusCode,
-    body::{Body, Bytes, Frame, Incoming},
+    body::{Bytes, Frame, Incoming},
     header::{self, HeaderValue},
     server::conn::http1,
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use media_core::source::Media;
-use tokio::{
-    runtime,
-    sync::{mpsc, oneshot},
-    task::JoinSet,
-};
-use ureq::{
-    Agent,
-    tls::{RootCerts, TlsConfig, TlsProvider},
-};
+use reqwest::{Client, redirect::Policy};
+use tokio::{runtime, task::JoinSet, time::timeout};
+use url::Url;
 
-use crate::bilibili::USER_AGENT;
+use crate::{
+    bilibili::USER_AGENT,
+    media_http::{environment_proxy, is_identity, is_redirect, media_url, redirect_url},
+};
 
 pub(crate) const CONTENT_FEATURES: &str = "DLNA.ORG_OP=01;DLNA.ORG_CI=0";
 pub(crate) const MIME_TYPE: &str = "video/mp4";
+const MAX_REDIRECTS: usize = 2;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(7);
+const HEADERS_TIMEOUT: Duration = Duration::from_secs(12);
+const READ_TIMEOUT: Duration = Duration::from_secs(8);
 const PROBE_RANGE: HeaderValue = HeaderValue::from_static("bytes=0-0");
 
 pub(crate) struct Relay {
@@ -39,24 +40,26 @@ pub(crate) struct Relay {
     close: async_channel::Sender<()>,
 }
 
-pub(crate) fn cdn_agent() -> Agent {
-    let tls = TlsConfig::builder()
-        .provider(TlsProvider::NativeTls)
-        .root_certs(RootCerts::PlatformVerifier)
-        .build();
-    Agent::config_builder()
+pub(crate) fn cdn_client() -> Result<Client, String> {
+    let mut builder = Client::builder()
+        .tls_backend_native()
+        .http1_only()
         .https_only(true)
-        .tls_config(tls)
         .user_agent(USER_AGENT)
-        .max_redirects(2)
-        .http_status_as_error(false)
-        .timeout_resolve(Some(Duration::from_secs(3)))
-        .timeout_connect(Some(Duration::from_secs(4)))
-        .timeout_recv_response(Some(Duration::from_secs(5)))
-        .timeout_per_read(Some(Duration::from_secs(8)))
-        .timeout_per_write(Some(Duration::from_secs(5)))
+        .no_proxy()
+        .no_gzip()
+        .redirect(Policy::none())
+        .referer(false)
+        .retry(reqwest::retry::never())
+        .connect_timeout(CONNECT_TIMEOUT)
+        .pool_idle_timeout(Duration::from_secs(15))
+        .pool_max_idle_per_host(3);
+    if let Some(proxy) = environment_proxy() {
+        builder = builder.proxy(proxy);
+    }
+    builder
         .build()
-        .new_agent()
+        .map_err(|_| "无法初始化投屏媒体客户端。".into())
 }
 
 impl Relay {
@@ -64,9 +67,20 @@ impl Relay {
         local: IpAddr,
         renderer: IpAddr,
         media: Media,
-        agent: Agent,
+        client: Client,
     ) -> Result<Self, String> {
-        let upstream = Upstream::new(media, agent)?;
+        let runtime = runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(8)
+            .build()
+            .map_err(|_| "无法启动投屏服务。")?;
+        let upstream = match runtime.block_on(Upstream::new(media, client)) {
+            Ok(upstream) => upstream,
+            Err(error) => {
+                runtime.shutdown_background();
+                return Err(error);
+            }
+        };
         let listener =
             TcpListener::bind((local, 0)).map_err(|_| "无法在局域网接口上启动投屏服务。")?;
         let address = listener
@@ -75,11 +89,6 @@ impl Relay {
         listener
             .set_nonblocking(true)
             .map_err(|_| "无法配置投屏服务。")?;
-        let runtime = runtime::Builder::new_current_thread()
-            .enable_all()
-            .max_blocking_threads(8)
-            .build()
-            .map_err(|_| "无法启动投屏服务。")?;
         let listener = {
             let _runtime = runtime.enter();
             tokio::net::TcpListener::from_std(listener).map_err(|_| "无法启动投屏服务。")?
@@ -177,31 +186,26 @@ async fn respond(
         return Ok(response);
     }
     let range = request.headers().get(header::RANGE).cloned();
-    let (send, ready) = oneshot::channel();
-    tokio::task::spawn_blocking(move || {
-        if let Some(response) = upstream.fetch(&method, range.as_ref(), || send.is_closed()) {
-            send_media(response, method, send);
-        }
-    });
-    Ok(ready
+    Ok(upstream
+        .fetch(&method, range.as_ref())
         .await
-        .unwrap_or_else(|_| reply(StatusCode::BAD_GATEWAY)))
+        .unwrap_or_else(|| reply(StatusCode::BAD_GATEWAY)))
 }
 
-fn send_media(
-    remote: Response<ureq::Body>,
-    method: Method,
-    ready: oneshot::Sender<Response<RelayBody>>,
-) {
-    let status = remote.status();
+type RelayBody = UnsyncBoxBody<Bytes, io::Error>;
+
+fn media_response(
+    remote: reqwest::Response,
+    method: &Method,
+    status: StatusCode,
+) -> Response<RelayBody> {
     let mut response = reply(status);
     let headers = response.headers_mut();
     if let Some(range) = remote.headers().get(header::CONTENT_RANGE) {
         headers.insert(header::CONTENT_RANGE, range.clone());
     }
     if status == StatusCode::RANGE_NOT_SATISFIABLE {
-        let _ = ready.send(response);
-        return;
+        return response;
     }
     if let Some(length) = remote.headers().get(header::CONTENT_LENGTH) {
         headers.insert(header::CONTENT_LENGTH, length.clone());
@@ -223,58 +227,21 @@ fn send_media(
         HeaderValue::from_static("Streaming"),
     );
     if method == Method::HEAD {
-        let _ = ready.send(response);
-        return;
+        return response;
     }
-    let (chunks, body) = mpsc::channel(2);
-    *response.body_mut() = RelayBody(Some(body));
-    if ready.send(response).is_err() {
-        return;
-    }
-    let mut reader = remote.into_body().into_reader();
-    let mut buffer = [0; 64 * 1024];
-    while !chunks.is_closed() {
-        match reader.read(&mut buffer) {
-            Ok(0) => return,
-            Ok(size) => {
-                if chunks
-                    .blocking_send(Ok(Frame::data(Bytes::copy_from_slice(&buffer[..size]))))
-                    .is_err()
-                {
-                    return;
-                }
-            }
-            Err(error) => {
-                let _ = chunks.blocking_send(Err(error));
-                return;
-            }
-        }
-    }
-}
-
-struct RelayBody(Option<mpsc::Receiver<Result<Frame<Bytes>, io::Error>>>);
-
-impl Body for RelayBody {
-    type Data = Bytes;
-    type Error = io::Error;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
-        match self.0.as_mut() {
-            Some(chunks) => chunks.poll_recv(cx),
-            None => Poll::Ready(None),
-        }
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.0.is_none()
-    }
+    *response.body_mut() = StreamBody::new(stream::try_unfold(remote, |mut remote| async move {
+        let chunk = timeout(READ_TIMEOUT, remote.chunk())
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+            .map_err(|error| io::Error::other(error.without_url()))?;
+        Ok(chunk.map(|chunk| (Frame::data(chunk), remote)))
+    }))
+    .boxed_unsync();
+    response
 }
 
 fn reply(status: StatusCode) -> Response<RelayBody> {
-    let mut response = Response::new(RelayBody(None));
+    let mut response = Response::new(Empty::new().map_err(|never| match never {}).boxed_unsync());
     *response.status_mut() = status;
     let headers = response.headers_mut();
     headers.insert(
@@ -289,15 +256,15 @@ fn reply(status: StatusCode) -> Response<RelayBody> {
 }
 
 struct Upstream {
-    agent: Agent,
+    client: Client,
     urls: Vec<String>,
     referer: String,
 }
 
 impl Upstream {
-    fn new(media: Media, agent: Agent) -> Result<Self, String> {
+    async fn new(media: Media, client: Client) -> Result<Self, String> {
         let mut upstream = Self {
-            agent,
+            client,
             urls: media
                 .candidates
                 .into_iter()
@@ -306,25 +273,24 @@ impl Upstream {
                 .collect(),
             referer: media.referer,
         };
-        let working = upstream
-            .urls
-            .iter()
-            .position(|url| {
-                upstream
-                    .request(url, &Method::GET, Some(&PROBE_RANGE))
-                    .is_some_and(|response| response.status() == StatusCode::PARTIAL_CONTENT)
-            })
-            .ok_or_else(|| "无法读取可投屏的哔哩哔哩视频流。".to_owned())?;
-        upstream.urls[..=working].rotate_right(1);
-        Ok(upstream)
+        for (index, url) in upstream.urls.iter().enumerate() {
+            if upstream
+                .request(url, &Method::GET, Some(&PROBE_RANGE))
+                .await
+                .is_some_and(|response| response.status() == StatusCode::PARTIAL_CONTENT)
+            {
+                upstream.urls[..=index].rotate_right(1);
+                return Ok(upstream);
+            }
+        }
+        Err("无法读取可投屏的哔哩哔哩视频流。".to_owned())
     }
 
-    fn fetch(
+    async fn fetch(
         &self,
         method: &Method,
         range: Option<&HeaderValue>,
-        cancelled: impl Fn() -> bool,
-    ) -> Option<Response<ureq::Body>> {
+    ) -> Option<Response<RelayBody>> {
         let mut unsatisfiable = None;
         let expected = if range.is_some() {
             StatusCode::PARTIAL_CONTENT
@@ -332,24 +298,21 @@ impl Upstream {
             StatusCode::OK
         };
         for url in &self.urls {
-            if cancelled() {
-                return None;
-            }
-            if let Some(response) = self.request(url, method, range) {
+            if let Some(response) = self.request(url, method, range).await {
                 if response.status() == expected
                     && (method != Method::HEAD
                         || response.headers().contains_key(header::CONTENT_LENGTH))
                 {
-                    return Some(response);
+                    return Some(media_response(response, method, expected));
                 }
                 if response.status() == StatusCode::RANGE_NOT_SATISFIABLE && range.is_some() {
                     unsatisfiable = Some(response);
                 }
             }
             if method == Method::HEAD
-                && !cancelled()
-                && let Some(mut probe) =
-                    self.request(url, &Method::GET, range.or(Some(&PROBE_RANGE)))
+                && let Some(mut probe) = self
+                    .request(url, &Method::GET, range.or(Some(&PROBE_RANGE)))
+                    .await
             {
                 if probe.status() == StatusCode::RANGE_NOT_SATISFIABLE && range.is_some() {
                     unsatisfiable = Some(probe);
@@ -372,31 +335,42 @@ impl Upstream {
                     probe
                         .headers_mut()
                         .insert(header::CONTENT_LENGTH, HeaderValue::from(length));
-                    *probe.status_mut() = StatusCode::OK;
                 }
-                return Some(probe);
+                return Some(media_response(probe, method, expected));
             }
         }
         unsatisfiable
+            .map(|remote| media_response(remote, method, StatusCode::RANGE_NOT_SATISFIABLE))
     }
 
-    fn request(
+    async fn request(
         &self,
         url: &str,
         method: &Method,
         range: Option<&HeaderValue>,
-    ) -> Option<Response<ureq::Body>> {
-        let request = if method == Method::HEAD {
-            self.agent.head(url)
-        } else {
-            self.agent.get(url)
-        };
-        let mut request = request
-            .header(header::REFERER, &self.referer)
-            .header(header::ACCEPT_ENCODING, "identity");
-        if let Some(range) = range {
-            request = request.header(header::RANGE, range);
+    ) -> Option<reqwest::Response> {
+        let mut url = media_url(Url::parse(url).ok()?)?;
+        for hop in 0..=MAX_REDIRECTS {
+            let mut request = self
+                .client
+                .request(method.clone(), url)
+                .header(header::REFERER, &self.referer)
+                .header(header::ACCEPT_ENCODING, "identity");
+            if let Some(range) = range {
+                request = request.header(header::RANGE, range);
+            }
+            let response = timeout(HEADERS_TIMEOUT, request.send()).await.ok()?.ok()?;
+            let status = response.status();
+            if !is_redirect(status) {
+                return (status == StatusCode::RANGE_NOT_SATISFIABLE
+                    || is_identity(response.headers()))
+                .then_some(response);
+            }
+            if hop == MAX_REDIRECTS {
+                return None;
+            }
+            url = redirect_url(response.url(), response.headers())?;
         }
-        request.call().ok()
+        None
     }
 }

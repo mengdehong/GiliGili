@@ -88,3 +88,80 @@ impl ProxyUrl {
         &self.0
     }
 }
+
+pub struct ProxyEnvironment {
+    endpoint: Url,
+    bypass: String,
+}
+
+impl ProxyEnvironment {
+    pub fn resolve(mut read: impl FnMut(&str) -> Option<String>) -> Option<Self> {
+        let endpoint = [
+            "ALL_PROXY",
+            "all_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+        ]
+        .into_iter()
+        .filter_map(&mut read)
+        .find_map(|value| {
+            let uri = value.parse::<http::Uri>().ok()?;
+            uri.authority()?;
+            Some(match uri.scheme_str() {
+                Some("http" | "https") => Url::parse(&value).ok(),
+                None => Url::parse(&format!("http://{value}")).ok(),
+                Some("socks" | "socks4" | "socks4a" | "socks5" | "socks5h") => None,
+                _ => return None,
+            })
+        })??;
+        let bypass = read("NO_PROXY")
+            .or_else(|| read("no_proxy"))
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        Some(Self { endpoint, bypass })
+    }
+
+    pub fn for_target(&self, target: &Url) -> Option<Url> {
+        let host = target.host_str()?.to_ascii_lowercase();
+        (!self.bypass.split(',').any(|pattern| match pattern {
+            "*" => true,
+            s if s.starts_with('*') => host.ends_with(&s[1..]),
+            s if s.starts_with('.') => host.ends_with(s),
+            s if s.ends_with('*') => host.starts_with(&s[..s.len() - 1]),
+            s if s.ends_with('.') => host.starts_with(s),
+            s => host == s,
+        }))
+        .then(|| self.endpoint.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn environment_proxy_uses_first_valid_value_and_honors_host_patterns() {
+        let proxy = ProxyEnvironment::resolve(|name| {
+            match name {
+                "ALL_PROXY" => Some("not a proxy address"),
+                "HTTPS_PROXY" => Some("https://proxy.example:8080"),
+                "HTTP_PROXY" => Some("fallback.example:8081"),
+                "NO_PROXY" => Some("localhost,.LOCAL,internal*"),
+                _ => None,
+            }
+            .map(str::to_owned)
+        })
+        .unwrap();
+        for host in ["localhost", "media.local", "internal.example"] {
+            let target = Url::parse(&format!("https://{host}/video")).unwrap();
+            assert_eq!(proxy.for_target(&target), None);
+        }
+        let target = Url::parse("https://cdn.example/video").unwrap();
+        assert_eq!(
+            proxy.for_target(&target).unwrap().as_str(),
+            "https://proxy.example:8080/"
+        );
+    }
+}

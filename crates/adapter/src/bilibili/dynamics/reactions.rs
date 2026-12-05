@@ -1,8 +1,8 @@
 use std::num::NonZeroU64;
 
 use app_core::dynamics::DynamicReactions;
+use http::header;
 use prost::Message;
-use ureq::http::header;
 
 use super::{DynamicId, Page, Person, Reaction};
 use crate::bilibili::network::ResponseRead;

@@ -1,8 +1,8 @@
 use std::{collections::HashSet, num::NonZeroU64, time::Instant};
 
 use app_core::{Catalog, feed::FeedActions, video::VideoInsights};
+use http::{HeaderValue, header};
 use serde_json::json;
-use ureq::http::{HeaderValue, header};
 
 use super::{
     APP, APP_AGENT, Api, AppFeedback, Card, CardTarget, FeedbackKind, FeedbackReason, RequestError,

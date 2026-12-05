@@ -8,7 +8,7 @@ use chrono::{DateTime, Local};
 use app_core::dynamics::AlbumId;
 use serde_json::{Value, json};
 
-use ureq::http::HeaderValue;
+use http::HeaderValue;
 
 use url::Url;
 

@@ -3,9 +3,9 @@ pub(super) use app_core::space::relations::*;
 
 use std::{num::NonZeroU64, sync::Mutex};
 
+use http::header;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
-use ureq::http::header;
 use url::Url;
 
 use super::{SPACE, SpaceClient, checked, endpoint_url};

@@ -16,7 +16,7 @@ use serde::{
 
 use serde_json::value::RawValue;
 
-use ureq::http::{HeaderValue, header};
+use http::{HeaderValue, header};
 
 use url::Url;
 

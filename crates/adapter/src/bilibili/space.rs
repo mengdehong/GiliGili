@@ -15,8 +15,8 @@ use app_core::{
     },
 };
 
+use http::{HeaderValue, header};
 use serde::de::DeserializeOwned;
-use ureq::http::{HeaderValue, header};
 
 use super::{
     API, Api, Envelope, RequestError, SITE,

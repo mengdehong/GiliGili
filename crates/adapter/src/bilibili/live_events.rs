@@ -14,6 +14,7 @@ use app_core::live_events::{
 use async_channel::{Receiver, Sender};
 use flate2::read::ZlibDecoder;
 use futures_util::{SinkExt, StreamExt};
+use http::{HeaderValue, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
 use tokio::{
@@ -25,7 +26,6 @@ use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async_with_config,
     tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
 };
-use ureq::http::{HeaderValue, header};
 use url::Host;
 
 use super::{Api, LIVE_API, LIVE_SITE, RequestError, USER_AGENT, image_url};

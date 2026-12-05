@@ -5,10 +5,10 @@ use app_core::dynamics::{
     ReservationUpdate, VOTE_OPTIONS, VoteDraft,
 };
 use chrono::Utc;
+use http::HeaderValue;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
-use ureq::http::HeaderValue;
 
 use super::{WireId, comment_account, csrf, unavailable};
 use crate::bilibili::{

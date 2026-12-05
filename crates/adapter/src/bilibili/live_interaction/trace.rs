@@ -2,11 +2,11 @@ use std::{num::NonZeroU64, time::Duration};
 
 use app_core::live_interaction::{PendingTrace, TraceSession};
 use hmac::{Hmac, Mac};
+use http::{HeaderValue, header};
 use md5::Md5;
 use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use sha2::{Sha224, Sha256, Sha384, Sha512};
-use ureq::http::{HeaderValue, header};
 use uuid::Uuid;
 
 use super::{
