@@ -21,7 +21,10 @@ use crate::{APP_ID, APP_NAME};
 pub use geometry::place_x11;
 use geometry::{Placement, Screen};
 #[cfg(target_os = "macos")]
-pub use native_window::{WindowFade, fade_window, hide_immediately};
+pub use native_window::{
+    WindowTransition, activate_for_transition, hide_after_transition, restore_window_opacity,
+    transition_window,
+};
 pub use topmost::set_topmost;
 pub use tray::{TrayCommand, TrayItem};
 

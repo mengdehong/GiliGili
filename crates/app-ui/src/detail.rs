@@ -1812,7 +1812,11 @@ impl Render for DetailView {
                 .size_full()
                 .relative()
                 .bg(rgb(player_color::CANVAS))
-                .on_mouse_move(cx.listener(|view, _, window, cx| view.show_controls(window, cx)))
+                .on_mouse_move(cx.listener(|view, _, window, cx| {
+                    if !window.is_fullscreen_transitioning() {
+                        view.show_controls(window, cx);
+                    }
+                }))
                 .child(pane)
                 .into_any_element();
         }

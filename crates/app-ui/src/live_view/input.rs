@@ -36,8 +36,10 @@ impl LiveView {
         };
         self.close_control_panel();
         self.controls_locked = false;
+        self.controls_visible = false;
         self.controls_hovered = false;
         self.controls_timer.take();
+        self.hint.clear();
         FullscreenMode::toggle(&mut self.fullscreen, mode, window);
         if self.fullscreen.is_some() {
             self.fullscreen_focus = origin;
@@ -48,10 +50,7 @@ impl LiveView {
                 .and_then(|store| store.player_options().ok())
                 .is_some_and(|options| options.long_controls);
             window.focus(&self.focus, cx);
-            self.show_controls(window, cx);
-            self.player_hint("按 Esc 退出全屏", window, cx);
         } else {
-            self.hint.clear();
             window.focus(origin.as_ref().unwrap_or(&self.focus), cx);
         }
         self.sync_pip_menu(window, cx);

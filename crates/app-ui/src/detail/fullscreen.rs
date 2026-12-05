@@ -91,8 +91,6 @@ impl DetailView {
         self.hint.clear();
         if current.is_some() {
             window.focus(&self.focus, cx);
-            self.show_controls(window, cx);
-            self.player_hint("按 Esc 退出全屏", window, cx);
         } else {
             window.focus(origin.as_ref().unwrap_or(&self.focus), cx);
         }
@@ -285,13 +283,16 @@ impl DetailView {
             !self.fullscreen.locked && (self.fullscreen.visible || self.keep_controls(window, cx));
         let keyboard = window.last_input_was_keyboard()
             && window.focused(cx).is_some_and(|focus| focus != self.focus);
-        let presence = chrome::presence("vod-controls", show, keyboard, window, cx);
+        let presence = chrome::fullscreen_presence("vod-controls", show, keyboard, window, cx);
         let mut overlay = div()
             .absolute()
             .bottom_0()
             .left_0()
             .right_0()
             .children(active.and_then(|(status, _)| self.subtitle_overlay(status, window, cx)));
+        if window.is_fullscreen_transitioning() {
+            return overlay;
+        }
         if presence.should_render() {
             overlay = overlay.child(
                 div()
@@ -299,8 +300,10 @@ impl DetailView {
                     .opacity(presence.progress)
                     .block_mouse_except_scroll()
                     .on_hover(cx.listener(|view, hovered, window, cx| {
-                        view.fullscreen.hovered = *hovered;
-                        view.show_controls(window, cx);
+                        if !window.is_fullscreen_transitioning() {
+                            view.fullscreen.hovered = *hovered;
+                            view.show_controls(window, cx);
+                        }
                     }))
                     .child(
                         div()
@@ -403,8 +406,12 @@ impl DetailView {
             "toggle-fullscreen",
             if fullscreen { "collapse" } else { "expand" },
             label,
-            Some(crate::shortcuts::Shortcut::Fullscreen),
+            (!fullscreen).then_some(crate::shortcuts::Shortcut::Fullscreen),
             cx,
+        )
+        .when(
+            fullscreen && self.control_menu.active().is_none(),
+            |button| button.tooltip(chrome::EXIT_FULLSCREEN_TOOLTIP),
         )
         .track_focus(&self.fullscreen_focus)
         .on_click(cx.listener(|view, _, window, cx| view.toggle_fullscreen(window, cx)))

@@ -4,9 +4,12 @@ use gpui_kit::{App, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 #[cfg(target_os = "macos")]
-fn ns_window(
-    window: &Window,
-) -> Option<impl std::ops::Deref<Target = objc2_app_kit::NSWindow> + use<>> {
+use objc2_app_kit::{
+    NSAnimatablePropertyContainer as _, NSAnimationContext, NSWindow, NSWindowAnimationBehavior,
+};
+
+#[cfg(target_os = "macos")]
+fn ns_window(window: &Window) -> Option<impl std::ops::Deref<Target = NSWindow> + use<>> {
     let RawWindowHandle::AppKit(handle) = HasWindowHandle::window_handle(window).ok()?.as_raw()
     else {
         return None;
@@ -27,55 +30,151 @@ pub(super) fn hide(window: &Window, cx: &App) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub fn hide_immediately(window: &Window, cx: &App) {
-    use objc2_app_kit::NSWindowAnimationBehavior;
-
+pub fn hide_after_transition(window: &Window, cx: &App) {
     if let Some(window) = ns_window(window) {
         cx.foreground_executor()
             .spawn(async move {
-                let animation = window.animationBehavior();
-                window.setAnimationBehavior(NSWindowAnimationBehavior::None);
-                window.orderOut(None);
-                window.setAnimationBehavior(animation);
+                without_order_animation(&window, || window.orderOut(None));
+                window.setAlphaValue(1.);
             })
             .detach();
     }
 }
 
 #[cfg(target_os = "macos")]
+pub fn activate_for_transition(window: &Window, duration: std::time::Duration, cx: &App) {
+    let Some(native) = ns_window(window).filter(|_| !cx.reduce_motion() && !duration.is_zero())
+    else {
+        window.activate_window();
+        return;
+    };
+    cx.foreground_executor()
+        .spawn(async move {
+            if !native.isVisible() && !native.isMiniaturized() {
+                native.setAlphaValue(0.);
+                if let Some(view) = native.contentView() {
+                    view.setNeedsDisplay(true);
+                }
+                without_order_animation(&native, || native.makeKeyAndOrderFront(None));
+            } else {
+                native.makeKeyAndOrderFront(None);
+            }
+        })
+        .detach();
+}
+
+#[cfg(target_os = "macos")]
+pub fn restore_window_opacity(window: &Window, cx: &App) {
+    if let Some(window) = ns_window(window) {
+        cx.foreground_executor()
+            .spawn(async move { restore_opacity(&window) })
+            .detach();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn restore_opacity(window: &NSWindow) {
+    let changes = block2::RcBlock::new(|context: std::ptr::NonNull<NSAnimationContext>| {
+        unsafe { context.as_ref() }.setDuration(0.);
+        window.animator().setAlphaValue(1.);
+    });
+    NSAnimationContext::runAnimationGroup(&changes);
+}
+
+#[cfg(target_os = "macos")]
+fn without_order_animation(window: &NSWindow, order: impl FnOnce()) {
+    let animation = window.animationBehavior();
+    window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+    order();
+    window.setAnimationBehavior(animation);
+}
+
+#[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
-pub enum WindowFade {
+pub enum WindowTransition {
     In,
     Out,
 }
 
 #[cfg(target_os = "macos")]
-pub fn fade_window(
+pub fn transition_window(
     window: &Window,
-    fade: WindowFade,
+    parent: Option<&Window>,
+    transition: WindowTransition,
     duration: std::time::Duration,
     cx: &App,
 ) -> gpui_kit::Task<()> {
     use block2::RcBlock;
-    use objc2::{msg_send, runtime::AnyObject};
-    use objc2_app_kit::{NSAnimationContext, NSWindowAnimationBehavior};
-    use objc2_quartz_core::{CAMediaTimingFunction, kCAMediaTimingFunctionEaseOut};
+    use objc2_quartz_core::{
+        CAMediaTimingFunction, kCAMediaTimingFunctionEaseInEaseOut, kCAMediaTimingFunctionEaseOut,
+    };
 
     let window = ns_window(window);
+    let parent = parent.and_then(ns_window);
     let animate = !cx.reduce_motion() && !duration.is_zero();
     cx.foreground_executor().spawn(async move {
+        if matches!(transition, WindowTransition::Out)
+            && (!animate || window.is_none())
+            && let Some(parent) = parent.as_deref()
+        {
+            restore_opacity(parent);
+        }
         let Some(window) = window else { return };
-        let target: f64 = match fade {
-            WindowFade::In => {
-                window.setAnimationBehavior(NSWindowAnimationBehavior::None);
-                window.setAlphaValue(if animate { 0. } else { 1. });
-                window.makeKeyAndOrderFront(None);
-                1.
+        let visible_parent = parent
+            .as_deref()
+            .filter(|parent| parent.isVisible() && !parent.isMiniaturized());
+        let parent_fade = match transition {
+            WindowTransition::In => visible_parent.map(|parent| (parent, 0.)),
+            WindowTransition::Out => parent.as_deref().map(|parent| (parent, 1.)),
+        };
+        let frame = window.frame();
+        let player_frame = (|| {
+            let parent = visible_parent.filter(|_| animate)?;
+            let screen = window.screen()?;
+            if parent.screen()?.frame() != screen.frame() {
+                return None;
             }
-            WindowFade::Out => 0.,
+            let content = parent.contentRectForFrameRect(parent.frame());
+            let visible = screen.visibleFrame();
+            if content.is_empty()
+                || frame.is_empty()
+                || frame.size.width > visible.size.width
+                || frame.size.height > visible.size.height
+            {
+                return None;
+            }
+            let center = content.mid();
+            let min = visible.min();
+            let max = visible.max();
+            let mut player_frame = frame;
+            player_frame.origin.x =
+                (center.x - frame.size.width / 2.).clamp(min.x, max.x - frame.size.width);
+            player_frame.origin.y =
+                (center.y - frame.size.height / 2.).clamp(min.y, max.y - frame.size.height);
+            Some(player_frame)
+        })()
+        .unwrap_or(frame);
+        let travels = player_frame != frame;
+        let (alpha, destination) = match transition {
+            WindowTransition::In => {
+                window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+                window.setAlphaValue(if travels {
+                    0.8
+                } else if animate {
+                    0.
+                } else {
+                    1.
+                });
+                if travels {
+                    window.setFrame_display(player_frame, false);
+                }
+                window.makeKeyAndOrderFront(None);
+                (1., frame)
+            }
+            WindowTransition::Out => (0., player_frame),
         };
         if !animate {
-            window.setAlphaValue(target);
+            window.setAlphaValue(alpha);
             return;
         }
 
@@ -86,12 +185,21 @@ pub fn fade_window(
         let changes = RcBlock::new(|context: std::ptr::NonNull<NSAnimationContext>| {
             let context = unsafe { context.as_ref() };
             context.setDuration(duration.as_secs_f64());
-            let easing =
-                CAMediaTimingFunction::functionWithName(unsafe { kCAMediaTimingFunctionEaseOut });
+            let easing = CAMediaTimingFunction::functionWithName(unsafe {
+                if travels {
+                    kCAMediaTimingFunctionEaseInEaseOut
+                } else {
+                    kCAMediaTimingFunctionEaseOut
+                }
+            });
             context.setTimingFunction(Some(&easing));
-            unsafe {
-                let animator: *mut AnyObject = msg_send![&*window, animator];
-                let _: () = msg_send![animator, setAlphaValue: target];
+            if let Some((parent, alpha)) = parent_fade {
+                parent.animator().setAlphaValue(alpha);
+            }
+            let animator = window.animator();
+            animator.setAlphaValue(alpha);
+            if travels {
+                animator.setFrame_display(destination, false);
             }
         });
         NSAnimationContext::runAnimationGroup_completionHandler(

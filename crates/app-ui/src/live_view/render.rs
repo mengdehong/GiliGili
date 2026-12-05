@@ -107,12 +107,17 @@ impl Render for LiveView {
                 !self.controls_locked && (self.controls_visible || self.keep_controls(window, cx));
             let keyboard = window.last_input_was_keyboard()
                 && window.focused(cx).is_some_and(|focus| focus != self.focus);
-            let fade = player::presence("live-controls", show, keyboard, window, cx);
+            let fade = player::fullscreen_presence("live-controls", show, keyboard, window, cx);
+            let transitioning = window.is_fullscreen_transitioning();
             let content = root
                 .relative()
                 .overflow_hidden()
                 .bg(rgb(color::CANVAS))
-                .on_mouse_move(cx.listener(|view, _, window, cx| view.show_controls(window, cx)))
+                .on_mouse_move(cx.listener(|view, _, window, cx| {
+                    if !window.is_fullscreen_transitioning() {
+                        view.show_controls(window, cx);
+                    }
+                }))
                 .child(self.interactive_stage(available, true, window, cx))
                 .child(
                     div()
@@ -127,13 +132,15 @@ impl Render for LiveView {
                                     .opacity(fade.progress)
                                     .block_mouse_except_scroll()
                                     .on_hover(cx.listener(|view, hovered, window, cx| {
-                                        view.controls_hovered = *hovered;
-                                        view.show_controls(window, cx);
+                                        if !window.is_fullscreen_transitioning() {
+                                            view.controls_hovered = *hovered;
+                                            view.show_controls(window, cx);
+                                        }
                                     }))
                                     .child(self.controls(available, true, palette, cx)),
                             )
                         })
-                        .when(self.controls_locked, |overlay| {
+                        .when(self.controls_locked && !transitioning, |overlay| {
                             overlay.child(
                                 div().flex().justify_end().p_2().child(
                                     player::text_button("live-unlock-controls", "解锁控件", cx)
@@ -144,7 +151,7 @@ impl Render for LiveView {
                             )
                         }),
                 )
-                .when(self.fullscreen_chat, |stage| {
+                .when(self.fullscreen_chat && !transitioning, |stage| {
                     stage.child(
                         div()
                             .absolute()
@@ -757,6 +764,9 @@ impl LiveView {
                         if fullscreen { "退出全屏" } else { "全屏" },
                         cx,
                     )
+                    .when(fullscreen, |button| {
+                        button.tooltip(player::EXIT_FULLSCREEN_TOOLTIP)
+                    })
                     .track_focus(&self.fullscreen_button_focus)
                     .on_click(
                         cx.listener(|view, _, window, cx| view.toggle_fullscreen(window, cx)),

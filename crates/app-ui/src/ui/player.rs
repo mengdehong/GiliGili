@@ -27,6 +27,7 @@ pub(crate) const AUDIO_HEIGHT: f32 = 154.;
 pub(crate) const CONTROL_SIZE: f32 = 32.;
 pub(crate) const VOD_STRIP: f32 = 68.;
 pub(crate) const LIVE_STRIP: f32 = 48.;
+pub(crate) const EXIT_FULLSCREEN_TOOLTIP: &str = "退出全屏  [Esc]";
 const FRAME_RADIUS: f32 = 6.;
 
 pub(crate) fn control_delay(long: bool) -> Duration {
@@ -324,6 +325,19 @@ pub(crate) fn presence(
     Presence::new(id, visible)
         .transition(Transition::new(duration))
         .sample(window, cx)
+}
+
+pub(crate) fn fullscreen_presence(
+    id: &'static str,
+    visible: bool,
+    keyboard: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> PresenceSample {
+    if window.is_fullscreen_transitioning() {
+        return Presence::new(id, false).sample(window, cx);
+    }
+    presence(id, visible, keyboard, window, cx)
 }
 
 #[derive(Default)]

@@ -8,7 +8,10 @@ use gpui_kit::{
 
 use platform::desktop::set_topmost;
 #[cfg(target_os = "macos")]
-use platform::desktop::{WindowFade, fade_window, hide_immediately};
+use platform::desktop::{
+    WindowTransition, activate_for_transition, hide_after_transition, restore_window_opacity,
+    transition_window,
+};
 
 use crate::{
     playback::FrameOutput,
@@ -21,7 +24,7 @@ use super::input::PressedKeys;
 const MIN_SIZE: Size<Pixels> = size(px(250.), px(140.));
 const MARGIN: Pixels = px(24.);
 #[cfg(target_os = "macos")]
-const HANDOFF_DURATION: std::time::Duration = std::time::Duration::from_millis(150);
+const HANDOFF_DURATION: std::time::Duration = std::time::Duration::from_millis(280);
 
 pub(crate) trait PipSource: Sized + 'static {
     fn pip_window(&self) -> &PlayerWindow<Self>;
@@ -111,9 +114,17 @@ struct PipSession<T: PipSource> {
     phase: PipPhase,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg(target_os = "macos")]
+impl<T: PipSource> PipSession<T> {
+    fn is_opening_in(&self, window: AnyWindowHandle) -> bool {
+        matches!(self.phase, PipPhase::Opening(_)) && AnyWindowHandle::from(self.window) == window
+    }
+}
+
+#[derive(Clone, Copy)]
 enum PipPhase {
-    Opening,
+    #[cfg(target_os = "macos")]
+    Opening(Placement),
     Detached,
 }
 
@@ -125,12 +136,12 @@ impl<T: PipSource> PlayerWindow<T> {
     pub(crate) fn shows_placeholder(&self) -> bool {
         self.pip
             .as_ref()
-            .is_some_and(|pip| pip.phase == PipPhase::Detached)
+            .is_some_and(|pip| matches!(pip.phase, PipPhase::Detached))
     }
 
     pub(crate) fn pip_output<'a>(&self, window: &'a Window) -> FrameOutput<'a> {
         if self.pip.as_ref().is_some_and(|pip| {
-            pip.phase == PipPhase::Detached
+            matches!(pip.phase, PipPhase::Detached)
                 && AnyWindowHandle::from(pip.window) == window.window_handle()
         }) {
             FrameOutput::Window(window)
@@ -184,15 +195,8 @@ impl<T: PipSource> PlayerWindow<T> {
                 source.update(cx, |view, cx| {
                     let player_window = view.pip_window_mut();
                     player_window.notice = match opened {
-                        Ok(handle) => {
-                            player_window.pip = Some(PipSession {
-                                window: handle,
-                                phase: if cfg!(target_os = "macos") {
-                                    PipPhase::Opening
-                                } else {
-                                    PipPhase::Detached
-                                },
-                            });
+                        Ok(pip) => {
+                            player_window.pip = Some(pip);
                             if !cfg!(target_os = "macos") && !wayland(cx) {
                                 window.minimize_window();
                             }
@@ -264,7 +268,15 @@ impl<T: PipSource> PlayerWindow<T> {
     pub(crate) fn remove(&mut self, cx: &mut Context<T>) {
         if let Some(pip) = self.pip.take() {
             let _ = pip.window.update(cx, |view, window, cx| {
-                view.remember(window, cx);
+                #[cfg(target_os = "macos")]
+                if matches!(pip.phase, PipPhase::Opening(_)) {
+                    let parent = view.parent;
+                    cx.defer(move |cx| {
+                        let _ =
+                            parent.update(cx, |_, window, cx| restore_window_opacity(window, cx));
+                    });
+                }
+                view.remember(pip.phase, window, cx);
                 window.remove_window();
             });
         }
@@ -318,7 +330,7 @@ impl<T: PipSource> MiniPlayer<T> {
         initial: Size<Pixels>,
         pinned: bool,
         cx: &mut App,
-    ) -> Result<WindowHandle<Self>, String> {
+    ) -> Result<PipSession<T>, String> {
         let saved = cx.try_global::<Placement>().copied();
         let wayland = wayland(cx);
         let display = saved
@@ -451,45 +463,85 @@ impl<T: PipSource> MiniPlayer<T> {
             }
             view
         })
+        .map(|window| PipSession {
+            window,
+            #[cfg(target_os = "macos")]
+            phase: PipPhase::Opening(Placement {
+                display: display.id(),
+                rect,
+            }),
+            #[cfg(not(target_os = "macos"))]
+            phase: PipPhase::Detached,
+        })
         .map_err(|error| error.to_string())
     }
 
-    fn remember(&self, window: &Window, cx: &mut App) {
-        let mut rect = self.overlay.as_ref().map_or_else(
-            || window.inner_window_bounds().get_bounds(),
-            |overlay| overlay.rect,
-        );
-        let display = window
-            .display(cx)
-            .map_or(self.display, |display| display.id());
-        if self.overlay.is_none()
-            && wayland(cx)
-            && let Some(saved) = cx.try_global::<Placement>()
-        {
-            rect.origin = saved.rect.origin;
-        }
-        cx.set_global(Placement { display, rect });
+    fn remember(&self, phase: PipPhase, window: &Window, cx: &mut App) {
+        let placement = match phase {
+            #[cfg(target_os = "macos")]
+            PipPhase::Opening(placement) => placement,
+            PipPhase::Detached => {
+                let mut rect = self.overlay.as_ref().map_or_else(
+                    || window.inner_window_bounds().get_bounds(),
+                    |overlay| overlay.rect,
+                );
+                let display = window
+                    .display(cx)
+                    .map_or(self.display, |display| display.id());
+                if self.overlay.is_none()
+                    && wayland(cx)
+                    && let Some(saved) = cx.try_global::<Placement>()
+                {
+                    rect.origin = saved.rect.origin;
+                }
+                Placement { display, rect }
+            }
+        };
+        cx.set_global(placement);
     }
 
     #[cfg(target_os = "macos")]
     fn appear(&self, window: &mut Window, cx: &mut Context<Self>) {
         let handle = window.window_handle();
         let source = self.source.clone();
+        if !source
+            .read_with(cx, |view, _| {
+                view.pip_window()
+                    .pip
+                    .as_ref()
+                    .is_some_and(|pip| pip.is_opening_in(handle))
+            })
+            .unwrap_or(false)
+        {
+            return;
+        }
         let parent = self.parent;
-        let fade = fade_window(window, WindowFade::In, HANDOFF_DURATION, cx);
+        let transition = parent
+            .update(cx, |_, parent, cx| {
+                transition_window(
+                    window,
+                    Some(parent),
+                    WindowTransition::In,
+                    HANDOFF_DURATION,
+                    cx,
+                )
+            })
+            .unwrap_or_else(|_| {
+                transition_window(window, None, WindowTransition::In, HANDOFF_DURATION, cx)
+            });
         cx.spawn(async move |_, cx| {
-            fade.await;
+            transition.await;
             cx.update(|cx| {
                 let _ = parent.update(cx, |_, window, cx| {
                     let _ = source.update(cx, |view, cx| {
-                        let Some(pip) = view.pip_window_mut().pip.as_mut() else {
-                            return;
-                        };
-                        if AnyWindowHandle::from(pip.window) == handle
-                            && pip.phase == PipPhase::Opening
+                        if let Some(pip) = view
+                            .pip_window_mut()
+                            .pip
+                            .as_mut()
+                            .filter(|pip| pip.is_opening_in(handle))
                         {
                             pip.phase = PipPhase::Detached;
-                            hide_immediately(window, cx);
+                            hide_after_transition(window, cx);
                             cx.notify();
                         }
                     });
@@ -501,65 +553,90 @@ impl<T: PipSource> MiniPlayer<T> {
 
     fn leave(&self, window: &mut Window, cx: &mut Context<Self>) {
         let closing = window.window_handle();
-        let restored = self.source.update(cx, |view, cx| {
+        let Ok(Some(phase)) = self.source.update(cx, |view, cx| {
             let player = view.pip_window_mut();
-            if !player
+            let phase = player
                 .pip
                 .as_ref()
-                .is_some_and(|pip| AnyWindowHandle::from(pip.window) == closing)
-            {
-                return false;
-            }
+                .filter(|pip| AnyWindowHandle::from(pip.window) == closing)?
+                .phase;
             player.pip = None;
             view.pip_cancel_input(cx);
             cx.notify();
-            true
-        });
-        if !restored.unwrap_or(false) {
+            Some(phase)
+        }) else {
             window.remove_window();
             return;
-        }
-        self.remember(window, cx);
+        };
+        self.remember(phase, window, cx);
         let parent = self.parent;
         let source = self.source.clone();
         cx.defer(move |cx| {
-            let fade = parent
+            let transitioning = parent
                 .update(cx, |_, window, cx| {
-                    if let Some(source) = source.upgrade() {
-                        let source = source.read(cx);
-                        source.pip_changed(window, cx);
-                        if source.playback_page_visible() {
-                            let focus = source.pip_focus().clone();
+                    if let Some(view) = source.upgrade() {
+                        let view = view.read(cx);
+                        view.pip_changed(window, cx);
+                        #[cfg(target_os = "macos")]
+                        if view.pip_window().in_pip() {
+                            return false;
+                        }
+                        if view.playback_page_visible() {
+                            let focus = view.pip_focus().clone();
+                            #[cfg(not(target_os = "macos"))]
                             window.activate_window();
                             window.focus(&focus, cx);
                             #[cfg(target_os = "macos")]
                             {
-                                ui::after_next_draw(window, move |_, cx| Self::retire(closing, cx));
+                                activate_for_transition(window, HANDOFF_DURATION, cx);
+                                ui::after_next_draw(window, move |parent, cx| {
+                                    Self::retire(closing, parent, &source, cx);
+                                });
                                 return true;
                             }
                         }
                     }
+                    #[cfg(target_os = "macos")]
+                    if matches!(phase, PipPhase::Opening(_)) {
+                        restore_window_opacity(window, cx);
+                    }
                     false
                 })
                 .unwrap_or(false);
-            if !fade {
+            if !transitioning {
                 let _ = closing.update(cx, |_, window, _| window.remove_window());
             }
         });
     }
 
     #[cfg(target_os = "macos")]
-    fn retire(closing: AnyWindowHandle, cx: &mut App) {
-        let _ = closing.update(cx, |_, window, cx| {
-            let fade = fade_window(window, WindowFade::Out, HANDOFF_DURATION, cx);
-            cx.spawn(async move |cx| {
-                fade.await;
-                cx.update(|cx| {
-                    let _ = closing.update(cx, |_, window, _| window.remove_window());
-                });
-            })
-            .detach();
-        });
+    fn retire(closing: AnyWindowHandle, parent: &Window, source: &WeakEntity<T>, cx: &mut App) {
+        if source
+            .read_with(cx, |view, _| view.pip_window().in_pip())
+            .unwrap_or(false)
+        {
+            let _ = closing.update(cx, |_, window, _| window.remove_window());
+            return;
+        }
+        let Ok(transition) = closing.update(cx, |_, window, cx| {
+            transition_window(
+                window,
+                Some(parent),
+                WindowTransition::Out,
+                HANDOFF_DURATION,
+                cx,
+            )
+        }) else {
+            restore_window_opacity(parent, cx);
+            return;
+        };
+        cx.spawn(async move |cx| {
+            transition.await;
+            cx.update(|cx| {
+                let _ = closing.update(cx, |_, window, _| window.remove_window());
+            });
+        })
+        .detach();
     }
 
     fn player_focus_lost(&mut self, cx: &mut Context<Self>) {
@@ -648,16 +725,13 @@ impl<T: PipSource> MiniPlayer<T> {
     fn toggle_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pinned = !self.pinned;
         if wayland(cx) {
-            self.remember(window, cx);
+            self.remember(PipPhase::Detached, window, cx);
             let initial = cx.global::<Placement>().rect.size;
             self.notice = match self.parent.update(cx, |_, parent, cx| {
                 let source = self.source.upgrade().ok_or("播放器已关闭。")?;
-                let handle = Self::open(&source, parent, initial, pinned, cx)?;
+                let pip = Self::open(&source, parent, initial, pinned, cx)?;
                 source.update(cx, |view, cx| {
-                    view.pip_window_mut().pip = Some(PipSession {
-                        window: handle,
-                        phase: PipPhase::Detached,
-                    });
+                    view.pip_window_mut().pip = Some(pip);
                     cx.notify();
                 });
                 Ok::<_, String>(())
