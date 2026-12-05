@@ -3,15 +3,14 @@ use std::rc::{Rc, Weak};
 use app_core::feed::{WeeklyIssue, WeeklyIssueDates};
 use chrono::Datelike;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Entity, Focusable, RenderOnce, ScrollStrategy, SharedString,
-    Subscription, Task, WeakEntity, Window,
+    Anchor, AnyElement, App, Context, RenderOnce, SharedString, WeakEntity, Window,
     assets::IconName,
     component::{
-        ActiveTheme, Disableable, Icon, IndexPath, Sizable,
+        ActiveTheme, Disableable, Icon, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
-        list::{List, ListDelegate, ListEvent, ListItem, ListState},
+        list::ListItem,
         popover::Popover,
-        searchable_list::{SearchableListDelegate, SearchableListItem, SearchableVec},
+        searchable_list::SearchableListItem,
     },
     div,
     prelude::*,
@@ -19,7 +18,11 @@ use gpui_kit::{
 };
 
 use super::{MainView, PageState, Popular, Read};
-use crate::ui::{Palette, tabular_numbers};
+use crate::ui::{
+    Palette,
+    search_picker::{self, DismissOnConfirm},
+    tabular_numbers,
+};
 
 impl MainView {
     pub(super) fn weekly_controls(
@@ -160,82 +163,41 @@ impl RenderOnce for WeeklyPicker {
                 }
             })
             .content(move |_, window, cx| {
-                let popover = cx.weak_entity();
-                let picker = window.use_keyed_state("weekly-issue-options", cx, |window, cx| {
-                    let items = self
-                        .issues
-                        .iter()
-                        .cloned()
-                        .map(IssueOption)
-                        .collect::<Vec<_>>();
-                    let list = cx.new(|cx| {
-                        let mut list = ListState::new(
-                            IssueOptions {
-                                items: SearchableVec::new(items),
-                                current: self.issues[self.selected].number,
-                                palette,
+                let view = self.view.clone();
+                let visit = self.visit.clone();
+                search_picker::list(
+                    "weekly-issue-options",
+                    window,
+                    cx,
+                    || {
+                        let current = self.issues[self.selected].number;
+                        search_picker::Options {
+                            items: self.issues.iter().cloned().map(IssueOption).collect(),
+                            render_row: move |_, option: &IssueOption| {
+                                issue_row(option, current, palette)
                             },
-                            window,
-                            cx,
-                        )
-                        .searchable(true);
-                        list.scroll_to_item(
-                            IndexPath::new(self.selected),
-                            ScrollStrategy::Top,
-                            window,
-                            cx,
-                        );
-                        list
-                    });
-                    let focus = list.read(cx).focus_handle(cx);
-                    let open = popover.clone();
-                    window.on_next_frame(move |window, cx| {
-                        if open
-                            .upgrade()
-                            .is_some_and(|popover| popover.read(cx).is_open())
-                        {
-                            window.focus(&focus, cx);
+                            first_visible: Some(self.selected),
+                            empty_label: "未找到匹配的期数",
+                            empty_color: Some(rgb(palette.muted).into()),
+                            dismiss: DismissOnConfirm::BeforeSelection,
                         }
-                    });
-                    let view = self.view.clone();
-                    let visit = self.visit.clone();
-                    let subscription =
-                        window.subscribe(&list, cx, move |list, event, window, cx| {
-                            let ListEvent::Confirm(index) = event else {
-                                return;
-                            };
-                            let Some(IssueOption(issue)) =
-                                list.read(cx).delegate().items.item(*index)
-                            else {
-                                return;
-                            };
-                            let number = issue.number;
-                            let _ = popover.update(cx, |popover, cx| popover.dismiss(window, cx));
-                            let _ = view.update(cx, |view, cx| {
-                                if let Some(page) = view.active_page(&visit)
-                                    && page.feed().borrow().popular == Popular::Weekly
-                                {
-                                    view.select_weekly(number, cx);
-                                }
-                            });
+                    },
+                    move |number, cx| {
+                        let _ = view.update(cx, |view, cx| {
+                            if let Some(page) = view.active_page(&visit)
+                                && page.feed().borrow().popular == Popular::Weekly
+                            {
+                                view.select_weekly(number, cx);
+                            }
                         });
-                    IssueList {
-                        list,
-                        _subscription: subscription,
-                    }
-                });
-                List::new(&picker.read(cx).list)
-                    .w(rems(18.))
-                    .max_h(rems(20.))
-                    .small()
-                    .search_placeholder("搜索期数或年份…")
+                    },
+                )
+                .w(rems(18.))
+                .max_h(rems(20.))
+                .small()
+                .search_placeholder("搜索期数或年份…")
             })
     }
-}
-
-struct IssueList {
-    list: Entity<ListState<IssueOptions>>,
-    _subscription: Subscription,
 }
 
 #[derive(Clone)]
@@ -266,94 +228,47 @@ impl SearchableListItem for IssueOption {
     }
 }
 
-struct IssueOptions {
-    items: SearchableVec<IssueOption>,
-    current: u32,
-    palette: Palette,
-}
-
-impl ListDelegate for IssueOptions {
-    type Item = ListItem;
-
-    fn items_count(&self, section: usize, _: &App) -> usize {
-        self.items.items_count(section)
-    }
-
-    fn render_item(
-        &mut self,
-        index: IndexPath,
-        _: &mut Window,
-        _: &mut Context<ListState<Self>>,
-    ) -> Option<ListItem> {
-        let option = self.items.item(index)?;
-        let issue = &option.0;
-        let current = issue.number == self.current;
-        let accent = rgb(self.palette.accent);
-        let date = match &issue.dates {
-            Some(dates) => format!("{} · {}", dates.start.format("%Y"), date_range(dates)),
-            None => issue.name.clone(),
-        };
-        Some(
-            ListItem::new(issue.number as usize)
-                .h(rems(32. / 14.))
-                .px_2()
-                .rounded_sm()
-                .text_sm()
-                .font_features(tabular_numbers())
-                .accessibility_label(option.title())
-                .when(current, |row| row.bg(accent.opacity(0.1)))
+fn issue_row(option: &IssueOption, current: u32, palette: Palette) -> ListItem {
+    let issue = &option.0;
+    let current = issue.number == current;
+    let accent = rgb(palette.accent);
+    let date = match &issue.dates {
+        Some(dates) => format!("{} · {}", dates.start.format("%Y"), date_range(dates)),
+        None => issue.name.clone(),
+    };
+    ListItem::new(issue.number as usize)
+        .h(rems(32. / 14.))
+        .px_2()
+        .rounded_sm()
+        .text_sm()
+        .font_features(tabular_numbers())
+        .accessibility_label(option.title())
+        .when(current, |row| row.bg(accent.opacity(0.1)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_none().child(issue_label(issue.number)))
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .text_right()
+                        .text_color(rgb(palette.muted))
+                        .child(date),
+                )
                 .child(
                     div()
                         .flex()
+                        .w_4()
                         .items_center()
-                        .gap_2()
-                        .child(div().flex_none().child(issue_label(issue.number)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .truncate()
-                                .text_right()
-                                .text_color(rgb(self.palette.muted))
-                                .child(date),
-                        )
-                        .child(div().flex().w_4().items_center().justify_center().when(
-                            current,
-                            |check| {
-                                check.child(Icon::new(IconName::Check).small().text_color(accent))
-                            },
-                        )),
+                        .justify_center()
+                        .when(current, |check| {
+                            check.child(Icon::new(IconName::Check).small().text_color(accent))
+                        }),
                 ),
         )
-    }
-
-    fn render_empty(
-        &mut self,
-        _: &mut Window,
-        _: &mut Context<ListState<Self>>,
-    ) -> impl IntoElement {
-        div()
-            .p_3()
-            .text_sm()
-            .text_color(rgb(self.palette.muted))
-            .child("未找到匹配的期数")
-    }
-
-    fn perform_search(
-        &mut self,
-        query: &str,
-        window: &mut Window,
-        cx: &mut Context<ListState<Self>>,
-    ) -> Task<()> {
-        self.items.perform_search(query, window, cx)
-    }
-
-    fn set_selected_index(
-        &mut self,
-        _: Option<IndexPath>,
-        _: &mut Window,
-        _: &mut Context<ListState<Self>>,
-    ) {
-    }
 }
 
 fn issue_label(number: u32) -> String {
