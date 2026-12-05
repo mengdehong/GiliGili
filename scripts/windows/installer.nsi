@@ -4,6 +4,12 @@ Unicode true
 
 !define APP_EXE "giligili.exe"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
+!define CLASSES_KEY "Software\Classes"
+!define VIDEO_PROG_ID "GiliGili.Video"
+!define VIDEO_CLASS_KEY "${CLASSES_KEY}\${VIDEO_PROG_ID}"
+!define BILIBILI_PROTOCOL_KEY "${CLASSES_KEY}\bilibili"
+!define SHCNE_ASSOCCHANGED 0x08000000
+!define SHCNF_IDLIST 0
 
 Name "${APP_NAME}"
 OutFile "${OUTPUT_PATH}"
@@ -45,6 +51,13 @@ UninstPage instfiles
     !insertmacro ${Action} "${MPV_DIR}" "libmpv-2.dll"
     !insertmacro ${Action} "${VULKAN_DIR}" "vulkan-1.dll"
     !insertmacro ${Action} "${APP_DIR}" "${APP_EXE}"
+!macroend
+
+!macro RemoveAssociationCommand Key
+    DeleteRegValue HKCU "${Key}\shell\open\command" ""
+    DeleteRegKey /ifempty HKCU "${Key}\shell\open\command"
+    DeleteRegKey /ifempty HKCU "${Key}\shell\open"
+    DeleteRegKey /ifempty HKCU "${Key}\shell"
 !macroend
 
 Function .onInit
@@ -89,6 +102,38 @@ Function .onInstFailed
     ${EndIf}
 FunctionEnd
 
+Function un.RemoveAssociations
+    ReadRegStr $0 HKCU "${VIDEO_CLASS_KEY}\shell\open\command" ""
+    ${If} $0 == '"$INSTDIR\${APP_EXE}" --open-file "%1"'
+        StrCpy $1 0
+        ${Do}
+            EnumRegKey $2 HKCU "${CLASSES_KEY}" $1
+            ${If} $2 == ""
+                ${ExitDo}
+            ${EndIf}
+            StrCpy $3 $2 1
+            ${If} $3 == "."
+                DeleteRegValue HKCU "${CLASSES_KEY}\$2\OpenWithProgids" "${VIDEO_PROG_ID}"
+            ${EndIf}
+            IntOp $1 $1 + 1
+        ${Loop}
+        !insertmacro RemoveAssociationCommand "${VIDEO_CLASS_KEY}"
+        DeleteRegValue HKCU "${VIDEO_CLASS_KEY}" ""
+        DeleteRegValue HKCU "${VIDEO_CLASS_KEY}" "FriendlyTypeName"
+        DeleteRegKey /ifempty HKCU "${VIDEO_CLASS_KEY}"
+    ${EndIf}
+
+    ReadRegStr $0 HKCU "${BILIBILI_PROTOCOL_KEY}\shell\open\command" ""
+    ${If} $0 == '"$INSTDIR\${APP_EXE}" "%1"'
+        !insertmacro RemoveAssociationCommand "${BILIBILI_PROTOCOL_KEY}"
+        DeleteRegValue HKCU "${BILIBILI_PROTOCOL_KEY}" ""
+        DeleteRegValue HKCU "${BILIBILI_PROTOCOL_KEY}" "URL Protocol"
+        DeleteRegKey /ifempty HKCU "${BILIBILI_PROTOCOL_KEY}"
+    ${EndIf}
+
+    System::Call 'shell32::SHChangeNotify(i ${SHCNE_ASSOCCHANGED}, i ${SHCNF_IDLIST}, p 0, p 0)'
+FunctionEnd
+
 Section
     SetOutPath "$INSTDIR"
     !insertmacro Payload InstallPayloadFile
@@ -108,6 +153,7 @@ SectionEnd
 Section "Uninstall"
     SetOutPath "$TEMP"
     !insertmacro Payload RemovePayloadFile
+    Call un.RemoveAssociations
     Delete "$INSTDIR\Uninstall.exe"
     RMDir "$INSTDIR"
     Delete "$SMPROGRAMS\${APP_NAME}.lnk"
