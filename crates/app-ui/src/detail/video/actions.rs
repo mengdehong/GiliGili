@@ -1,10 +1,7 @@
 mod reactions;
 
 use gpui_kit::component::Disableable;
-use std::{
-    num::NonZeroU64,
-    time::{Duration, Instant},
-};
+use std::{num::NonZeroU64, time::Duration};
 
 use app_core::{
     Application, RequestError,
@@ -14,7 +11,7 @@ use app_core::{
     video::{CoinAmount, Relation, VideoAccount, VideoStats, VideoTarget, Vote, VoteAction},
 };
 use gpui_kit::{
-    AnyElement, Context, Task, Window, canvas,
+    AnyElement, Context, Task, Window,
     component::{
         ActiveTheme, Icon, WindowExt,
         button::Button,
@@ -91,7 +88,6 @@ pub(super) struct ActionState {
     confirmation: Option<ReactionConfirmation>,
     confirmation_id: usize,
     confirmation_timer: Option<Task<()>>,
-    vote_confirmation: Option<(VoteAction, Instant)>,
     reactions: ReactionState,
 }
 
@@ -224,7 +220,7 @@ impl Change {
                 api.video_actions()
                     .set_video_vote(target, account, action)?;
                 relation.vote = action.vote();
-                Some(Feedback::Vote(action))
+                None
             }
             Self::Coin { amount, also_like } => {
                 let liked = api
@@ -357,7 +353,6 @@ struct Receipt {
 
 enum Feedback {
     Coin(CoinAmount),
-    Vote(VoteAction),
     Triple(TripleFeedback),
     Reaction(String),
     Toast(String),
@@ -647,13 +642,6 @@ impl DetailView {
                                     view.confirm_reaction(Some(message), cx)
                                 }
                                 Feedback::Toast(message) => window.push_notification(message, cx),
-                                Feedback::Vote(
-                                    action @ (VoteAction::Dislike | VoteAction::Undislike),
-                                ) => {
-                                    view.tools.actions.vote_confirmation =
-                                        Some((action, Instant::now()));
-                                }
-                                Feedback::Vote(_) => {}
                                 Feedback::Triple(feedback) => {
                                     window.push_notification(
                                         Notification::success(feedback.message())
@@ -690,28 +678,6 @@ impl DetailView {
         cx.notify();
     }
 
-    fn vote_confirmation(&self, cx: &Context<Self>) -> Option<gpui_kit::Div> {
-        const DURATION: Duration = Duration::from_millis(260);
-        let (_, at) = self.tools.actions.vote_confirmation?;
-        let elapsed = at.elapsed();
-        if cx.reduce_motion() || elapsed >= DURATION {
-            return None;
-        }
-        let opacity = 0.22 * (1. - elapsed.as_secs_f32() / DURATION.as_secs_f32());
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .rounded_full()
-                .bg(rgb(self.palette.accent))
-                .opacity(opacity)
-                .child(canvas(
-                    |_, _, _| {},
-                    |_, _, window, _| window.request_animation_frame(),
-                )),
-        )
-    }
-
     pub(in crate::detail) fn dislike_button(&self, cx: &Context<Self>) -> Option<Button> {
         self.video_target()?;
         if self.season.is_some() {
@@ -732,7 +698,6 @@ impl DetailView {
                 button.text_color(cx.theme().secondary_foreground)
             })
             .toggled(disliked)
-            .children(self.vote_confirmation(cx))
             .on_click(cx.listener(|view, _, window, cx| {
                 view.run_video_change(Change::ToggleDislike, window, cx);
             })),
