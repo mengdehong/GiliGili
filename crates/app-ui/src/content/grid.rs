@@ -25,6 +25,10 @@ impl CardGrid {
         Self::fit(width, settings.home_card_width, settings)
     }
 
+    pub(crate) fn pgc(width: f32, settings: &Settings) -> Self {
+        Self::fit(width, 170, settings)
+    }
+
     pub(crate) fn list(width: f32, settings: &Settings) -> Self {
         Self::fit(width, settings.list_card_width, settings)
     }
@@ -103,22 +107,35 @@ impl CardGrid {
 pub(crate) struct BrowseCardLayout {
     pub(crate) cover: Pixels,
     pub(crate) gap: Pixels,
+    pub(crate) metadata_gap: Pixels,
     pub(crate) title: Pixels,
     pub(crate) metadata: Pixels,
 }
 
 impl BrowseCardLayout {
     pub(crate) fn new(cover_height: f32, scale: f32, window: &Window) -> Self {
+        let gap = window.pixel_snap(px(6. * scale));
         Self {
             cover: window.pixel_snap(px(cover_height)),
-            gap: window.pixel_snap(px(6. * scale)),
+            gap,
+            metadata_gap: gap,
             title: window.pixel_snap(px(44. * scale)),
             metadata: window.pixel_snap(px(18. * scale)),
         }
     }
 
+    pub(crate) fn compact_poster(cover_height: f32, scale: f32, window: &Window) -> Self {
+        Self {
+            cover: window.pixel_snap(px(cover_height)),
+            gap: window.pixel_snap(px(8. * scale)),
+            metadata_gap: window.pixel_snap(px(4. * scale)),
+            title: window.pixel_snap(px(20. * scale)),
+            metadata: window.pixel_snap(px(18. * scale)),
+        }
+    }
+
     pub(crate) fn height(self) -> Pixels {
-        self.cover + self.gap * 2. + self.title + self.metadata
+        self.cover + self.gap + self.title + self.metadata_gap + self.metadata
     }
 }
 

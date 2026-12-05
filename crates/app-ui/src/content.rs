@@ -217,14 +217,24 @@ impl MainView {
             page,
             Page::Home(_) | Page::Section(Destination::Anime | Destination::Live)
         );
-        let pane = browse.then(|| BrowsePane::new(width, &self.settings));
+        let pgc = matches!(
+            page,
+            Page::Home(HomeTab::Film) | Page::Section(Destination::Anime)
+        );
+        let pane = (browse && !pgc).then(|| BrowsePane::new(width, &self.settings));
         let can_resize =
             pane.is_some_and(BrowsePane::can_resize) && self.browse_resize_available(window, cx);
         if !can_resize {
             self.cancel_browse_resize();
         }
         let inner = pane.map_or(inner, |pane| self.browse_resize.width(pane, &self.settings));
-        let grid = browse.then(|| CardGrid::browse(inner, &self.settings));
+        let grid = browse.then(|| {
+            if pgc {
+                CardGrid::pgc(inner, &self.settings)
+            } else {
+                CardGrid::browse(inner, &self.settings)
+            }
+        });
         let body = match (page, grid) {
             (Page::Home(tab), Some(grid)) => {
                 self.home(tab, grid, palette, window, cx).into_any_element()

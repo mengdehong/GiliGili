@@ -27,7 +27,7 @@ use gpui_kit::{
     px, rgb,
 };
 
-use super::{Destination, HomeTab, Page, PrimaryNavigationPosition, Route, SidebarSlot};
+use super::{Destination, Page, PrimaryNavigationPosition, Route, SidebarSlot};
 use crate::{
     Back, Forward, MainView, NavigatePrimary, Search,
     account_view::{self, AccountChanges, AccountView},
@@ -684,7 +684,7 @@ impl MainView {
                 })
                 .collect(),
             Route::List(Page::Section(Destination::Live), _) => self.live_toolbar_tabs(cx),
-            Route::List(Page::Section(Destination::Anime), _) => self.anime_toolbar_tabs(cx),
+            Route::List(Page::Section(Destination::Anime), _) => self.anime_shortcut_tabs(cx),
             Route::Dynamics { view, .. } => view.read(cx).toolbar_tabs(view),
             _ => Vec::new(),
         }
@@ -779,13 +779,13 @@ impl MainView {
                     .on_click(cx.listener(|view, _, window, cx| view.open_search(window, cx))),
             ));
         }
-        let tabs = self.toolbar_tabs(cx);
+        let tabs = if matches!(route, Route::List(Page::Section(Destination::Anime), _)) {
+            Vec::new()
+        } else {
+            self.toolbar_tabs(cx)
+        };
         match route {
-            Route::List(Page::Home(tab), state) => {
-                let tab = *tab;
-                if tab == HomeTab::Film {
-                    actions.push(self.film_mode_menu(cx));
-                }
+            Route::List(Page::Home(_), state) => {
                 if self.settings.home_refresh
                     && (!self.settings.hide_top_on_scroll || !state.chrome_hidden.get())
                 {
@@ -1182,7 +1182,7 @@ impl ToolbarTab {
     }
 }
 
-pub(crate) fn toolbar_tabs_menu(
+fn toolbar_tabs_menu(
     id: &'static str,
     tabs: Vec<ToolbarTab>,
     tooltip: &'static str,

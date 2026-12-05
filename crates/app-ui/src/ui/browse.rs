@@ -19,10 +19,12 @@ use super::Palette;
 
 const ROW_HEIGHT: Rems = rems(32. / 14.);
 const CONTROL_HEIGHT: Rems = rems(2.);
+const SCROLL_ARROW_WIDTH: Rems = rems(1.25);
 
 pub(crate) enum SubTabAlignment {
     Start,
     Center,
+    End,
 }
 
 pub(crate) fn sub_tab_bar(
@@ -36,7 +38,16 @@ pub(crate) fn sub_tab_bar(
         if tab.selected {
             selected_item = Some(index);
         }
-        tab.element.selected(tab.selected)
+        let element = tab.element.selected(tab.selected);
+        match tab.divider {
+            Some(divider) => div()
+                .flex()
+                .items_center()
+                .child(divider)
+                .child(element)
+                .into_any_element(),
+            None => element.into_any_element(),
+        }
     });
     let mut strip = ScrollStrip::new(id, tabs, palette, alignment);
     strip.selected_item = selected_item;
@@ -46,9 +57,15 @@ pub(crate) fn sub_tab_bar(
 pub(crate) struct SubTab {
     element: Tab,
     selected: bool,
+    divider: Option<gpui_kit::Div>,
 }
 
 impl SubTab {
+    pub(crate) fn with_leading_divider(mut self, palette: Palette) -> Self {
+        self.divider = Some(div().h(rems(1.25)).w(px(1.)).mx_1().bg(rgb(palette.border)));
+        self
+    }
+
     pub(crate) fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -89,7 +106,11 @@ pub(crate) fn sub_tab(
         .focus_visible(move |tab| tab.border_color(foreground))
         .children(icon.map(|icon| Icon::new(icon).size(rems(1.))))
         .child(label);
-    SubTab { element, selected }
+    SubTab {
+        element,
+        selected,
+        divider: None,
+    }
 }
 
 enum FilterLayout {
@@ -109,7 +130,7 @@ impl FilterBar {
         Self::new(FilterLayout::Wrap)
     }
 
-    pub(crate) fn scrolling(id: &'static str, palette: Palette) -> Self {
+    pub(crate) fn scrolling_to_end(id: &'static str, palette: Palette) -> Self {
         Self::new(FilterLayout::Scroll { id, palette })
     }
 
@@ -147,23 +168,12 @@ impl RenderOnce for FilterBar {
                 .flex_wrap()
                 .children(self.filters)
                 .children(self.actions),
-            FilterLayout::Scroll { id, palette } => bar
-                .flex_none()
-                .min_w_0()
-                .child(ScrollStrip::new(
-                    id,
-                    self.filters,
-                    palette,
-                    SubTabAlignment::Start,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_1()
-                        .children(self.actions),
-                ),
+            FilterLayout::Scroll { id, palette } => bar.min_w_0().child(ScrollStrip::new(
+                id,
+                self.filters.into_iter().chain(self.actions),
+                palette,
+                SubTabAlignment::End,
+            )),
         }
     }
 }
@@ -284,6 +294,7 @@ struct StripScroll {
     handle: ScrollHandle,
     keyboard_item: Cell<Option<usize>>,
     selected_item: Cell<Option<usize>>,
+    viewport_width: Cell<Pixels>,
 }
 
 impl ScrollStrip {
@@ -308,10 +319,11 @@ impl ScrollStrip {
 
 impl RenderOnce for ScrollStrip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let (scroll, items) = window.with_id(self.id, |window| {
+        let (state, items, reveal) = window.with_id(self.id, |window| {
             let state = window.use_keyed_state("scroll-strip", cx, |_, _| StripScroll::default());
             let mut keyboard_item = None;
             let centered = matches!(self.alignment, SubTabAlignment::Center);
+            let start_margin = !matches!(self.alignment, SubTabAlignment::Start);
             let item_count = self.items.len();
             let items = self
                 .items
@@ -325,24 +337,22 @@ impl RenderOnce for ScrollStrip {
                     }
                     div()
                         .flex_none()
-                        .when(centered && index == 0, |item| item.ml_auto())
+                        .when(start_margin && index == 0, |item| item.ml_auto())
                         .when(centered && index + 1 == item_count, |item| item.mr_auto())
                         .track_focus(focus)
                         .child(item)
                 })
                 .collect::<Vec<_>>();
-            let state = state.read(cx);
-            let keyboard_changed = state.keyboard_item.replace(keyboard_item) != keyboard_item;
+            let scroll = state.read(cx);
+            let keyboard_changed = scroll.keyboard_item.replace(keyboard_item) != keyboard_item;
             let selected_item = self.selected_item;
-            let selection_changed = state.selected_item.replace(selected_item) != selected_item;
-            if let Some(index) = keyboard_item
+            let selection_changed = scroll.selected_item.replace(selected_item) != selected_item;
+            let reveal = keyboard_item
                 .filter(|_| keyboard_changed)
-                .or(selected_item.filter(|_| selection_changed))
-            {
-                state.handle.scroll_to_item(index);
-            }
-            (state.handle.clone(), items)
+                .or(selected_item.filter(|_| selection_changed));
+            (state, items, reveal)
         });
+        let scroll = state.read(cx).handle.clone();
         let viewport = div()
             .id("viewport")
             .flex()
@@ -363,11 +373,27 @@ impl RenderOnce for ScrollStrip {
             .child(ScrollableMask::vertical_wheel(&scroll));
         let view = window.current_view();
         let edges = overflow_edges(&scroll);
-        let edge_scroll = scroll.clone();
         let palette = self.palette;
         let strip = strip
-            .on_children_prepainted(move |_, window, _| {
-                if overflow_edges(&edge_scroll) != edges {
+            .on_children_prepainted(move |_, window, cx| {
+                let strip = state.read(cx);
+                let width = strip.handle.bounds().size.width;
+                let resized = strip.viewport_width.replace(width) != width;
+                let reveal = reveal.or_else(|| {
+                    if resized {
+                        strip.keyboard_item.get().or(strip.selected_item.get())
+                    } else {
+                        None
+                    }
+                });
+                let scrolled = reveal.is_some_and(|index| {
+                    reveal_item(
+                        &strip.handle,
+                        index,
+                        SCROLL_ARROW_WIDTH.to_pixels(window.rem_size()),
+                    )
+                });
+                if scrolled || overflow_edges(&strip.handle) != edges {
                     window.on_next_frame(move |_, cx| cx.notify(view));
                 }
             })
@@ -409,6 +435,27 @@ fn overflow_edges(scroll: &ScrollHandle) -> OverflowEdges {
     }
 }
 
+fn reveal_item(scroll: &ScrollHandle, index: usize, arrow: Pixels) -> bool {
+    let Some(item) = scroll.bounds_for_item(index) else {
+        return false;
+    };
+    let viewport = scroll.bounds();
+    let edges = overflow_edges(scroll);
+    let mut offset = scroll.offset();
+    let left = viewport.left() + if edges.left { arrow } else { px(0.) };
+    let right = viewport.right() - if edges.right { arrow } else { px(0.) };
+    if item.left() + offset.x >= left && item.right() + offset.x <= right {
+        return false;
+    }
+    let next = (viewport.center().x - item.center().x).clamp(-scroll.max_offset().x, px(0.));
+    if next == offset.x {
+        return false;
+    }
+    offset.x = next;
+    scroll.set_offset(offset);
+    true
+}
+
 fn scroll_by(scroll: &ScrollHandle, delta: Pixels, window: &mut Window) -> bool {
     if !f32::from(delta).is_finite() {
         return false;
@@ -441,6 +488,7 @@ fn scroll_arrow(scroll: &ScrollHandle, edge: Edge, palette: Palette) -> impl Int
         .absolute()
         .top_0()
         .bottom_0()
+        .w(SCROLL_ARROW_WIDTH)
         .when(matches!(edge, Edge::Left), |arrow| arrow.left_0())
         .when(matches!(edge, Edge::Right), |arrow| arrow.right_0())
         .flex()

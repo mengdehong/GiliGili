@@ -345,7 +345,11 @@ pub(crate) fn video_cover(url: Option<&String>) -> Div {
 }
 
 pub fn cover(url: Option<&String>, fit: ObjectFit) -> Div {
-    cover_image(url.cloned().map(CoverSource::Thumbnail), fit, COVER_RADIUS)
+    cover_with_radius(url, fit, COVER_RADIUS)
+}
+
+pub(crate) fn cover_with_radius(url: Option<&String>, fit: ObjectFit, radius: Pixels) -> Div {
+    cover_image(url.cloned().map(CoverSource::Thumbnail), fit, radius)
 }
 
 pub(crate) fn load_original_image(
