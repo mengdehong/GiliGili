@@ -1730,21 +1730,24 @@ impl MainView {
         }
     }
 
+    fn dismiss_route_panel(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.history.current() {
+            Route::Article { view, .. } => {
+                view.update(cx, |article, cx| article.dismiss_editor(cx))
+            }
+            Route::Dynamics { view, .. } => {
+                view.update(cx, |dynamics, cx| dynamics.dismiss(window, cx))
+            }
+            _ => false,
+        }
+    }
+
     fn travel(&mut self, direction: isize, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_history_swipe(cx);
         if self.close_gallery(Some(window), cx) {
             return;
         }
-        if direction < 0
-            && let Route::Article { view, .. } = self.history.current()
-            && view.update(cx, |article, cx| article.dismiss_editor(cx))
-        {
-            return;
-        }
-        if direction < 0
-            && let Route::Dynamics { view, .. } = self.history.current()
-            && view.update(cx, |dynamics, cx| dynamics.dismiss(window, cx))
-        {
+        if direction < 0 && self.dismiss_route_panel(window, cx) {
             return;
         }
         let Some(target) = self.history.route_at_offset(direction) else {
@@ -1787,7 +1790,8 @@ impl MainView {
             if self.focus.contains_focused(window, cx) && shortcuts::has_context(window, "Input") {
                 self.restore_page_focus(window, cx);
             } else {
-                self.travel(-1, window, cx);
+                self.cancel_history_swipe(cx);
+                self.dismiss_route_panel(window, cx);
             }
         }
     }

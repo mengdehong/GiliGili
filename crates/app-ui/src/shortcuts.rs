@@ -576,7 +576,7 @@ pub(crate) const SEND_COMMENT_SHORTCUT: FixedShortcut = FixedShortcut::new(
 .action(FixedAction::SendComment);
 
 pub(crate) const FIXED: &[FixedShortcut] = &[
-    FixedShortcut::new("关闭当前面板／返回", &[DISMISS], FixedScope::System)
+    FixedShortcut::new("关闭当前面板／退出全屏", &[DISMISS], FixedScope::System)
         .action(FixedAction::Dismiss),
     FixedShortcut::new("搜索设置", &[SEARCH], FixedScope::Settings)
         .action(FixedAction::SettingsSearch),
