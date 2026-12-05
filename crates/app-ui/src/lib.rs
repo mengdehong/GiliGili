@@ -2231,6 +2231,8 @@ pub fn run(
         Ok(platform::desktop::links::Startup::Primary(receiver)) => receiver,
         Ok(platform::desktop::links::Startup::Forwarded) => return,
         Err(error) => {
+            #[cfg(windows)]
+            local.record_error("无法启动 GiliGili", &error.kind().to_string());
             eprintln!("无法启动 GiliGili：{error}");
             std::process::exit(1);
         }
