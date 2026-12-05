@@ -119,7 +119,7 @@ impl HomeTab {
         match self {
             Self::Recommend => "推荐",
             Self::Popular => "热门",
-            Self::Ranking => "分区",
+            Self::Ranking => "排行",
             Self::Film => "影视",
         }
     }

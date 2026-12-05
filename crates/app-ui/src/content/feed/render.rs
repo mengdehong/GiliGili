@@ -25,7 +25,7 @@ use crate::{
     InterfaceFonts, MainView,
     content::{CardGrid, PaginationTrigger, browse_sections},
     gallery::{VideoCardMenu, VideoCreator},
-    navigation::{HomeTab, Page},
+    navigation::HomeTab,
     preferences::feed::FeedPrefs,
     shortcuts::GridCommand,
     ui::{
@@ -267,16 +267,6 @@ impl MainView {
                 "popular-entries",
                 [
                     category(Popular::Videos, "综合热门", IconName::Activity),
-                    sub_tab(
-                        "popular-ranking",
-                        "排行榜",
-                        Some(IconName::SortDescending),
-                        false,
-                        palette,
-                    )
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.open_page(Page::Home(HomeTab::Ranking), window, cx)
-                    })),
                     category(Popular::Weekly, "每周必看", IconName::Calendar),
                     category(Popular::Classics, "入站必刷", IconName::Star),
                 ],
