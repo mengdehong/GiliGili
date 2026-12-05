@@ -7,14 +7,7 @@ pub mod video;
 #[cfg(target_os = "linux")]
 mod wayland;
 
-use std::{
-    collections::HashMap,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::{collections::HashMap, time::Duration};
 
 use gpui_kit::{
     AnyWindowHandle, App, Context, Decorations, Entity, Global, Result, Subscription, Task,
@@ -133,12 +126,11 @@ pub struct Desktop<T: DesktopView> {
     view: Option<Entity<T>>,
     main: MainWindow,
     browsers: HashMap<AnyWindowHandle, WeakEntity<T>>,
-    tray_online: Arc<AtomicBool>,
     _main_observers: Option<[Subscription; 4]>,
     _capture: Option<Task<()>>,
     _displays: Option<Subscription>,
     _quit: Option<Subscription>,
-    tray: Option<tray::Tray<T::TrayAction>>,
+    tray: tray::Tray<T::TrayAction>,
 }
 
 impl<T: DesktopView> Global for Desktop<T> {}
@@ -166,7 +158,6 @@ impl<T: DesktopView> Desktop<T> {
             view: None,
             main: MainWindow::Closed,
             browsers: HashMap::new(),
-            tray_online: Arc::new(AtomicBool::new(false)),
             _main_observers: None,
             _capture: None,
             _displays: Some(cx.observe_displays(|_, cx| {
@@ -179,16 +170,15 @@ impl<T: DesktopView> Desktop<T> {
                 Self::save(cx);
                 async {}
             })),
-            tray: None,
+            tray: tray::start(cx, Self::on_tray_command, |cx| {
+                if cx.global::<Self>().prefs.tray {
+                    Self::recover_main(cx);
+                }
+            }),
         });
         Self::attach(cx, build)?;
         cx.on_action(|_: &Quit, cx| cx.quit());
-        if prefs.tray {
-            let online = cx.global::<Self>().tray_online.clone();
-            let items = Self::tray_items(cx);
-            let tray = tray::start(cx, items, online, Self::on_tray_command, Self::recover_main);
-            cx.global_mut::<Self>().tray = Some(tray);
-        }
+        Self::refresh_tray(cx);
         Ok(())
     }
 
@@ -293,6 +283,25 @@ impl<T: DesktopView> Desktop<T> {
         cx.global_mut::<Self>().prefs.close = behavior;
     }
 
+    pub fn set_tray_enabled(enabled: bool, cx: &mut App) {
+        let desktop = cx.global_mut::<Self>();
+        if desktop.prefs.tray == enabled {
+            return;
+        }
+        desktop.prefs.tray = enabled;
+        if enabled {
+            Self::refresh_tray(cx);
+        } else {
+            desktop.tray.update(None);
+            #[cfg(not(target_os = "macos"))]
+            cx.defer(|cx| {
+                if !cx.global::<Self>().prefs.tray {
+                    Self::recover_main(cx);
+                }
+            });
+        }
+    }
+
     pub fn show(cx: &mut App) {
         cx.spawn(async move |cx| cx.update(Self::activate_main))
             .detach();
@@ -381,19 +390,15 @@ impl<T: DesktopView> Desktop<T> {
     pub fn refresh_tray(cx: &mut App) {
         if cx
             .try_global::<Self>()
-            .is_some_and(|desktop| desktop.tray.is_some())
+            .is_some_and(|desktop| desktop.prefs.tray)
         {
             cx.defer(|cx| {
-                let items = Self::tray_items(cx);
-                if let Some(tray) = &cx.global::<Self>().tray {
-                    tray.update(items);
+                if cx.global::<Self>().prefs.tray {
+                    let items = T::tray_items(Self::main_frontmost(cx), cx);
+                    cx.global_mut::<Self>().tray.update(Some(items));
                 }
             });
         }
-    }
-
-    fn tray_items(cx: &mut App) -> Vec<TrayItem<T::TrayAction>> {
-        T::tray_items(Self::main_frontmost(cx), cx)
     }
 
     fn main_frontmost(cx: &mut App) -> bool {
@@ -405,6 +410,9 @@ impl<T: DesktopView> Desktop<T> {
     }
 
     fn on_tray_command(command: TrayCommand<T::TrayAction>, cx: &mut App) {
+        if !cx.global::<Self>().tray.is_online() {
+            return;
+        }
         match command {
             TrayCommand::ToggleWindow if Self::main_frontmost(cx) => Self::hide(cx),
             TrayCommand::ToggleWindow | TrayCommand::ShowWindow => Self::activate_main(cx),
@@ -415,10 +423,7 @@ impl<T: DesktopView> Desktop<T> {
     }
 
     fn hide(cx: &mut App) {
-        let desktop = cx.global::<Self>();
-        if desktop.tray_online.load(Ordering::Acquire)
-            && let Some(handle) = desktop.main.shown()
-        {
+        if let Some(handle) = cx.global::<Self>().main.shown() {
             let _ = handle.update(cx, |_, window, cx| Self::hide_main(window, cx));
         }
     }
@@ -458,7 +463,7 @@ impl<T: DesktopView> Desktop<T> {
 
     fn keeps_running(&self) -> bool {
         self.prefs.close == CloseBehavior::KeepRunning
-            && (cfg!(target_os = "macos") || self.tray_online.load(Ordering::Acquire))
+            && (cfg!(target_os = "macos") || self.tray.is_online())
     }
 
     fn close_managed(window: &mut Window, cx: &mut App) {

@@ -7,7 +7,7 @@ use std::{
 };
 
 use async_channel::Sender;
-use futures_util::FutureExt as _;
+use futures_util::{FutureExt as _, future::Either};
 use gpui_kit::{App, Task};
 use resvg::{
     tiny_skia::{Pixmap, Transform},
@@ -51,82 +51,124 @@ enum Event<A> {
     Offline,
 }
 
-pub(super) struct Tray<A> {
-    updates: Sender<Vec<TrayItem<A>>>,
+struct Menu<A> {
+    items: Vec<TrayItem<A>>,
     online: Arc<AtomicBool>,
+}
+
+impl<A> Menu<A> {
+    fn same_session(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.online, &other.online)
+    }
+}
+
+enum SessionEnd<A> {
+    Changed(Option<Menu<A>>),
+    Unavailable,
+    Closed,
+}
+
+pub(super) struct Tray<A> {
+    updates: Sender<Option<Menu<A>>>,
+    online: Option<Arc<AtomicBool>>,
     _task: Task<()>,
 }
 
 impl<A> Tray<A> {
-    pub(super) fn update(&self, items: Vec<TrayItem<A>>) {
-        let _ = self.updates.force_send(items);
+    pub(super) fn update(&mut self, items: Option<Vec<TrayItem<A>>>) {
+        let menu = if let Some(items) = items {
+            let online = self.online.get_or_insert_with(Arc::default).clone();
+            Some(Menu { items, online })
+        } else {
+            self.online = None;
+            None
+        };
+        let _ = self.updates.force_send(menu);
     }
-}
 
-impl<A> Drop for Tray<A> {
-    fn drop(&mut self) {
-        self.online.store(false, Ordering::Release);
+    pub(super) fn is_online(&self) -> bool {
+        self.online
+            .as_ref()
+            .is_some_and(|online| online.load(Ordering::Acquire))
     }
 }
 
 pub(super) fn start<A: Clone + Eq + Send + 'static>(
     cx: &App,
-    mut items: Vec<TrayItem<A>>,
-    online: Arc<AtomicBool>,
     dispatch: impl Fn(TrayCommand<A>, &mut App) + 'static,
     on_unavailable: impl Fn(&mut App) + 'static,
 ) -> Tray<A> {
-    let (updates, changes) = async_channel::bounded(1);
-    let task = cx.spawn({
-        let online = online.clone();
-        async move |cx| loop {
-            if let Ok(next) = changes.try_recv() {
-                items = next;
-            }
-            let mut tray = match NativeTray::create(&items, &online).await {
-                Ok(tray) => tray,
-                #[cfg(target_os = "linux")]
-                Err(ksni::Error::Watcher(_) | ksni::Error::WontShow) => {
-                    cx.background_executor().timer(TRAY_RETRY_INTERVAL).await;
-                    continue;
+    let (updates, changes) = async_channel::bounded::<Option<Menu<A>>>(1);
+    let task = cx.spawn(async move |cx| {
+        let mut next = changes.recv().await;
+        while let Ok(desired) = next {
+            let Some(mut menu) = desired else {
+                next = changes.recv().await;
+                continue;
+            };
+            let retry = match NativeTray::create(&menu.items, &menu.online).await {
+                Ok(mut tray) => {
+                    let end = loop {
+                        futures_util::select_biased! {
+                            next = changes.recv().fuse() => match next {
+                                Ok(Some(next)) if menu.same_session(&next) => {
+                                    if next.items != menu.items && tray.set_items(&next.items).await {
+                                        menu = next;
+                                    }
+                                }
+                                Ok(next) => break SessionEnd::Changed(next),
+                                Err(_) => break SessionEnd::Closed,
+                            },
+                            event = tray.recv().fuse() => match event {
+                                Ok(Event::Command(command)) => cx.update(|cx| dispatch(command, cx)),
+                                #[cfg(target_os = "linux")]
+                                Ok(Event::Offline) => break SessionEnd::Unavailable,
+                                Err(_) => break SessionEnd::Unavailable,
+                            },
+                        }
+                    };
+                    menu.online.store(false, Ordering::Release);
+                    if matches!(end, SessionEnd::Unavailable) {
+                        cx.update(&on_unavailable);
+                    }
+                    tray.shutdown().await;
+                    match end {
+                        SessionEnd::Changed(change) => {
+                            next = Ok(changes.try_recv().unwrap_or(change));
+                            continue;
+                        }
+                        SessionEnd::Unavailable => cfg!(target_os = "linux"),
+                        SessionEnd::Closed => return,
+                    }
                 }
+                #[cfg(target_os = "linux")]
+                Err(ksni::Error::Watcher(_) | ksni::Error::WontShow) => true,
                 Err(error) => {
                     eprintln!("无法显示托盘图标：{error}");
                     cx.update(&on_unavailable);
-                    return;
+                    false
                 }
             };
-            loop {
+            let mut delay = if retry {
+                Either::Left(cx.background_executor().timer(TRAY_RETRY_INTERVAL))
+            } else {
+                Either::Right(std::future::pending())
+            }
+            .fuse();
+            next = loop {
                 futures_util::select_biased! {
-                    event = tray.recv().fuse() => match event {
-                        Ok(Event::Command(command)) => cx.update(|cx| dispatch(command, cx)),
-                        #[cfg(target_os = "linux")]
-                        Ok(Event::Offline) => break,
-                        Err(_) => break,
+                    update = changes.recv().fuse() => match update {
+                        Ok(Some(next)) if menu.same_session(&next) => menu = next,
+                        change => break change,
                     },
-                    next = changes.recv().fuse() => match next {
-                        Ok(next) if next != items => {
-                            if tray.set_items(&next).await {
-                                items = next;
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(_) => return,
-                    },
+                    () = delay => break Ok(Some(menu)),
                 }
-            }
-            drop(tray);
-            online.store(false, Ordering::Release);
-            cx.update(&on_unavailable);
-            if !cfg!(target_os = "linux") {
-                return;
-            }
-            cx.background_executor().timer(TRAY_RETRY_INTERVAL).await;
+            };
         }
     });
     Tray {
         updates,
-        online,
+        online: None,
         _task: task,
     }
 }
@@ -200,6 +242,10 @@ mod linux {
             })
         }
 
+        pub(super) async fn shutdown(self) {
+            self.handle.shutdown().await;
+        }
+
         pub(super) async fn recv(&self) -> Result<Event<A>, RecvError> {
             loop {
                 match self.events.recv().await? {
@@ -234,7 +280,9 @@ mod linux {
 
     impl<A> Drop for NativeTray<A> {
         fn drop(&mut self) {
-            drop(self.handle.shutdown());
+            if !self.handle.is_closed() {
+                drop(self.handle.shutdown());
+            }
         }
     }
 
@@ -438,6 +486,10 @@ mod muda {
                 events,
                 previous_menu_handler,
             })
+        }
+
+        pub(super) async fn shutdown(self) {
+            drop(self);
         }
 
         pub(super) async fn recv(&self) -> Result<Event<A>, RecvError> {

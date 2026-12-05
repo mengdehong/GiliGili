@@ -709,6 +709,7 @@ impl MainView {
         let current = &cx.global::<CurrentSettings>().0;
         let motion_changed = current.reduce_motion != next.reduce_motion;
         let close_changed = current.window.close != next.window.close;
+        let tray_changed = current.window.tray != next.window.tray;
         let cache_path_changed = current.offline_cache_path != next.offline_cache_path;
         let window_audio_changed = current.media.window_audio != next.media.window_audio;
         let cache_limit_changed = current.network.cache_max_bytes != next.network.cache_max_bytes;
@@ -718,6 +719,9 @@ impl MainView {
         }
         if close_changed {
             desktop::Desktop::set_close_behavior(next.window.close, cx);
+        }
+        if tray_changed {
+            desktop::Desktop::set_tray_enabled(next.window.tray, cx);
         }
         if cache_path_changed {
             let root = downloads::cache_path(next.offline_cache_path.as_ref(), cx);

@@ -190,11 +190,8 @@ impl Card {
             }),
             Self::PlaybackQuality | Self::PlaybackAdvanced => Some("修改后下次播放生效"),
             Self::Transport | Self::ProxyAndRetry => Some(RESTART),
-            Self::Window => Some(if cfg!(target_os = "macos") {
-                "托盘图标修改后重启生效"
-            } else {
-                "系统标题栏与托盘图标修改后重启生效"
-            }),
+            #[cfg(not(target_os = "macos"))]
+            Self::Window => Some("系统标题栏修改后重启生效"),
             _ => None,
         }
     }
