@@ -22,32 +22,15 @@ pub(crate) struct CardGrid {
 
 impl CardGrid {
     pub(crate) fn browse(width: f32, settings: &Settings) -> Self {
-        Self::fit(width, settings.home_card_width, settings)
+        GridFit::new(settings.home_card_width, settings).layout(width, None)
     }
 
     pub(crate) fn pgc(width: f32, settings: &Settings) -> Self {
-        Self::fit(width, 170, settings)
+        GridFit::new(170, settings).layout(width, None)
     }
 
     pub(crate) fn list(width: f32, settings: &Settings) -> Self {
-        Self::fit(width, settings.list_card_width, settings)
-    }
-
-    fn fit(width: f32, minimum: u16, settings: &Settings) -> Self {
-        let scale = settings.scale();
-        let gap = CARD_GAP * scale;
-        let columns = if settings.wide_layout {
-            ((width + gap) / (f32::from(minimum) * scale + gap))
-                .floor()
-                .clamp(1., f32::from(u16::MAX)) as u16
-        } else {
-            1
-        };
-        Self {
-            columns,
-            gap,
-            width: ((width - gap * f32::from(columns - 1)) / f32::from(columns)).max(1.),
-        }
+        GridFit::new(settings.list_card_width, settings).layout(width, None)
     }
 
     pub(crate) fn container(self) -> Div {
@@ -100,6 +83,119 @@ impl CardGrid {
             build,
             keyboard: None,
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct GridFit {
+    minimum: u16,
+    scale: f32,
+    wide: bool,
+}
+
+const BROWSE_COLUMN_HYSTERESIS: f32 = 28.;
+
+impl GridFit {
+    fn new(minimum: u16, settings: &Settings) -> Self {
+        Self {
+            minimum,
+            scale: settings.scale(),
+            wide: settings.wide_layout,
+        }
+    }
+
+    fn layout(self, width: f32, previous: Option<u16>) -> CardGrid {
+        let gap = CARD_GAP * self.scale;
+        let columns = if self.wide {
+            let stride = f32::from(self.minimum) * self.scale + gap;
+            let columns = ((width + gap) / stride)
+                .floor()
+                .clamp(1., f32::from(u16::MAX)) as u16;
+            if previous.is_some_and(|count| count > columns)
+                && width
+                    > f32::from(columns + 1) * stride - gap - BROWSE_COLUMN_HYSTERESIS * self.scale
+            {
+                columns + 1
+            } else {
+                columns
+            }
+        } else {
+            1
+        };
+        CardGrid {
+            columns,
+            gap,
+            width: ((width - gap * f32::from(columns - 1)) / f32::from(columns)).max(1.),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct BrowseColumns(Option<(GridFit, u16)>);
+
+impl BrowseColumns {
+    pub(super) fn layout(&mut self, width: f32, settings: &Settings) -> CardGrid {
+        let fit = GridFit::new(settings.home_card_width, settings);
+        let previous = self
+            .0
+            .filter(|(last, _)| *last == fit)
+            .map(|(_, columns)| columns);
+        let grid = fit.layout(width, previous);
+        self.0 = Some((fit, grid.columns));
+        grid
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browse_columns_have_separate_grow_and_shrink_breakpoints() {
+        let settings = Settings::default();
+        let mut columns = BrowseColumns::default();
+        for (width, expected) in [
+            (975., 3),
+            (976., 4),
+            (975., 4),
+            (949., 4),
+            (948., 3),
+            (975., 3),
+            (976., 4),
+            (720., 3),
+            (700., 2),
+            (1224., 5),
+        ] {
+            assert_eq!(
+                columns.layout(width, &settings).columns,
+                expected,
+                "width {width}"
+            );
+        }
+        let grid = columns.layout(950., &settings);
+        assert_eq!((grid.columns, grid.width), (4, 225.5));
+        assert_eq!(CardGrid::browse(950., &settings).columns, 3);
+    }
+
+    #[test]
+    fn browse_columns_reset_when_fit_settings_change() {
+        let mut settings = Settings::default();
+        let mut columns = BrowseColumns::default();
+        assert_eq!(columns.layout(976., &settings).columns, 4);
+        settings.home_card_width += 1;
+        assert_eq!(columns.layout(976., &settings).columns, 3);
+        settings.home_card_width -= 1;
+        assert_eq!(columns.layout(976., &settings).columns, 4);
+        settings.scale = 150;
+        assert_eq!(columns.layout(1450., &settings).columns, 3);
+        assert_eq!(columns.layout(1464., &settings).columns, 4);
+        assert_eq!(columns.layout(1423., &settings).columns, 4);
+        assert_eq!(columns.layout(1422., &settings).columns, 3);
+        assert_eq!(columns.layout(1464., &settings).columns, 4);
+        settings.wide_layout = false;
+        assert_eq!(columns.layout(1464., &settings).columns, 1);
+        settings.wide_layout = true;
+        assert_eq!(columns.layout(1450., &settings).columns, 3);
     }
 }
 

@@ -20,10 +20,37 @@ const MAX_LOADS: usize = 16;
 const MAX_FAILURES: usize = 64;
 const RETRY_DELAY: Duration = Duration::from_secs(30);
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum CoverTier {
+    Standard,
+    High,
+}
+
+impl CoverTier {
+    fn for_scale_factor(scale: f32) -> Self {
+        if scale > 1. {
+            Self::High
+        } else {
+            Self::Standard
+        }
+    }
+
+    fn size(self) -> CoverSize {
+        let (width, height) = match self {
+            Self::Standard => (480, 270),
+            Self::High => (672, 378),
+        };
+        CoverSize {
+            width: NonZeroU16::new(width).unwrap(),
+            height: NonZeroU16::new(height).unwrap(),
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct CoverKey {
     url: Arc<str>,
-    size: CoverSize,
+    tier: CoverTier,
 }
 
 struct DecodedCover {
@@ -50,6 +77,20 @@ struct FeedCovers {
 impl Global for FeedCovers {}
 
 impl FeedCovers {
+    fn cached(&mut self, url: &Arc<str>, now: Instant) -> Option<(CoverKey, Arc<RenderImage>)> {
+        [CoverTier::High, CoverTier::Standard]
+            .into_iter()
+            .find_map(|tier| {
+                let key = CoverKey {
+                    url: url.clone(),
+                    tier,
+                };
+                let cover = self.decoded.get_mut(&key)?;
+                cover.used = now;
+                Some((key, cover.image.clone()))
+            })
+    }
+
     fn image(key: CoverKey, window: &Window, cx: &mut App) -> Option<Arc<RenderImage>> {
         if !cx.has_global::<Self>() {
             cx.set_global(Self::default());
@@ -62,15 +103,22 @@ impl FeedCovers {
 
         let now = Instant::now();
         let covers = cx.global_mut::<Self>();
-        covers
+        let cached = covers.cached(&key.url, now);
+        let active = covers
             .active
             .entry(window.window_handle().window_id())
-            .or_default()
-            .insert(key.clone());
-        if let Some(cover) = covers.decoded.get_mut(&key) {
-            cover.used = now;
-            return Some(cover.image.clone());
-        }
+            .or_default();
+        let fallback = if let Some((displayed, image)) = cached {
+            let sufficient = displayed.tier >= key.tier;
+            active.insert(displayed);
+            if sufficient {
+                return Some(image);
+            }
+            Some(image)
+        } else {
+            None
+        };
+        active.insert(key.clone());
         while covers
             .failed
             .front()
@@ -79,30 +127,31 @@ impl FeedCovers {
             covers.failed.pop_front();
         }
         if covers.failed.iter().any(|(failed, _)| *failed == key) {
-            return None;
+            return fallback;
         }
 
         let view = window.current_view();
         if let Some(loading) = covers.loading.get_mut(&key) {
             loading.views.insert(view);
-            return None;
+            return fallback;
         }
         if covers.loading.len() >= MAX_LOADS {
             covers.waiting_for_capacity.insert(view);
-            return None;
+            return fallback;
         }
         let app = crate::application(cx);
         let source = key.clone();
         let load = cx.background_spawn(async move {
+            let size = source.tier.size();
             let bytes = app
                 .catalog()
-                .sized_cover(&source.url, source.size)
+                .sized_cover(&source.url, size)
                 .map_err(|error| eprintln!("请求首页封面失败：{error}"))
                 .ok()?;
             let picture = image::load_from_memory(&bytes)
                 .map_err(|error| eprintln!("解码首页封面失败：{error}"))
                 .ok()?;
-            Some(render_cover(fit_cover(picture, source.size)))
+            Some(render_cover(fit_cover(picture, size)))
         });
         let task = cx.spawn({
             let key = key.clone();
@@ -118,7 +167,7 @@ impl FeedCovers {
                 views: HashSet::from([view]),
             },
         );
-        None
+        fallback
     }
 
     fn loaded(key: CoverKey, used: Instant, image: Option<Arc<RenderImage>>, cx: &mut App) {
@@ -210,11 +259,11 @@ impl RenderOnce for FeedCover {
             .children(self.0.map(|url| {
                 canvas(
                     move |bounds, window, cx| {
-                        let scale = window.scale_factor();
-                        let width = f32::from(bounds.size.width) * scale;
-                        let height = f32::from(bounds.size.height) * scale;
-                        let size = cover_size(width, height)?;
-                        FeedCovers::image(CoverKey { url, size }, window, cx)
+                        if bounds.is_empty() {
+                            return None;
+                        }
+                        let tier = CoverTier::for_scale_factor(window.scale_factor());
+                        FeedCovers::image(CoverKey { url, tier }, window, cx)
                     },
                     move |bounds, image, window, _| {
                         if let Some(image) = image
@@ -235,22 +284,6 @@ impl RenderOnce for FeedCover {
                 .size_full()
             }))
     }
-}
-
-fn cover_size(width: f32, height: f32) -> Option<CoverSize> {
-    if width <= 0. || height <= 0. {
-        return None;
-    }
-    const WIDTH_STEP: u16 = 32;
-    const HEIGHT_STEP: u16 = 18;
-    let steps = (width / f32::from(WIDTH_STEP))
-        .max(height / f32::from(HEIGHT_STEP))
-        .ceil() as u16;
-    let steps = steps.min(u16::MAX / WIDTH_STEP);
-    Some(CoverSize {
-        width: NonZeroU16::new(steps * WIDTH_STEP)?,
-        height: NonZeroU16::new(steps * HEIGHT_STEP)?,
-    })
 }
 
 fn fit_cover(picture: DynamicImage, size: CoverSize) -> DynamicImage {
@@ -275,5 +308,41 @@ fn fit_cover(picture: DynamicImage, size: CoverSize) -> DynamicImage {
         crop.resize_exact(target_width, target_height, FilterType::Triangle)
     } else {
         crop
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feed_cover_profiles_use_display_scale() {
+        for (scale, expected) in [(1., (480, 270)), (1.25, (672, 378)), (2., (672, 378))] {
+            let size = CoverTier::for_scale_factor(scale).size();
+            assert_eq!((size.width.get(), size.height.get()), expected);
+        }
+    }
+
+    #[test]
+    fn cached_feed_cover_uses_the_sharpest_available_image() {
+        let mut covers = FeedCovers::default();
+        let url = Arc::<str>::from("https://i0.hdslb.com/cover.jpg");
+        let now = Instant::now();
+        for tier in [CoverTier::Standard, CoverTier::High] {
+            let image = render_cover(DynamicImage::new_rgba8(1, 1));
+            covers.decoded.insert(
+                CoverKey {
+                    url: url.clone(),
+                    tier,
+                },
+                DecodedCover {
+                    image: image.clone(),
+                    bytes: 4,
+                    used: now,
+                },
+            );
+            let (_, displayed) = covers.cached(&url, now).unwrap();
+            assert!(Arc::ptr_eq(&displayed, &image));
+        }
     }
 }

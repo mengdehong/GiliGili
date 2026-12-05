@@ -231,6 +231,8 @@ impl MainView {
         let grid = browse.then(|| {
             if pgc {
                 CardGrid::pgc(inner, &self.settings)
+            } else if let PageContent::HomeFeed(feed) = &state.content {
+                feed.borrow_mut().grid(inner, &self.settings)
             } else {
                 CardGrid::browse(inner, &self.settings)
             }

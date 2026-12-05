@@ -28,10 +28,14 @@ use crate::{
     account_view::AccountChanges,
     browse_nav::PopularTab as Popular,
     navigation::{HomeTab, Page, Route},
-    preferences::feed::{FeedPrefs, Filters, Scope},
+    preferences::{
+        Settings,
+        feed::{FeedPrefs, Filters, Scope},
+    },
     ui::Read,
 };
 
+use super::grid::{BrowseColumns, CardGrid};
 use account::Reader;
 pub(crate) use account::platform_blocks;
 use actions::CardActions;
@@ -240,6 +244,7 @@ struct CardFocus {
 pub(crate) struct HomeFeed {
     focus: RefCell<HashMap<CardTarget, CardFocus>>,
     lists: HashMap<Feed, FeedState>,
+    columns: BrowseColumns,
     next_request: u64,
     region: RankCategory,
     popular: Popular,
@@ -253,6 +258,7 @@ impl HomeFeed {
         Self {
             focus: RefCell::default(),
             lists: HashMap::new(),
+            columns: BrowseColumns::default(),
             next_request: 0,
             region: RankCategory::All,
             popular: Popular::default(),
@@ -268,6 +274,10 @@ impl HomeFeed {
             .current(tab)
             .map(|feed| (feed, feed.start(LoadKind::Initial, cx)));
         state
+    }
+
+    pub(super) fn grid(&mut self, width: f32, settings: &Settings) -> CardGrid {
+        self.columns.layout(width, settings)
     }
 
     pub(crate) fn popular_tab(&self) -> Popular {

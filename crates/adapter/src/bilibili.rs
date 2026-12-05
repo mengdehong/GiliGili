@@ -327,11 +327,7 @@ impl app_core::Assets for Api {
 
     fn sized_cover(&self, url: &str, size: app_core::CoverSize) -> Result<Vec<u8>, RequestError> {
         self.fetch_cover(
-            sized_cover_url(
-                url,
-                size.width.get().min(COVER_WIDTH),
-                size.height.get().min(COVER_HEIGHT),
-            ),
+            sized_cover_url(url, size.width.get(), size.height.get()),
             4 * 1024 * 1024,
         )
     }
