@@ -6,11 +6,11 @@ use url::Url;
 
 const LINK_START: &str = r"(?i:[a-z][a-z0-9+.-]*://|(?://)?(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*/)";
 
-static COMMENT_LINKS: LazyLock<Regex> = LazyLock::new(|| {
+static PROSE_LINKS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"{LINK_START}[a-zA-Z0-9%/_~:?#\[\]@!$&'()*+,;=.-]+"
     ))
-    .expect("valid comment link pattern")
+    .expect("valid prose link pattern")
 });
 
 static DESCRIPTION_PARTS: LazyLock<Regex> = LazyLock::new(|| {
@@ -33,8 +33,8 @@ pub(crate) fn parse(input: &str) -> Option<Url> {
     }
 }
 
-pub(crate) fn in_comment(text: &str) -> impl Iterator<Item = (Range<usize>, Url)> {
-    COMMENT_LINKS.find_iter(text).filter_map(|part| {
+pub(crate) fn in_prose(text: &str) -> impl Iterator<Item = (Range<usize>, Url)> {
+    PROSE_LINKS.find_iter(text).filter_map(|part| {
         let (label, url) = matched_link(text, part)?;
         Some((part.start()..part.start() + label.len(), url))
     })
@@ -115,19 +115,19 @@ mod tests {
         assert_eq!(parse(app).unwrap().as_str(), app);
         for host in SHORT_LINK_HOSTS {
             let text = format!("前文{host}/a-b_1。");
-            let [(range, url)] = in_comment(&text).collect::<Vec<_>>().try_into().unwrap();
+            let [(range, url)] = in_prose(&text).collect::<Vec<_>>().try_into().unwrap();
             assert_eq!(&text[range], format!("{host}/a-b_1"));
             assert_eq!(url.as_str(), format!("https://{host}/a-b_1"));
         }
         let false_links =
             "bilibili://unsupported/123 fakeb23.tv/abc example.b23.tv/abc other://b23.tv/abc";
-        assert_eq!(in_comment(false_links).count(), 0);
+        assert_eq!(in_prose(false_links).count(), 0);
     }
 
     #[test]
     fn only_autolinks_unschemed_web_addresses_with_native_targets() {
         let text = "//www.bilibili.com/v/topic/detail?topic_id=456 space.bilibili.com/123/lists/456?type=series example.org/path";
-        let targets = in_comment(text)
+        let targets = in_prose(text)
             .map(|(_, url)| String::from(url))
             .collect::<Vec<_>>();
         assert_eq!(

@@ -340,6 +340,7 @@ struct MainView {
     account_view: Entity<account_view::AccountView>,
     bottom_navigation_focus: FocusHandle,
     history: History,
+    dynamics_feed: Option<Route>,
     history_swipe: HistorySwipe,
     swipe_cue: Entity<SwipeCue>,
     buffered_detail: Option<WeakEntity<DetailView>>,
@@ -513,6 +514,11 @@ impl MainView {
                 if let Some(favorites) = view.current_favorites() {
                     favorites.update(cx, |favorites, cx| favorites.refresh_account(cx));
                 }
+                if let Some(Route::Dynamics { view: feed, .. }) = &view.dynamics_feed
+                    && !matches!(view.history.current(), Route::Dynamics { view, .. } if view == feed)
+                {
+                    feed.update(cx, |feed, cx| feed.account_changed(false, cx));
+                }
                 match view.history.current() {
                     Route::Comments(view) => view.update(cx, |comments, cx| comments.activate(cx)),
                     Route::Detail { view, .. } => {
@@ -523,7 +529,7 @@ impl MainView {
                     }
                     Route::PgcReviews(view) => view.update(cx, |reviews, cx| reviews.activate(cx)),
                     Route::Dynamics { view, .. } => {
-                        view.update(cx, |dynamics, cx| dynamics.account_changed(cx))
+                        view.update(cx, |dynamics, cx| dynamics.account_changed(true, cx))
                     }
                     Route::Space { view, .. } => {
                         view.update(cx, |space, cx| space.activate(window, cx))
@@ -560,6 +566,12 @@ impl MainView {
                 Self::list_route(page, &settings, &account_view, window, cx)
             }
         };
+        let dynamics_feed = match &initial_route {
+            Route::Dynamics { view, .. } if view.read(cx).feed_tab().is_some() => {
+                Some(initial_route.clone())
+            }
+            _ => None,
+        };
         let mut view = Self {
             focus,
             grid_focus: cx.focus_handle().tab_stop(true),
@@ -569,6 +581,7 @@ impl MainView {
             account_view,
             bottom_navigation_focus: cx.focus_handle(),
             history: History::new(initial_route),
+            dynamics_feed,
             history_swipe: HistorySwipe::default(),
             swipe_cue: cx.new(|_| SwipeCue::default()),
             buffered_detail: None,
@@ -759,6 +772,22 @@ impl MainView {
             self.link_status = Some(format!("无法打开新窗口。{error}"));
             cx.notify();
         }
+    }
+
+    fn navigate_sidebar(
+        &mut self,
+        destination: Destination,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if destination == Destination::Dynamics
+            && let Route::Dynamics { view, .. } = self.history.current()
+            && view.read(cx).feed_tab().is_some()
+        {
+            view.update(cx, |feed, cx| feed.reselect_feed(cx));
+            return;
+        }
+        self.navigate(destination, window, cx);
     }
 
     fn navigate(&mut self, destination: Destination, window: &mut Window, cx: &mut Context<Self>) {
@@ -1072,7 +1101,14 @@ impl MainView {
             return;
         }
         self.leave_current(window, cx);
-        self.history.push(Self::dynamics_route(screen, window, cx));
+        let route = if matches!(screen, DynamicsScreen::Feed) {
+            self.dynamics_feed
+                .get_or_insert_with(|| Self::dynamics_route(screen, window, cx))
+                .clone()
+        } else {
+            Self::dynamics_route(screen, window, cx)
+        };
+        self.history.push(route);
         self.show_current(window, cx);
     }
 
@@ -1589,6 +1625,11 @@ impl MainView {
                     view.stop_feed_preview(window, cx);
                     return;
                 }
+                if let Route::Dynamics { view, .. } = view.history.current()
+                    && view.read(cx).feed_tab().is_some()
+                {
+                    view.update(cx, |feed, cx| feed.activate(cx));
+                }
                 match view.playback_route() {
                     Some(Route::Detail { view, .. }) => {
                         view.update(cx, |player, cx| player.focus_player(window, cx));
@@ -1683,8 +1724,8 @@ impl MainView {
 
     fn show_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let subpage = self.history.subpage();
-        if let Some(Subpage::Browse(tab)) = &subpage {
-            self.restore_subpage(Subpage::Browse(*tab), window, cx);
+        if let Some(tab @ (Subpage::Browse(_) | Subpage::Dynamics(_))) = &subpage {
+            self.restore_subpage(tab.clone(), window, cx);
         }
         if let Some(BackgroundPlayback(background)) = &self.background_playback {
             match (self.history.current(), background) {
@@ -1792,7 +1833,9 @@ impl MainView {
                 view.update(cx, |favorites, cx| favorites.activate(cx));
             }
         }
-        if let Some(subpage) = subpage.filter(|subpage| !matches!(subpage, Subpage::Browse(_))) {
+        if let Some(subpage) =
+            subpage.filter(|subpage| !matches!(subpage, Subpage::Browse(_) | Subpage::Dynamics(_)))
+        {
             self.restore_subpage(subpage, window, cx);
         }
         self.remember_current_subpage(cx);

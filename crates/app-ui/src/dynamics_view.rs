@@ -1,6 +1,7 @@
 use app_core::accounts::LoginTarget;
 mod actions;
 pub(crate) mod compose;
+mod feed;
 mod render;
 
 use std::{collections::HashSet, num::NonZeroU64, time::Duration};
@@ -35,6 +36,7 @@ const TOPIC_SEARCH_DELAY: Duration = Duration::from_millis(260);
 
 use self::actions::{Panel, ReactionKind, plain_text};
 use self::compose::{ComposeMode, ComposerEvent, ComposerView};
+use self::feed::Feed;
 
 #[derive(Clone)]
 pub enum Screen {
@@ -126,6 +128,10 @@ impl Reader {
             .as_ref()
             .map(|writer| &writer.cookie)
             .or(self.guest_cookie.as_ref())
+    }
+
+    fn uid(&self) -> Option<NonZeroU64> {
+        self.writer.as_ref().map(Writer::uid)
     }
 }
 
@@ -264,13 +270,7 @@ impl Discussion {
 }
 
 enum Body {
-    Feed {
-        tab: FeedTab,
-        listing: Listing,
-        person: Option<Person>,
-        followed: Pages<Person>,
-        picker: bool,
-    },
+    Feed(Feed),
     User(Person, Listing),
     Topic {
         topic: Topic,
@@ -289,22 +289,45 @@ enum Body {
 impl Body {
     fn listing_mut(&mut self) -> Option<&mut Listing> {
         match self {
-            Self::Feed { listing, .. } | Self::Topic { listing, .. } => Some(listing),
-            Self::User(_, listing) | Self::Folded(_, listing) => Some(listing),
+            Self::Feed(feed) => Some(&mut feed.active.listing),
+            Self::User(_, listing) | Self::Topic { listing, .. } | Self::Folded(_, listing) => {
+                Some(listing)
+            }
             _ => None,
         }
     }
 
-    fn update_posts(&mut self, mut update: impl FnMut(&mut Post)) {
-        if let Some(listing) = self.listing_mut() {
-            for row in &mut listing.posts.rows {
-                if let FeedItem::Post(post) = row {
-                    update(post);
-                }
+    fn for_each_listing(&mut self, mut visit: impl FnMut(&mut Listing)) {
+        if let Self::Feed(feed) = self {
+            for entry in feed.entries_mut() {
+                visit(&mut entry.listing);
             }
-        } else if let Self::Post(_, Load::Ready(post), _) = self {
-            update(post);
+        } else if let Some(listing) = self.listing_mut() {
+            visit(listing);
         }
+    }
+
+    fn update_posts(&mut self, mut update: impl FnMut(&mut Post)) {
+        if let Self::Post(_, Load::Ready(post), _) = self {
+            update(post);
+        } else {
+            self.for_each_listing(|listing| {
+                for row in &mut listing.posts.rows {
+                    if let FeedItem::Post(post) = row {
+                        update(post);
+                    }
+                }
+            });
+        }
+    }
+
+    fn retain_posts(&mut self, mut keep: impl FnMut(&Post) -> bool) {
+        self.for_each_listing(|listing| {
+            listing.posts.rows.retain(|row| match row {
+                FeedItem::Post(post) => keep(post),
+                FeedItem::Folded(_) => true,
+            });
+        });
     }
 }
 
@@ -378,14 +401,13 @@ impl EventEmitter<DynamicsEvent> for DynamicsView {}
 
 impl DynamicsView {
     pub fn new(screen: Screen, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let api = crate::application(cx);
+        let reader = Reader::selected(&api);
         let body = match screen {
-            Screen::Feed => Body::Feed {
-                tab: FeedTab::All,
-                listing: Listing::new(Source::All),
-                person: None,
-                followed: Pages::default(),
-                picker: false,
-            },
+            Screen::Feed => Body::Feed(Feed::new(
+                FeedTab::All,
+                reader.as_ref().ok().and_then(Reader::uid),
+            )),
             Screen::User(person) => {
                 let id = person.id;
                 Body::User(person, Listing::new(Source::User(id)))
@@ -421,8 +443,8 @@ impl DynamicsView {
         let scroll = ScrollHandle::new();
         Self {
             body,
-            api: crate::application(cx),
-            reader: Reader::selected(&crate::application(cx)),
+            api,
+            reader,
             account_revision: AccountChanges::revision(cx, Purpose::Main),
             content_revision: Self::revision(cx),
             composer: None,
@@ -450,7 +472,7 @@ impl DynamicsView {
 
     pub fn is_screen(&self, screen: &Screen) -> bool {
         match (&self.body, screen) {
-            (Body::Feed { .. }, Screen::Feed) | (Body::Topics { .. }, Screen::Topics) => true,
+            (Body::Feed(_), Screen::Feed) | (Body::Topics { .. }, Screen::Topics) => true,
             (Body::Post(target, ..), Screen::Post(next)) => target == next,
             (Body::User(person, _), Screen::User(next)) => person.id == next.id,
             (Body::Topic { topic, .. }, Screen::Topic(next)) => topic.id == next.id,
@@ -510,11 +532,18 @@ impl DynamicsView {
             return None;
         }
         let page = match self.body {
-            Body::Feed { .. } if self.signed_in().is_some() => ReadingPage::DynamicsFeed,
+            Body::Feed(_) if self.signed_in().is_some() => ReadingPage::DynamicsFeed,
             Body::Post(..) => ReadingPage::DynamicDetail,
             _ => return None,
         };
-        Some((page, self.scroll.clone()))
+        Some((page, self.scroll_handle().clone()))
+    }
+
+    fn scroll_handle(&self) -> &ScrollHandle {
+        match &self.body {
+            Body::Feed(feed) => &feed.active.scroll,
+            _ => &self.scroll,
+        }
     }
 
     fn revision(cx: &gpui_kit::App) -> u64 {
@@ -524,6 +553,9 @@ impl DynamicsView {
 
     fn mark_changed(&mut self, cx: &mut Context<Self>) {
         self.content_revision = Self::note_change(cx);
+        if let Body::Feed(feed) = &mut self.body {
+            feed.invalidate();
+        }
     }
 
     pub(crate) fn note_change(cx: &mut gpui_kit::App) -> u64 {
@@ -532,7 +564,7 @@ impl DynamicsView {
         revision
     }
 
-    pub fn account_changed(&mut self, cx: &mut Context<Self>) {
+    pub fn account_changed(&mut self, active: bool, cx: &mut Context<Self>) {
         let revision = AccountChanges::revision(cx, Purpose::Main);
         if self.account_revision == revision {
             return;
@@ -565,20 +597,14 @@ impl DynamicsView {
         }) {
             self.composer.take();
         }
-        if let Body::Feed {
-            tab,
-            listing,
-            person,
-            followed,
-            picker,
-        } = &mut self.body
-        {
-            *listing = Listing::new(tab.source());
-            *person = None;
-            *followed = Pages::default();
-            *picker = false;
+        if let Body::Feed(feed) = &mut self.body {
+            feed.set_owner(current);
         }
-        self.refresh(cx);
+        if active {
+            self.refresh(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     pub(super) fn refresh_local_blocks(&mut self, cx: &Context<Self>) {
@@ -594,7 +620,15 @@ impl DynamicsView {
     pub fn activate(&mut self, cx: &mut Context<Self>) {
         self.refresh_local_blocks(cx);
         if self.account_revision != AccountChanges::revision(cx, Purpose::Main) {
-            self.account_changed(cx);
+            let feed = matches!(self.body, Body::Feed(_));
+            self.account_changed(!feed, cx);
+            if !feed {
+                return;
+            }
+        }
+        let revision = Self::revision(cx);
+        if matches!(self.body, Body::Feed(_)) {
+            self.resume_feed(cx);
             return;
         }
         let initial = match &mut self.body {
@@ -606,7 +640,6 @@ impl DynamicsView {
                 .listing_mut()
                 .is_some_and(|listing| !listing.posts.loaded && listing.posts.request.is_none()),
         };
-        let revision = Self::revision(cx);
         if initial || self.content_revision != revision {
             self.content_revision = revision;
             self.refresh(cx);
@@ -687,6 +720,10 @@ impl DynamicsView {
     }
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.body, Body::Feed(_)) {
+            self.refresh_feed(cx);
+            return;
+        }
         let api = self.api.clone();
         let cookie = self.cookie();
         self.expanded.clear();
@@ -752,8 +789,14 @@ impl DynamicsView {
     }
 
     fn load_feed(&mut self, append: bool, cx: &mut Context<Self>) {
-        if matches!(self.body, Body::Feed { .. }) && self.signed_in().is_none() {
-            return;
+        if let Body::Feed(feed) = &self.body {
+            if !append {
+                self.refresh_feed(cx);
+                return;
+            }
+            if self.signed_in().is_none() || feed.active.loading_head() {
+                return;
+            }
         }
         let api = self.api.clone();
         let cookie = self.cookie();
@@ -774,7 +817,11 @@ impl DynamicsView {
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                if let Some(listing) = view.body.listing_mut() {
+                let listing = match &mut view.body {
+                    Body::Feed(feed) => feed.entry_mut(source).map(|entry| &mut entry.listing),
+                    body => body.listing_mut(),
+                };
+                if let Some(listing) = listing {
                     listing.receive(result, offset.as_deref());
                 }
                 cx.notify();
@@ -787,43 +834,49 @@ impl DynamicsView {
     }
 
     pub(crate) fn feed_tab(&self) -> Option<FeedTab> {
-        match self.body {
-            Body::Feed { tab, .. } => Some(tab),
+        match &self.body {
+            Body::Feed(feed) => Some(feed.tab),
             _ => None,
         }
     }
 
-    pub(crate) fn restore_feed_tab(&mut self, tab: FeedTab, cx: &mut Context<Self>) {
+    pub(crate) fn restore_feed_tab(&mut self, tab: FeedTab) {
         if self.feed_tab() != Some(tab) {
-            self.select_feed_tab(tab, cx);
+            self.change_feed_tab(tab);
         }
     }
 
     pub(crate) fn select_feed_tab(&mut self, tab: FeedTab, cx: &mut Context<Self>) {
-        if let Body::Feed { tab: active, .. } = &mut self.body {
-            *active = tab;
-            self.choose_feed(tab.source(), None, cx);
+        if self.change_feed_tab(tab) {
+            self.resume_feed(cx);
         }
+        cx.notify();
+    }
+
+    fn change_feed_tab(&mut self, tab: FeedTab) -> bool {
+        if let Body::Feed(feed) = &mut self.body {
+            feed.tab = tab;
+        }
+        self.change_feed_source(tab.source(), None)
     }
 
     fn choose_feed(&mut self, source: Source, author: Option<Person>, cx: &mut Context<Self>) {
-        if let Body::Feed {
-            listing,
-            person,
-            picker,
-            ..
-        } = &mut self.body
-        {
-            *picker = false;
-            if listing.source != source {
-                *listing = Listing::new(source);
-                *person = author;
+        if self.change_feed_source(source, author) {
+            self.resume_feed(cx);
+        }
+        cx.notify();
+    }
+
+    fn change_feed_source(&mut self, source: Source, author: Option<Person>) -> bool {
+        if let Body::Feed(feed) = &mut self.body {
+            feed.picker = false;
+            if feed.select(source, author) {
                 self.expanded.clear();
                 self.comments = None;
-                self.load_feed(false, cx);
+                return true;
             }
-            cx.notify();
         }
+        false
     }
 
     fn choose_sort(&mut self, sort: i32, cx: &mut Context<Self>) {
@@ -844,12 +897,9 @@ impl DynamicsView {
         if self.writer(cx).is_none() {
             return;
         }
-        if let Body::Feed {
-            followed, picker, ..
-        } = &mut self.body
-        {
-            *picker = !*picker;
-            if *picker && !followed.loaded && followed.request.is_none() {
+        if let Body::Feed(feed) = &mut self.body {
+            feed.picker = !feed.picker;
+            if feed.picker && !feed.followed.loaded && feed.followed.request.is_none() {
                 self.load_followed(false, cx);
             }
             cx.notify();
@@ -859,11 +909,11 @@ impl DynamicsView {
     fn load_followed(&mut self, append: bool, cx: &mut Context<Self>) {
         let api = self.api.clone();
         let cookie = self.cookie();
-        if let Body::Feed { followed, .. } = &mut self.body
-            && let Some(offset) = followed.offset(append)
+        if let Body::Feed(feed) = &mut self.body
+            && let Some(offset) = feed.followed.offset(append)
         {
             let cursor = offset.clone();
-            followed.request = Some(cx.spawn(async move |view, cx| {
+            feed.followed.request = Some(cx.spawn(async move |view, cx| {
                 let result = cx
                     .background_executor()
                     .spawn(async move {
@@ -872,8 +922,8 @@ impl DynamicsView {
                     })
                     .await;
                 let _ = view.update(cx, |view, cx| {
-                    if let Body::Feed { followed, .. } = &mut view.body {
-                        followed.receive(result, offset.as_deref());
+                    if let Body::Feed(feed) = &mut view.body {
+                        feed.followed.receive(result, offset.as_deref());
                     }
                     cx.notify();
                 });

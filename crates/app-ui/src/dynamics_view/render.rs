@@ -1,3 +1,4 @@
+mod body;
 mod card;
 mod panel;
 
@@ -40,7 +41,7 @@ impl Render for DynamicsView {
                 .into_any_element();
         }
 
-        if matches!(self.body, Body::Feed { .. }) {
+        if matches!(self.body, Body::Feed(_)) {
             match &self.reader {
                 Ok(reader) if reader.writer.is_none() => {
                     return ui::AuthGateEmptyState::Dynamics
@@ -92,7 +93,7 @@ impl Render for DynamicsView {
         );
         let content = panel.map_or_else(|| self.content(cx), |panel| self.panel(panel, cx));
         let inset = INSET;
-        let feed = panel.is_none() && matches!(self.body, Body::Feed { .. });
+        let feed = panel.is_none() && matches!(self.body, Body::Feed(_));
         let detail = panel.is_none() && matches!(self.body, Body::Post(..));
         let max_width = px(if detail {
             self.column_width
@@ -107,7 +108,7 @@ impl Render for DynamicsView {
         let scroll = if panel.is_some() {
             &self.panel_scroll
         } else {
-            &self.scroll
+            self.scroll_handle()
         };
         div()
             .flex()
@@ -115,6 +116,7 @@ impl Render for DynamicsView {
             .flex_1()
             .min_h_0()
             .size_full()
+            .relative()
             .children((header.is_some() || self.notice.is_some()).then(|| {
                 div()
                     .w_full()
@@ -175,6 +177,7 @@ impl Render for DynamicsView {
                             .child(content),
                     ),
             ))
+            .children(feed.then(|| self.feed_status(cx)).flatten())
             .into_any_element()
     }
 }
@@ -206,7 +209,7 @@ impl DynamicsView {
     }
 
     fn indented_content_width(&self) -> f32 {
-        let width = if matches!(self.body, Body::Feed { .. }) {
+        let width = if matches!(self.body, Body::Feed(_)) {
             self.feed_column_width() - 2. * FEED_PADDING
         } else {
             (self.width - 2. * INSET).min(ReadingPage::DynamicDetail.default_width())
@@ -222,22 +225,16 @@ impl DynamicsView {
     }
 
     pub(crate) fn toolbar_tabs(&self, entity: &Entity<Self>) -> Vec<ToolbarTab> {
-        let Body::Feed {
-            tab,
-            listing,
-            picker,
-            ..
-        } = &self.body
-        else {
+        let Body::Feed(feed) = &self.body else {
             return Vec::new();
         };
         if self.signed_in().is_none() || self.composer.is_some() || self.panel.is_some() {
             return Vec::new();
         }
-        let followed = *picker || matches!(listing.source, Source::Followed(_));
+        let followed = feed.picker || matches!(feed.active.listing.source, Source::Followed(_));
         let feed_tab = |target, label| {
             let entity = entity.downgrade();
-            ToolbarTab::new(label, !followed && target == *tab, move |_, _, cx| {
+            ToolbarTab::new(label, !followed && target == feed.tab, move |_, _, cx| {
                 let _ = entity.update(cx, |_, cx| cx.emit(DynamicsEvent::SelectFeed(target)));
             })
         };
@@ -271,7 +268,10 @@ impl DynamicsView {
                 }),
             )];
         }
-        if !matches!(self.body, Body::Feed { .. }) || self.signed_in().is_none() {
+        let Body::Feed(feed) = &self.body else {
+            return Vec::new();
+        };
+        if self.signed_in().is_none() {
             return Vec::new();
         }
         let topics = entity.downgrade();
@@ -294,6 +294,7 @@ impl DynamicsView {
                     TOOLBAR_BUTTON,
                 )
                 .disabled(busy)
+                .loading(feed.active.loading_head())
                 .on_click(move |_, _, cx| {
                     let _ = refresh.update(cx, |view, cx| view.refresh(cx));
                 }),
@@ -319,7 +320,7 @@ impl DynamicsView {
         let busy = self.work.is_some();
         let row = flow().justify_between();
         Some(match &self.body {
-            Body::Feed { .. } | Body::Topics { .. } => return None,
+            Body::Feed(_) | Body::Topics { .. } => return None,
             Body::User(person, _) => {
                 let own = self
                     .signed_in()
@@ -367,24 +368,21 @@ impl DynamicsView {
 
     fn content(&self, cx: &Context<Self>) -> Div {
         match &self.body {
-            Body::Feed {
-                listing,
-                picker,
-                followed,
-                person,
-                ..
-            } => {
+            Body::Feed(feed) => {
+                let entry = &feed.active;
+                let followed = &feed.followed;
                 let controls =
                     div()
                         .flex()
                         .flex_col()
                         .gap_3()
                         .children(
-                            person
+                            entry
+                                .person
                                 .as_ref()
                                 .map(|person| self.muted(person.name.clone())),
                         )
-                        .when(*picker, |body| {
+                        .when(feed.picker, |body| {
                             body.child(
                                 self.section()
                                     .child(
@@ -458,9 +456,13 @@ impl DynamicsView {
                             )
                         });
                 self.listing(
-                    listing,
-                    (person.is_some() || *picker).then_some(controls),
+                    &entry.listing,
+                    (entry.person.is_some() || feed.picker).then_some(controls),
                     cx,
+                )
+                .when(
+                    !entry.listing.posts.loaded && entry.loading_head(),
+                    |body| body.child(ui::notice(self.palette, "正在加载动态…", None)),
                 )
             }
             Body::User(_, listing) | Body::Folded(_, listing) => self.listing(listing, None, cx),
@@ -804,6 +806,7 @@ impl DynamicsView {
             }))
             .when(can_append, |body| {
                 let view = cx.weak_entity();
+                let source = listing.source;
                 body.on_children_prepainted(move |children, window, cx| {
                     let viewport = window.content_mask().bounds;
                     if viewport.size.height > px(0.)
@@ -813,7 +816,15 @@ impl DynamicsView {
                     {
                         let view = view.clone();
                         window.defer(cx, move |_, cx| {
-                            let _ = view.update(cx, |view, cx| view.load_feed(true, cx));
+                            let _ = view.update(cx, |view, cx| {
+                                if view
+                                    .body
+                                    .listing_mut()
+                                    .is_some_and(|listing| listing.source == source)
+                                {
+                                    view.load_feed(true, cx);
+                                }
+                            });
                         });
                     }
                 })
@@ -829,6 +840,50 @@ impl DynamicsView {
             .label("刷新")
             .disabled(self.work.is_some())
             .on_click(cx.listener(|view, _, _, cx| view.refresh(cx)))
+    }
+
+    fn feed_status(&self, cx: &Context<Self>) -> Option<Div> {
+        let Body::Feed(feed) = &self.body else {
+            return None;
+        };
+        let entry = &feed.active;
+        let status = div().flex().items_center().gap_2();
+        let status = if let Some(error) = &entry.refresh_error {
+            status
+                .rounded_md()
+                .bg(rgb(self.palette.background))
+                .border_1()
+                .border_color(rgb(self.palette.border))
+                .pl_3()
+                .child(self.muted("动态刷新失败"))
+                .child(
+                    Button::new("dynamic-refresh-retry")
+                        .ghost()
+                        .label("重试")
+                        .tooltip(error.to_string())
+                        .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
+                )
+        } else if entry.has_new_page() && !entry.loading_head() {
+            status.child(
+                Button::new("dynamic-new-posts")
+                    .primary()
+                    .rounded_full()
+                    .label("有新动态")
+                    .on_click(cx.listener(|view, _, _, cx| view.accept_new_feed(cx))),
+            )
+        } else {
+            return None;
+        };
+        Some(
+            div()
+                .absolute()
+                .top_3()
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(status),
+        )
     }
 
     fn compose_button(&self, topic: Option<Topic>, busy: bool, cx: &Context<Self>) -> Button {

@@ -48,6 +48,7 @@ pub(super) fn feed_page(data: &Value, offset: Option<&str>, topic_feed: bool) ->
     FeedPage {
         items,
         next: next(data, offset),
+        update_baseline: text(&data["update_baseline"]).map(str::to_owned),
         sorts: array(&sort["all_sort_by"])
             .iter()
             .filter_map(|sort| {
@@ -670,6 +671,18 @@ pub(in crate::bilibili) fn array(value: &Value) -> &[Value] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feed_keeps_only_a_nonblank_update_baseline() {
+        let data = json!({"update_baseline": "1277816349013311539"});
+        assert_eq!(
+            feed_page(&data, None, false).update_baseline.as_deref(),
+            Some("1277816349013311539"),
+        );
+        for data in [json!({}), json!({"update_baseline": " "})] {
+            assert_eq!(feed_page(&data, None, false).update_baseline, None);
+        }
+    }
 
     #[test]
     fn feed_hides_invisible_items() {

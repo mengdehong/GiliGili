@@ -519,7 +519,11 @@ impl MainView {
                                                 .icon(destination.icon())
                                                 .on_click(move |_, window, cx| {
                                                     let _ = weak.update(cx, |view, cx| {
-                                                        view.navigate(destination, window, cx)
+                                                        view.navigate_sidebar(
+                                                            destination,
+                                                            window,
+                                                            cx,
+                                                        )
                                                     });
                                                 }),
                                         );
@@ -597,7 +601,9 @@ impl MainView {
         )
         .when(me, |button| button.tooltip(label.clone()))
         .accessibility_label(label)
-        .on_click(cx.listener(move |view, _, window, cx| view.navigate(destination, window, cx)));
+        .on_click(
+            cx.listener(move |view, _, window, cx| view.navigate_sidebar(destination, window, cx)),
+        );
         let button = if me {
             let anchor = if bottom {
                 Anchor::BottomRight

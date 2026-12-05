@@ -21,7 +21,7 @@ pub(super) fn comment_links<'a>(
     let mut seen = HashSet::new();
     let mut body = String::new();
     let mut consumed = 0;
-    for (range, url) in content_links::in_comment(message) {
+    for (range, url) in content_links::in_prose(message) {
         let raw = &message[range.clone()];
         body.push_str(message[consumed..range.start].trim_end_matches([' ', '\t']));
         consumed = range.end;

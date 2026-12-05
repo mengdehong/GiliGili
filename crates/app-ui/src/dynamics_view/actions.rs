@@ -23,7 +23,7 @@ use crate::{
     },
 };
 
-use super::{Body, DiscussionTab, DynamicsEvent, DynamicsView, FeedItem, InlineComments, Writer};
+use super::{Body, DiscussionTab, DynamicsEvent, DynamicsView, InlineComments, Writer};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReactionKind {
@@ -175,8 +175,14 @@ impl DynamicsView {
         };
         let detail_owner = matches!(self.body, Body::Post(..)).then(|| cx.entity().downgrade());
         let view = cx.new(|cx| {
-            let mut comments =
-                CommentsView::inline(content, id.url(), None, self.scroll.clone(), window, cx);
+            let mut comments = CommentsView::inline(
+                content,
+                id.url(),
+                None,
+                self.scroll_handle().clone(),
+                window,
+                cx,
+            );
             comments.set_layout(
                 self.comments_width(),
                 self.palette,
@@ -467,12 +473,7 @@ impl DynamicsView {
         }
         self.mark_changed(cx);
         if let PostUpdate::Delete = update {
-            if let Some(listing) = self.body.listing_mut() {
-                listing
-                    .posts
-                    .rows
-                    .retain(|row| !matches!(row, FeedItem::Post(post) if post.id == id));
-            }
+            self.body.retain_posts(|post| post.id != id);
             if let Body::Post(target, post, discussion) = &mut self.body
                 && (*target == DetailTarget::Dynamic(id)
                     || matches!(post, Load::Ready(post) if post.id == id))
@@ -540,23 +541,33 @@ impl DynamicsView {
         cx: &mut Context<Self>,
     ) {
         let blocked_name = name.to_owned();
-        self.confirm("屏蔽动态作者？", Some(name), "屏蔽", window, cx, move |view, window, cx| {
-            view.write(
-                move |api, writer| api.feed_actions().block_creator(&writer.cookie, writer.csrf()?, author),
-                move |view, (), window, cx| {
-                    view.menu = None;
-                    if let Some(listing) = view.body.listing_mut() {
-                        listing.posts.rows.retain(|row| {
-                            !matches!(row, FeedItem::Post(post) if post.author.as_ref().is_some_and(|person| person.id == author))
+        self.confirm(
+            "屏蔽动态作者？",
+            Some(name),
+            "屏蔽",
+            window,
+            cx,
+            move |view, window, cx| {
+                view.write(
+                    move |api, writer| {
+                        api.feed_actions()
+                            .block_creator(&writer.cookie, writer.csrf()?, author)
+                    },
+                    move |view, (), window, cx| {
+                        view.menu = None;
+                        view.body.retain_posts(|post| {
+                            post.author
+                                .as_ref()
+                                .is_none_or(|person| person.id != author)
                         });
-                    }
-                    view.mark_changed(cx);
-                    window.push_notification(format!("已在哔哩哔哩拉黑 {blocked_name}"), cx);
-                },
-                window,
-                cx,
-            );
-        });
+                        view.mark_changed(cx);
+                        window.push_notification(format!("已在哔哩哔哩拉黑 {blocked_name}"), cx);
+                    },
+                    window,
+                    cx,
+                );
+            },
+        );
     }
 
     pub(super) fn topic_action(

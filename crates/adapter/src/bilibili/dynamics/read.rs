@@ -23,6 +23,23 @@ const DETAIL: &str = "/x/polymer/web-dynamic/v1/detail";
 const DETAIL_FEATURES: &str = "itemOpusStyle,opusBigCover,onlyfansVote,endFooterHidden,decorationCard,onlyfansAssetsV2,ugcDelete,onlyfansQaCard,editable,opusPrivateVisible,avatarAutoTheme,sunflowerStyle,cardsEnhance,eva3CardOpus,eva3CardVideo,eva3CardComment,eva3CardVote,eva3CardUser";
 const OPUS_FEATURES: &str = "onlyfansVote,onlyfansAssetsV2,onlyfansOpusCard,decorationCard,htmlNewStyle,ugcDelete,editable,opusPrivateVisible,opusTribeeApprovedThread,opusTribeeRejectThread,opusTribeeFeatured,opusTribeeModifyCategory,opusTribeeRemoveThread,opusTribeeCoin,tribeeEdit,avatarAutoTheme,avatarTypeOpus,sunflowerStyle,articleEnhance,cardsEnhance,eva3CardOpus,eva3CardVideo,eva3CardComment,eva3CardVote,eva3CardUser";
 
+#[derive(Deserialize)]
+struct FeedUpdate {
+    update_num: u64,
+}
+
+fn feed_type(source: Source) -> Option<&'static str> {
+    match source {
+        Source::All => Some("all"),
+        Source::Video => Some("video"),
+        Source::Pgc => Some("pgc"),
+        Source::Followed(_)
+        | Source::User(_)
+        | Source::Topic { .. }
+        | Source::FoldedTopic { .. } => None,
+    }
+}
+
 impl Api {
     fn dynamic_user(
         &self,
@@ -196,12 +213,11 @@ impl DynamicRead for Api {
         let endpoint = match source {
             Source::All | Source::Video | Source::Pgc | Source::Followed(_) => {
                 query.push(("features", FEATURES.into()));
-                match source {
-                    Source::All => query.push(("type", "all".into())),
-                    Source::Video => query.push(("type", "video".into())),
-                    Source::Pgc => query.push(("type", "pgc".into())),
-                    Source::Followed(id) => query.push(("host_mid", id.to_string())),
-                    _ => unreachable!(),
+                if let Some(typ) = feed_type(source) {
+                    query.push(("type", typ.into()));
+                }
+                if let Source::Followed(id) = source {
+                    query.push(("host_mid", id.to_string()));
                 }
                 "/x/polymer/web-dynamic/v1/feed/all"
             }
@@ -242,6 +258,26 @@ impl DynamicRead for Api {
             page.next = None;
         }
         Ok(page)
+    }
+
+    fn has_dynamic_feed_updates(
+        &self,
+        source: Source,
+        baseline: &str,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Option<bool>, RequestError> {
+        let Some(typ) = feed_type(source) else {
+            return Ok(None);
+        };
+        let update: FeedUpdate = self
+            .get_envelope(
+                "/x/polymer/web-dynamic/v1/feed/all/update",
+                REFERER,
+                [("type", typ), ("update_baseline", baseline)],
+                cookie,
+            )?
+            .into_data()?;
+        Ok(Some(update.update_num > 0))
     }
 
     fn dynamic_detail(
@@ -492,5 +528,35 @@ impl DynamicRead for Api {
                 .filter(|value| *value > 0),
             selected: array(&data["my_votes"]).iter().filter_map(ident).collect(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_count_distinguishes_zero_from_malformed_data() {
+        let decode = |json| {
+            Envelope::<FeedUpdate>::decode(serde_json::from_str(json).unwrap())
+                .and_then(Envelope::into_data)
+        };
+        for (json, expected) in [
+            (r#"{"code":0,"data":{"update_num":0}}"#, 0),
+            (r#"{"code":0,"data":{"update_num":3}}"#, 3),
+        ] {
+            assert_eq!(decode(json).unwrap().update_num, expected);
+        }
+        for json in [
+            r#"{"code":0,"data":null}"#,
+            r#"{"code":0,"data":{}}"#,
+            r#"{"code":0,"data":{"update_num":-1}}"#,
+            r#"{"code":0,"data":{"update_num":"0"}}"#,
+        ] {
+            assert!(matches!(
+                decode(json),
+                Err(RequestError::InvalidResponse(_))
+            ));
+        }
     }
 }

@@ -229,6 +229,7 @@ pub struct Page<T> {
 pub struct FeedPage {
     pub items: Vec<FeedItem>,
     pub next: Option<String>,
+    pub update_baseline: Option<String>,
     pub sorts: Vec<TopicSort>,
     pub default_sort: Option<i32>,
 }
@@ -280,6 +281,13 @@ pub trait DynamicRead {
         offset: Option<&str>,
         cookie: Option<&HeaderValue>,
     ) -> Result<FeedPage, RequestError>;
+
+    fn has_dynamic_feed_updates(
+        &self,
+        source: Source,
+        baseline: &str,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Option<bool>, RequestError>;
 
     fn dynamic_detail(
         &self,

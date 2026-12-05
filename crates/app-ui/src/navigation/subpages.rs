@@ -63,7 +63,7 @@ impl MainView {
             Subpage::Mine(tab) => self.restore_mine_subpage(tab, window, cx),
             Subpage::Dynamics(tab) => {
                 if let Route::Dynamics { view, .. } = self.history.current() {
-                    view.update(cx, |view, cx| view.restore_feed_tab(tab, cx));
+                    view.update(cx, |view, _| view.restore_feed_tab(tab));
                 }
             }
             Subpage::Space(tab) => {

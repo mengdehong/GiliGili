@@ -1,17 +1,14 @@
-use std::{
-    borrow::Cow,
-    sync::{Arc, LazyLock},
-};
+use std::sync::Arc;
 
 use app_core::{
     dynamics::{
         Access, DetailTarget, DynamicAction, DynamicId, MediaKind, MediaTarget, Post, Reservation,
-        ReservationControl, Segment,
+        ReservationControl,
     },
     links::LinkTarget,
 };
 use gpui_kit::{
-    Context, Div, FontWeight, HighlightStyle, InteractiveText, ObjectFit, Stateful, StyledText,
+    Context, Div, FontWeight, ObjectFit, Stateful,
     assets::IconName,
     component::{
         Disableable, Icon, Selectable, Sizable,
@@ -21,7 +18,6 @@ use gpui_kit::{
     prelude::*,
     px, rgb,
 };
-use url::Url;
 
 use crate::{
     gallery::{OpenLightbox, PicturePresentation, VideoCardMenu, VideoCreator},
@@ -29,24 +25,10 @@ use crate::{
 };
 
 use super::{AUTHOR_GAP, AVATAR_SIZE, flow, heading};
-use crate::dynamics_view::{
-    DynamicsEvent, DynamicsView, Screen, actions::segment_text, compose::ComposeMode,
-};
+use crate::dynamics_view::{DynamicsEvent, DynamicsView, Screen, compose::ComposeMode};
 
 const QUOTED_POST_INDENT: f32 = 12.;
 const LANDSCAPE_PHOTO_MAX_HEIGHT: f32 = 480.;
-
-static TOPICS: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"#[\p{L}\p{N}_·]+(?:\.[\p{L}\p{N}_·]+)*#?").expect("dynamic topic")
-});
-
-enum TextAction {
-    User(std::num::NonZeroU64),
-    Topic(app_core::dynamics::Topic),
-    Search(String),
-    Link(Url),
-    Emoji(String),
-}
 
 impl DynamicsView {
     pub(super) fn post_card(&self, post: &Post, detail: bool, cx: &Context<Self>) -> Stateful<Div> {
@@ -580,95 +562,6 @@ impl DynamicsView {
         }
     }
 
-    fn rich_text(&self, post: &Post, cx: &Context<Self>) -> InteractiveText {
-        let mut text = String::new();
-        let mut ranges = Vec::new();
-        let mut actions = Vec::new();
-        let mut unlinked_lotteries = Vec::new();
-
-        for segment in &post.body {
-            let start = text.len();
-            let label: Cow<'_, str> = segment_text(segment);
-            if matches!(segment, Segment::Lottery { .. }) {
-                text.push_str("🎁 ");
-            }
-            text.push_str(&label);
-            if text.len() == start {
-                continue;
-            }
-            let action = match segment {
-                Segment::Mention(person) => Some(TextAction::User(person.id)),
-                Segment::Topic(topic) => Some(TextAction::Topic(topic.clone())),
-                Segment::Link { url, .. } => Some(TextAction::Link(url.clone())),
-                Segment::Lottery { url, .. } => {
-                    if url.is_none() {
-                        unlinked_lotteries.push(start..text.len());
-                    }
-                    url.clone().map(TextAction::Link)
-                }
-                Segment::Emoji { token, .. } if self.interactions.emote_hints => {
-                    Some(TextAction::Emoji(token.clone()))
-                }
-                _ => None,
-            };
-            if let Some(action) = action {
-                ranges.push(start..text.len());
-                actions.push(action);
-            } else if let Segment::Text(plain) = segment {
-                for tag in TOPICS.find_iter(plain) {
-                    if plain[..tag.start()]
-                        .ends_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '/')
-                    {
-                        continue;
-                    }
-                    let name = tag.as_str().trim_matches('#');
-                    let action = post
-                        .topic
-                        .as_ref()
-                        .filter(|topic| topic.name == name)
-                        .map_or_else(
-                            || TextAction::Search(name.into()),
-                            |topic| TextAction::Topic(topic.clone()),
-                        );
-                    ranges.push(start + tag.start()..start + tag.end());
-                    actions.push(action);
-                }
-            }
-        }
-        let highlights = ranges
-            .iter()
-            .cloned()
-            .chain(unlinked_lotteries)
-            .map(|range| {
-                (
-                    range,
-                    HighlightStyle {
-                        color: Some(rgb(self.palette.accent).into()),
-                        ..Default::default()
-                    },
-                )
-            });
-        let styled = StyledText::new(text).with_highlights(highlights);
-        let view = cx.entity().downgrade();
-        InteractiveText::new(format!("dynamic-body-{}", post.id.0), styled).on_click(
-            ranges,
-            move |index, _, cx| {
-                let _ = view.update(cx, |view, cx| match &actions[index] {
-                    TextAction::User(id) => cx.emit(DynamicsEvent::User(*id)),
-                    TextAction::Topic(topic) => {
-                        cx.emit(DynamicsEvent::Open(Screen::Topic(topic.clone())))
-                    }
-                    TextAction::Search(query) => cx.emit(DynamicsEvent::Search(query.clone())),
-                    TextAction::Link(url) => cx.emit(DynamicsEvent::Link(url.clone())),
-                    TextAction::Emoji(token) => {
-                        view.notice = Some(token.clone());
-                        cx.notify();
-                    }
-                });
-            },
-        )
-    }
-
     fn post_actions(&self, post: &Post, detail: bool, cx: &Context<Self>) -> Div {
         let id = post.id;
         let busy = self.work.is_some();
@@ -897,18 +790,4 @@ fn media_count(count: &str) -> String {
     count
         .parse()
         .map_or_else(|_| count.to_owned(), ui::abbreviated_count)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::TOPICS;
-
-    #[test]
-    fn topic_tags_allow_internal_periods() {
-        let tags: Vec<_> = TOPICS
-            .find_iter("更新 #鸣潮4.0版本#、#鸣潮4.0版本. 和 #句末。")
-            .map(|matched| matched.as_str())
-            .collect();
-        assert_eq!(tags, ["#鸣潮4.0版本#", "#鸣潮4.0版本", "#句末"]);
-    }
 }
