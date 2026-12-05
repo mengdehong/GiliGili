@@ -1,7 +1,7 @@
 mod render;
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     num::NonZeroU64,
     path::PathBuf,
 };
@@ -10,7 +10,7 @@ use app_core::{
     RequestError,
     comments::Emote,
     messages::{
-        ChatSettings, Conversation, ConversationId, HistoryCursor, InboxCursor, InboxEntry,
+        ChatSettings, Conversation, ConversationId, HistoryCursor, Inbox, InboxCursor, InboxEntry,
         InboxMenu, Message, MessagesClient, Outgoing, ReadReceipt, ReportReason, SessionGroup,
     },
 };
@@ -26,10 +26,11 @@ pub(super) struct InboxState {
     group: SessionGroup,
     title: String,
     entries: Paged<InboxEntry, InboxCursor>,
+    removed_through: HashMap<ConversationId, u64>,
     filter: Option<(Entity<InputState>, Subscription)>,
     menu: Option<InboxMenu>,
     request: Option<Task<()>>,
-    read_request: Option<Task<()>>,
+    read_request: Option<InboxRead>,
     loaded: bool,
     chat: Option<Chat>,
 }
@@ -40,6 +41,7 @@ impl Default for InboxState {
             group: SessionGroup::MAIN,
             title: "会话".into(),
             entries: Paged::default(),
+            removed_through: HashMap::new(),
             filter: None,
             menu: None,
             request: None,
@@ -54,6 +56,71 @@ impl InboxState {
     pub(super) fn needs_load(&self) -> bool {
         !self.loaded && self.request.is_none()
     }
+
+    fn complete_page(&mut self, result: Result<Inbox, RequestError>, first_page: bool) {
+        self.request = None;
+        self.loaded = true;
+        self.entries.complete(
+            result.map(|mut page| {
+                if first_page {
+                    self.menu = Some(page.menu);
+                }
+                Self::filter_removed(&mut page.entries, &self.removed_through);
+                (page.entries, page.next)
+            }),
+            false,
+        );
+    }
+
+    fn conversation_timestamp(&self, id: ConversationId) -> Option<u64> {
+        self.entries
+            .items
+            .iter()
+            .filter_map(|entry| match entry {
+                InboxEntry::Conversation(conversation) if conversation.id == id => {
+                    Some(conversation.timestamp)
+                }
+                _ => None,
+            })
+            .max()
+    }
+
+    fn remove_conversation(&mut self, id: ConversationId, timestamp: Option<u64>) {
+        if let Some(timestamp) = timestamp.or_else(|| self.conversation_timestamp(id)) {
+            let cutoff = self.removed_through.entry(id).or_insert(timestamp);
+            *cutoff = (*cutoff).max(timestamp);
+            Self::filter_removed(&mut self.entries.items, &self.removed_through);
+        }
+        if self.chat.as_ref().is_some_and(|chat| chat.peer.id == id) {
+            self.chat = None;
+        }
+        if let Some(read) = &mut self.read_request
+            && read.target == Some(id)
+        {
+            read.target = None;
+        }
+    }
+
+    fn filter_removed(
+        entries: &mut Vec<InboxEntry>,
+        removed_through: &HashMap<ConversationId, u64>,
+    ) {
+        entries.retain(|entry| match entry {
+            InboxEntry::Conversation(conversation) => removed_through
+                .get(&conversation.id)
+                .is_none_or(|cutoff| conversation.timestamp > *cutoff),
+            _ => true,
+        });
+    }
+
+    fn complete_read(&mut self) -> Option<ConversationId> {
+        self.read_request.take().and_then(|read| read.target)
+    }
+}
+
+struct InboxRead {
+    target: Option<ConversationId>,
+    _task: Task<()>,
 }
 
 #[derive(Clone)]
@@ -146,17 +213,7 @@ impl MessagesView {
             client,
             move |client| client.inbox(group, cursor.as_ref()),
             move |view, result, cx| {
-                view.inbox.request = None;
-                view.inbox.loaded = true;
-                view.inbox.entries.complete(
-                    result.map(|page| {
-                        if first_page {
-                            view.inbox.menu = Some(page.menu);
-                        }
-                        (page.entries, page.next)
-                    }),
-                    false,
-                );
+                view.inbox.complete_page(result, first_page);
                 cx.notify();
             },
         ));
@@ -294,6 +351,9 @@ impl MessagesView {
     }
 
     pub(super) fn acknowledge_displayed_chat(&mut self, cx: &mut Context<Self>) {
+        if self.work.is_some() {
+            return;
+        }
         let (Some(chat), Ok(Some(client)), None) = (
             &mut self.inbox.chat,
             self.client.as_ref(),
@@ -308,8 +368,9 @@ impl MessagesView {
             return;
         };
         let id = chat.peer.id;
+        let composer = chat.composer.entity_id();
         let group = self.inbox.group;
-        self.inbox.read_request = Some(Self::fetch(
+        let task = Self::fetch(
             cx,
             client.clone(),
             move |client| {
@@ -317,13 +378,22 @@ impl MessagesView {
                 Ok(client.conversation_unread(id))
             },
             move |view, result, cx| {
-                view.inbox.read_request = None;
+                if view.inbox.complete_read() != Some(id) {
+                    cx.notify();
+                    return;
+                }
                 if result.is_ok() {
                     if view.inbox.group == group && view.inbox.request.take().is_some() {
                         view.load_inbox(false, cx);
                     }
                     view.refresh_unread(cx);
                 }
+                let show_feedback = view.work.is_none()
+                    && matches!(view.screen, super::Screen::Inbox)
+                    && view.inbox.chat.as_ref().is_some_and(|chat| {
+                        chat.composer.entity_id() == composer
+                            && matches!(chat.pane, ChatPane::Messages)
+                    });
                 match result {
                     Ok(Ok(unread)) => {
                         for entry in &mut view.inbox.entries.items {
@@ -334,14 +404,21 @@ impl MessagesView {
                             }
                         }
                     }
-                    Ok(Err(error)) => {
+                    Ok(Err(error)) if show_feedback => {
                         view.feedback = Some(format!("刷新会话未读数失败。{error}"));
                     }
-                    Err(error) => view.feedback = Some(format!("标记已读失败。{error}")),
+                    Err(error) if show_feedback => {
+                        view.feedback = Some(format!("标记已读失败。{error}"));
+                    }
+                    _ => {}
                 }
                 cx.notify();
             },
-        ));
+        );
+        self.inbox.read_request = Some(InboxRead {
+            target: Some(id),
+            _task: task,
+        });
     }
 
     fn choose_picture(&mut self, cx: &mut Context<Self>) {
@@ -465,25 +542,28 @@ impl MessagesView {
         let finish = move |view: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
             if let Some(chat) = &view.inbox.chat
                 && chat.peer.id == id
+                && matches!(chat.pane, ChatPane::Settings(_))
             {
-                if matches!(action, ChatAction::Remove) {
-                    view.inbox.chat = None;
-                } else if matches!(chat.pane, ChatPane::Settings(_)) {
-                    view.load_chat_settings(cx);
-                }
+                view.load_chat_settings(cx);
             }
             view.load_inbox(true, cx);
             view.refresh_unread(cx);
         };
         match action {
-            ChatAction::Remove => self.confirm(
-                ("删除这条会话？", None),
-                "删除会话",
-                window,
-                cx,
-                request,
-                finish,
-            ),
+            ChatAction::Remove => {
+                let timestamp = self.inbox.conversation_timestamp(id);
+                self.confirm(
+                    ("删除这条会话？", None),
+                    "删除会话",
+                    window,
+                    cx,
+                    request,
+                    move |view, _, cx| {
+                        view.inbox.remove_conversation(id, timestamp);
+                        view.refresh_unread(cx);
+                    },
+                );
+            }
             ChatAction::Block(true) => self.confirm(
                 ("拉黑这个聊天对象？", None),
                 "拉黑",
@@ -673,5 +753,122 @@ impl MessagesView {
                 window.push_notification("已提交举报", cx);
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_core::messages::InboxPosition;
+
+    fn page(entries: &[(ConversationId, u64)]) -> Inbox {
+        Inbox {
+            entries: entries
+                .iter()
+                .map(|&(id, timestamp)| {
+                    InboxEntry::Conversation(Conversation {
+                        id,
+                        name: String::new(),
+                        avatar: None,
+                        preview: String::new(),
+                        unread: 0,
+                        pinned: false,
+                        muted: false,
+                        timestamp,
+                    })
+                })
+                .collect(),
+            next: None,
+            menu: InboxMenu::default(),
+        }
+    }
+
+    fn visible_conversations(inbox: &InboxState) -> Vec<(ConversationId, u64)> {
+        inbox
+            .entries
+            .items
+            .iter()
+            .filter_map(|entry| match entry {
+                InboxEntry::Conversation(conversation) => {
+                    Some((conversation.id, conversation.timestamp))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn deleted_conversation_stays_hidden_until_a_new_message() {
+        let removed = ConversationId::Direct(NonZeroU64::MIN);
+        let unrelated = ConversationId::Group(removed.uid());
+        let mut inbox = InboxState::default();
+        let mut initial = page(&[(removed, 100), (unrelated, 90)]);
+        initial.next = Some(InboxCursor {
+            group: SessionGroup::MAIN,
+            owner: NonZeroU64::MIN,
+            position: InboxPosition::Web(90),
+        });
+        inbox.complete_page(Ok(initial), true);
+
+        let clicked = inbox.conversation_timestamp(removed);
+        inbox.remove_conversation(removed, clicked);
+        assert_eq!(visible_conversations(&inbox), [(unrelated, 90)]);
+
+        assert!(matches!(
+            inbox.entries.begin(false),
+            Some(InboxCursor {
+                position: InboxPosition::Web(90),
+                ..
+            })
+        ));
+        inbox.complete_page(Ok(page(&[(removed, 99)])), false);
+        assert_eq!(visible_conversations(&inbox), [(unrelated, 90)]);
+
+        assert!(inbox.entries.begin(true).is_none());
+        inbox.complete_page(Ok(page(&[(removed, 100), (unrelated, 90)])), true);
+        assert_eq!(visible_conversations(&inbox), [(unrelated, 90)]);
+
+        inbox.complete_page(Ok(page(&[(removed, 101)])), false);
+        assert_eq!(
+            visible_conversations(&inbox),
+            [(unrelated, 90), (removed, 101)]
+        );
+    }
+
+    #[test]
+    fn deletion_does_not_hide_a_new_message_received_during_the_request() {
+        let id = ConversationId::Direct(NonZeroU64::MIN);
+        let mut inbox = InboxState::default();
+        inbox.complete_page(Ok(page(&[(id, 100)])), true);
+        let clicked = inbox.conversation_timestamp(id);
+        inbox.entries.begin(true);
+        inbox.complete_page(Ok(page(&[(id, 101)])), true);
+
+        inbox.remove_conversation(id, clicked);
+        assert_eq!(visible_conversations(&inbox), [(id, 101)]);
+
+        inbox.complete_page(Ok(page(&[(id, 100)])), false);
+        assert_eq!(visible_conversations(&inbox), [(id, 101)]);
+    }
+
+    #[test]
+    fn deletion_ignores_the_removed_chats_read_result_without_freeing_the_slot() {
+        let id = ConversationId::Direct(NonZeroU64::MIN);
+        let other = ConversationId::Group(id.uid());
+        let mut inbox = InboxState::default();
+        let read = |target| InboxRead {
+            target: Some(target),
+            _task: Task::ready(()),
+        };
+
+        inbox.read_request = Some(read(other));
+        inbox.remove_conversation(id, None);
+        assert_eq!(inbox.complete_read(), Some(other));
+
+        inbox.read_request = Some(read(id));
+        inbox.remove_conversation(id, None);
+        assert!(inbox.read_request.is_some());
+        assert_eq!(inbox.complete_read(), None);
+        assert!(inbox.read_request.is_none());
     }
 }
