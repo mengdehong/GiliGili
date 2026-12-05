@@ -122,9 +122,49 @@ pub struct MediaPrefs {
     pub window_audio: WindowAudio,
 }
 
-pub enum MediaChange {
+#[derive(Clone, Copy)]
+pub(crate) enum CdnKind {
+    Video,
+    Live,
+}
+
+impl CdnKind {
+    pub(crate) fn preferred(self, prefs: &MediaPrefs) -> Option<&str> {
+        match self {
+            Self::Video => prefs.cdn_host.as_deref(),
+            Self::Live => prefs.live_cdn.as_deref(),
+        }
+    }
+
+    fn set_preferred(self, prefs: &mut MediaPrefs, host: Option<String>) {
+        match self {
+            Self::Video => prefs.cdn_host = host,
+            Self::Live => prefs.live_cdn = host,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) enum CdnChoice {
+    #[default]
+    Preferred,
+    Automatic,
+    Host(String),
+}
+
+impl CdnChoice {
+    pub(crate) fn host<'a>(&'a self, preferred: Option<&'a str>) -> Option<&'a str> {
+        match self {
+            Self::Preferred => preferred,
+            Self::Automatic => None,
+            Self::Host(host) => Some(host),
+        }
+    }
+}
+
+pub(crate) enum MediaChange {
     Volume(u16),
-    LiveCdn(Option<String>),
+    PreferredCdn(CdnKind, Option<String>),
     LiveDisplay(LiveDisplay),
     AudioEnd(EndBehavior),
 }
@@ -133,7 +173,7 @@ impl MediaChange {
     pub fn apply(&self, prefs: &mut MediaPrefs) {
         match self {
             Self::Volume(level) => prefs.volume.level = (*level).min(prefs.volume.limit),
-            Self::LiveCdn(host) => prefs.live_cdn.clone_from(host),
+            Self::PreferredCdn(kind, host) => kind.set_preferred(prefs, host.clone()),
             Self::LiveDisplay(display) => prefs.live_display = *display,
             Self::AudioEnd(behavior) => prefs.audio_end = *behavior,
         }
@@ -286,4 +326,28 @@ impl SuperChatDisplay {
         (Self::Keep, "常驻显示"),
         (Self::Hidden, "不显示"),
     ];
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CdnKind, MediaChange, MediaPrefs};
+
+    #[test]
+    fn clearing_a_preferred_cdn_only_affects_its_playback_kind() {
+        let mut prefs = MediaPrefs {
+            cdn_host: Some("video.example".into()),
+            live_cdn: Some("live.example".into()),
+            ..MediaPrefs::default()
+        };
+
+        MediaChange::PreferredCdn(CdnKind::Video, None).apply(&mut prefs);
+        assert_eq!(prefs.cdn_host, None);
+        assert_eq!(prefs.live_cdn.as_deref(), Some("live.example"));
+
+        MediaChange::PreferredCdn(CdnKind::Video, Some("other-video.example".into()))
+            .apply(&mut prefs);
+        MediaChange::PreferredCdn(CdnKind::Live, None).apply(&mut prefs);
+        assert_eq!(prefs.cdn_host.as_deref(), Some("other-video.example"));
+        assert_eq!(prefs.live_cdn, None);
+    }
 }

@@ -900,7 +900,9 @@ impl DetailView {
                         if !view.cached_audio() {
                             view.start_danmaku(start.position.unwrap_or_default(), cx);
                         }
-                        let source = view.media.resolve(media, &view.media_prefs);
+                        let source = view
+                            .media
+                            .resolve(media, &cx.global::<crate::CurrentSettings>().0.media);
                         view.start_player(source, title, start, window, cx);
                     }
                     Err(error) => {

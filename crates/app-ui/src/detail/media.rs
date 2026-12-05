@@ -29,9 +29,10 @@ use media_core::source::LocalMedia;
 
 use crate::{
     CurrentSettings,
-    preferences::media::{MediaChange, MediaPrefs, StreamPrefs},
+    preferences::media::{CdnChoice, CdnKind, MediaChange, MediaPrefs, StreamPrefs},
     ui::{
         self,
+        cdn::{CdnLines, CdnProbe},
         player::volume::{VolumeAction, VolumeChange},
     },
 };
@@ -52,40 +53,9 @@ pub(super) struct MediaState {
     pub(super) audio_only: bool,
     streams: Option<SelectedStreams>,
     pub(super) super_resolution: Option<SuperResolution>,
-    cdn: Option<CdnSelection>,
+    cdn: CdnChoice,
+    cdn_probe: CdnProbe,
     translation: translation::TranslationState,
-}
-
-#[derive(PartialEq, Eq)]
-enum CdnSelection {
-    Auto,
-    Host(String),
-}
-
-struct CdnHostLabel<'a> {
-    name: &'a str,
-    kind: &'static str,
-}
-
-impl<'a> CdnHostLabel<'a> {
-    fn new(host: &'a str) -> Self {
-        let name = [
-            ".bilivideo.com",
-            ".bilivideo.cn",
-            ".bilivideo.net",
-            ".akamaized.net",
-        ]
-        .into_iter()
-        .find_map(|suffix| host.strip_suffix(suffix))
-        .unwrap_or(host);
-        let (name, kind) = match name.strip_suffix(".mcdn") {
-            Some(node) if name != host => (node, "MCDN"),
-            _ if name.starts_with("cn-") || name.starts_with("mcdn-") => (name, "MCDN"),
-            _ if name.starts_with("upos-") => (name, "UPOS"),
-            _ => (name, "自建"),
-        };
-        Self { name, kind }
-    }
 }
 
 struct SelectedStreams {
@@ -141,6 +111,7 @@ impl MediaState {
     }
 
     pub(super) fn resolve(&mut self, playback: ResolvedPlayback, prefs: &MediaPrefs) -> Source {
+        self.cdn_probe = CdnProbe::default();
         match playback {
             ResolvedPlayback::Local(local) => Source::Local(*local),
             ResolvedPlayback::Online(catalog, profile) => {
@@ -191,19 +162,17 @@ impl MediaState {
     }
 
     fn cdn_host<'a>(&'a self, prefs: &'a MediaPrefs) -> Option<&'a str> {
-        match &self.cdn {
-            Some(CdnSelection::Auto) => None,
-            Some(CdnSelection::Host(host)) => Some(host),
-            None => prefs.cdn_host.as_deref(),
-        }
+        self.cdn.host(prefs.cdn_host.as_deref())
     }
 
     pub(super) fn reset_cdn(&mut self) {
-        self.cdn = None;
+        self.cdn = CdnChoice::Preferred;
+        self.cdn_probe = CdnProbe::default();
     }
 
     pub(super) fn clear_streams(&mut self) {
         self.streams = None;
+        self.cdn_probe = CdnProbe::default();
         self.translation = translation::TranslationState::default();
     }
 
@@ -382,7 +351,10 @@ impl DetailView {
                     return;
                 }
             }
-        } else if let Some(media) = self.media.online_source(&self.media_prefs) {
+        } else if let Some(media) = self
+            .media
+            .online_source(&cx.global::<CurrentSettings>().0.media)
+        {
             Source::Online(media)
         } else {
             return;
@@ -401,6 +373,10 @@ impl DetailView {
             return;
         }
         streams.selection = selection;
+        self.media.cdn_probe = CdnProbe::default();
+        if self.control_menu.active() == Some(ControlPanel::Cdn) {
+            self.start_cdn_probe(cx);
+        }
         self.restart_selection(window, cx);
     }
 
@@ -519,9 +495,12 @@ impl DetailView {
         }));
     }
 
-    fn set_cdn(&mut self, choice: CdnSelection, window: &mut Window, cx: &mut Context<Self>) {
-        if self.media.cdn.as_ref() != Some(&choice) {
-            self.media.cdn = Some(choice);
+    fn set_cdn(&mut self, choice: CdnChoice, window: &mut Window, cx: &mut Context<Self>) {
+        let prefs = &cx.global::<CurrentSettings>().0.media;
+        let reload = self.media.cdn_host(prefs) != choice.host(prefs.cdn_host.as_deref())
+            || matches!(&choice, CdnChoice::Host(host) if self.current_cdn().is_some_and(|current| current != host));
+        self.media.cdn = choice;
+        if reload {
             self.restart_selection(window, cx);
         }
         self.close_control_panel();
@@ -530,9 +509,11 @@ impl DetailView {
     }
 
     pub(crate) fn cdn_sample(&self) -> Option<crate::settings_view::CdnSample> {
-        if self.media.audio_only || self.media.streams.is_none() {
+        if self.media.audio_only {
             return None;
         }
+        let streams = self.media.streams.as_ref()?;
+        let track = streams.catalog.video.get(streams.selection.video)?;
         let Load::Ready(video) = &self.detail else {
             return None;
         };
@@ -548,7 +529,28 @@ impl DetailView {
                 .as_ref()
                 .and_then(|season| season.playback_episode()),
             title: video.detail.title.clone(),
+            quality: track.quality,
+            codec: track.codec,
         })
+    }
+
+    pub(super) fn start_cdn_probe(&mut self, cx: &mut Context<Self>) {
+        if self.media.cdn_probe.lines().is_empty()
+            && let Some(streams) = &self.media.streams
+        {
+            self.media.cdn_probe = CdnProbe::start(
+                streams.catalog.cdn_probes(streams.selection),
+                |view: &mut DetailView| Some(&mut view.media.cdn_probe),
+                cx,
+            );
+        }
+    }
+
+    fn current_cdn(&self) -> Option<&str> {
+        let Playback::Active { status, .. } = &self.playback else {
+            return None;
+        };
+        ui::cdn::playing_cdn(status, false)
     }
 
     pub(super) fn stream_menu(&self, width: f32, cx: &Context<Self>) -> Option<impl IntoElement> {
@@ -746,7 +748,10 @@ impl DetailView {
                 )
             })
             .when(!self.media.audio_only && !cdn_hosts.is_empty(), |panel| {
-                let host = self.available_cdn_host(&cdn_hosts);
+                let host = self.available_cdn_host(&cdn_hosts, cx);
+                let lines =
+                    CdnLines::new(cdn_hosts.iter().map(String::as_str), &self.media.cdn_probe);
+                let name = host.map_or_else(|| "默认".into(), |host| lines.name(host));
                 panel.child(
                     div()
                         .mt_1()
@@ -761,10 +766,7 @@ impl DetailView {
                                 .px_1()
                                 .justify_start()
                                 .label("线路 (CDN)")
-                                .accessibility_label(format!(
-                                    "线路 (CDN) · {}",
-                                    host.unwrap_or("默认")
-                                ))
+                                .accessibility_label(format!("线路 (CDN) · {name}"))
                                 .when_some(host, |row, host| row.tooltip(host.to_owned()))
                                 .child(div().flex_1())
                                 .child(
@@ -773,12 +775,7 @@ impl DetailView {
                                         .truncate()
                                         .text_xs()
                                         .text_color(muted)
-                                        .child(
-                                            host.map_or("默认", |host| {
-                                                CdnHostLabel::new(host).name
-                                            })
-                                            .to_owned(),
-                                        ),
+                                        .child(name),
                                 )
                                 .child(
                                     Icon::new(IconName::ChevronRight)
@@ -913,15 +910,23 @@ impl DetailView {
             .child(div().min_w_0().truncate().child(label.to_owned()))
     }
 
-    fn available_cdn_host<'a>(&'a self, hosts: &[String]) -> Option<&'a str> {
+    fn available_cdn_host<'a>(
+        &'a self,
+        hosts: &[String],
+        cx: &'a Context<Self>,
+    ) -> Option<&'a str> {
         self.media
-            .cdn_host(&self.media_prefs)
+            .cdn_host(&cx.global::<CurrentSettings>().0.media)
             .filter(|host| hosts.iter().any(|choice| choice == host))
     }
 
     fn cdn_options(&self, streams: &SelectedStreams, cx: &Context<Self>) -> Div {
         let hosts = streams.catalog.cdn_hosts(streams.selection);
-        let current = self.available_cdn_host(&hosts);
+        let selected = self.available_cdn_host(&hosts, cx);
+        let current = self.current_cdn();
+        let preferred = CdnKind::Video.preferred(&cx.global::<CurrentSettings>().0.media);
+        let lines =
+            CdnLines::new(hosts.iter().map(String::as_str), &self.media.cdn_probe).compact();
         let muted = rgb(self.palette.muted);
         div()
             .flex()
@@ -953,43 +958,28 @@ impl DetailView {
             .child(
                 ui::player::menu_choice(
                     "cdn-auto",
-                    current.is_none(),
+                    selected.is_none(),
                     self.palette,
                     div().child("自动选择线路"),
                 )
                 .accessibility_label("自动选择线路")
                 .on_click(
-                    cx.listener(|view, _, window, cx| view.set_cdn(CdnSelection::Auto, window, cx)),
+                    cx.listener(|view, _, window, cx| {
+                        view.set_cdn(CdnChoice::Automatic, window, cx)
+                    }),
                 ),
             )
-            .children(hosts.into_iter().enumerate().map(|(index, host)| {
-                let selected = current == Some(host.as_str());
-                let CdnHostLabel { name, kind } = CdnHostLabel::new(&host);
-                ui::player::menu_choice(
-                    ("cdn-host", index),
-                    selected,
-                    self.palette,
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(cx.theme().mono_font_family.clone())
-                                .text_size(rems(0.85))
-                                .child(name.to_owned()),
-                        )
-                        .child(div().flex_none().text_xs().text_color(muted).child(kind)),
-                )
-                .accessibility_label(format!("{host} {kind}"))
-                .tooltip(host.clone())
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.set_cdn(CdnSelection::Host(host.clone()), window, cx)
-                }))
-            }))
+            .children(
+                lines
+                    .choices(selected, preferred, self.palette)
+                    .map(|(host, button)| {
+                        let choice = CdnChoice::Host(host.to_owned());
+                        button.on_click(cx.listener(move |view, _, window, cx| {
+                            view.set_cdn(choice.clone(), window, cx)
+                        }))
+                    }),
+            )
+            .child(lines.current_line(current, preferred, CdnKind::Video, self.palette, cx))
     }
 
     fn super_resolution_options(&self, cx: &Context<Self>) -> Div {

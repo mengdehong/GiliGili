@@ -133,7 +133,7 @@ impl DetailView {
             || self.tools.panel_open()
     }
 
-    pub(super) fn player_hint(
+    pub(crate) fn player_hint(
         &mut self,
         text: impl Into<String>,
         window: &Window,

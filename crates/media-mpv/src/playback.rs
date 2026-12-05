@@ -619,13 +619,29 @@ fn dimensions(mpv: &Mpv, width: &str, height: &str) -> Option<[u32; 2]> {
     (width > 0 && height > 0).then_some([width, height])
 }
 
-fn playback_info(mpv: &Mpv, media: &MediaCandidate, audio_only: bool) -> PlaybackInfo {
-    let host = |url: &str| {
-        let url = url::Url::parse(url).ok()?;
-        (url.scheme() == "https")
-            .then(|| url.host_str().map(str::to_owned))
-            .flatten()
+fn cdn_host(source: &str) -> Option<String> {
+    let source = if let Some(edl) = source.strip_prefix("edl://%") {
+        let (length, entries) = edl.split_once('%')?;
+        entries.get(..length.parse::<usize>().ok()?)?
+    } else {
+        source
     };
+    let url = url::Url::parse(source).ok()?;
+    (url.scheme() == "https")
+        .then(|| url.host_str().map(str::to_owned))
+        .flatten()
+}
+
+#[cfg(test)]
+#[test]
+fn segmented_playback_reports_the_first_segments_cdn() {
+    let first = "https://first.example/a;b?signature=first";
+    let second = "https://second.example/video?signature=second";
+    let edl = format!("edl://%{}%{first};%{}%{second}", first.len(), second.len());
+    assert_eq!(cdn_host(&edl).as_deref(), Some("first.example"));
+}
+
+fn playback_info(mpv: &Mpv, media: &MediaCandidate, audio_only: bool) -> PlaybackInfo {
     let count = mpv
         .get_property::<i64>("track-list/count")
         .unwrap_or_default()
@@ -688,12 +704,12 @@ fn playback_info(mpv: &Mpv, media: &MediaCandidate, audio_only: bool) -> Playbac
                 mib: (bytes / (1024 * 1024)) as u16,
                 seconds: seconds as u16,
             }),
-        video_cdn: (!audio_only).then(|| host(&media.url)).flatten(),
+        video_cdn: (!audio_only).then(|| cdn_host(&media.url)).flatten(),
         audio_cdn: media
             .audio
             .as_deref()
             .or_else(|| audio_only.then_some(media.url.as_str()))
-            .and_then(host),
+            .and_then(cdn_host),
     }
 }
 

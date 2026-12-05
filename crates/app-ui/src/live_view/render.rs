@@ -16,11 +16,12 @@ use crate::{
     OpenSpace, ShareMessage,
     detail::FITS,
     playback::render_frame,
-    preferences::media::{LiveDisplay, MediaChange, SuperChatDisplay},
+    preferences::media::{CdnKind, LiveDisplay, SuperChatDisplay},
     shortcuts::{Shortcut, ShortcutBindings},
     shutdown,
     ui::{
         self, Palette,
+        cdn::CdnLines,
         player::{
             self,
             input::{FullscreenMode, PressedKeys},
@@ -589,6 +590,9 @@ impl LiveView {
 
     fn open_control_panel(&mut self, panel: Panel, window: &Window, cx: &mut Context<Self>) {
         self.control_menu.open(panel);
+        if panel == Panel::Lines {
+            self.start_cdn_probe(cx);
+        }
         self.show_controls(window, cx);
         cx.notify();
     }
@@ -890,34 +894,36 @@ impl LiveView {
     }
 
     fn line_panel(&self, streams: &AvailableStreams, palette: Palette, cx: &Context<Self>) -> Div {
-        let preferred = self.selected_host();
-        let current = self
-            .active()
-            .and_then(|active| active.status.info.as_ref())
-            .and_then(|info| info.video_cdn.as_deref().or(info.audio_cdn.as_deref()));
-        let hosts = std::iter::once(None)
-            .chain(streams.hosts.iter().map(String::as_str).map(Some))
-            .enumerate()
-            .map(|(index, host)| {
-                let label = host.unwrap_or("自动选择线路");
-                let button = player::menu_choice(
-                    ("live-line", index),
-                    host == preferred,
-                    palette,
-                    div().truncate().child(label.to_owned()),
-                )
-                .accessibility_label(label.to_owned())
-                .when_some(host, |button, host| button.tooltip(host.to_owned()));
-                let host = host.map(str::to_owned);
-                button.on_click(cx.listener(move |view, _, window, cx| {
-                    let reload = view.active().is_none() || view.selected_host() != host.as_deref();
-                    view.cdn = host.clone().map_or(CdnChoice::Automatic, CdnChoice::Host);
+        let preferred = self.preferred_cdn(cx);
+        let current = self.current_cdn();
+        let selected = self.cdn.host(preferred).filter(|host| {
+            streams
+                .endpoints
+                .iter()
+                .any(|endpoint| endpoint.host == *host)
+        });
+        let lines = CdnLines::new(
+            streams
+                .endpoints
+                .iter()
+                .map(|endpoint| endpoint.host.as_str()),
+            &streams.probe,
+        );
+        let choose = |button: Button, choice: CdnChoice| {
+            button.on_click(cx.listener(
+                move |view, _, window, cx| {
+                    let preferred = view.preferred_cdn(cx);
+                    let reload = view.active().is_none()
+                        || view.cdn.host(preferred) != choice.host(preferred)
+                        || matches!(&choice, CdnChoice::Host(host) if view.current_cdn().is_some_and(|current| current != host));
+                    view.cdn = choice.clone();
                     view.dismiss_control_menu(window, cx);
                     if reload {
                         view.load(window, cx);
                     }
-                }))
-            });
+                },
+            ))
+        };
         div()
             .flex()
             .flex_col()
@@ -931,34 +937,22 @@ impl LiveView {
                     view.open_control_panel(Panel::Stream, window, cx);
                 })),
             )
-            .children(hosts)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .border_t_1()
-                    .border_color(rgb(palette.border))
-                    .pt_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(palette.muted))
-                            .child(format!(
-                                "当前 {} · 默认 {}",
-                                current.unwrap_or("未连接"),
-                                self.prefs.live_cdn.as_deref().unwrap_or("自动"),
-                            )),
-                    )
-                    .child(
-                        ui::chip("default-live-line", "将所选线路设为默认", false, palette)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.prefs.live_cdn = view.selected_host().map(str::to_owned);
-                                cx.emit(MediaChange::LiveCdn(view.prefs.live_cdn.clone()));
-                                cx.notify();
-                            })),
-                    ),
+            .child(choose(
+                player::menu_choice(
+                    "live-cdn-auto",
+                    selected.is_none(),
+                    palette,
+                    div().child("自动选择线路"),
+                )
+                .accessibility_label("自动选择线路"),
+                CdnChoice::Automatic,
+            ))
+            .children(
+                lines
+                    .choices(selected, preferred, palette)
+                    .map(|(host, button)| choose(button, CdnChoice::Host(host.to_owned()))),
             )
+            .child(lines.current_line(current, preferred, CdnKind::Live, palette, cx))
     }
 
     fn picture_panel(&self, palette: Palette, cx: &Context<Self>) -> Div {

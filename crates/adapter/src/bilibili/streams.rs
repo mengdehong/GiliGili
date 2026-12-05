@@ -21,6 +21,7 @@ use super::{
     },
     http_error, image_url,
     links::Bvid,
+    network::{HttpError, Request},
     pgc::PlaybackEpisode,
 };
 
@@ -147,12 +148,8 @@ impl StreamsPort for Api {
         const SAMPLE_BYTES: u64 = 256 * 1024;
         let start = Instant::now();
         let response = self
-            .transport
-            .get(&endpoint.url)
-            .timeout(Duration::from_secs(4))
+            .cdn_request(endpoint)
             .no_redirect()
-            .no_retry()
-            .header(header::REFERER, &endpoint.referer)
             .header(header::RANGE, format!("bytes=0-{}", SAMPLE_BYTES - 1))
             .call()
             .map_err(http_error)?;
@@ -167,6 +164,20 @@ impl StreamsPort for Api {
             return Err(RequestError::Retryable("此 CDN 未返回媒体数据。".into()));
         }
         Ok((bytes as f64 / start.elapsed().as_secs_f64()) as u64)
+    }
+
+    fn cdn_latency(&self, endpoint: &CdnEndpoint) -> Result<Duration, RequestError> {
+        let start = Instant::now();
+        let response = self
+            .cdn_request(endpoint)
+            .header(header::RANGE, "bytes=0-0")
+            .call()
+            .map_err(http_error)?;
+        let elapsed = start.elapsed();
+        match response.status() {
+            StatusCode::OK | StatusCode::PARTIAL_CONTENT => Ok(elapsed),
+            status => Err(http_error(HttpError::StatusCode(status.as_u16()))),
+        }
     }
 
     fn live_room(
@@ -244,6 +255,16 @@ impl StreamsPort for Api {
             },
             stream,
         })
+    }
+}
+
+impl Api {
+    fn cdn_request(&self, endpoint: &CdnEndpoint) -> Request<'_> {
+        self.transport
+            .get(&endpoint.url)
+            .timeout(Duration::from_secs(4))
+            .no_retry()
+            .header(header::REFERER, &endpoint.referer)
     }
 }
 
@@ -519,6 +540,39 @@ impl LivePlayback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_probes_keep_the_first_signed_url_for_each_host() {
+        let referer = "https://live.bilibili.com/42";
+        let playback: LivePlayback = serde_json::from_value(serde_json::json!({
+            "room_id": 42,
+            "live_status": 1,
+            "playurl_info": {"playurl": {"stream": [{"format": [{"codec": [{
+                "current_qn": 10000,
+                "accept_qn": [10000],
+                "base_url": "/live.flv",
+                "url_info": [
+                    {"host": "https://primary.example", "extra": "?sign=a%2Fb&expires=123"},
+                    {"host": "https://mirror.example", "extra": "?sign=mirror"},
+                    {"host": "https://primary.example", "extra": "?sign=duplicate"}
+                ]
+            }]}]}]}}
+        }))
+        .unwrap();
+        let stream = playback
+            .stream(LiveQuality::Original.code(), referer.into())
+            .unwrap();
+        let probes = stream.cdn_probes();
+
+        assert_eq!(stream.cdn_hosts(), ["primary.example", "mirror.example"]);
+        assert_eq!(probes.len(), 2);
+        assert_eq!(
+            probes[0].url,
+            "https://primary.example/live.flv?sign=a%2Fb&expires=123"
+        );
+        assert_eq!(probes[1].url, "https://mirror.example/live.flv?sign=mirror");
+        assert!(probes.iter().all(|probe| probe.referer == referer));
+    }
 
     #[test]
     fn prefers_the_selected_video_cdn_without_rewriting_audio_urls() {

@@ -11,7 +11,7 @@ use std::{num::NonZeroU64, time::Duration};
 use app_core::{
     RequestError,
     accounts::Purpose,
-    streams::{LiveRoom, LiveRoomInfo},
+    streams::{CdnEndpoint, LiveRoom, LiveRoomInfo},
 };
 use gpui_kit::{
     Context, Entity, EventEmitter, FocusHandle, ScrollHandle, Subscription, Task, Window,
@@ -22,12 +22,14 @@ use media_core::playback::{PictureFit, VideoOptions};
 use crate::playback::VideoFrame;
 
 use crate::{
+    CurrentSettings,
     account_view::AccountChanges,
     media_session::{self, Command as MediaCommand},
-    preferences::media::{MediaChange, MediaPrefs},
+    preferences::media::{CdnChoice, CdnKind, MediaChange, MediaPrefs},
     shutdown,
     ui::{
         Palette,
+        cdn::CdnProbe,
         player::{
             input::{FullscreenMode, PressedKeys},
             menu::{ControlMenu, MenuPanel},
@@ -74,15 +76,8 @@ struct Active {
 struct AvailableStreams {
     quality: u32,
     qualities: Vec<(u32, String)>,
-    hosts: Vec<String>,
-}
-
-#[derive(Default)]
-enum CdnChoice {
-    #[default]
-    Default,
-    Automatic,
-    Host(String),
+    endpoints: Vec<CdnEndpoint>,
+    probe: CdnProbe,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -215,7 +210,7 @@ impl LiveView {
             fit: PictureFit::Auto,
             streams: None,
             quality: None,
-            cdn: CdnChoice::Default,
+            cdn: CdnChoice::Preferred,
             audio_only: false,
             control_menu: ControlMenu::default(),
             messages: Messages::default(),
@@ -392,11 +387,23 @@ impl LiveView {
         }
     }
 
-    fn selected_host(&self) -> Option<&str> {
-        match &self.cdn {
-            CdnChoice::Default => self.prefs.live_cdn.as_deref(),
-            CdnChoice::Automatic => None,
-            CdnChoice::Host(host) => Some(host),
+    fn preferred_cdn<'a>(&self, cx: &'a Context<Self>) -> Option<&'a str> {
+        CdnKind::Live.preferred(&cx.global::<CurrentSettings>().0.media)
+    }
+
+    fn current_cdn(&self) -> Option<&str> {
+        crate::ui::cdn::playing_cdn(&self.active()?.status, self.audio_only)
+    }
+
+    fn start_cdn_probe(&mut self, cx: &mut Context<Self>) {
+        if let Some(streams) = &mut self.streams
+            && streams.probe.lines().is_empty()
+        {
+            streams.probe = CdnProbe::start(
+                streams.endpoints.clone(),
+                |view: &mut LiveView| view.streams.as_mut().map(|streams| &mut streams.probe),
+                cx,
+            );
         }
     }
 
@@ -493,8 +500,12 @@ impl LiveView {
         self.streams = Some(AvailableStreams {
             quality: stream.quality,
             qualities: std::mem::take(&mut stream.qualities),
-            hosts: stream.cdn_hosts(),
+            endpoints: stream.cdn_probes(),
+            probe: CdnProbe::default(),
         });
+        if self.control_menu.active() == Some(Panel::Lines) {
+            self.start_cdn_probe(cx);
+        }
         let mut output = self
             .prefs
             .output(true, media_core::playback::SuperResolution::Off);
@@ -516,7 +527,9 @@ impl LiveView {
         let backend = crate::playback_backend(cx);
         let (player, mut updates) = backend
             .start(
-                media_core::source::Source::Online(stream.into_media(self.selected_host())),
+                media_core::source::Source::Online(
+                    stream.into_media(self.cdn.host(self.preferred_cdn(cx))),
+                ),
                 title.clone(),
                 options,
                 crate::application(cx).catalog().user_agent(),

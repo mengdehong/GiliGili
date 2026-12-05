@@ -415,7 +415,7 @@ impl HardwareDecode {
         match self {
             Self::Off => "关闭",
             Self::Auto => "自动",
-            Self::AutoCopy => "自动（复制回内存）",
+            Self::AutoCopy => "兼容模式",
         }
     }
 }

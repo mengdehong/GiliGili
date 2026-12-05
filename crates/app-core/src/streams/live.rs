@@ -1,8 +1,8 @@
-use std::{collections::HashSet, num::NonZeroU64};
+use std::num::NonZeroU64;
 
 use media_core::source::Media;
 
-use super::url_host;
+use super::{CdnEndpoint, cdn_endpoints, url_host};
 
 pub struct LiveRoom {
     pub info: LiveRoomInfo,
@@ -39,13 +39,17 @@ impl LiveStream {
     }
 
     pub fn cdn_hosts(&self) -> Vec<String> {
-        let mut seen = HashSet::new();
-        self.media
-            .candidates
-            .iter()
-            .filter_map(|candidate| url_host(&candidate.url))
-            .filter(|host| seen.insert(host.clone()))
+        self.cdn_probes()
+            .into_iter()
+            .map(|endpoint| endpoint.host)
             .collect()
+    }
+
+    pub fn cdn_probes(&self) -> Vec<CdnEndpoint> {
+        cdn_endpoints(
+            self.media.candidates.iter().map(|candidate| &candidate.url),
+            &self.media.referer,
+        )
     }
 
     pub fn into_media(mut self, host: Option<&str>) -> Media {

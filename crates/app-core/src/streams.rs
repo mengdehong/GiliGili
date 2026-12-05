@@ -1,7 +1,7 @@
 mod live;
 mod quality;
 
-use std::{collections::HashSet, num::NonZeroU64};
+use std::{collections::HashSet, num::NonZeroU64, time::Duration};
 
 use http::HeaderValue;
 use media_core::source::{Media, MediaCandidate};
@@ -173,6 +173,7 @@ pub struct Selection {
     pub audio: Option<usize>,
 }
 
+#[derive(Clone)]
 pub struct CdnEndpoint {
     pub host: String,
     pub url: String,
@@ -306,21 +307,14 @@ impl StreamCatalog {
     }
 
     pub fn cdn_probes(&self, selection: Selection) -> Vec<CdnEndpoint> {
-        let mut seen = HashSet::new();
-        self.video
-            .get(selection.video)
-            .into_iter()
-            .flat_map(|track| &track.sources)
-            .flat_map(|source| source.segments.first().into_iter().flatten())
-            .filter_map(|url| {
-                let host = url_host(url)?;
-                seen.insert(host.clone()).then(|| CdnEndpoint {
-                    host,
-                    url: url.clone(),
-                    referer: self.referer.clone(),
-                })
-            })
-            .collect()
+        cdn_endpoints(
+            self.video
+                .get(selection.video)
+                .into_iter()
+                .flat_map(|track| &track.sources)
+                .flat_map(|source| source.segments.first().into_iter().flatten()),
+            &self.referer,
+        )
     }
 
     pub fn add_video(
@@ -390,6 +384,23 @@ fn url_host(url: &str) -> Option<String> {
     Url::parse(url).ok()?.host_str().map(str::to_owned)
 }
 
+fn cdn_endpoints<'a>(
+    urls: impl IntoIterator<Item = &'a String>,
+    referer: &str,
+) -> Vec<CdnEndpoint> {
+    let mut seen = HashSet::new();
+    urls.into_iter()
+        .filter_map(|url| {
+            let host = url_host(url)?;
+            seen.insert(host.clone()).then(|| CdnEndpoint {
+                host,
+                url: url.clone(),
+                referer: referer.to_owned(),
+            })
+        })
+        .collect()
+}
+
 fn preferred_urls<'a>(
     urls: &'a [String],
     host: Option<&'a str>,
@@ -430,6 +441,8 @@ pub trait StreamsPort {
     ) -> Result<StreamCatalog, RequestError>;
 
     fn probe_cdn(&self, endpoint: &CdnEndpoint) -> Result<u64, RequestError>;
+
+    fn cdn_latency(&self, endpoint: &CdnEndpoint) -> Result<Duration, RequestError>;
 
     fn live_room(
         &self,

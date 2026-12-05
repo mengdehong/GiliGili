@@ -90,7 +90,12 @@ impl LiveView {
         }));
     }
 
-    fn player_hint(&mut self, text: impl Into<String>, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn player_hint(
+        &mut self,
+        text: impl Into<String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         self.hint =
             crate::ui::player::Hint::show(|view: &mut Self| &mut view.hint, text, window, cx);
         cx.notify();

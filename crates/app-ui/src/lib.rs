@@ -1251,6 +1251,13 @@ impl MainView {
         let volume = cx.subscribe_in(&live, window, |view, live, change: &MediaChange, window, cx| {
             if matches!(view.history.current(), Route::Live { view: active, .. } if active == live) {
                 view.edit_settings(window, cx, |settings| change.apply(&mut settings.media));
+                if matches!(change, MediaChange::PreferredCdn(..)) {
+                    let error = view.settings_error.clone();
+                    live.update(cx, |live, cx| match error {
+                        Some(error) => live.player_hint(error, window, cx),
+                        None => cx.notify(),
+                    });
+                }
             }
         });
         self.history.push(Route::Live {
@@ -1315,6 +1322,13 @@ impl MainView {
         let media = cx.subscribe_in(&detail, window, |view, detail, change: &MediaChange, window, cx| {
             if matches!(view.history.current(), Route::Detail { view: active, .. } if active == detail) {
                 view.edit_settings(window, cx, |settings| change.apply(&mut settings.media));
+                if matches!(change, MediaChange::PreferredCdn(..)) {
+                    let error = view.settings_error.clone();
+                    detail.update(cx, |detail, cx| match error {
+                        Some(error) => detail.player_hint(error, window, cx),
+                        None => cx.notify(),
+                    });
+                }
             }
         });
         let search_text = cx.subscribe_in(

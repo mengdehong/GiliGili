@@ -274,6 +274,9 @@ impl DetailView {
     ) {
         let previous = self.control_menu.open(panel);
         self.control_panel_closed(previous);
+        if panel == ControlPanel::Cdn {
+            self.start_cdn_probe(cx);
+        }
         if panel == ControlPanel::Timer {
             self.timer
                 .update(cx, |timer, cx| timer.set_layout(self.palette, false, cx));

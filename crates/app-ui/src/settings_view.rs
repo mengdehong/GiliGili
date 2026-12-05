@@ -1,4 +1,5 @@
 mod appearance;
+mod cdn;
 pub(crate) mod controls;
 mod danmaku;
 mod data;
@@ -15,12 +16,12 @@ mod shortcuts;
 mod typography;
 mod updates;
 
+pub(crate) use cdn::{CdnSample, CdnSettings};
 pub(crate) use danmaku::RuleEditor;
 pub(crate) use data::{DataRestored, DataSettings};
 pub(crate) use feed::FeedSettings;
 pub(crate) use keywords::PreferenceKeywords;
 pub(crate) use maintenance::MaintenanceSettings;
-pub(crate) use media::{CdnSample, CdnSettings};
 pub(crate) use messages::{EditMessagePrefs, MessageSettings};
 pub(crate) use sections::{OpenSettings, Section, Sections, more_settings};
 pub(crate) use segments::SegmentSettings;
