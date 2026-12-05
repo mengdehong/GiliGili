@@ -20,7 +20,7 @@ use crate::{
     CurrentSettings, Dismiss, MainView,
     preferences::{
         Settings,
-        danmaku::{Numeric, Rule, RuleKind, numeric_settings},
+        danmaku::{Numeric, Rule, RuleKind},
     },
     ui::{
         Palette,
@@ -174,38 +174,37 @@ impl MainView {
                 |settings| &mut settings.danmaku.hover_actions,
             ),
         ];
-        rows.extend(numeric_settings(prefs).into_iter().filter_map(|setting| {
-            let id = match setting.kind {
-                Numeric::WindowSize => "danmaku-font-size",
-                Numeric::FullscreenSize => "danmaku-fullscreen-font-size",
-                Numeric::Weight => "danmaku-font-weight",
-                Numeric::Outline => "danmaku-outline",
-                Numeric::LineHeight => "danmaku-line-height",
-                Numeric::ScrollDuration => "danmaku-scroll-duration",
-                Numeric::FixedDuration => "danmaku-fixed-duration",
-                Numeric::Opacity | Numeric::Area | Numeric::Cloud => return None,
-            };
-            let field = setting.field;
-            Some((
+        for (kind, id) in [
+            (Numeric::WindowSize, "danmaku-font-size"),
+            (Numeric::FullscreenSize, "danmaku-fullscreen-font-size"),
+            (Numeric::Weight, "danmaku-font-weight"),
+            (Numeric::Outline, "danmaku-outline"),
+            (Numeric::LineHeight, "danmaku-line-height"),
+            (Numeric::ScrollDuration, "danmaku-scroll-duration"),
+            (Numeric::FixedDuration, "danmaku-fixed-duration"),
+        ] {
+            let setting = kind.setting();
+            let value = setting.value(prefs);
+            rows.push((
                 Card::DanmakuDisplay,
                 setting.label,
                 "",
                 step_control(
                     id,
                     setting.label,
-                    setting.value,
+                    value,
                     (setting.minimum, setting.maximum, setting.step),
-                    (setting.format)(setting.value),
+                    (setting.format)(value),
                     move |view, next, window, cx| {
                         view.edit_settings(window, cx, |settings| {
-                            *field(&mut settings.danmaku) = next
+                            setting.set(&mut settings.danmaku, next);
                         });
                     },
                     cx,
                 )
                 .into_any_element(),
-            ))
-        }));
+            ));
+        }
         rows
     }
 
