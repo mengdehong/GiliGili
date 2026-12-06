@@ -666,6 +666,11 @@ impl DetailView {
         if let Some(comments) = &self.comments {
             comments.update(cx, |comments, cx| comments.refresh(cx));
         }
+        match &self.playback {
+            Playback::Active { .. } | Playback::Resolving => self.reload_video(window, cx),
+            Playback::Failed { error, .. } if error.can_retry() => self.play(window, cx),
+            Playback::Idle | Playback::Failed { .. } => {}
+        }
     }
 
     pub(crate) fn shortcut_available(

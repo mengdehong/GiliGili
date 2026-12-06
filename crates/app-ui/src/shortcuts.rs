@@ -91,6 +91,7 @@ pub(crate) enum Shortcut {
         alias = "toggle_right_sidebar",
         alias = "rate_double",
         alias = "follow",
+        alias = "reload_video",
         skip_serializing
     )]
     Retired,
@@ -1378,6 +1379,7 @@ mod tests {
             "toggle_right_sidebar",
             "rate_double",
             "follow",
+            "reload_video",
         ] {
             let saved = format!(r#"{{"{retired}":"s","mute":"b"}}"#);
             let bindings: ShortcutBindings = serde_json::from_str(&saved).unwrap();

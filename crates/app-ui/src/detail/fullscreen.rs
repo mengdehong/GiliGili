@@ -478,10 +478,9 @@ impl DetailView {
                             },
                         )
                     }))
-                    .child(
-                        ui::button("reload-video", "重新加载视频", false)
-                            .on_click(cx.listener(|view, _, window, cx| view.reload(window, cx))),
-                    ),
+                    .child(ui::button("reload-video", "重新加载视频", false).on_click(
+                        cx.listener(|view, _, window, cx| view.reload_video(window, cx)),
+                    )),
             )
             .children(
                 text.into_iter()
@@ -490,7 +489,7 @@ impl DetailView {
             )
     }
 
-    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reload_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = match (&self.playback, &self.detail) {
             (Playback::Active { checkpoint, .. }, super::Load::Ready(video)) => {
                 video.start.as_ref().ok().copied().map(|mut start| {

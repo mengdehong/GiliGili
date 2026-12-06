@@ -817,6 +817,18 @@ impl MainView {
             Route::Dynamics { view, .. } => {
                 actions.extend(view.read(cx).toolbar_actions(view));
             }
+            Route::Detail { .. } => {
+                actions.push(ToolbarButton::icon(
+                    Self::icon_button(
+                        "playback-page-refresh",
+                        IconName::RefreshCw,
+                        "刷新页面和视频",
+                        TOOLBAR_BUTTON,
+                    )
+                    .tooltip_with_action("刷新页面和视频", &crate::RefreshPage, Some("Global"))
+                    .on_click(cx.listener(|view, _, window, cx| view.refresh_page(window, cx))),
+                ));
+            }
             _ => {}
         }
         if let Some(search) = search {
