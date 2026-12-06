@@ -33,6 +33,7 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(8);
 const VIDEO_RENDER_LEAD: Duration = Duration::from_millis(30);
 const POSITION_INTERVAL: Duration = Duration::from_millis(100);
 const STATUS_INTERVAL: Duration = Duration::from_secs(1);
+const BACKWARD_CACHE_MIB: u16 = 16;
 
 const STATUS_PROPERTIES: &[(&str, Format)] = &[
     ("eof-reached", Format::Flag),
@@ -318,9 +319,10 @@ fn run(
         }
         let size = format!("{}MiB", output.buffer.mib);
         init.set_option("demuxer-max-bytes", size.as_str())?;
+        let backwards = format!("{}MiB", output.buffer.mib.min(BACKWARD_CACHE_MIB));
         init.set_option(
             "demuxer-max-back-bytes",
-            if live { "0" } else { size.as_str() },
+            if live { "0" } else { backwards.as_str() },
         )?;
         init.set_option("cache-secs", f64::from(output.buffer.seconds))?;
         if let Some(referer) = &referer {
