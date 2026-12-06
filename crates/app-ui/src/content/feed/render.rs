@@ -23,14 +23,17 @@ use gpui_kit::{
 use crate::{
     InterfaceFonts, MainView,
     browse_nav::BrowseSubpage,
-    content::{CardGrid, PaginationTrigger, browse_sections},
+    content::{CardGrid, PaginationTrigger, plain_browse_grid},
     gallery::{VideoCardMenu, VideoCreator, VideoTile},
     navigation::{HomeTab, Subpage},
     preferences::feed::FeedPrefs,
     shortcuts::GridCommand,
     ui::{
         self, Palette,
-        browse::{FilterSelection, SubTabAlignment, filter_select, sub_tab, sub_tab_bar},
+        browse::{
+            BrowseSections, FilterSelection, SubTabAlignment, filter_select, sub_tab, sub_tab_bar,
+            sub_tab_row,
+        },
     },
 };
 
@@ -135,8 +138,12 @@ impl MainView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let controls = (tab == HomeTab::Popular).then(|| self.popular_entries(grid, palette, cx));
-        browse_sections(controls, self.settings.scale()).children(
+        let body = if tab == HomeTab::Popular {
+            BrowseSections::tabbed(self.popular_entries(grid, palette, cx), palette).render()
+        } else {
+            plain_browse_grid(self.settings.scale())
+        };
+        body.children(
             self.home_feed()
                 .borrow()
                 .current(tab)
@@ -300,10 +307,7 @@ impl MainView {
                 view.open_subpage(Subpage::Browse(BrowseSubpage::Popular(page)), window, cx);
             }))
         });
-        div()
-            .flex()
-            .items_center()
-            .min_w_0()
+        sub_tab_row()
             .gap(px(CONTROL_GAP * scale))
             .children((leading > 0.).then(|| div().flex_none().w(px(leading))))
             .child(

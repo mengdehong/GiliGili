@@ -341,7 +341,7 @@ pub(crate) fn strip(height: f32, fullscreen: bool) -> Div {
 }
 
 pub(crate) fn presence(
-    id: &'static str,
+    id: impl Into<ElementId>,
     visible: bool,
     immediate: bool,
     window: &mut Window,
@@ -355,7 +355,7 @@ pub(crate) fn presence(
     } else {
         tokens.duration_normal
     };
-    Presence::new(id, visible)
+    Presence::new(id.into(), visible)
         .transition(Transition::new(duration))
         .sample(window, cx)
 }

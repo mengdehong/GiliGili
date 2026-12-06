@@ -13,7 +13,7 @@ use gpui_kit::{
     component::menu::{PopupMenu, PopupMenuItem},
     div,
     prelude::*,
-    px, rems, rgb,
+    px, rgb,
 };
 
 use crate::{
@@ -47,15 +47,8 @@ pub(crate) fn selection_outline(palette: Palette) -> Div {
         .rounded(px(4.))
 }
 
-pub(crate) fn browse_sections(controls: Option<impl IntoElement>, scale: f32) -> Div {
-    let body = div().flex().flex_col();
-    match controls {
-        Some(controls) => {
-            let spacing = rems(1.25);
-            body.pt(spacing).gap(spacing).child(controls)
-        }
-        None => body.pt(px(INSET * scale)),
-    }
+pub(crate) fn plain_browse_grid(scale: f32) -> Div {
+    div().flex().flex_col().pt(px(INSET * scale))
 }
 
 pub(crate) fn copy_link_menu(
