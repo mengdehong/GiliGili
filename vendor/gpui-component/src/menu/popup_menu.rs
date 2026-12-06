@@ -9,7 +9,7 @@ use gpui::{
     Action, Anchor, AnyElement, App, AppContext, Bounds, Context, DismissEvent, Edges, Entity,
     EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
     ParentElement, Pixels, Rems, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, anchored, deferred, div,
+    StatefulInteractiveElement, Styled, Task, WeakEntity, Window, anchored, deferred, div,
     prelude::FluentBuilder, px, rems,
 };
 use gpui::{ClickEvent, Half, MouseDownEvent, OwnedMenuItem, Point, Subscription};
@@ -17,6 +17,7 @@ use gpui_base::{LayoutDirection, LogicalStyledExt as _, TestSupportExt as _};
 
 use std::collections::HashSet;
 use std::rc::Rc;
+use std::time::Duration;
 
 const CONTEXT: &str = "PopupMenu";
 
@@ -51,6 +52,7 @@ pub enum PopupMenuItem {
         danger: bool,
         is_link: bool,
         action: Option<Box<dyn Action>>,
+        confirmation: Option<(SharedString, Duration)>,
         // For link item
         handler: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     },
@@ -89,7 +91,15 @@ impl PopupMenuItem {
             action: None,
             is_link: false,
             handler: None,
+            confirmation: None,
         }
+    }
+
+    pub fn confirm_label(mut self, label: impl Into<SharedString>, duration: Duration) -> Self {
+        if let PopupMenuItem::Item { confirmation, .. } = &mut self {
+            *confirmation = Some((label.into(), duration));
+        }
+        self
     }
 
     /// Create a new menu item with custom element render.
@@ -265,6 +275,7 @@ impl PopupMenuItem {
             action: None,
             is_link: true,
             handler: Some(Rc::new(move |_, _, cx| cx.open_url(&href))),
+            confirmation: None,
         }
     }
 
@@ -344,6 +355,7 @@ pub struct PopupMenu {
     /// The menu's name for assistive technology.
     accessibility_label: Option<SharedString>,
     selected_index: Option<usize>,
+    confirmation: Option<(usize, SharedString, Task<()>)>,
     min_width: Option<Pixels>,
     max_width: Option<Pixels>,
     max_height: Option<Pixels>,
@@ -397,6 +409,7 @@ impl PopupMenu {
             parent_menu: None,
             menu_items: Vec::new(),
             selected_index: None,
+            confirmation: None,
             min_width: None,
             max_width: None,
             max_height: None,
@@ -836,6 +849,7 @@ impl PopupMenu {
         let mut menu = std::mem::replace(self, Self::new(cx));
         menu.menu_items.clear();
         menu.selected_index = None;
+        menu.confirmation = None;
         *self = f(menu, window, cx);
         cx.notify();
     }
@@ -945,24 +959,54 @@ impl PopupMenu {
         self.activate(&ClickEvent::default(), window, cx);
     }
 
+    fn confirmation_label(&self, index: usize) -> Option<&SharedString> {
+        self.confirmation
+            .as_ref()
+            .and_then(|(ix, label, _)| (*ix == index).then_some(label))
+    }
+
     fn activate(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         match self.selected_index {
             Some(index) => {
+                if self
+                    .confirmation
+                    .as_ref()
+                    .is_some_and(|(ix, _, _)| *ix == index)
+                {
+                    return;
+                }
                 let item = self.menu_items.get(index);
                 if !item.is_some_and(PopupMenuItem::is_clickable) {
                     return;
                 }
                 match item {
                     Some(PopupMenuItem::Item {
-                        handler, action, ..
+                        handler,
+                        action,
+                        confirmation,
+                        ..
                     }) => {
+                        let confirmation = confirmation.clone();
                         if let Some(handler) = handler {
                             handler(event, window, cx);
                         } else if let Some(action) = action.as_ref() {
                             self.dispatch_confirm_action(action, window, cx);
                         }
 
-                        self.dismiss(&Cancel, window, cx)
+                        if let Some((label, duration)) = confirmation
+                            && self.focus_handle.contains_focused(window, cx)
+                        {
+                            let task = cx.spawn_in(window, async move |menu, cx| {
+                                cx.background_executor().timer(duration).await;
+                                let _ = menu.update_in(cx, |menu, window, cx| {
+                                    menu.dismiss(&Cancel, window, cx);
+                                });
+                            });
+                            self.confirmation = Some((index, label, task));
+                            cx.notify();
+                        } else {
+                            self.dismiss(&Cancel, window, cx);
+                        }
                     }
                     Some(PopupMenuItem::ElementItem {
                         handler, action, ..
@@ -1213,6 +1257,7 @@ impl PopupMenu {
     /// The submenu is closed together with its parent, same as macOS menus.
     fn dismiss(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
         self.selected_index = None;
+        self.confirmation = None;
         cx.emit(DismissEvent);
 
         // Focus back to the previous focused handle, unless the item's click
@@ -1429,7 +1474,12 @@ impl PopupMenu {
 
                 cx.notify();
             }))
-            .when_some(item.a11y_label(), |this, label| this.aria_label(label))
+            .when_some(
+                self.confirmation_label(ix)
+                    .cloned()
+                    .or_else(|| item.a11y_label()),
+                |this, label| this.aria_label(label),
+            )
             .checked(
                 (item.is_checked() || self.checkable.contains(&ix)).then(|| item.is_checked()),
             );
@@ -1491,6 +1541,7 @@ impl PopupMenu {
                 danger,
                 ..
             } => {
+                let label = self.confirmation_label(ix).unwrap_or(label);
                 let show_link_icon = *is_link && self.external_link_icon;
                 let action = action.as_ref().map(|action| action.boxed_clone());
                 let key = self.render_key_binding(action, window, cx);

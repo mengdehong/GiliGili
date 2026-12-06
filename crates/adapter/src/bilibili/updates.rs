@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use app_core::updates::{Package, PackageKind, Release, Updates};
+use app_core::updates::{DownloadProgress, Package, PackageKind, Release, Updates};
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -22,6 +22,31 @@ const PACKAGE_LIMIT: u64 = 1024 * 1024 * 1024;
 struct ReleaseResponse {
     tag_name: String,
     assets: Vec<Asset>,
+}
+
+impl ReleaseResponse {
+    fn into_release(self, package: Option<PackageKind>) -> Result<Release, String> {
+        let tag = &self.tag_name;
+        let version = Version::parse(tag.strip_prefix('v').unwrap_or(tag))
+            .map_err(|_| "发布源返回了无效的版本号。")?;
+        let notes_url = Url::parse(&format!(
+            "https://github.com/{REPOSITORY}/releases/tag/{tag}"
+        ))
+        .map_err(|_| "更新日志地址无效。")?;
+        let package = package
+            .and_then(|kind| {
+                self.assets
+                    .into_iter()
+                    .find(|asset| asset.name == kind.asset_name() && asset.state == "uploaded")
+            })
+            .map(|asset| asset.package(tag))
+            .transpose()?;
+        Ok(Release {
+            version,
+            notes_url,
+            package,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -86,26 +111,15 @@ impl Updates for Api {
         let release: ReleaseResponse = response
             .read_json_limited(RELEASE_LIMIT)
             .map_err(|error| error.to_string())?;
-        let version = Version::parse(
-            release
-                .tag_name
-                .strip_prefix('v')
-                .unwrap_or(&release.tag_name),
-        )
-        .map_err(|_| "发布源返回了无效的版本号。")?;
-        let package = package
-            .and_then(|kind| {
-                release
-                    .assets
-                    .into_iter()
-                    .find(|asset| asset.name == kind.asset_name() && asset.state == "uploaded")
-            })
-            .map(|asset| asset.package(&release.tag_name))
-            .transpose()?;
-        Ok(Some(Release { version, package }))
+        release.into_release(package).map(Some)
     }
 
-    fn download_update(&self, package: &Package, output: &mut dyn Write) -> Result<(), String> {
+    fn download_update(
+        &self,
+        package: &Package,
+        output: &mut dyn Write,
+        progress: &mut dyn FnMut(DownloadProgress),
+    ) -> Result<(), String> {
         let response = self
             .transport
             .get(package.url.clone())
@@ -141,7 +155,7 @@ impl Updates for Api {
         {
             return Err("安装包大小与发布信息不符。".into());
         }
-        copy_verified(response, package, output)
+        copy_verified(response, package, output, progress)
     }
 }
 
@@ -149,6 +163,7 @@ fn copy_verified(
     input: impl Read,
     package: &Package,
     output: &mut dyn Write,
+    progress: &mut dyn FnMut(DownloadProgress),
 ) -> Result<(), String> {
     let mut input = input.take(package.size + 1);
     let mut hash = Sha256::new();
@@ -170,13 +185,66 @@ fn copy_verified(
             .write_all(chunk)
             .map_err(|error| format!("无法写入安装包。{error}"))?;
         hash.update(chunk);
+        progress(DownloadProgress::Downloading { received: bytes });
     }
     if bytes != package.size {
         return Err("安装包大小与发布信息不符。".into());
     }
+    progress(DownloadProgress::Verifying);
     let digest: [u8; 32] = hash.finalize().into();
     if digest != package.sha256 {
         return Err("安装包 SHA-256 校验失败。".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn release_notes_keep_the_exact_tag_without_a_package() {
+        let release = ReleaseResponse {
+            tag_name: "v1.2.3+build.4".into(),
+            assets: Vec::new(),
+        }
+        .into_release(None)
+        .unwrap();
+        assert_eq!(release.version.to_string(), "1.2.3+build.4");
+        assert_eq!(
+            release.notes_url.as_str(),
+            "https://github.com/mengdehong/GiliGili/releases/tag/v1.2.3+build.4"
+        );
+        assert!(release.package.is_none());
+    }
+
+    #[test]
+    fn reports_bytes_then_verification_and_rejects_a_wrong_digest() {
+        let package = Package {
+            url: Url::parse("https://example.com/package").unwrap(),
+            size: 5,
+            sha256: Sha256::digest(b"hello").into(),
+        };
+        for (last_chunk, valid) in [(b"llo", true), (b"llx", false)] {
+            let mut output = Vec::new();
+            let mut progress = Vec::new();
+            let result = copy_verified(
+                b"he".as_slice().chain(last_chunk.as_slice()),
+                &package,
+                &mut output,
+                &mut |event| progress.push(event),
+            );
+            assert_eq!(result.is_ok(), valid);
+            assert_eq!(&output[..2], b"he");
+            assert_eq!(&output[2..], last_chunk);
+            assert_eq!(
+                progress,
+                [
+                    DownloadProgress::Downloading { received: 2 },
+                    DownloadProgress::Downloading { received: 5 },
+                    DownloadProgress::Verifying,
+                ]
+            );
+        }
+    }
 }

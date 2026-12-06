@@ -7,7 +7,7 @@ use crate::danmaku::Clock;
 
 use super::{Command, Phase, Status};
 
-pub(super) const START_TIMEOUT: Duration = Duration::from_secs(12);
+pub const START_TIMEOUT: Duration = Duration::from_secs(12);
 const SEEK_TOLERANCE: f64 = 0.15;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

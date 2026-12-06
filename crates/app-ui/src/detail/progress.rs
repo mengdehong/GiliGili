@@ -1,16 +1,15 @@
 use gpui_kit::{
     App, Context, Entity, FocusHandle, Window,
     base::slider::{Slider, SliderIndicator, SliderState, SliderThumb, SliderTrack},
-    component::ActiveTheme,
     div,
     prelude::*,
-    px, relative, rgb,
+    px, relative, rgb, white,
 };
 use media_core::playback::{ProgressStyle, Status};
 
-use crate::ui::theme::player as player_color;
+use crate::ui::{player::vod, tabular_numbers, theme::player as player_color};
 
-use super::{DetailView, Playback, Progress};
+use super::{DetailView, Playback, Progress, timeline::WatchedLayer};
 
 pub(super) const STRIP_INSET: f32 = 12.;
 
@@ -46,6 +45,7 @@ impl From<(&Status, &Progress)> for Sample {
 pub(super) struct ProgressViews {
     pub(super) track: Entity<ProgressTrack>,
     pub(super) time: Entity<ProgressTime>,
+    pub(super) watched: Entity<WatchedLayer>,
     latest: Sample,
     visible: bool,
     accent: u32,
@@ -60,12 +60,56 @@ impl ProgressViews {
                 paint: Paint::default(),
                 accent: player_color::INK,
                 seekable: false,
+                hovered: false,
             }),
             time: cx.new(|_| ProgressTime::default()),
+            watched: cx.new(|_| WatchedLayer::default()),
             latest: Sample::default(),
             visible: false,
             accent: player_color::INK,
         }
+    }
+
+    pub(super) fn set_hovered(&self, hovered: bool, cx: &mut App) {
+        if self.track.read(cx).hovered != hovered {
+            self.track.update(cx, |track, cx| {
+                track.hovered = hovered;
+                cx.notify();
+            });
+        }
+    }
+
+    pub(super) fn set_compact(&self, compact: bool, cx: &mut App) {
+        if self.time.read(cx).compact != compact {
+            self.time.update(cx, |time, cx| {
+                time.compact = compact;
+                cx.notify();
+            });
+        }
+    }
+
+    pub(super) fn sync_watched(&self, detail: &DetailView, window: &Window, cx: &mut App) {
+        if !self.visible {
+            return;
+        }
+        let track = self.track.read(cx);
+        let width = f32::from(track.slider.read(cx).bounds().size.width) * window.scale_factor();
+        let duration = self.latest.duration;
+        let seconds_per_pixel = if width > 0. {
+            duration / f64::from(width)
+        } else {
+            0.
+        };
+        self.watched.update(cx, |layer, cx| {
+            layer.sync(
+                &detail.timeline,
+                detail.watched_ranges(cx),
+                duration,
+                self.accent,
+                seconds_per_pixel,
+                cx,
+            );
+        });
     }
 
     fn sync(
@@ -142,6 +186,7 @@ pub(super) struct ProgressTrack {
     paint: Paint,
     accent: u32,
     seekable: bool,
+    hovered: bool,
 }
 
 impl Render for ProgressTrack {
@@ -150,31 +195,33 @@ impl Render for ProgressTrack {
         let disabled = !self.seekable;
         let percent = self.slider.read(cx).percentage().end.clamp(0., 1.);
         let focused = self.focus.is_focused(window);
+        let thumb_outline = 1.5;
+        let thumb_diameter = if self.hovered { 11. } else { 8. };
+        let thumb_size = thumb_diameter + 2. * thumb_outline;
         Slider::new(&self.slider)
             .accessibility_label("播放进度")
             .track_focus(&self.focus.clone().tab_stop(!disabled || focused))
             .disabled(disabled)
-            .h(px(24.))
+            .h(px(vod::TIMELINE_HEIGHT))
             .w_full()
             .child(
                 SliderTrack::new(&self.slider)
                     .disabled(disabled)
-                    .h_full()
-                    .w_full()
-                    .flex()
-                    .items_center()
+                    .relative()
+                    .size_full()
                     .child(
                         SliderIndicator::new(&self.slider)
-                            .relative()
+                            .absolute()
+                            .top(px(vod::RAIL_TOP))
                             .w_full()
-                            .h(px(4.))
-                            .rounded(px(2.))
+                            .h(px(vod::RAIL_HEIGHT))
+                            .rounded(px(vod::RAIL_HEIGHT / 2.))
                             .bg(rgb(player_color::TRACK))
                             .child(
                                 div()
                                     .w(relative(percent))
                                     .h_full()
-                                    .rounded(px(2.))
+                                    .rounded(px(vod::RAIL_HEIGHT / 2.))
                                     .bg(accent),
                             )
                             .when(!disabled, |track| {
@@ -182,11 +229,18 @@ impl Render for ProgressTrack {
                                     SliderThumb::new(&self.slider)
                                         .absolute()
                                         .left(relative(percent))
-                                        .top(px(-3.))
-                                        .ml(px(-5.))
-                                        .size(px(10.))
+                                        .top(px((vod::RAIL_HEIGHT - thumb_size) / 2.))
+                                        .ml(px(-thumb_size / 2.))
+                                        .size(px(thumb_size))
                                         .rounded_full()
-                                        .bg(accent)
+                                        .bg(rgb(player_color::STRIP))
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .inset(px(thumb_outline))
+                                                .rounded_full()
+                                                .bg(accent),
+                                        )
                                         .when(focused, |thumb| {
                                             thumb.child(
                                                 div()
@@ -227,19 +281,34 @@ impl TimeLabel {
 #[derive(Default)]
 pub(super) struct ProgressTime {
     label: TimeLabel,
+    compact: bool,
 }
 
 impl Render for ProgressTime {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let hours = self.label.duration >= 3600;
         let position = display_time(self.label.position, hours);
         let duration = display_time(self.label.duration, hours);
         div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_1()
             .text_size(px(11.))
-            .font_family(cx.theme().mono_font_family.clone())
+            .font_features(tabular_numbers())
             .line_height(px(16.))
             .whitespace_nowrap()
-            .child(format!("{position} / {duration}"))
+            .child(div().text_color(white().opacity(0.92)).child(position))
+            .when(!self.compact, |time| {
+                time.child(div().text_color(white().opacity(0.30)).child("/"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(white().opacity(0.55))
+                            .child(duration),
+                    )
+            })
     }
 }
 
@@ -316,7 +385,8 @@ impl DetailView {
             self.fullscreen_controls.update(cx, |controls, cx| {
                 controls
                     .progress
-                    .sync(sample, bars, bars && force, accent, window, cx)
+                    .sync(sample, bars, bars && force, accent, window, cx);
+                controls.progress.sync_watched(self, window, cx);
             });
             self.progress_meter.update(cx, |meter_view, cx| {
                 let moved = meter_view.paint.update(
@@ -342,6 +412,7 @@ impl DetailView {
                 controls
                     .progress
                     .sync(sample, visible, force, accent, window, cx);
+                controls.progress.sync_watched(self, window, cx);
                 if std::mem::replace(&mut controls.visible, visible) != visible {
                     cx.notify();
                 }

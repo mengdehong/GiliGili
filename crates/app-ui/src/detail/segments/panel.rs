@@ -192,7 +192,9 @@ impl DetailView {
     }
 
     fn segment_list(&self, duration: f64, cx: &Context<Self>) -> Div {
-        let enabled = self.segments.community_enabled();
+        let notice = self.segment_notice(cx);
+        let enabled = self.segments.community_enabled()
+            && !matches!(notice, Some(crate::sponsor::Notice::NotConfigured));
         let clips = self
             .segments
             .clips
@@ -236,16 +238,29 @@ impl DetailView {
                     .as_ref()
                     .map(|_| div().text_sm().child("正在加载片段…")),
             )
-            .children(self.segments.error.as_ref().map(|error| {
+            .children(notice.map(|notice| {
                 div()
                     .text_sm()
-                    .text_color(rgb(self.palette.player().accent))
-                    .child(error.to_string())
+                    .text_color(rgb(self.palette.player().warning.ink))
+                    .child(notice.message())
             }))
+            .children(
+                self.segments
+                    .error
+                    .as_ref()
+                    .filter(|_| notice.is_none())
+                    .map(|error| {
+                        div()
+                            .text_sm()
+                            .text_color(rgb(self.palette.player().accent))
+                            .child(error.to_string())
+                    }),
+            )
             .when(
                 clips.is_empty()
                     && self.segments.request.is_none()
-                    && self.segments.error.is_none(),
+                    && self.segments.error.is_none()
+                    && notice.is_none(),
                 |panel| {
                     panel.child(
                         div()

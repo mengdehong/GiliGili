@@ -5,16 +5,17 @@ use gpui_kit::{
     SharedString, Window,
     accesskit::Role,
     assets::IconName,
+    base::Button as BaseButton,
     component::{
         Disableable, Icon, Sizable, Size,
-        button::{Button, ButtonVariants, DropdownButton},
+        button::{Button, ButtonCustomVariant, ButtonVariants, DropdownButton},
         checkbox::Checkbox,
         input::Input,
         menu::{DropdownMenu, PopupMenuItem},
     },
     div,
     prelude::*,
-    px, rems, rgb,
+    px, rems, rgb, transparent_black,
 };
 
 use app_core::{
@@ -31,8 +32,8 @@ use crate::{
     ui::{
         self,
         browse::{
-            CONTROL_HEIGHT, SubTabAlignment, filter_button, filter_fill, ghost_colors, sub_tab,
-            sub_tab_bar,
+            BrowseSections, CONTROL_HEIGHT, SubTabAlignment, filter_button, filter_fill,
+            ghost_colors, sub_tab, sub_tab_bar, sub_tab_row,
         },
     },
 };
@@ -51,7 +52,7 @@ impl Render for SearchView {
         let scale = f32::from(window.rem_size()) / 16.;
         let inset = self.layout.inset;
         let width = self.layout.width;
-        let content = || div().w(width).max_w_full().mx_auto();
+        let center_content = |content: Div| content.w(width).max_w_full().mx_auto();
         let uid = numeric_uid(self.input.read(cx).value().trim());
         let feedback = (uid.is_some() || self.notice.is_some()).then(|| {
             div()
@@ -62,7 +63,7 @@ impl Render for SearchView {
                 .px(inset)
                 .py_2()
                 .child(
-                    content()
+                    center_content(div())
                         .flex()
                         .flex_col()
                         .gap_2()
@@ -85,12 +86,21 @@ impl Render for SearchView {
                 )
         });
         let suggestions = &self.suggestions.words;
-        let body = match &self.results {
-            Some(results) => self.results_panel(results, window, cx).into_any_element(),
-            None => self
-                .home_panel(f32::from(width) / scale, cx)
-                .into_any_element(),
+        let (sections, body) = match &self.results {
+            Some(results) => self.results_panel(results, window, cx),
+            None => (
+                BrowseSections::new(),
+                self.home_panel(f32::from(width) / scale, cx),
+            ),
         };
+        let sections = sections
+            .leading(self.options_open.then(|| self.options_panel(cx)))
+            .leading((!suggestions.is_empty()).then(|| {
+                self.panel()
+                    .child(title("搜索联想"))
+                    .child(self.word_buttons("suggestions", suggestions, cx))
+            }))
+            .render();
         div()
             .flex()
             .flex_col()
@@ -106,22 +116,8 @@ impl Render for SearchView {
                     .track_scroll(&self.scroll)
                     .track_focus(&self.results_focus)
                     .px(inset)
-                    .py_2()
-                    .child(
-                        content()
-                            .flex()
-                            .flex_col()
-                            .gap_4()
-                            .when(self.options_open, |page| page.child(self.options_panel(cx)))
-                            .when(!suggestions.is_empty(), |page| {
-                                page.child(
-                                    self.panel()
-                                        .child(title("搜索联想"))
-                                        .child(self.word_buttons("suggestions", suggestions, cx)),
-                                )
-                            })
-                            .child(body),
-                    ),
+                    .pb_2()
+                    .child(center_content(sections).child(body)),
             )
     }
 }
@@ -177,6 +173,7 @@ impl SearchView {
     }
 
     fn home_panel(&self, width: f32, cx: &Context<Self>) -> Div {
+        let accent = rgb(self.palette.accent);
         let history = match &self.history {
             Ok(history) if history.terms.is_empty() => None,
             Ok(history) => Some(
@@ -206,32 +203,51 @@ impl SearchView {
                             let keyword = term.clone();
                             let removed = term.clone();
                             div()
+                                .id(("history-pill", index))
                                 .flex()
                                 .items_center()
+                                .h(px(26.))
                                 .rounded_full()
+                                .border_1()
+                                .border_color(transparent_black())
                                 .bg(rgb(self.palette.hover))
+                                .text_color(rgb(self.palette.muted))
+                                .hover(move |pill| {
+                                    pill.bg(accent.opacity(0.1))
+                                        .border_color(accent.opacity(0.25))
+                                        .text_color(accent)
+                                })
                                 .child(
-                                    ui::soft_pill(
-                                        ("history-word", index),
-                                        term.clone(),
-                                        self.palette,
-                                    )
-                                    .max_w(px(220.))
-                                    .overflow_hidden()
-                                    .on_click(cx.listener(
-                                        move |view, _, window, cx| {
+                                    BaseButton::new(("history-word", index))
+                                        .h_full()
+                                        .pl_2()
+                                        .justify_start()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .focus_visible(|button| button.underline())
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .max_w(px(204.))
+                                                .truncate()
+                                                .child(term.clone()),
+                                        )
+                                        .on_click(cx.listener(move |view, _, window, cx| {
                                             view.search_term(keyword.clone(), window, cx);
-                                        },
-                                    )),
+                                        })),
                                 )
                                 .child(
                                     Button::new(("remove-history", index))
-                                        .ghost()
+                                        .custom(
+                                            ButtonCustomVariant::new(cx)
+                                                .hover_foreground(accent.into()),
+                                        )
                                         .rounded_full()
-                                        .h(px(26.))
+                                        .h_full()
                                         .label("×")
                                         .px_2()
                                         .accessibility_label(format!("删除搜索历史 {term}"))
+                                        .tooltip("删除搜索历史")
                                         .on_click(cx.listener(move |view, _, _, cx| {
                                             view.change_history(
                                                 |store| store.remove_search(&removed),
@@ -324,7 +340,12 @@ impl SearchView {
             }))
     }
 
-    fn results_panel(&self, results: &Results, window: &Window, cx: &Context<Self>) -> Div {
+    fn results_panel(
+        &self,
+        results: &Results,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> (BrowseSections, Div) {
         let tabs = sub_tab_bar(
             "search-category-tabs",
             Category::ALL.map(|category| {
@@ -352,29 +373,24 @@ impl SearchView {
         let previous = results.previous_page().is_some();
         let next = results.has_next();
         let has_filters = SearchFilters::available(self.category);
-        div()
+        let header = sub_tab_row()
+            .child(div().flex_1().min_w_0().child(tabs))
+            .when(updating, |row| {
+                row.child(self.note("正在更新…").flex_none())
+            })
+            .when(has_filters, |row| row.child(self.filter_control(cx)))
+            .when(self.category == Category::All, |row| {
+                row.child(self.playback_control(results, window, cx))
+            });
+        let header = div().flex().flex_col().gap_3().child(header).children(
+            (has_filters && self.layout.filters_open)
+                .then(|| self.filters.render(self.category, self.palette, cx)),
+        );
+        let contents = div()
             .w_full()
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(tabs))
-                    .when(updating, |row| {
-                        row.child(self.note("正在更新…").flex_none())
-                    })
-                    .when(has_filters, |row| row.child(self.filter_control(cx)))
-                    .when(self.category == Category::All, |row| {
-                        row.child(self.playback_control(results, window, cx))
-                    }),
-            )
-            .when(has_filters && self.layout.filters_open, |panel| {
-                panel.child(self.filters.render(self.category, self.palette, cx))
-            })
             .child(self.results_body(results, window, cx))
             .when(previous || next, |panel| {
                 panel.child(
@@ -417,7 +433,8 @@ impl SearchView {
                             )
                         }),
                 )
-            })
+            });
+        (BrowseSections::tabbed(header, self.palette), contents)
     }
 
     fn filter_control(&self, cx: &Context<Self>) -> Button {

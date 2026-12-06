@@ -2,6 +2,8 @@ pub mod desktop;
 pub mod media_session;
 #[cfg(target_os = "linux")]
 pub mod notification;
+#[cfg(target_os = "macos")]
+pub mod uninstall;
 pub mod updates;
 
 pub const APP_NAME: &str = "GiliGili";

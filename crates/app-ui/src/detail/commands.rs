@@ -92,7 +92,7 @@ impl DetailView {
         match command {
             VideoCommand::Download => {
                 if let Some(source) = self.download_source() {
-                    self.open_download_panel(source, cx);
+                    self.open_download_panel(source, window, cx);
                     window.focus(&self.download_focus, cx);
                     self.interaction_anchor.scroll_to(window, cx);
                 }
@@ -102,14 +102,14 @@ impl DetailView {
             VideoCommand::Share => {
                 window.focus(&self.focus, cx);
                 let origin = self.shortcut_panel_origin(window);
-                self.open_video_share(origin, cx);
+                self.open_video_share(origin, window, cx);
                 self.interaction_anchor.scroll_to(window, cx);
             }
             VideoCommand::CopyTimeLink => {
                 self.copy_time_link(window, cx);
             }
             VideoCommand::DanmakuStyle => {
-                self.keyboard_control_origin(window, cx);
+                self.reveal_keyboard_controls(window, cx);
                 self.open_keyboard_danmaku_style(window, cx);
             }
             VideoCommand::DanmakuRules => {

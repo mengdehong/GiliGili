@@ -2,10 +2,9 @@ use std::time::Duration;
 
 use app_core::{links::VideoId, original_image_url};
 use gpui_kit::{
-    ClipboardItem, Context, Div, FontWeight, MouseButton, ObjectFit, Pixels, Point, Stateful, Task,
-    Window,
+    Context, Div, FontWeight, MouseButton, ObjectFit, Pixels, Point, Stateful, Task, Window,
     base::{SelectableText, TextSelection},
-    component::{Disableable, WindowExt, button::Button},
+    component::{Disableable, button::Button},
     div,
     prelude::*,
     px, rgb, rgba,
@@ -222,26 +221,18 @@ impl Gallery {
                                     .flex_wrap()
                                     .items_center()
                                     .gap_2()
-                                    .child(
-                                        Button::new("copy-cover-title").label("复制标题").on_click(
-                                            move |_, window, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    title.clone(),
-                                                ));
-                                                window.push_notification("已复制标题", cx);
-                                            },
-                                        ),
-                                    )
-                                    .child(
-                                        Button::new("copy-cover-link")
-                                            .label("复制封面链接")
-                                            .on_click(move |_, window, cx| {
-                                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                                    link.clone(),
-                                                ));
-                                                window.push_notification("已复制封面链接", cx);
-                                            }),
-                                    )
+                                    .child(ui::feedback::copy_button(
+                                        "copy-cover-title",
+                                        "复制标题",
+                                        title,
+                                        |button| button,
+                                    ))
+                                    .child(ui::feedback::copy_button(
+                                        "copy-cover-link",
+                                        "复制封面链接",
+                                        link,
+                                        |button| button,
+                                    ))
                                     .child(
                                         Button::new("save-cover")
                                             .label("保存封面")

@@ -162,6 +162,7 @@ impl Change {
         match self {
             Self::ToggleLike | Self::Triple => Some(Reaction::Like),
             Self::Coin { .. } => Some(Reaction::Coin),
+            Self::QuickFavorite(_) | Self::Folders { .. } => Some(Reaction::Favorite),
             _ => None,
         }
     }
@@ -289,7 +290,7 @@ impl Change {
                     relation.favorited = true;
                     format!("已收藏到 {}", folder.title)
                 };
-                Some(Feedback::Toast(message))
+                Some(Feedback::Favorite(message))
             }
             Self::SeasonSubscription(season) => {
                 let id = SubscriptionId::Season(season);
@@ -313,7 +314,7 @@ impl Change {
                     .set_video_folders(target, account, &add, &remove)?;
                 relation.favorited = favorited;
                 close_panel = true;
-                Some(Feedback::Toast(summary))
+                Some(Feedback::Favorite(summary))
             }
             Self::WatchLater => {
                 api.video_actions().watch_video_later(target, account)?;
@@ -348,15 +349,21 @@ struct Receipt {
 
 enum Feedback {
     Coin(CoinAmount),
+    Favorite(String),
     Triple(TripleFeedback),
     Toast(String),
 }
 
 impl DetailView {
-    pub(crate) fn video_account_changed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn video_account_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_season_follow(false, cx);
         if self.tools.actions.account_revision != AccountChanges::revision(cx, Purpose::Main) {
             self.cancel_triple_hold(cx);
+            if matches!(self.tools.panel, Some(Panel::Folders(_) | Panel::Coins(_)))
+                && self.video_panel_has_focus(window, cx)
+            {
+                self.dismiss_video_panel(window, cx);
+            }
             self.refresh_video_relation(cx);
             if let Some(comments) = &self.comments {
                 comments.update(cx, |comments, cx| comments.activate(cx));
@@ -569,12 +576,24 @@ impl DetailView {
                 cx,
             );
         }
+        if let Change::Coin { amount, .. } = &change
+            && let Some(relation) = previous
+            && !amount.fits(relation.coins)
+        {
+            if !CoinAmount::One.fits(relation.coins) {
+                let site = self.shortcut_panel_origin(window).site;
+                self.dismiss_video_panel(window, cx);
+                self.show_coin_limit(site, cx);
+            }
+            return;
+        }
         self.cancel_triple_hold(cx);
         self.tools.error = None;
         let api = self.api.clone();
         let episode = self.bangumi_episode();
         let account_revision = AccountChanges::revision(cx, Purpose::Main);
         let panel_revision = self.tools.panel_revision;
+        let site = self.shortcut_panel_origin(window).site;
         let reaction = change.pending_reaction(previous);
         if let Some(PendingReaction::Like(vote)) = reaction {
             let previous_count = self.video().and_then(|video| video.stats.as_ref()?.likes);
@@ -616,20 +635,39 @@ impl DetailView {
                             && same_account
                             && view.tools.panel_revision == panel_revision
                         {
-                            view.close_video_panel_after_change(window, cx);
+                            view.dismiss_video_panel(window, cx);
                         }
                         if same_account && let Some(feedback) = receipt.feedback {
                             match feedback {
-                                Feedback::Coin(amount) => view
-                                    .tools
-                                    .actions
-                                    .reactions
-                                    .show(ReactionEffect::Coin(amount.count())),
+                                Feedback::Coin(amount) => {
+                                    if cx.reduce_motion() {
+                                        view.show_reaction_notice(
+                                            site,
+                                            Reaction::Coin,
+                                            format!("已投 {} 枚", amount.count()),
+                                            cx,
+                                        );
+                                    } else {
+                                        view.tools
+                                            .actions
+                                            .reactions
+                                            .show(ReactionEffect::Coin(amount.count()));
+                                    }
+                                }
+                                Feedback::Favorite(message) => {
+                                    view.show_reaction_notice(
+                                        site,
+                                        Reaction::Favorite,
+                                        message,
+                                        cx,
+                                    );
+                                }
                                 Feedback::Toast(message) => window.push_notification(message, cx),
                                 Feedback::Triple(feedback) => {
-                                    window.push_notification(
-                                        Notification::success(feedback.message())
-                                            .delivery(NotificationDelivery::InApp),
+                                    view.show_reaction_notice(
+                                        site,
+                                        Reaction::Like,
+                                        feedback.message(),
                                         cx,
                                     );
                                     view.tools
@@ -643,10 +681,6 @@ impl DetailView {
                     Err(error) => {
                         if !same_account {
                             view.refresh_video_relation(cx);
-                        } else if matches!(reaction, Some(PendingReaction::Like(_)))
-                            && !error.needs_sign_in()
-                        {
-                            view.tools.actions.reactions.clear_effect();
                         } else {
                             view.show_change_error(feedback_target, error, window, cx);
                         }
@@ -682,7 +716,8 @@ impl DetailView {
                 button.text_color(cx.theme().secondary_foreground)
             })
             .toggled(disliked)
-            .on_click(cx.listener(|view, _, window, cx| {
+            .on_click(cx.listener(|view, event, window, cx| {
+                crate::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);
                 view.run_video_change(Change::ToggleDislike, window, cx);
             })),
         )
@@ -706,7 +741,8 @@ impl DetailView {
         Some(
             self.video_button("subscribe-video-collection", label, subscribed)
                 .disabled(self.video_busy())
-                .on_click(cx.listener(move |view, _, window, cx| {
+                .on_click(cx.listener(move |view, event, window, cx| {
+                    crate::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);
                     view.run_video_change(Change::SeasonSubscription(season), window, cx);
                 })),
         )
@@ -872,7 +908,7 @@ impl DetailView {
                         return;
                     }
                 }
-                Err(error) => return self.show_video_error(error, cx),
+                Err(error) => return self.reject_reaction(Reaction::Favorite, error, window, cx),
             }
         }
         self.open_video_folders(origin, window, cx);

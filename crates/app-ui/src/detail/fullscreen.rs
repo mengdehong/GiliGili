@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    ClipboardItem, Context, Div, FocusHandle, Task, Window, WindowVisibility, div, prelude::*, rgb,
+    Context, Div, FocusHandle, Task, Window, WindowVisibility, component::Sizable, div, prelude::*,
     rgba,
 };
 
@@ -10,9 +10,7 @@ use media_core::playback::{HoldRate, ProgressStyle};
 use crate::ui::{self, player as chrome, theme::player as color};
 use media_core::playback::{Command, Phase};
 
-use super::{
-    DetailView, FullscreenMode, Playback, StartPosition, options::rate_label, video::ActionSite,
-};
+use super::{DetailView, FullscreenMode, Playback, StartPosition, video::ActionSite};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HoldTrigger {
@@ -379,15 +377,14 @@ impl DetailView {
                     },
                 )),
             )
-            .child(
-                ui::button("fullscreen-copy-link", "复制链接", false).on_click(cx.listener(
-                    |view, _, window, cx| {
-                        if let Some(link) = view.source.video_link() {
-                            view.copy_video_text(link.to_url().to_string(), window, cx);
-                        }
-                    },
-                )),
-            )
+            .children(self.source.video_link().map(|link| {
+                crate::ui::feedback::copy_button(
+                    "fullscreen-copy-link",
+                    "复制链接",
+                    link.to_url().to_string(),
+                    |button| button.small(),
+                )
+            }))
     }
 
     pub(super) fn fullscreen_button(
@@ -408,81 +405,17 @@ impl DetailView {
             |button| button.tooltip(chrome::EXIT_FULLSCREEN_TOOLTIP),
         )
         .track_focus(&self.fullscreen_focus)
-        .on_click(cx.listener(|view, _, window, cx| view.toggle_fullscreen(window, cx)))
-    }
-
-    pub(super) fn info_panel(&self, cx: &Context<Self>) -> Div {
-        let text = if let Playback::Active { status, .. } = &self.playback
-            && let Some(info) = &status.info
-        {
-            let resolution = info.resolution.map_or_else(
-                || "未报告".to_owned(),
-                |[width, height]| format!("{width} × {height}"),
-            );
-            let mut rows = vec![
-                format!("分辨率 {resolution}"),
-                format!("倍速 {}", rate_label((status.speed * 100.).round() as u16)),
-                format!("解码 {}", info.hwdec),
-            ];
-            if let Some(sync) = &info.sync {
-                rows.push(format!("音视频同步 {sync}"));
-            }
-            if let Some(volume) = status.volume {
-                rows.push(format!("播放器音量 {volume}%"));
-            }
-            if let Some(buffer) = info.buffer {
-                rows.push(format!("缓冲 {} MiB · {} 秒", buffer.mib, buffer.seconds));
-            }
-            if let Some(host) = &info.video_cdn {
-                rows.push(format!("视频 CDN {host}"));
-            }
-            if let Some(host) = &info.audio_cdn {
-                rows.push(format!("音频 CDN {host}"));
-            }
-            if status.super_resolution != media_core::playback::SuperResolution::Off {
-                rows.push(format!("超分辨率 {}", status.super_resolution.label()));
-            }
-            rows.extend(info.tracks.iter().cloned());
-            Some(rows)
-        } else {
-            None
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .px_4()
-            .py_3()
-            .border_t_1()
-            .border_color(rgb(self.palette.player().border))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .children(text.as_ref().map(|rows| {
-                        let text = rows.join("\n");
-                        ui::button("copy-playback-info", "复制播放信息", false).on_click(
-                            move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                            },
-                        )
-                    }))
-                    .child(ui::button("reload-video", "重新加载视频", false).on_click(
-                        cx.listener(|view, _, window, cx| view.reload_video(window, cx)),
-                    )),
-            )
-            .children(
-                text.into_iter()
-                    .flatten()
-                    .map(|text| div().text_sm().child(text)),
-            )
+        .on_click(cx.listener(|view, event, window, cx| {
+            crate::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);
+            view.toggle_fullscreen(window, cx);
+        }))
     }
 
     pub(super) fn reload_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = match (&self.playback, &self.detail) {
             (Playback::Active { checkpoint, .. }, super::Load::Ready(video)) => {
                 video.start.as_ref().ok().copied().map(|mut start| {
-                    let position = checkpoint.position.or_else(|| start.position.time());
+                    let position = checkpoint.position().or_else(|| start.position.time());
                     start.position = StartPosition::Resume(position.unwrap_or_default());
                     start
                 })
@@ -491,7 +424,7 @@ impl DetailView {
         };
         let private = self.private_playback;
         let super_resolution = self.media.super_resolution;
-        self.stop(Some(window), cx);
+        self.stop_for_restart(Some(window), cx);
         self.media.super_resolution = super_resolution;
         if let Some(start) = current
             && let super::Load::Ready(video) = &mut self.detail
@@ -502,6 +435,6 @@ impl DetailView {
             }
         }
         self.play(window, cx);
-        self.private_playback |= private && current.is_some();
+        self.private_playback |= private;
     }
 }

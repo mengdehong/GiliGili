@@ -616,7 +616,7 @@ impl LiveView {
             self.state = State::Offline;
             self.streams = None;
             if self.control_menu.is_open_for(Panel::Stream) {
-                self.close_control_panel();
+                self.dismiss_control_menu(window, cx);
             }
             self.messages = Messages::default();
             return Ok(());

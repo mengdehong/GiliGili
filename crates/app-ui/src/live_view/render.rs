@@ -3,8 +3,8 @@ use app_core::{
     messages::{ShareCard, ShareSource},
 };
 use gpui_kit::{
-    Anchor, App, ClickEvent, ClipboardItem, Context, Div, MouseButton, ObjectFit, Render,
-    ScrollEvent, Stateful, Window,
+    Anchor, App, ClickEvent, Context, Div, KeyUpEvent, MouseButton, ObjectFit, Render, ScrollEvent,
+    Stateful, Window,
     assets::IconName,
     component::{
         Disableable, Icon, Selectable, Sizable, WindowExt,
@@ -27,11 +27,12 @@ use crate::{
     ui::{
         self, Load, Palette,
         cdn::CdnLines,
+        feedback::{copy_button, copy_text_item},
         player::{
             self,
             input::{
-                FullscreenMode, FullscreenTab, HIDDEN_CONTROLS, PressedKeys,
-                focus_revealed_controls,
+                FullscreenMode, FullscreenTab, HIDDEN_CONTROLS, PressedKeys, focus_after_pointer,
+                focus_revealed_controls, playback_space,
             },
             menu::{self, HoverScope, HoverTarget, MenuActivation, MenuEvent},
             pip::{
@@ -76,6 +77,31 @@ impl Render for LiveView {
                     ))
                 },
             )
+            .capture_key_down(
+                cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    if view.player_window.in_pip() || !playback_space(&event.keystroke, window) {
+                        return;
+                    }
+                    if !window.has_active_dialog(cx)
+                        && (!crate::ui::player::input::editing_input(window)
+                            || crate::shortcuts::has_context(window, "PopoverContent"))
+                        && ShortcutBindings::resolve(&event.keystroke, cx)
+                            == Some(Shortcut::PlayPause)
+                        && view.pressed_keys.accept(event, Shortcut::PlayPause, cx)
+                    {
+                        view.playback_key(Shortcut::PlayPause, window, cx);
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }),
+            )
+            .capture_key_up(cx.listener(|view, event: &KeyUpEvent, window, cx| {
+                if !view.player_window.in_pip() && playback_space(&event.keystroke, window) {
+                    view.pressed_keys.release(event);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(
                 cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
                     if !view.focus.is_focused(window)
@@ -356,11 +382,10 @@ impl LiveView {
             .min_h_8()
             .child(self.anchor_byline(cx))
             .child(self.room_like_button(cx))
-            .child(self.room_share_button())
+            .child(self.room_share_button(cx))
             .child(
-                ui::page::more_button("live-room-more").dropdown_menu_with_anchor(
-                    Anchor::TopRight,
-                    move |menu, _, _| {
+                ui::page::more_button("live-room-more")
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                         let address = address.clone();
                         let view = view.clone();
                         menu.item(
@@ -373,8 +398,8 @@ impl LiveView {
                                 cx.open_url(&address);
                             }),
                         )
-                    },
-                ),
+                    })
+                    .on_open_change(cx.listener(Self::room_menu_changed)),
             )
     }
 
@@ -411,12 +436,18 @@ impl LiveView {
                 )
                 .disabled(anchor.follow_request.is_some())
                 .toggled(*follows)
-                .on_click(cx.listener(|view, _, window, cx| view.toggle_anchor_follow(window, cx))),
+                .on_click(cx.listener(|view, event, window, cx| {
+                    focus_after_pointer(event, &view.focus, window, cx);
+                    view.toggle_anchor_follow(window, cx);
+                })),
             ),
             Load::Failed(error) => Some(
                 ui::page::icon_button("live-anchor-follow", IconName::RefreshCw, "重试关注状态")
                     .tooltip(error.to_string())
-                    .on_click(cx.listener(|view, _, _, cx| view.refresh_anchor_follow(cx))),
+                    .on_click(cx.listener(|view, event, window, cx| {
+                        focus_after_pointer(event, &view.focus, window, cx);
+                        view.refresh_anchor_follow(cx);
+                    })),
             ),
         };
         row.child(
@@ -448,9 +479,10 @@ impl LiveView {
                         ),
                 )
                 .child(div().min_w_0().truncate().child(name.to_owned()))
-                .on_click(move |_, window, cx| {
+                .on_click(cx.listener(move |view, event, window, cx| {
+                    focus_after_pointer(event, &view.focus, window, cx);
                     window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(uid))), cx);
-                }),
+                })),
         )
         .children(follow.map(|button| button.flex_none()))
     }
@@ -481,7 +513,7 @@ impl LiveView {
         )
     }
 
-    fn room_share_button(&self) -> impl IntoElement {
+    fn room_share_button(&self, cx: &Context<Self>) -> impl IntoElement {
         let card = self.room_share_card();
         let address = card.url.clone();
         let text = format!("{}\n{}", card.title, card.url);
@@ -495,24 +527,25 @@ impl LiveView {
                 let address = address.clone();
                 let text = text.clone();
                 let card = card.clone();
-                menu.item(
-                    PopupMenuItem::new("复制直播间链接").on_click(move |_, window, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(address.clone()));
-                        window.push_notification("已复制直播间链接。", cx);
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new("复制分享文案").on_click(move |_, window, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                        window.push_notification("已复制分享文案。", cx);
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new("分享至站内私信").on_click(move |_, window, cx| {
-                        window.dispatch_action(Box::new(ShareMessage(card.clone())), cx);
-                    }),
-                )
+                menu.item(copy_text_item("复制直播间链接", address))
+                    .item(copy_text_item("复制分享文案", text))
+                    .item(
+                        PopupMenuItem::new("分享至站内私信").on_click(move |_, window, cx| {
+                            window.dispatch_action(Box::new(ShareMessage(card.clone())), cx);
+                        }),
+                    )
             })
+            .on_open_change(cx.listener(Self::room_menu_changed))
+    }
+
+    fn room_menu_changed(&mut self, open: &bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !open
+            && self.surface == PlaybackSurface::Page
+            && !self.player_window.in_pip()
+            && !window.has_active_dialog(cx)
+        {
+            window.focus(&self.focus, cx);
+        }
     }
 
     fn room_share_card(&self) -> ShareCard {
@@ -691,12 +724,20 @@ impl LiveView {
             .items_center()
             .gap_2()
             .child(
-                ui::button("live-retry", "刷新直播", true)
-                    .on_click(cx.listener(|view, _, window, cx| view.load(window, cx))),
+                ui::button("live-retry", "刷新直播", true).on_click(cx.listener(
+                    |view, event, window, cx| {
+                        focus_after_pointer(event, &view.focus, window, cx);
+                        view.load(window, cx);
+                    },
+                )),
             )
             .child(
-                ui::button("dismiss-live-notice", "关闭提示", false)
-                    .on_click(cx.listener(|view, _, _, cx| view.dismiss_notice(cx))),
+                ui::button("dismiss-live-notice", "关闭提示", false).on_click(cx.listener(
+                    |view, event, window, cx| {
+                        focus_after_pointer(event, &view.focus, window, cx);
+                        view.dismiss_notice(cx);
+                    },
+                )),
             )
     }
 
@@ -719,14 +760,19 @@ impl LiveView {
                     cx,
                 )
                 .disabled(active.is_none())
-                .on_click(cx.listener(|view, _, window, cx| {
+                .on_click(cx.listener(|view, event, window, cx| {
+                    focus_after_pointer(event, &view.focus, window, cx);
                     view.toggle_pause(cx);
                     view.show_controls(window, cx);
                 })),
             )
             .child(
-                player::icon_button("refresh-live", "refresh", "刷新直播", cx)
-                    .on_click(cx.listener(|view, _, window, cx| view.load(window, cx))),
+                player::icon_button("refresh-live", "refresh", "刷新直播", cx).on_click(
+                    cx.listener(|view, event, window, cx| {
+                        focus_after_pointer(event, &view.focus, window, cx);
+                        view.load(window, cx);
+                    }),
+                ),
             )
             .child(
                 player::icon_button(
@@ -741,7 +787,10 @@ impl LiveView {
                 )
                 .selected(danmaku)
                 .when(danmaku, |button| button.text_color(rgb(palette.accent)))
-                .on_click(cx.listener(|view, _, _, cx| view.toggle_danmaku(cx))),
+                .on_click(cx.listener(|view, event, window, cx| {
+                    focus_after_pointer(event, &view.focus, window, cx);
+                    view.toggle_danmaku(cx);
+                })),
             );
         let trailing = player::control_group()
             .children(self.stream_popover(available, palette, cx))
@@ -769,9 +818,10 @@ impl LiveView {
                         button.tooltip(player::EXIT_FULLSCREEN_TOOLTIP)
                     })
                     .track_focus(&self.fullscreen_button_focus)
-                    .on_click(
-                        cx.listener(|view, _, window, cx| view.toggle_fullscreen(window, cx)),
-                    ),
+                    .on_click(cx.listener(|view, event, window, cx| {
+                        view.toggle_fullscreen(window, cx);
+                        focus_after_pointer(event, &view.focus, window, cx);
+                    })),
                 )
             });
         player::strip(player::LIVE_STRIP, fullscreen)
@@ -793,7 +843,7 @@ impl LiveView {
         };
         let popover = self
             .control_menu
-            .popover(id, panel, trigger, HoverScope::Trigger)
+            .popover(id, panel, trigger)
             .on_open_change(cx.listener(move |view, opening: &bool, window, cx| {
                 if *opening {
                     view.open_control_panel(panel, window, cx);
@@ -826,10 +876,18 @@ impl LiveView {
         cx.notify();
     }
 
-    fn dismiss_control_menu(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.close_control_panel();
+    pub(super) fn dismiss_control_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.close_control_panel() {
+            return false;
+        }
+        window.focus(&self.focus, cx);
         self.show_controls(window, cx);
         cx.notify();
+        true
     }
 
     fn hover_control_menu(
@@ -843,11 +901,12 @@ impl LiveView {
             panel,
             scope: HoverScope::Trigger,
             locked: self.controls_locked,
-            player_focus: &self.focus,
         };
         if self
             .control_menu
-            .hover(target, event, window, cx, Self::dismiss_control_menu)
+            .hover(target, event, window, cx, |view, window, cx| {
+                view.dismiss_control_menu(window, cx);
+            })
             .is_some()
         {
             self.show_controls(window, cx);
@@ -877,7 +936,7 @@ impl LiveView {
                     ToolPage::Picture => (224., self.picture_panel(palette, cx)),
                     ToolPage::Display => (420., self.display_panel(palette, cx)),
                     ToolPage::Timer => (300., div().child(self.timer.clone())),
-                    ToolPage::Info => (340., self.info_panel(palette)),
+                    ToolPage::Info => (player::statistics::WIDTH, self.info_panel(palette)),
                     ToolPage::Share => (330., self.share_panel(palette, cx)),
                 };
                 Some(
@@ -939,7 +998,7 @@ impl LiveView {
                         if view.audio_only && view.is_player_fullscreen(window) {
                             view.toggle_fullscreen(window, cx);
                         }
-                        view.close_control_panel();
+                        view.dismiss_control_menu(window, cx);
                         view.load(window, cx);
                     }))
                 }))
@@ -1356,43 +1415,7 @@ impl LiveView {
     }
 
     fn info_panel(&self, palette: Palette) -> Div {
-        let info = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .text_sm()
-            .text_color(rgb(palette.muted));
-        let Some(info_data) = self.active().and_then(|active| active.status.info.as_ref()) else {
-            return info.child("正在读取播放信息…");
-        };
-        info.children(
-            info_data
-                .resolution
-                .map(|[width, height]| format!("视频分辨率 {width} × {height}")),
-        )
-        .child(format!(
-            "解码 {} · 音视频同步 {}",
-            info_data.hwdec,
-            info_data.sync.as_deref().unwrap_or("未报告")
-        ))
-        .children(
-            info_data
-                .buffer
-                .map(|buffer| format!("缓冲 {} MiB · {} 秒", buffer.mib, buffer.seconds)),
-        )
-        .children(
-            info_data
-                .video_cdn
-                .as_ref()
-                .map(|host| format!("视频 CDN {host}")),
-        )
-        .children(
-            info_data
-                .audio_cdn
-                .as_ref()
-                .map(|host| format!("音频 CDN {host}")),
-        )
-        .children(info_data.tracks.iter().cloned())
+        player::statistics::body(self.active().map(|active| &active.status), None, palette)
     }
 
     fn share_panel(&self, palette: Palette, cx: &Context<Self>) -> Div {
@@ -1411,36 +1434,36 @@ impl LiveView {
                     .flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(
-                        ui::button("copy-live-link", "复制直播间链接", true).on_click(cx.listener(
-                            |view, _, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(view.url()));
-                                window.push_notification("已复制直播间链接。", cx);
-                            },
-                        )),
-                    )
+                    .child(copy_button(
+                        "copy-live-link",
+                        "复制直播间链接",
+                        self.url(),
+                        |button| {
+                            button
+                                .primary()
+                                .text_size(px(13.))
+                                .min_w(px(120.))
+                                .min_h_8()
+                        },
+                    ))
                     .child(
                         ui::button("open-live-browser", "在浏览器中打开", false).on_click(
-                            cx.listener(|view, _, _, cx| {
+                            cx.listener(|view, _, window, cx| {
+                                view.dismiss_control_menu(window, cx);
                                 cx.open_url(&view.url());
                             }),
                         ),
                     )
-                    .child(
-                        ui::button("share-live-text", "复制分享文案", false).on_click(cx.listener(
-                            |view, _, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(format!(
-                                    "{}\n{}",
-                                    view.title(),
-                                    view.url()
-                                )));
-                                window.push_notification("已复制分享文案。", cx);
-                            },
-                        )),
-                    )
+                    .child(copy_button(
+                        "share-live-text",
+                        "复制分享文案",
+                        format!("{}\n{}", self.title(), self.url()),
+                        |button| button.text_size(px(13.)).min_w(px(108.)).min_h_8(),
+                    ))
                     .child(
                         ui::button("share-live-message", "分享至站内私信", false).on_click(
                             cx.listener(|view, _, window, cx| {
+                                view.dismiss_control_menu(window, cx);
                                 window.dispatch_action(
                                     Box::new(ShareMessage(view.room_share_card())),
                                     cx,

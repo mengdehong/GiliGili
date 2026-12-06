@@ -32,6 +32,7 @@ pub mod subtitles;
 pub mod timeline;
 pub mod updates;
 pub mod video;
+pub mod watch_sync;
 
 pub use catalog::{
     Assets, Catalog, Collection, CoverSize, Episode, RequestError, VideoCard, VideoDetail,
@@ -42,7 +43,7 @@ pub use sessions::Sessions;
 
 pub const SITE: &str = "https://www.bilibili.com/";
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub trait Remote:
     catalog::Catalog
@@ -71,6 +72,7 @@ pub trait Remote:
     + timeline::Timeline
     + video::VideoActions
     + video::VideoInsights
+    + watch_sync::WatchRemote
     + accounts::auth::Authentication
     + danmaku::DanmakuService
     + interactive::InteractiveVideo
@@ -93,6 +95,7 @@ pub struct Application {
     repositories: Arc<dyn Repositories>,
     backup: Arc<dyn backup::BackupTransfer>,
     offline: Arc<dyn offline::OfflineFiles>,
+    vod_routes: Arc<Mutex<streams::RouteHistory>>,
 }
 
 impl Application {
@@ -107,6 +110,7 @@ impl Application {
             repositories: Arc::new(repositories),
             backup: Arc::new(backup),
             offline: Arc::new(offline),
+            vod_routes: Arc::default(),
         }
     }
 

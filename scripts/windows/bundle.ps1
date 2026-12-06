@@ -9,15 +9,15 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$compiler = (Get-Command makensis -CommandType Application -ErrorAction SilentlyContinue).Source
+$compiler = (Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue).Source
 if (!$compiler -and $IsWindows) {
-    $compiler = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
+    $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
     if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) {
         $compiler = $null
     }
 }
 if (!$compiler) {
-    throw 'Install NSIS so makensis is available.'
+    throw 'Install Inno Setup 6.6 or later so ISCC.exe is available.'
 }
 
 $BinaryDir = (Resolve-Path -LiteralPath $BinaryDir).ProviderPath
@@ -32,21 +32,26 @@ $MpvDir = (Resolve-Path -LiteralPath $MpvDir).ProviderPath
 $MingwBin = (Resolve-Path -LiteralPath $MingwBin).ProviderPath
 
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
-[void][System.IO.Directory]::CreateDirectory((Split-Path -Parent $output))
-$define = if ($IsWindows) { '/D' } else { '-D' }
+if ([System.IO.Path]::GetExtension($output) -ine '.exe') {
+    throw 'The installer output path must end in .exe.'
+}
+$outputDir = Split-Path -Parent $output
+$outputName = [System.IO.Path]::GetFileNameWithoutExtension($output)
+[void][System.IO.Directory]::CreateDirectory($outputDir)
 
 $compilerArguments = @(
-    "${define}APP_DIR=$BinaryDir"
-    "${define}MPV_DIR=$MpvDir"
-    "${define}VULKAN_DIR=$MingwBin"
-    "${define}OUTPUT_PATH=$output"
-    "${define}APP_ICON=$icon"
-    "${define}APP_NAME=$($metadata.ProductName)"
-    "${define}APP_VERSION=$version"
-    "${define}WINDOWS_VERSION=$windowsVersion"
-    (Join-Path $PSScriptRoot 'installer.nsi')
+    "/O$outputDir"
+    "/F$outputName"
+    "/DAPP_DIR=$BinaryDir"
+    "/DMPV_DIR=$MpvDir"
+    "/DVULKAN_DIR=$MingwBin"
+    "/DAPP_ICON=$icon"
+    "/DAPP_NAME=$($metadata.ProductName)"
+    "/DAPP_VERSION=$version"
+    "/DWINDOWS_VERSION=$windowsVersion"
+    (Join-Path $PSScriptRoot 'installer.iss')
 )
 & $compiler @compilerArguments
 if ($LASTEXITCODE -ne 0) {
-    throw "makensis exited with code $LASTEXITCODE."
+    throw "ISCC.exe exited with code $LASTEXITCODE."
 }

@@ -1,11 +1,13 @@
 use std::{collections::BTreeMap, num::NonZeroU64};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;
 
 use crate::{RequestError, links::Bvid};
 
-pub const DEFAULT_SERVER: &str = "https://bsbsb.top";
+mod connection;
+
+pub use connection::{Attempt, Connection, ConnectionError, LOOKUP_TIMEOUT};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -127,6 +129,7 @@ impl Policy {
 #[serde(default)]
 pub struct Preferences {
     pub enabled: bool,
+    #[serde(deserialize_with = "deserialize_server")]
     pub server: String,
     pub user_id: String,
     pub min_duration: f64,
@@ -139,7 +142,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             enabled: false,
-            server: DEFAULT_SERVER.into(),
+            server: String::new(),
             user_id: String::new(),
             min_duration: 0.,
             categories: BTreeMap::new(),
@@ -150,8 +153,18 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    pub fn configured_server(&self) -> Option<Url> {
+        server_url(&self.server).ok()
+    }
+
     pub fn for_category(&self, category: Category) -> Policy {
-        self.categories.get(&category).copied().unwrap_or_default()
+        self.categories
+            .get(&category)
+            .copied()
+            .unwrap_or_else(|| match category {
+                Category::PoiHighlight => Policy::ShowOnly,
+                _ => Policy::default(),
+            })
     }
 
     pub fn for_pgc(&self, kind: PgcKind) -> Policy {
@@ -300,6 +313,19 @@ pub fn server_url(server: &str) -> Result<Url, &'static str> {
     Ok(server)
 }
 
+fn deserialize_server<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let server = String::deserialize(deserializer)?;
+    if server_url(&server).is_ok_and(|url| {
+        matches!(url.host_str(), Some("bsbsb.top" | "www.bsbsb.top"))
+            && url.port().is_none()
+            && url.path() == "/"
+    }) {
+        Ok(String::new())
+    } else {
+        Ok(server)
+    }
+}
+
 pub fn valid_user_id(user_id: &str) -> bool {
     user_id.chars().count() >= 30
         && !user_id
@@ -310,11 +336,13 @@ pub fn valid_user_id(user_id: &str) -> bool {
 pub trait Segments {
     fn community_segments(
         &self,
-        server: &str,
+        server: &Url,
         bvid: &Bvid,
         cid: NonZeroU64,
         refresh: bool,
-    ) -> Result<Vec<CommunitySegment>, RequestError>;
+    ) -> Result<Vec<CommunitySegment>, ConnectionError>;
+
+    fn probe_server(&self, server: &Url) -> Result<(), ConnectionError>;
 
     fn vote_segment(
         &self,
@@ -333,4 +361,117 @@ pub trait Segments {
         duration: f64,
         segments: &[SegmentSpec],
     ) -> Result<(), RequestError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::{
+        Deserialize,
+        de::value::{Error, MapDeserializer},
+    };
+
+    use super::{Category, PgcKind, Policy, Preferences};
+
+    fn stored_preferences<'de>(
+        fields: impl IntoIterator<Item = (&'de str, &'de str)>,
+    ) -> Preferences {
+        Preferences::deserialize(MapDeserializer::<_, Error>::new(fields.into_iter())).unwrap()
+    }
+
+    #[test]
+    fn new_preferences_and_missing_server_are_unconfigured() {
+        for preferences in [Preferences::default(), stored_preferences([])] {
+            assert_eq!(preferences.server, "");
+            assert!(preferences.configured_server().is_none());
+        }
+    }
+
+    #[test]
+    fn stored_legacy_server_migrates_and_preserves_user_id() {
+        let user_id = "existing-sponsorblock-user-id-1234";
+        for server in [
+            "https://bsbsb.top",
+            "https://www.bsbsb.top/",
+            "  HTTPS://BSBSB.TOP:443/  ",
+        ] {
+            let preferences = stored_preferences([("server", server), ("user_id", user_id)]);
+            assert_eq!(preferences.server, "", "{server}");
+            assert_eq!(preferences.user_id, user_id, "{server}");
+        }
+    }
+
+    #[test]
+    fn stored_custom_server_is_unchanged() {
+        for server in [
+            "",
+            "https://bsb.prts.cc",
+            "  https://custom.example/  ",
+            "https://bsbsb.top.example.org/",
+            "https://bsbsb.top/sponsorblock",
+            "https://www.bsbsb.top:8443/",
+            "http://bsbsb.top/",
+            "https://user@bsbsb.top/",
+            "https://bsbsb.top/?key=value",
+            "https://bsbsb.top/#fragment",
+        ] {
+            assert_eq!(stored_preferences([("server", server)]).server, server);
+        }
+    }
+
+    #[test]
+    fn configured_server_uses_only_valid_saved_addresses() {
+        let preferences = stored_preferences([("server", " https://bsb.prts.cc/sponsorblock ")]);
+        assert_eq!(
+            preferences.configured_server().unwrap().as_str(),
+            "https://bsb.prts.cc/sponsorblock",
+        );
+        for server in [
+            "",
+            "not a URL",
+            "http://bsb.prts.cc",
+            "https://user@bsb.prts.cc",
+        ] {
+            assert!(
+                stored_preferences([("server", server)])
+                    .configured_server()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn poi_highlights_default_to_show_only() {
+        assert_eq!(
+            Preferences::default().for_category(Category::PoiHighlight),
+            Policy::ShowOnly,
+        );
+    }
+
+    #[test]
+    fn explicit_poi_highlight_policies_take_precedence() {
+        let mut preferences = Preferences::default();
+        for policy in Policy::ALL {
+            preferences
+                .categories
+                .insert(Category::PoiHighlight, policy);
+            assert_eq!(preferences.for_category(Category::PoiHighlight), policy);
+        }
+    }
+
+    #[test]
+    fn other_categories_and_pgc_segments_default_to_skip_once() {
+        let preferences = Preferences::default();
+        for category in Category::ALL {
+            if category != Category::PoiHighlight {
+                assert_eq!(
+                    preferences.for_category(category),
+                    Policy::SkipOnce,
+                    "{category:?}",
+                );
+            }
+        }
+        for kind in [PgcKind::Opening, PgcKind::Ending] {
+            assert_eq!(preferences.for_pgc(kind), Policy::SkipOnce, "{kind:?}");
+        }
+    }
 }

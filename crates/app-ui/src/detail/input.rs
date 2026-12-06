@@ -2,14 +2,14 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{
     Along, Axis, Context, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, Task, TouchPhase,
-    Window, px,
+    Window, component::WindowExt, px,
 };
 use media_core::playback::NORMAL_RATE;
 
 use crate::{
     shortcuts::{MovePlayerPane, SeekInPlayerList, Shortcut, ShortcutBindings, release_key},
     ui::player::{
-        input::{ScrollAction, X11_RELEASE_DELAY},
+        input::{ScrollAction, X11_RELEASE_DELAY, editing_input, playback_space},
         volume::{STEP, VolumeAction},
     },
 };
@@ -201,13 +201,45 @@ pub(super) enum HeldKey {
 }
 
 impl DetailView {
+    pub(super) fn capture_space_down(
+        &mut self,
+        event: &gpui_kit::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.player_window.in_pip() || !playback_space(&event.keystroke, window) {
+            return;
+        }
+        if !window.has_active_dialog(cx)
+            && ShortcutBindings::resolve(&event.keystroke, cx) == Some(Shortcut::PlayPause)
+            && self.pressed_keys.accept(event, Shortcut::PlayPause, cx)
+        {
+            self.playback_key(Shortcut::PlayPause, event, window, cx);
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
+    pub(super) fn capture_space_up(
+        &mut self,
+        event: &gpui_kit::KeyUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.player_window.in_pip() && playback_space(&event.keystroke, window) {
+            self.pressed_keys.release(event);
+            window.prevent_default();
+            cx.stop_propagation();
+        }
+    }
+
     pub(super) fn on_key_down(
         &mut self,
         event: &gpui_kit::KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.player_window.in_pip() || crate::ui::player::input::editing_input(window) {
+        if self.player_window.in_pip() || editing_input(window) {
             return;
         }
         let Some(pane) = self.keyboard_pane(window, cx) else {
@@ -245,9 +277,6 @@ impl DetailView {
         {
             return true;
         }
-        if event.is_held && shortcut == Shortcut::SeekForward {
-            return true;
-        }
         match shortcut {
             Shortcut::PlayPause => self.toggle(window, cx),
             Shortcut::Fullscreen if !self.media.audio_only => {
@@ -257,18 +286,21 @@ impl DetailView {
             Shortcut::VolumeUp => self.on_volume_action(VolumeAction::Step(STEP), window, cx),
             Shortcut::VolumeDown => self.on_volume_action(VolumeAction::Step(-STEP), window, cx),
             Shortcut::SeekBackward => self.seek(-self.settings.seek_seconds, cx),
-            Shortcut::SeekForward if matches!(self.playback, Playback::Active { .. }) => {
+            Shortcut::SeekForward
+                if event.is_held || matches!(self.playback, Playback::Active { .. }) =>
+            {
                 match &mut self.held_key {
-                    HeldKey::Released => {
+                    HeldKey::Released if !event.is_held => {
                         self.held_key = HeldKey::Forward {
                             key: release_key(&event.keystroke).to_owned(),
                             release: None,
                         };
                         self.begin_speed_hold(HoldTrigger::Keyboard, window, cx);
                     }
-                    HeldKey::Forward { release, .. } => {
+                    HeldKey::Forward { key, release } if key == release_key(&event.keystroke) => {
                         release.take();
                     }
+                    _ => {}
                 }
             }
             Shortcut::RateDown => self.step_rate(Direction::Backward, cx),
@@ -293,7 +325,6 @@ impl DetailView {
             }
             Shortcut::Lock if fullscreen => self.toggle_control_lock(window, cx),
             Shortcut::ComposeDanmaku if !self.media.audio_only && self.cached.is_none() => {
-                self.show_controls(window, cx);
                 self.focus_danmaku_input(window, cx);
             }
             Shortcut::SkipSegment if !self.media.audio_only => {
@@ -738,8 +769,14 @@ impl DetailView {
     pub(crate) fn dismiss_player(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if matches!(self.screenshot, Screenshot::Preview(_)) {
             self.clear_screenshot(cx);
+        } else if self.control_menu.active() == Some(super::chrome::ControlPanel::DanmakuStyle) {
+            self.focus_danmaku_input(window, cx);
+            return true;
         } else if self.control_menu.active().is_some() {
             self.close_control_panel();
+        } else if self.dismiss_danmaku_input(window, cx) {
+            self.show_controls(window, cx);
+            return true;
         } else if self.tools.panel_open() {
             self.dismiss_video_panel(window, cx);
             self.show_controls(window, cx);

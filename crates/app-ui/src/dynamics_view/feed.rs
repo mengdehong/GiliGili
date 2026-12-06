@@ -8,7 +8,9 @@ use app_core::{
     RequestError,
     dynamics::{DynamicId, FeedItem, FeedPage, Person, Source},
 };
-use gpui_kit::{Context, ScrollHandle, Task, px};
+use gpui_kit::{Context, Entity, ScrollHandle, Task, px};
+
+use crate::ui::feedback::Feedback;
 
 use super::{Body, DynamicsView, FeedTab, Listing, PageError, Pages};
 
@@ -81,6 +83,7 @@ impl Feed {
             entry.pending = None;
             entry.fetched_at = None;
             entry.checked_at = None;
+            entry.refreshed_unchanged = None;
         }
     }
 }
@@ -90,6 +93,7 @@ pub(super) struct FeedEntry {
     pub(super) person: Option<Person>,
     pub(super) scroll: ScrollHandle,
     pub(super) refresh_error: Option<RequestError>,
+    pub(super) refreshed_unchanged: Option<Entity<Feedback>>,
     fetched_at: Option<Instant>,
     checked_at: Option<Instant>,
     baseline: Option<String>,
@@ -121,6 +125,7 @@ impl FeedEntry {
             person,
             scroll: ScrollHandle::new(),
             refresh_error: None,
+            refreshed_unchanged: None,
             fetched_at: None,
             checked_at: None,
             baseline: None,
@@ -162,6 +167,26 @@ impl FeedEntry {
         if reset_scroll {
             self.scroll.set_offset(Default::default());
         }
+    }
+
+    fn has_new_items(&self, items: &[FeedItem]) -> bool {
+        use std::collections::HashSet;
+
+        #[derive(PartialEq, Eq, Hash)]
+        enum Identity<'a> {
+            Post(DynamicId),
+            Folded(&'a str),
+        }
+
+        fn identity(item: &FeedItem) -> Identity<'_> {
+            match item {
+                FeedItem::Post(post) => Identity::Post(post.id),
+                FeedItem::Folded(id) => Identity::Folded(id),
+            }
+        }
+
+        let existing: HashSet<_> = self.listing.posts.rows.iter().map(identity).collect();
+        items.iter().any(|item| !existing.contains(&identity(item)))
     }
 
     fn load_failed(&mut self, error: RequestError) {
@@ -269,6 +294,7 @@ impl DynamicsView {
         entry.listing.posts.request.take();
         entry.listing.posts.error = None;
         entry.refresh_error = None;
+        entry.refreshed_unchanged = None;
         entry.checked_at = Some(Instant::now());
         entry.head = Some(HeadRequest::Loading {
             _task: cx.spawn(async move |view, cx| {
@@ -295,6 +321,12 @@ impl DynamicsView {
                     if current_revision == revision {
                         match result {
                             Ok(page) => {
+                                if reset_scroll
+                                    && entry.listing.posts.loaded
+                                    && !entry.has_new_items(&page.items)
+                                {
+                                    entry.refreshed_unchanged = Some(Feedback::pulse(cx));
+                                }
                                 entry.replace(page, Instant::now(), reset_scroll);
                                 if active {
                                     view.expanded.clear();

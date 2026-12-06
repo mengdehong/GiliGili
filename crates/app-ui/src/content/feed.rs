@@ -24,7 +24,7 @@ use app_core::{
 use gpui_kit::{Context, FocusHandle, Task, Window};
 
 use crate::{
-    Incognito, LocalHistory, MainView, PageContent, PageState,
+    LocalHistory, MainView, PageContent, PageState,
     account_view::AccountChanges,
     browse_nav::PopularTab as Popular,
     navigation::{HomeTab, Page, Route},
@@ -32,7 +32,7 @@ use crate::{
         Settings,
         feed::{FeedPrefs, Filters, Scope},
     },
-    ui::Read,
+    ui::{Read, feedback::Feedback},
 };
 
 use super::grid::{BrowseColumns, CardGrid};
@@ -144,9 +144,15 @@ struct FeedState {
     status: Status,
     request_started: Instant,
     last_prefetch_card_count: Option<usize>,
+    refreshed_unchanged: Option<gpui_kit::Entity<Feedback>>,
 }
 
 impl FeedState {
+    fn has_new_cards(&self, cards: &[Card]) -> bool {
+        let visible: HashSet<_> = self.cards.iter().map(|card| &card.target).collect();
+        cards.iter().any(|card| !visible.contains(&card.target))
+    }
+
     fn ready_cursor(&self) -> Option<u32> {
         match self.status {
             Status::Ready => self.next,
@@ -505,6 +511,21 @@ impl MainView {
         }
     }
 
+    pub(crate) fn home_refresh_unchanged(
+        page: &PageState,
+        tab: HomeTab,
+        cx: &gpui_kit::App,
+    ) -> bool {
+        let PageContent::HomeFeed(feed) = &page.content else {
+            return false;
+        };
+        let home = feed.borrow();
+        home.current(tab)
+            .and_then(|feed| home.lists.get(&feed))
+            .and_then(|list| list.refreshed_unchanged.as_ref())
+            .is_some_and(|feedback| feedback.read(cx).active())
+    }
+
     pub fn choose_recommendation_source(
         &mut self,
         source: Option<Source>,
@@ -668,7 +689,14 @@ impl MainView {
                 let retain =
                     matches!(feed, Feed::Recommended(_)) && view.settings.feed.keep_on_refresh;
                 match result {
-                    Ok(page) => state.accept(page, operation, retain),
+                    Ok(page) => {
+                        if matches!(operation, LoadKind::Refresh(_))
+                            && !state.has_new_cards(&page.cards)
+                        {
+                            state.refreshed_unchanged = Some(Feedback::pulse(cx));
+                        }
+                        state.accept(page, operation, retain);
+                    }
                     Err(error) => state.status = Status::Failed(operation, error),
                 }
                 cx.notify();
@@ -709,6 +737,7 @@ impl MainView {
         if let Some(state) = state.lists.get_mut(&feed) {
             state.status = status;
             state.request_started = request_started;
+            state.refreshed_unchanged = None;
         } else {
             state.lists.insert(
                 feed,
@@ -722,6 +751,7 @@ impl MainView {
                     status,
                     request_started,
                     last_prefetch_card_count: None,
+                    refreshed_unchanged: None,
                 },
             );
         }
@@ -855,12 +885,16 @@ impl MainView {
                     .selected
                     .as_ref()
                     .and_then(|id| cards.iter().position(|(_, card_id)| *card_id == id));
-                let history = history.filter(|_| !cx.global::<Incognito>().is_enabled());
                 let Some(PlaylistStart {
                     index,
                     order,
                     from_beginning,
-                }) = action.start(&entries, selected, reverse_from_first, history)
+                }) = action.start(
+                    &entries,
+                    selected,
+                    reverse_from_first,
+                    LocalHistory::recent_playback(cx),
+                )
                 else {
                     return;
                 };
@@ -939,6 +973,7 @@ mod tests {
             status: Status::Ready,
             request_started: Instant::now(),
             last_prefetch_card_count: None,
+            refreshed_unchanged: None,
         }
     }
 

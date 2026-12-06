@@ -222,16 +222,17 @@ impl SearchLayout {
     const MAX_WIDTH: f32 = 1120.;
     const NARROW_WIDTH: f32 = 490.;
 
-    fn new(viewport: f32, settings: &Settings) -> Self {
+    fn new(viewport: f32, grid_width: Option<f32>, settings: &Settings) -> Self {
         let scale = settings.scale();
         let inset = if viewport < Self::NARROW_WIDTH * scale {
             12.
         } else {
             21. * scale
         };
-        let width = (viewport - 2. * inset).clamp(1., Self::MAX_WIDTH * scale);
+        let width = grid_width
+            .unwrap_or_else(|| (viewport - 2. * inset).clamp(1., Self::MAX_WIDTH * scale));
         Self {
-            inset: px(inset),
+            inset: px(if grid_width.is_some() { 0. } else { inset }),
             width: px(width),
             grid: CardGrid::list(width, settings),
             filters_open: settings.search_filters_open,
@@ -288,7 +289,7 @@ impl SearchView {
             scroll: ScrollHandle::new(),
             results_focus: cx.focus_handle(),
             palette: Palette::LIGHT,
-            layout: SearchLayout::new(f32::from(window.viewport_size().width), settings),
+            layout: SearchLayout::new(f32::from(window.viewport_size().width), None, settings),
             _input_events: input_events,
             _browse_hints: browse_hints,
         }
@@ -297,16 +298,22 @@ impl SearchView {
     pub(crate) fn set_layout(
         &mut self,
         width: f32,
+        grid_width: Option<f32>,
         palette: Palette,
         settings: &Settings,
         cx: &mut Context<Self>,
-    ) {
-        let layout = SearchLayout::new(width, settings);
+    ) -> CardGrid {
+        let layout = SearchLayout::new(width, grid_width, settings);
         if (self.palette, self.layout) != (palette, layout) {
             self.palette = palette;
             self.layout = layout;
             cx.notify();
         }
+        layout.grid
+    }
+
+    pub(crate) fn results_scroll(&self) -> Option<&ScrollHandle> {
+        self.results.as_ref().map(|_| &self.scroll)
     }
 
     pub(crate) fn set_notice(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
@@ -670,12 +677,16 @@ impl SearchView {
             .and_then(|store| store.player_options().ok())
             .unwrap_or_default()
             .reverse_from_first;
-        let history = history.filter(|_| !cx.global::<Incognito>().is_enabled());
         let Some(PlaylistStart {
             index,
             order,
             from_beginning,
-        }) = action.start(&entries, selected, reverse_from_first, history)
+        }) = action.start(
+            &entries,
+            selected,
+            reverse_from_first,
+            LocalHistory::recent_playback(cx),
+        )
         else {
             return;
         };

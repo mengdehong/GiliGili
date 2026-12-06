@@ -18,7 +18,8 @@ use crate::{
     CurrentSettings,
     settings_view::{OpenSettings, Section},
     ui::{
-        player, tabular_numbers,
+        player::vod,
+        tabular_numbers,
         tick_slider::{TickSlider, TickSliderEvent},
     },
 };
@@ -80,80 +81,14 @@ impl DetailView {
             .iter()
             .position(|&rate| rate == selected)
             .unwrap_or(0);
-        let origin = self.keyboard_control_origin(window, cx);
-        self.open_keyboard_picker(ControlPanel::Speed, index, origin, window, cx);
+        self.reveal_keyboard_controls(window, cx);
+        self.open_keyboard_picker(ControlPanel::Speed, index, window, cx);
     }
 
     pub(super) fn speed_menu(&self, width: f32, cx: &Context<Self>) -> Stateful<Div> {
         let selected = self.video_options().rate;
         let label = current_rate_label(selected);
         let scale = cx.global::<CurrentSettings>().0.scale().max(1.);
-        let content = (self.control_menu.active() == Some(ControlPanel::Speed)).then(|| {
-            if let Some(picker) = &self.keyboard_picker {
-                return picker.rows(
-                    self.options.rates.iter().enumerate().map(|(index, &rate)| {
-                        picker.choice(
-                            index,
-                            rate == selected,
-                            div().child(rate_label(rate)),
-                            self,
-                            cx,
-                        )
-                    }),
-                    self.content_height,
-                );
-            }
-            let owner = cx.weak_entity();
-            let panel = div()
-                .id("speed-panel")
-                .flex()
-                .flex_col()
-                .gap_1()
-                .font_features(tabular_numbers())
-                .on_scroll(cx.listener(Self::scroll_speed))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child("播放倍速")
-                        .child(label.clone()),
-                )
-                .child(
-                    div()
-                        .id("speed-track")
-                        .capture_any_mouse_up(cx.listener(Self::reset_speed))
-                        .child(TickSlider {
-                            id: "speed-scale".into(),
-                            stops: self.options.rates.clone(),
-                            selected,
-                            normal: NORMAL_RATE,
-                            palette: self.palette.player(),
-                            accessibility_label: format!("播放倍速 · {label}").into(),
-                            tick_caption: Some(|rate, endpoint| {
-                                (endpoint || rate == NORMAL_RATE || rate == 200)
-                                    .then(|| rate_label(rate))
-                            }),
-                            on_event: Box::new(move |event, _, cx| {
-                                if let TickSliderEvent::Change(rate) = event {
-                                    let _ = owner
-                                        .update(cx, |view, cx| view.set_shortcut_rate(rate, cx));
-                                }
-                            }),
-                        }),
-                )
-                .child(self.speed_footer(selected, cx))
-                .children(self.settings_error.as_deref().map(|error| {
-                    div()
-                        .text_xs()
-                        .text_color(rgb(self.palette.player().muted))
-                        .child(error.to_owned())
-                }));
-            div().child(panel)
-        });
         div()
             .id("speed-control")
             .flex_none()
@@ -163,8 +98,7 @@ impl DetailView {
                 self.control_popover(
                     "player-speed-popover",
                     ControlPanel::Speed,
-                    false,
-                    player::text_button("speed-menu", label.clone(), cx)
+                    vod::text_button("speed-menu", label.clone(), cx)
                         .w(px(48.))
                         .accessibility_label(format!("倍速 · {label}"))
                         .px_0()
@@ -172,10 +106,80 @@ impl DetailView {
                             button.tooltip("播放倍速")
                         }),
                     width.min(232. * scale),
-                    content,
+                    (self.control_menu.active() == Some(ControlPanel::Speed))
+                        .then(|| self.speed_options(cx)),
                     cx,
                 ),
             )
+    }
+
+    pub(super) fn speed_options(&self, cx: &Context<Self>) -> Div {
+        let selected = self.video_options().rate;
+        if let Some(picker) = &self.keyboard_picker {
+            return picker.rows(
+                self.options.rates.iter().enumerate().map(|(index, &rate)| {
+                    picker.choice(
+                        index,
+                        rate == selected,
+                        div().child(rate_label(rate)),
+                        self,
+                        cx,
+                    )
+                }),
+                self.content_height,
+            );
+        }
+        let label = current_rate_label(selected);
+        let owner = cx.weak_entity();
+        let panel = div()
+            .id("speed-panel")
+            .flex()
+            .flex_col()
+            .gap_1()
+            .font_features(tabular_numbers())
+            .on_scroll(cx.listener(Self::scroll_speed))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("播放倍速")
+                    .child(label.clone()),
+            )
+            .child(
+                div()
+                    .id("speed-track")
+                    .capture_any_mouse_up(cx.listener(Self::reset_speed))
+                    .child(TickSlider {
+                        id: "speed-scale".into(),
+                        stops: self.options.rates.clone(),
+                        selected,
+                        normal: NORMAL_RATE,
+                        palette: self.palette.player(),
+                        accessibility_label: format!("播放倍速 · {label}").into(),
+                        tick_caption: Some(|rate, endpoint| {
+                            (endpoint || rate == NORMAL_RATE || rate == 200)
+                                .then(|| rate_label(rate))
+                        }),
+                        on_event: Box::new(move |event, _, cx| {
+                            if let TickSliderEvent::Change(rate) = event {
+                                let _ =
+                                    owner.update(cx, |view, cx| view.set_shortcut_rate(rate, cx));
+                            }
+                        }),
+                    }),
+            )
+            .child(self.speed_footer(selected, cx))
+            .children(self.settings_error.as_deref().map(|error| {
+                div()
+                    .text_xs()
+                    .text_color(rgb(self.palette.player().muted))
+                    .child(error.to_owned())
+            }));
+        div().child(panel)
     }
 
     fn speed_footer(&self, selected: u16, cx: &Context<Self>) -> Div {

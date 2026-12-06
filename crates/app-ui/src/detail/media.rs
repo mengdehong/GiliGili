@@ -10,7 +10,7 @@ use std::{
 };
 
 use app_core::{
-    RequestError,
+    Application, RequestError,
     pgc::PlaybackEpisode,
     streams::{
         AudioQualityPreference, AudioTranslation, PlaybackAccess, QualityAvailability, Rebuffering,
@@ -38,6 +38,7 @@ use crate::{
         self,
         cdn::{CdnLines, CdnProbe},
         player::volume::{VolumeAction, VolumeChange},
+        quality::video_label,
         theme::Palette,
     },
 };
@@ -103,23 +104,6 @@ impl SelectedStreams {
     }
 }
 
-fn video_quality_label(quality: u32, label: &str) -> &str {
-    match VideoQuality::from_code(quality) {
-        Some(VideoQuality::P8k) => "8K",
-        Some(VideoQuality::Hdr) => "HDR",
-        Some(VideoQuality::P4k) => "4K",
-        Some(VideoQuality::P1080p60) => "1080P60",
-        Some(VideoQuality::P1080High) => "1080P+",
-        Some(VideoQuality::P1080) => "1080P",
-        Some(VideoQuality::P720p60) => "720P60",
-        Some(VideoQuality::P720) => "720P",
-        Some(VideoQuality::P480) => "480P",
-        Some(VideoQuality::P360) => "360P",
-        Some(VideoQuality::P240) => "240P",
-        _ => label,
-    }
-}
-
 fn stream_track<E: Styled>(element: E, palette: Palette) -> E {
     element
         .w_full()
@@ -136,7 +120,12 @@ impl MediaState {
         Some(streams.catalog.video[streams.selection.video].quality)
     }
 
-    pub(super) fn resolve(&mut self, playback: ResolvedPlayback, prefs: &MediaPrefs) -> Source {
+    pub(super) fn resolve(
+        &mut self,
+        playback: ResolvedPlayback,
+        prefs: &MediaPrefs,
+        api: &Application,
+    ) -> Source {
         self.cdn_probe = CdnProbe::default();
         match playback {
             ResolvedPlayback::Local(local) => Source::Local(*local),
@@ -166,7 +155,10 @@ impl MediaState {
                     automatic: automatic.then(AutomaticQuality::default),
                     audio_preference,
                 });
-                Source::Online(self.online_source(prefs).expect("streams were selected"))
+                Source::Online(
+                    self.online_source(prefs, api)
+                        .expect("streams were selected"),
+                )
             }
         }
     }
@@ -191,13 +183,18 @@ impl MediaState {
             .then(|| (catalog.account_uid, catalog.translation.clone()))
     }
 
-    fn online_source(&self, prefs: &MediaPrefs) -> Option<media_core::source::Media> {
+    fn online_source(
+        &self,
+        prefs: &MediaPrefs,
+        api: &Application,
+    ) -> Option<media_core::source::Media> {
         let streams = self.streams.as_ref()?;
-        Some(
-            streams
-                .catalog
-                .media(streams.selection, self.cdn_host(prefs), self.audio_only),
-        )
+        Some(api.vod_media(
+            &streams.catalog,
+            streams.selection,
+            self.cdn_host(prefs),
+            self.audio_only,
+        ))
     }
 
     fn cdn_host<'a>(&'a self, prefs: &'a MediaPrefs) -> Option<&'a str> {
@@ -370,7 +367,9 @@ impl DetailView {
                 super::Progress::Seeking { position, .. } | super::Progress::Dragging(position) => {
                     Duration::try_from_secs_f64(*position).ok()
                 }
-                super::Progress::Following => status.confirmed_position.or(checkpoint.position),
+                super::Progress::Following => {
+                    status.confirmed_position.or_else(|| checkpoint.position())
+                }
             };
             media_core::playback::Start {
                 position,
@@ -402,7 +401,7 @@ impl DetailView {
             }
         } else if let Some(media) = self
             .media
-            .online_source(&cx.global::<CurrentSettings>().0.media)
+            .online_source(&cx.global::<CurrentSettings>().0.media, &self.api)
         {
             Source::Online(media)
         } else {
@@ -452,7 +451,7 @@ impl DetailView {
                     .map(|option| {
                         (
                             Some(option.quality),
-                            video_quality_label(option.quality, option.label).to_owned(),
+                            video_label(option.quality, option.label).to_owned(),
                         )
                     }),
             )
@@ -482,8 +481,8 @@ impl DetailView {
             .iter()
             .position(|choice| choice.action == QualityAction::Video(current))
             .unwrap_or(0);
-        let origin = self.keyboard_control_origin(window, cx);
-        self.open_keyboard_picker(ControlPanel::Quality, index, origin, window, cx);
+        self.reveal_keyboard_controls(window, cx);
+        self.open_keyboard_picker(ControlPanel::Quality, index, window, cx);
     }
 
     fn keyboard_quality_rows(
@@ -772,33 +771,38 @@ impl DetailView {
         ui::cdn::playing_cdn(status, false)
     }
 
-    pub(super) fn stream_menu(&self, width: f32, cx: &Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn stream_kind(&self) -> Option<&'static str> {
+        let streams = self.active_streams().is_some();
+        if self.media.audio_only {
+            return streams.then_some("音质");
+        }
+        (streams || self.cached.is_some() || matches!(self.source, DetailSource::File(_)))
+            .then_some("画质")
+    }
+
+    pub(super) fn stream_menu(
+        &self,
+        width: f32,
+        max_label_width: f32,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let kind = self.stream_kind()?;
         let streams = self.active_streams();
-        let local_video = !self.media.audio_only
-            && (self.cached.is_some() || matches!(self.source, DetailSource::File(_)));
-        let (kind, label, short_label) = if self.media.audio_only {
-            let streams = streams?;
-            let audio = streams
-                .selection
-                .audio
-                .map(|index| &streams.catalog.audio[index]);
-            (
-                "音质",
-                audio.map(|track| track.label.as_str()),
-                audio.map(quality_select::audio_short_label),
-            )
-        } else if let Some(streams) = streams {
-            let track = &streams.catalog.video[streams.selection.video];
-            (
-                "画质",
-                Some(video_quality_label(track.quality, &track.label)),
-                None,
-            )
-        } else if local_video {
-            ("画质", None, None)
-        } else {
-            return None;
-        };
+        let (label, short_label) = streams.map_or((None, None), |streams| {
+            if self.media.audio_only {
+                let audio = streams
+                    .selection
+                    .audio
+                    .map(|index| &streams.catalog.audio[index]);
+                (
+                    audio.map(|track| track.label.as_str()),
+                    audio.map(quality_select::audio_short_label),
+                )
+            } else {
+                let track = &streams.catalog.video[streams.selection.video];
+                (Some(video_label(track.quality, &track.label)), None)
+            }
+        });
         let automatic = streams.is_some_and(|streams| {
             if self.media.audio_only {
                 streams.audio_preference == AudioQualityPreference::Automatic
@@ -815,13 +819,13 @@ impl DetailView {
                 )
             },
         );
-        let trigger = ui::player::text_button(
+        let trigger = ui::player::vod::text_button(
             "track-settings",
             short_label.or(label).unwrap_or(kind).to_owned(),
             cx,
         )
         .px_2()
-        .max_w(px(92.))
+        .max_w(px(max_label_width))
         .accessibility_label(caption.clone())
         .when(self.control_menu.active().is_none(), |button| {
             if let Some(key) = self.shortcut_label(crate::shortcuts::Shortcut::Quality, cx) {
@@ -830,7 +834,20 @@ impl DetailView {
                 button.tooltip(caption)
             }
         });
-        let content = match self.control_menu.active() {
+        let scale = cx.global::<CurrentSettings>().0.scale().max(1.);
+        Some(self.control_popover(
+            "player-quality",
+            ControlPanel::Quality,
+            trigger,
+            width.min(168. * scale),
+            self.stream_options(cx),
+            cx,
+        ))
+    }
+
+    pub(super) fn stream_options(&self, cx: &Context<Self>) -> Option<Div> {
+        let streams = self.active_streams();
+        match self.control_menu.active() {
             Some(ControlPanel::Cdn) => streams.map(|streams| self.cdn_options(streams, cx)),
             Some(ControlPanel::Quality) => Some(streams.map_or_else(
                 || self.super_resolution_options(cx),
@@ -840,17 +857,7 @@ impl DetailView {
                 },
             )),
             _ => None,
-        };
-        let scale = cx.global::<CurrentSettings>().0.scale().max(1.);
-        Some(self.control_popover(
-            "player-quality",
-            ControlPanel::Quality,
-            false,
-            trigger,
-            width.min(168. * scale),
-            content,
-            cx,
-        ))
+        }
     }
 
     pub(super) fn audio_mode_button(&self, cx: &Context<Self>) -> Option<Button> {

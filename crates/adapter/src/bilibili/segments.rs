@@ -1,10 +1,11 @@
 use std::num::NonZeroU64;
 
 use app_core::segments::{
-    Action, Category, CommunitySegment, DEFAULT_SERVER, PgcKind, SegmentSpec, Segments, Vote,
-    server_url, valid_user_id,
+    Action, Category, CommunitySegment, ConnectionError, LOOKUP_TIMEOUT, PgcKind, SegmentSpec,
+    Segments, Vote, server_url, valid_user_id,
 };
-use http::header;
+use http::{StatusCode, header};
+use reqwest::blocking::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
@@ -13,6 +14,8 @@ use super::{Api, RequestError, links::Bvid};
 use crate::bilibili::network::{HttpError, ResponseRead};
 
 const CLIENT: &str = concat!("GiliGili/", env!("CARGO_PKG_VERSION"));
+const SKIP_SEGMENTS_ROUTE: &str = "skipSegments";
+const NOT_FOUND_BODY_LIMIT: u64 = 128;
 
 pub(super) fn pgc_kind(kind: &str) -> Option<PgcKind> {
     match kind {
@@ -23,44 +26,67 @@ pub(super) fn pgc_kind(kind: &str) -> Option<PgcKind> {
 }
 
 fn endpoint(server: &str, route: &str) -> Result<Url, RequestError> {
-    let mut url = server_url(server).map_err(|error| RequestError::Unavailable(error.into()))?;
+    server_url(server)
+        .map(|url| api_route(url, route))
+        .map_err(|error| RequestError::Unavailable(error.into()))
+}
+
+fn api_route(mut url: Url, route: &str) -> Url {
     url.path_segments_mut()
         .expect("HTTPS URL can be a base")
         .pop_if_empty()
         .extend(["api", route]);
-    Ok(url)
+    url
+}
+
+impl Api {
+    fn lookup_segments(
+        &self,
+        server: &Url,
+        bvid: &str,
+        cid: NonZeroU64,
+        categories: &[Category],
+        refresh: bool,
+    ) -> Result<Vec<CommunitySegment>, ConnectionError> {
+        let server = server_url(server.as_str()).map_err(|_| ConnectionError::InvalidAddress)?;
+        let categories = serde_json::to_string(categories).expect("serialize categories");
+        let request = self
+            .transport
+            .get(api_route(server, SKIP_SEGMENTS_ROUTE))
+            .no_retry()
+            .timeout(LOOKUP_TIMEOUT)
+            .header(header::ACCEPT, "application/json")
+            .header("origin", "GiliGili")
+            .header("x-ext-version", env!("CARGO_PKG_VERSION"))
+            .query("videoID", bvid)
+            .query("cid", cid.to_string())
+            .query("categories", categories);
+        let request = if refresh {
+            request.header("x-skip-cache", "1")
+        } else {
+            request
+        };
+        let response = request.call_allow_not_found().map_err(connection_error)?;
+        read_lookup(response, cid)
+    }
 }
 
 impl Segments for Api {
     fn community_segments(
         &self,
-        server: &str,
+        server: &Url,
         bvid: &Bvid,
         cid: NonZeroU64,
         refresh: bool,
-    ) -> Result<Vec<CommunitySegment>, RequestError> {
-        let categories = serde_json::to_string(&Category::ALL).expect("serialize categories");
-        let request = self
-            .transport
-            .get(endpoint(server, "skipSegments")?.as_str())
-            .header(header::ACCEPT, "application/json")
-            .header("origin", "GiliGili")
-            .header("x-ext-version", env!("CARGO_PKG_VERSION"))
-            .query("videoID", bvid.as_str())
-            .query("cid", cid.to_string())
-            .query("categories", categories);
-        let response = if refresh {
-            request.header("x-skip-cache", "1").call()
-        } else {
-            request.call()
-        };
-        let mut response = match response {
-            Ok(response) => response,
-            Err(HttpError::StatusCode(404)) => return Ok(Vec::new()),
-            Err(error) => return Err(request_error(error)),
-        };
-        let entries: Vec<Value> = response.read_json().map_err(request_error)?;
-        decode_segments(entries, cid)
+    ) -> Result<Vec<CommunitySegment>, ConnectionError> {
+        self.lookup_segments(server, bvid.as_str(), cid, &Category::ALL, refresh)
+    }
+
+    fn probe_server(&self, server: &Url) -> Result<(), ConnectionError> {
+        const PROBE_BVID: &str = "BV1bY4y1v7Mb";
+        const PROBE_CID: NonZeroU64 = NonZeroU64::new(564_881_041).unwrap();
+        self.lookup_segments(server, PROBE_BVID, PROBE_CID, &[Category::Jumpscare], false)
+            .map(|_| ())
     }
 
     fn vote_segment(
@@ -125,7 +151,7 @@ impl Segments for Api {
             .collect::<Vec<_>>();
         let response = self
             .transport
-            .post(endpoint(server, "skipSegments")?.as_str())
+            .post(endpoint(server, SKIP_SEGMENTS_ROUTE)?.as_str())
             .header("origin", "GiliGili")
             .header("x-ext-version", env!("CARGO_PKG_VERSION"))
             .send_json(serde_json::json!({
@@ -138,16 +164,6 @@ impl Segments for Api {
             }))
             .map_err(request_error)?;
         check_write_status(response.status().as_u16())
-    }
-}
-
-impl Api {
-    pub(super) fn default_community_segments(
-        &self,
-        bvid: &Bvid,
-        cid: NonZeroU64,
-    ) -> Result<Vec<CommunitySegment>, RequestError> {
-        self.community_segments(DEFAULT_SERVER, bvid, cid, false)
     }
 }
 
@@ -170,44 +186,94 @@ fn check_write_status(code: u16) -> Result<(), RequestError> {
 #[derive(Deserialize)]
 struct WireSegment {
     segment: [f64; 2],
-    category: Category,
+    category: String,
     #[serde(rename = "actionType")]
-    action: Action,
+    action: String,
     #[serde(rename = "UUID")]
     uuid: Option<String>,
     cid: String,
     description: Option<String>,
 }
 
+fn read_lookup(
+    mut response: Response,
+    cid: NonZeroU64,
+) -> Result<Vec<CommunitySegment>, ConnectionError> {
+    let status = response.status();
+    if status == StatusCode::NOT_FOUND {
+        let plain_text = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case("text/plain"));
+        if plain_text
+            && response
+                .read_bytes(NOT_FOUND_BODY_LIMIT)
+                .map_err(connection_error)?
+                .trim_ascii()
+                == b"Not Found"
+        {
+            return Ok(Vec::new());
+        }
+        return Err(ConnectionError::UnsupportedResponse);
+    }
+    if !status.is_success() {
+        return Err(ConnectionError::HttpStatus(status.as_u16()));
+    }
+    decode_segments(response.read_json().map_err(connection_error)?, cid)
+}
+
 fn decode_segments(
     entries: Vec<Value>,
     cid: NonZeroU64,
-) -> Result<Vec<CommunitySegment>, RequestError> {
-    let mut segments: Vec<_> = entries
-        .into_iter()
-        .filter_map(|entry| {
-            if !entry.is_object() {
-                return Some(Err(RequestError::Retryable(
-                    "空降助手返回的数据格式有误。".into(),
-                )));
-            }
-            let entry: WireSegment = serde_json::from_value(entry).ok()?;
-            if entry.cid.parse() != Ok(cid) {
-                return None;
-            }
-            Some(Ok(CommunitySegment {
-                spec: SegmentSpec::new(entry.category, entry.action, entry.segment)?,
-                uuid: entry.uuid.filter(|id| !id.trim().is_empty()),
-                description: entry
-                    .description
-                    .filter(|description| !description.trim().is_empty()),
-            }))
-        })
-        .collect::<Result<_, _>>()?;
+) -> Result<Vec<CommunitySegment>, ConnectionError> {
+    let mut segments = Vec::new();
+    for entry in entries {
+        if !entry.is_object() {
+            return Err(ConnectionError::UnsupportedResponse);
+        }
+        let entry: WireSegment =
+            serde_json::from_value(entry).map_err(|_| ConnectionError::UnsupportedResponse)?;
+        let entry_cid: NonZeroU64 = entry
+            .cid
+            .parse()
+            .map_err(|_| ConnectionError::UnsupportedResponse)?;
+        if cid != entry_cid {
+            continue;
+        }
+        let (Ok(category), Ok(action)) = (
+            serde_json::from_value(Value::String(entry.category)),
+            serde_json::from_value(Value::String(entry.action)),
+        ) else {
+            continue;
+        };
+        let Some(spec) = SegmentSpec::new(category, action, entry.segment) else {
+            continue;
+        };
+        segments.push(CommunitySegment {
+            spec,
+            uuid: entry.uuid.filter(|id| !id.trim().is_empty()),
+            description: entry
+                .description
+                .filter(|description| !description.trim().is_empty()),
+        });
+    }
     segments.sort_by(|left, right| {
         left.spec.behavior().times(0.)[0].total_cmp(&right.spec.behavior().times(0.)[0])
     });
     Ok(segments)
+}
+
+fn connection_error(error: HttpError) -> ConnectionError {
+    match error {
+        HttpError::StatusCode(code) => ConnectionError::HttpStatus(code),
+        HttpError::Timeout => ConnectionError::Timeout,
+        HttpError::InvalidResponse | HttpError::InvalidJson { .. } => {
+            ConnectionError::UnsupportedResponse
+        }
+        HttpError::Cooldown(..) | HttpError::Transport => ConnectionError::Unreachable,
+    }
 }
 
 fn request_error(error: HttpError) -> RequestError {
@@ -227,6 +293,57 @@ fn request_error(error: HttpError) -> RequestError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lookup_response(
+        status: u16,
+        content_type: &str,
+        body: &str,
+    ) -> Result<Vec<CommunitySegment>, ConnectionError> {
+        let response = http::Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, content_type)
+            .body(body.to_owned())
+            .unwrap();
+        read_lookup(response.into(), NonZeroU64::MIN)
+    }
+
+    #[test]
+    fn recognizes_empty_api_responses_but_rejects_unrelated_404s() {
+        assert_eq!(lookup_response(200, "application/json", "[]"), Ok(vec![]));
+        assert_eq!(
+            lookup_response(404, "text/plain; charset=utf-8", "Not Found"),
+            Ok(vec![])
+        );
+        assert_eq!(
+            lookup_response(404, "text/html", "<html><h1>404 Not Found</h1></html>"),
+            Err(ConnectionError::UnsupportedResponse)
+        );
+        assert_eq!(
+            lookup_response(404, "text/plain", "Cannot GET /api/skipSegments"),
+            Err(ConnectionError::UnsupportedResponse)
+        );
+    }
+
+    #[test]
+    fn bounds_legacy_empty_responses_and_preserves_http_failures() {
+        let body = format!("{}Not Found", " ".repeat(NOT_FOUND_BODY_LIMIT as usize));
+        assert_eq!(
+            lookup_response(404, "text/plain", &body),
+            Err(ConnectionError::UnsupportedResponse)
+        );
+        assert_eq!(
+            lookup_response(503, "application/json", "[]"),
+            Err(ConnectionError::HttpStatus(503))
+        );
+    }
+
+    #[test]
+    fn malformed_array_is_not_a_healthy_empty_lookup() {
+        assert_eq!(
+            lookup_response(200, "application/json", "[{}]"),
+            Err(ConnectionError::UnsupportedResponse)
+        );
+    }
 
     #[test]
     fn keeps_server_prefix_and_rejects_addresses_with_credentials() {

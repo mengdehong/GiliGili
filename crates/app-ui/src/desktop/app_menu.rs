@@ -114,7 +114,7 @@ impl Command {
                 view.open_settings(OpenSettings::Section(Section::Desktop), window, cx);
                 view.show_error_log(window, cx);
             }),
-            Self::Repository => cx.open_url("https://github.com/mengdehong/GiliGili"),
+            Self::Repository => cx.open_url(crate::REPOSITORY_URL),
         }
     }
 }

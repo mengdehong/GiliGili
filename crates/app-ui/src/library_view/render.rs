@@ -20,7 +20,8 @@ use gpui_kit::{
 
 use crate::{
     gallery::{VideoCardMenu, VideoCreator},
-    ui::{self, AuthGateEmptyState, Load, Read, browse::FilterBar, page::*},
+    ui::{self, AuthGateEmptyState, Read, browse::FilterBar, page::*, settings::settings_switch},
+    watch_sync::{self, Status},
 };
 
 use super::{Append, Contents, LibraryEvent, LibraryList, LibraryView, actions::Change};
@@ -142,12 +143,15 @@ impl LibraryView {
         let view = cx.weak_entity();
         let list = self.list;
         let has_completed = self.completed_history().next().is_some();
-        let recording = match self.actions.history_status.as_ref() {
-            Some(Load::Ready(paused)) => Ok(*paused),
-            Some(Load::Failed(_)) => Err("重试查询记录状态"),
-            _ => Err("正在查询记录状态…"),
+        let recording = self
+            .account
+            .as_ref()
+            .and_then(|account| watch_sync::history_paused(account.uid, cx));
+        let (recording, retry_status) = match recording {
+            Some(Ok(paused)) => (Ok(paused), false),
+            Some(Err(_)) => (Err("重试查询记录状态"), true),
+            None => (Err("正在查询记录状态…"), false),
         };
-        let retry_status = matches!(self.actions.history_status, Some(Load::Failed(_)));
         more_button("library-more")
             .disabled(self.actions.working() || self.entries().is_none())
             .dropdown_menu(move |menu, _, _| match list {
@@ -202,6 +206,44 @@ impl LibraryView {
                     )
                 }),
             })
+    }
+
+    fn watch_sync_control(&self, cx: &Context<Self>) -> Div {
+        let status = watch_sync::status(cx);
+        let disabled = matches!(status, Status::Incognito);
+        let label = match status {
+            Status::Incognito => "无痕模式 · 不同步进度".into(),
+            Status::Off => "进度同步已关闭".into(),
+            Status::Checking => "正在查询云端记录状态…".into(),
+            Status::SignIn => "进度同步需要登录观看记录账号".into(),
+            Status::Paused => "云端观看记录已暂停".into(),
+            Status::On => "进度同步已开启".into(),
+            Status::ShadowFailed(error) => format!("无法查询云端记录状态。{error}"),
+            Status::ReportFailed(error) => format!("未能确认进度同步。{error}"),
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                settings_switch(
+                    "library-watch-sync",
+                    "同步观看进度",
+                    cx.global::<crate::CurrentSettings>().0.watch_sync_enabled(),
+                    cx,
+                )
+                .disabled(disabled)
+                .on_change(cx.listener(|_, enabled, _, cx| {
+                    cx.emit(LibraryEvent::WatchSync(*enabled));
+                })),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(self.palette.muted))
+                    .child(label),
+            )
     }
 
     fn selection_bar(&self, cx: &Context<Self>) -> Option<Div> {
@@ -653,10 +695,14 @@ impl Render for LibraryView {
             cx.global::<crate::CurrentSettings>().0.scale(),
         );
         let body = self.body(metrics, cx);
-        if matches!(self.contents, Read::Ready(Contents::Guest)) {
+        let history = matches!(self.list, LibraryList::History);
+        if !history && matches!(self.contents, Read::Ready(Contents::Guest)) {
             return body;
         }
         let mut header = PageHeader::new(self.list.label(), self.palette);
+        if history {
+            header = header.filter(self.watch_sync_control(cx));
+        }
         if self.account.is_some() {
             header = header.tool(self.filters(cx));
         }

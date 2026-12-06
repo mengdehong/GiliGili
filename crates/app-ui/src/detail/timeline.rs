@@ -1,8 +1,10 @@
-use std::{io::Cursor, num::NonZeroU64, sync::Arc};
+mod heat;
+
+use std::{io::Cursor, num::NonZeroU64, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     Bounds, Context, Corners, DispatchPhase, Div, HitboxBehavior, IntoElement, MouseExitEvent,
-    MouseMoveEvent, PathBuilder, Pixels, RenderImage, canvas,
+    MouseMoveEvent, Pixels, RenderImage, Window, canvas,
     component::{
         button::Button,
         menu::{DropdownMenu, PopupMenuItem},
@@ -19,27 +21,119 @@ use app_core::{
     Application,
     links::Bvid,
     segments::Behavior,
-    timeline::{Chapter, SpriteFrame, SpriteGrid, Storyboard},
+    timeline::{Chapter, Heatmap, SpriteFrame, SpriteGrid, Storyboard, TimeRange},
 };
 
 use media_core::playback::Status;
 
 use super::progress::ProgressViews;
+use heat::HeatLayer;
+
+use crate::ui::{player::vod, theme::player as color};
 
 use super::{DetailView, Playback, timestamp};
 
 #[derive(Default)]
 pub(super) struct Timeline {
     video: Option<(Bvid, NonZeroU64)>,
-    heat: Option<Arc<[f32]>>,
+    heat: Option<Rc<HeatLayer>>,
     chapters: Arc<[Chapter]>,
     preview: Option<Preview>,
     hover: Option<Hover>,
     requests: Vec<gpui_kit::Task<()>>,
 }
 
+#[derive(Default)]
+pub(super) struct WatchedLayer {
+    duration: f64,
+    wave: Option<Rc<HeatLayer>>,
+    ranges: Rc<[TimeRange]>,
+    accent: u32,
+}
+
+impl WatchedLayer {
+    pub(super) fn sync(
+        &mut self,
+        timeline: &Timeline,
+        ranges: &[TimeRange],
+        duration: f64,
+        accent: u32,
+        seconds_per_pixel: f64,
+        cx: &mut Context<Self>,
+    ) {
+        let same_wave = match (&self.wave, &timeline.heat) {
+            (Some(current), Some(next)) => Rc::ptr_eq(current, next),
+            (None, None) => true,
+            _ => false,
+        };
+        if same_wave
+            && self.duration == duration
+            && self.accent == accent
+            && !ranges_moved(&self.ranges, ranges, seconds_per_pixel)
+        {
+            return;
+        }
+        self.duration = duration;
+        self.wave = timeline.heat.clone();
+        if self.ranges.as_ref() != ranges {
+            self.ranges = Rc::from(ranges);
+        }
+        self.accent = accent;
+        cx.notify();
+    }
+}
+
+impl Render for WatchedLayer {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let duration = self.duration;
+        div()
+            .absolute()
+            .w_full()
+            .when(duration.is_finite() && duration > 0., |layer| {
+                let wave = self.wave.clone();
+                let ranges = self.ranges.clone();
+                let accent = rgb(self.accent);
+                let (top, height) = if wave.is_some() {
+                    (vod::WAVE_TOP, vod::WAVE_HEIGHT)
+                } else {
+                    (vod::WATCHED_TOP, vod::WATCHED_HEIGHT)
+                };
+                layer.top(px(top)).h(px(height)).child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, (), window, _| match &wave {
+                            Some(wave) => wave.paint(bounds, duration, &ranges, accent, window),
+                            None => heat::paint_flat(bounds, duration, &ranges, accent, window),
+                        },
+                    )
+                    .size_full(),
+                )
+            })
+    }
+}
+
+fn ranges_moved(previous: &[TimeRange], next: &[TimeRange], seconds_per_pixel: f64) -> bool {
+    let edge_moved = |a: f64, b: f64| a != b && (a - b).abs() >= seconds_per_pixel;
+    previous.len() != next.len()
+        || previous
+            .iter()
+            .zip(next)
+            .any(|(a, b)| edge_moved(a.start(), b.start()) || edge_moved(a.end(), b.end()))
+}
+
+#[cfg(test)]
+#[test]
+fn watched_layers_accumulate_changes_until_an_edge_moves_one_pixel() {
+    let previous = [TimeRange::new(10., 20.).unwrap()];
+    let subpixel = [TimeRange::new(10., 20.75).unwrap()];
+    let pixel = [TimeRange::new(10., 21.).unwrap()];
+    assert!(!ranges_moved(&previous, &subpixel, 1.));
+    assert!(ranges_moved(&previous, &pixel, 1.));
+    assert!(ranges_moved(&previous, &[], 1.));
+}
+
 enum Metadata {
-    Heat(Vec<f32>),
+    Heat(Heatmap),
     Chapters(Vec<Chapter>),
     Storyboard(Storyboard),
 }
@@ -63,21 +157,23 @@ struct Sheet {
 
 impl DetailView {
     pub(super) fn load_cached_timeline(&mut self, cx: &mut Context<Self>) {
-        self.clear_timeline(cx);
-        if let Some(cached) = &self.cached {
-            let key = cached.playlist.current();
-            self.timeline.video = Some((key.bvid.clone(), key.cid));
-            self.timeline.chapters = cached
-                .info
-                .chapters
-                .iter()
-                .map(|chapter| Chapter {
-                    start: chapter.start,
-                    end: chapter.end,
-                    title: chapter.title.clone(),
-                })
-                .collect();
-        }
+        let Some(cached) = &self.cached else {
+            return;
+        };
+        let key = cached.playlist.current();
+        let video = (key.bvid.clone(), key.cid);
+        let chapters = cached
+            .info
+            .chapters
+            .iter()
+            .map(|chapter| Chapter {
+                start: chapter.start,
+                end: chapter.end,
+                title: chapter.title.clone(),
+            })
+            .collect();
+        self.select_timeline(video, cx);
+        self.timeline.chapters = chapters;
     }
 
     pub(super) fn load_timeline(
@@ -87,12 +183,13 @@ impl DetailView {
         aid: Option<NonZeroU64>,
         cx: &mut Context<Self>,
     ) {
-        self.clear_timeline(cx);
-        self.timeline.video = Some((bvid, cid));
+        self.select_timeline((bvid, cid), cx);
         if let Some(aid) = aid {
             self.request_timeline(cx, move |api, bvid, cid| {
                 api.timeline()
                     .video_heat(bvid, cid, aid)
+                    .ok()
+                    .flatten()
                     .map(Metadata::Heat)
             });
         }
@@ -107,6 +204,11 @@ impl DetailView {
                 .video_storyboard(bvid, cid)
                 .map(Metadata::Storyboard)
         });
+    }
+
+    fn select_timeline(&mut self, video: (Bvid, NonZeroU64), cx: &mut Context<Self>) {
+        self.clear_timeline(cx);
+        self.timeline.video = Some(video);
     }
 
     pub(super) fn clear_timeline(&mut self, cx: &mut Context<Self>) {
@@ -135,7 +237,9 @@ impl DetailView {
             let Some(data) = data else { return };
             let _ = view.update(cx, |view, cx| {
                 match data {
-                    Metadata::Heat(points) => view.timeline.heat = Some(points.into()),
+                    Metadata::Heat(heat) => {
+                        view.timeline.heat = Some(Rc::new(HeatLayer::new(heat)))
+                    }
                     Metadata::Chapters(chapters) => view.timeline.chapters = chapters.into(),
                     Metadata::Storyboard(storyboard) => {
                         view.timeline.preview = Some(Preview {
@@ -208,11 +312,13 @@ impl DetailView {
         &self,
         status: &Status,
         progress: &ProgressViews,
-        cx: &Context<Self>,
+        window: &Window,
+        cx: &mut Context<Self>,
     ) -> Div {
         let duration = status.duration;
-        use crate::ui::theme::player as color;
-        let accent = rgb(self.palette.player().accent);
+        progress.set_hovered(self.timeline.hover.is_some(), cx);
+        progress.sync_watched(self, window, cx);
+        let has_duration = duration.is_finite() && duration > 0.;
         let view = cx.weak_entity();
         let cursor = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -249,11 +355,8 @@ impl DetailView {
         .absolute()
         .size_full();
 
-        let heat = self.timeline.heat.clone();
         let chapters = self.timeline.chapters.clone();
         let segments = self.segment_markers(duration).collect::<Vec<_>>();
-        let skip = rgb(crate::ui::Palette::DARK.success.ink);
-        let mute = rgb(crate::ui::Palette::DARK.info.ink);
         let marker = rgb(color::INK);
         div()
             .relative()
@@ -261,46 +364,27 @@ impl DetailView {
             .flex()
             .flex_col()
             .child(cursor)
+            .child(progress.watched.clone())
             .when(
-                heat.is_some() || !chapters.is_empty() || !segments.is_empty(),
+                has_duration && (!chapters.is_empty() || !segments.is_empty()),
                 move |bar| {
                     bar.child(
                         canvas(
                             |_, _, _| {},
                             move |bounds, (), window, _| {
-                                if let Some(heat) = heat {
-                                    let mut path = PathBuilder::fill();
-                                    path.move_to(bounds.bottom_left());
-                                    for (index, value) in heat.iter().enumerate() {
-                                        let fraction = index as f32 / (heat.len() - 1) as f32;
-                                        path.line_to(point(
-                                            bounds.left() + bounds.size.width * fraction,
-                                            bounds.bottom() - bounds.size.height * *value,
-                                        ));
-                                    }
-                                    path.line_to(bounds.bottom_right());
-                                    path.close();
-                                    if let Ok(path) = path.build() {
-                                        window.paint_path(path, accent.opacity(0.36));
-                                    }
-                                }
-                                for (behavior, _) in &segments {
-                                    let [start, end] = behavior.times(duration);
+                                for segment in &segments {
+                                    let [start, end] = segment.behavior.times(duration);
                                     let x = bounds.left()
                                         + bounds.size.width * (start / duration) as f32;
                                     let width = (bounds.size.width
                                         * ((end - start) / duration) as f32)
                                         .max(px(2.));
-                                    let (y, color) = match behavior {
-                                        Behavior::Skip(_) => (bounds.bottom() - px(3.), skip),
-                                        Behavior::Mute(_) => (bounds.bottom() - px(3.), mute),
-                                        Behavior::Full => (bounds.top(), accent.opacity(0.6)),
-                                        Behavior::Poi(_) => (bounds.bottom() - px(6.), accent),
-                                    };
-                                    let height = if matches!(behavior, Behavior::Poi(_)) {
-                                        px(6.)
-                                    } else {
-                                        px(2.)
+                                    let (y, height) = match segment.behavior {
+                                        Behavior::Skip(_) | Behavior::Mute(_) => {
+                                            (bounds.bottom() - px(3.), px(2.))
+                                        }
+                                        Behavior::Full => (bounds.top(), px(2.)),
+                                        Behavior::Poi(_) => (bounds.bottom() - px(6.), px(6.)),
                                     };
                                     let left = x.min(bounds.right() - px(2.)).max(bounds.left());
                                     window.paint_quad(fill(
@@ -308,7 +392,7 @@ impl DetailView {
                                             point(left, y),
                                             size(width.min(bounds.right() - left), height),
                                         ),
-                                        color,
+                                        segment.color,
                                     ));
                                 }
                                 for chapter in
@@ -329,7 +413,7 @@ impl DetailView {
                         .absolute()
                         .top_0()
                         .w_full()
-                        .h(px(10.)),
+                        .h(px(vod::WAVE_BOTTOM)),
                     )
                 },
             )
@@ -400,9 +484,9 @@ impl DetailView {
             caption.push_str(" · ");
             caption.push_str(&chapter.title);
         }
-        if let Some((_, label)) =
+        if let Some(segment) =
             self.segment_markers(duration)
-                .find(|(behavior, _)| match behavior {
+                .find(|segment| match segment.behavior {
                     Behavior::Skip(interval) | Behavior::Mute(interval) => {
                         interval.contains(position)
                     }
@@ -411,7 +495,7 @@ impl DetailView {
                 })
         {
             caption.push_str(" · ");
-            caption.push_str(label);
+            caption.push_str(segment.label);
         }
         let width = px(160.).min(hover.width);
         let left = (hover.width * hover.fraction - width * 0.5).clamp(px(0.), hover.width - width);

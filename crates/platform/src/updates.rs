@@ -112,7 +112,7 @@ fn install(target: &Path, package: NamedTempFile) -> Result<Handoff, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn installed_path() -> Option<PathBuf> {
+pub(crate) fn installed_path() -> Option<PathBuf> {
     let exe = env::current_exe().ok()?;
     let bundle = exe.parent()?.parent()?.parent()?;
     (bundle
@@ -173,12 +173,15 @@ fn install(target: &Path, package: NamedTempFile) -> Result<Handoff, String> {
 fn installed_path() -> Option<PathBuf> {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
-    let key = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\GiliGili")
+    let uninstall = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Uninstall")
         .ok()?;
-    let path = PathBuf::from(key.get_value::<String, _>("InstallLocation").ok()?);
     let exe = env::current_exe().ok()?.canonicalize().ok()?;
-    (path.join("giligili.exe").canonicalize().ok()? == exe).then_some(path)
+    ["GiliGili_is1", "GiliGili"].into_iter().find_map(|name| {
+        let key = uninstall.open_subkey(name).ok()?;
+        let path = PathBuf::from(key.get_value::<String, _>("InstallLocation").ok()?);
+        (path.join("giligili.exe").canonicalize().ok()? == exe).then_some(path)
+    })
 }
 
 #[cfg(windows)]
@@ -193,17 +196,18 @@ fn update_dir() -> Result<PathBuf, String> {
 
 #[cfg(windows)]
 fn install(target: &Path, package: NamedTempFile) -> Result<Handoff, String> {
-    use std::{ffi::OsString, os::windows::process::CommandExt as _, process::Command};
+    use std::{ffi::OsString, process::Command};
 
     let installer = update_dir()?.join("giligili-update.exe");
     package
         .persist(&installer)
         .map_err(|error| format!("无法保存安装包。{}", error.error))?;
-    let mut destination = OsString::from("/D=");
+    let mut destination = OsString::from("/DIR=");
     destination.push(target.as_os_str());
     Command::new(installer)
         .arg(format!("/UPDATEPID={}", std::process::id()))
-        .raw_arg(destination)
+        .args(["/VERYSILENT", "/NORESTART", "/SP-"])
+        .arg(destination)
         .spawn()
         .map_err(|error| format!("无法启动安装程序。{error}"))?;
     Ok(Handoff::Quit)

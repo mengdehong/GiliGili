@@ -383,9 +383,10 @@ pub(crate) fn playing_cdn(status: &media_core::playback::Status, audio_only: boo
         return None;
     }
     let info = status.info.as_ref()?;
-    if audio_only {
-        info.audio_cdn.as_deref()
+    let endpoint = if audio_only {
+        info.audio_cdn.as_ref()
     } else {
-        info.video_cdn.as_deref()
-    }
+        info.video_cdn.as_ref()
+    }?;
+    Some(&endpoint.host)
 }

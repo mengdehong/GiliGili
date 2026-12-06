@@ -337,11 +337,12 @@ impl MainView {
     }
 
     pub(crate) fn mine_page(
-        &self,
+        &mut self,
         tab: MineTab,
         page: &PageState,
         width: f32,
         palette: Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let body = match &page.content {
@@ -350,8 +351,7 @@ impl MainView {
                 return view.clone().into_any_element();
             }
             PageContent::Favorites { view, .. } => {
-                view.update(cx, |favorites, cx| favorites.set_layout(width, palette, cx));
-                return view.clone().into_any_element();
+                return self.favorites_surface(view.clone(), width, palette, window, cx);
             }
             PageContent::MineAccount(account) => {
                 let account = account.borrow();

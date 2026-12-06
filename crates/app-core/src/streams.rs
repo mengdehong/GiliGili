@@ -1,15 +1,18 @@
 mod live;
 mod quality;
+mod routes;
 
-use std::{collections::HashSet, num::NonZeroU64, time::Duration};
+use std::{collections::HashSet, num::NonZeroU64, sync::Arc, time::Duration};
 
 use http::HeaderValue;
-use media_core::source::{Media, MediaCandidate};
+use media_core::source::{AudioCandidates, Media, MediaCandidate};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 pub use live::{LiveArea, LiveRoom, LiveRoomInfo, LiveStream};
 pub use quality::{AudioQualityPreference, Rebuffering, RebufferingPhase, VideoQualityPreference};
+pub(crate) use routes::RouteHistory;
+use routes::{RecentRoutes, RouteOrder};
 
 use crate::{
     RequestError, accounts::PlaybackAccount, links::Bvid, pgc::PlaybackEpisode,
@@ -412,39 +415,70 @@ impl StreamCatalog {
     }
 
     pub fn media(&self, selection: Selection, host: Option<&str>, audio_only: bool) -> Media {
+        self.media_with_routes(selection, host, audio_only, RecentRoutes::default())
+    }
+
+    fn media_with_routes(
+        &self,
+        selection: Selection,
+        host: Option<&str>,
+        audio_only: bool,
+        recent: RecentRoutes<'_>,
+    ) -> Media {
         let audio = selection.audio.and_then(|index| self.audio.get(index));
         let mut candidates = Vec::new();
         if let Some(audio) = audio.filter(|_| audio_only) {
-            candidates.extend(preferred_urls(&audio.urls, host).map(|url| MediaCandidate {
-                url: url.clone(),
-                audio: None,
-            }));
+            let order = RouteOrder {
+                preferred: host,
+                recent: recent.audio,
+                ..RouteOrder::default()
+            };
+            let mut urls = audio.urls.clone();
+            urls.sort_by_cached_key(|url| order.key(url));
+            candidates.extend(
+                urls.into_iter()
+                    .map(|url| MediaCandidate { url, audio: None }),
+            );
         } else if let Some(video) = self.video.get(selection.video) {
             let mut video_urls: Vec<_> = video
                 .sources
                 .iter()
                 .flat_map(|source| {
                     source
-                        .urls(host)
+                        .urls()
                         .map(|(first, url)| (first, url, source.separate_audio))
                 })
                 .collect();
-            if host.is_some() {
-                video_urls.sort_by_key(|(first, _, _)| url_host(first).as_deref() != host);
-            }
-            for (first, url, separate_audio) in video_urls {
-                if let Some(track) = audio.filter(|_| separate_audio) {
-                    let audio_host = url_host(first);
-                    candidates.extend(preferred_urls(&track.urls, audio_host.as_deref()).map(
-                        |audio| MediaCandidate {
-                            url: url.clone(),
-                            audio: Some(audio.clone()),
-                        },
-                    ));
-                } else {
-                    candidates.push(MediaCandidate { url, audio: None });
+            let order = RouteOrder {
+                preferred: host,
+                recent: recent.video,
+                ..RouteOrder::default()
+            };
+            video_urls.sort_by_cached_key(|(first, _, _)| order.key(first));
+            let audio_host = video_urls
+                .iter()
+                .find(|(_, _, separate_audio)| *separate_audio)
+                .and_then(|(first, _, _)| url_host(first));
+            let audio = audio.and_then(|track| {
+                let order = RouteOrder {
+                    recent: recent.audio,
+                    affinity: audio_host.as_deref(),
+                    ..RouteOrder::default()
+                };
+                let mut urls = track.urls.clone();
+                urls.sort_by_cached_key(|url| order.key(url));
+                let mut urls = urls.into_iter();
+                Some(Arc::new(AudioCandidates {
+                    primary: urls.next()?,
+                    backups: urls.collect(),
+                }))
+            });
+            candidates.extend(video_urls.into_iter().map(|(_, url, separate_audio)| {
+                MediaCandidate {
+                    url,
+                    audio: audio.as_ref().filter(|_| separate_audio).cloned(),
                 }
-            }
+            }));
         }
         Media {
             candidates,
@@ -503,33 +537,27 @@ impl StreamCatalog {
 }
 
 impl VideoSource {
-    fn urls<'a>(
-        &'a self,
-        host: Option<&'a str>,
-    ) -> impl Iterator<Item = (&'a String, String)> + 'a {
-        self.segments
-            .first()
-            .into_iter()
-            .flat_map(move |first| preferred_urls(first, host))
-            .map(|first| {
-                if self.segments.len() == 1 {
-                    return (first, first.clone());
-                }
-                let mut edl = String::from("edl://");
-                let first_host = url_host(first);
-                for (index, url) in std::iter::once(first)
+    fn urls(&self) -> impl Iterator<Item = (&String, String)> {
+        self.segments.first().into_iter().flatten().map(|first| {
+            if self.segments.len() == 1 {
+                return (first, first.clone());
+            }
+            let mut edl = String::from("edl://");
+            let first_host = url_host(first);
+            for (index, url) in
+                std::iter::once(first)
                     .chain(self.segments.iter().skip(1).filter_map(|segment| {
                         preferred_urls(segment, first_host.as_deref()).next()
                     }))
                     .enumerate()
-                {
-                    if index != 0 {
-                        edl.push(';');
-                    }
-                    edl.push_str(&format!("%{}%{url}", url.len()));
+            {
+                if index != 0 {
+                    edl.push(';');
                 }
-                (first, edl)
-            })
+                edl.push_str(&format!("%{}%{url}", url.len()));
+            }
+            (first, edl)
+        })
     }
 }
 

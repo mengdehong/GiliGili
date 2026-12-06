@@ -1,7 +1,8 @@
 use std::time::Duration;
 
+use app_core::segments::Category;
 use gpui_kit::{
-    AnyElement, App, Global, IntoElement, RenderScope, Window,
+    AnyElement, App, Global, IntoElement, RenderScope, Rgba, Window,
     base::{self, ScrollbarEntrance, ScrollbarMode, ScrollbarStyles},
     black,
     component::{Theme, ThemeMode},
@@ -18,7 +19,25 @@ pub const INK: u32 = 0x24292d;
 pub const MUTED: u32 = 0x585f65;
 pub const BORDER: u32 = shade(BACKGROUND, 0x000000, 9);
 const ACCENT: u32 = 0x5ab8ff;
+pub(crate) const SCROLLBAR_TRACK_WIDTH: f32 = 12.;
 const ACCENT_INK: u32 = 0x102735;
+
+pub(crate) fn segment_color(category: Category) -> Rgba {
+    rgb(match category {
+        Category::Sponsor => 0x26956c,
+        Category::Selfpromo => 0xc86298,
+        Category::ExclusiveAccess => 0xaa6949,
+        Category::Interaction => 0x976ed1,
+        Category::PoiHighlight => 0x3b89cc,
+        Category::Intro => 0xba8133,
+        Category::Outro => 0xc76b57,
+        Category::Preview => 0x647fc8,
+        Category::Padding => 0x858b95,
+        Category::Filler => 0x8b902e,
+        Category::MusicOfftopic => 0x319191,
+        Category::Jumpscare => 0xd25669,
+    })
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PrimaryColor {
@@ -281,7 +300,7 @@ pub(crate) fn apply(theme: ThemeSettings, window: &Window, family: &str, cx: &mu
     };
     let track = |style: base::ScrollbarTrackStyle| {
         style
-            .width(px(12.))
+            .width(px(SCROLLBAR_TRACK_WIDTH))
             .bg(transparent)
             .border_color(transparent)
     };

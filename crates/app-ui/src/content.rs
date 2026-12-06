@@ -8,14 +8,8 @@ pub(crate) use feed::{HomeFeed, HomeFeeds, local_blocks, related_videos};
 pub(crate) use grid::{BrowseCardLayout, CardGrid, GridSelection};
 pub(crate) use resize::{BrowseResize, ReadingPage};
 
-use resize::BrowsePane;
-
 use gpui_kit::{
-    App, ClipboardItem, Context, Div, ScrollEvent, Window,
-    component::menu::{PopupMenu, PopupMenuItem},
-    div,
-    prelude::*,
-    px, rems, rgb,
+    App, Context, Div, ScrollEvent, Window, component::menu::PopupMenu, div, prelude::*, px, rgb,
 };
 
 use crate::{
@@ -49,15 +43,8 @@ pub(crate) fn selection_outline(palette: Palette) -> Div {
         .rounded(px(4.))
 }
 
-pub(crate) fn browse_sections(controls: Option<impl IntoElement>, scale: f32) -> Div {
-    let body = div().flex().flex_col();
-    match controls {
-        Some(controls) => {
-            let spacing = rems(1.25);
-            body.pt(spacing).gap(spacing).child(controls)
-        }
-        None => body.pt(px(INSET * scale)),
-    }
+pub(crate) fn plain_browse_grid(scale: f32) -> Div {
+    div().flex().flex_col().pt(px(INSET * scale))
 }
 
 pub(crate) fn copy_link_menu(
@@ -65,9 +52,7 @@ pub(crate) fn copy_link_menu(
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu {
     move |menu, _, _| {
         let link = link.clone();
-        menu.item(PopupMenuItem::new("复制链接").on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-        }))
+        menu.item(ui::feedback::copy_text_item("复制链接", link))
     }
 }
 
@@ -183,70 +168,43 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         if let Page::Mine(tab) = page {
-            return self.mine_page(tab, state, width, palette, cx);
+            return self.mine_page(tab, state, width, palette, window, cx);
         }
-        let scale = self.settings.scale();
-        let inset = INSET * scale;
-        let inner = (width - 2. * inset).max(1.);
         if let Page::Settings(section) = page {
             return self
                 .settings_page(section, state, width, palette, window, cx)
                 .into_any_element();
         }
-        let browse = matches!(
+        if !matches!(
             page,
             Page::Home(_) | Page::Section(Destination::Anime | Destination::Live)
-        );
-        let pgc = matches!(
-            page,
-            Page::Home(HomeTab::Film) | Page::Section(Destination::Anime)
-        );
-        let pane = (browse && !pgc).then(|| BrowsePane::new(width, &self.settings));
-        let can_resize =
-            pane.is_some_and(BrowsePane::can_resize) && self.browse_resize_available(window, cx);
-        if !can_resize {
-            self.cancel_browse_resize();
+        ) {
+            return div().into_any_element();
         }
-        let inner = pane.map_or(inner, |pane| self.browse_resize.width(pane, &self.settings));
-        let grid = browse.then(|| {
-            if pgc {
+
+        let inset = px(INSET * self.settings.scale());
+        let pane = self.grid_pane(width, window, cx);
+        let inner = pane.width();
+        let grid = match (page, &state.content) {
+            (Page::Home(HomeTab::Film) | Page::Section(Destination::Anime), _) => {
                 CardGrid::pgc(inner, &self.settings)
-            } else if let PageContent::HomeFeed(feed) = &state.content {
-                feed.borrow_mut().grid(inner, &self.settings)
-            } else {
-                CardGrid::browse(inner, &self.settings)
             }
-        });
-        let body = match (page, grid) {
-            (Page::Home(tab), Some(grid)) => {
-                self.home(tab, grid, palette, window, cx).into_any_element()
-            }
-            (Page::Section(Destination::Anime), Some(grid)) => self
+            (_, PageContent::HomeFeed(feed)) => feed.borrow_mut().grid(inner, &self.settings),
+            _ => CardGrid::browse(inner, &self.settings),
+        };
+        let body = match page {
+            Page::Home(tab) => self.home(tab, grid, palette, window, cx),
+            Page::Section(Destination::Anime) => self
                 .pgc_contents(BrowseKind::Anime, grid, palette, window, cx)
                 .into_any_element(),
-            (Page::Section(Destination::Live), Some(grid)) => self
+            Page::Section(Destination::Live) => self
                 .live_browse_contents(grid, palette, window, cx)
                 .into_any_element(),
-            _ => div().into_any_element(),
-        };
-        let overlay = match (pane, grid) {
-            (Some(pane), Some(grid)) if pane.can_resize() => Some(self.browse_resize_overlay(
-                pane,
-                inner,
-                grid,
-                can_resize,
-                &state.scroll,
-                palette,
-                window,
-                cx,
-            )),
-            _ => None,
+            _ => unreachable!(),
         };
         let scroll = div()
             .id(format!("{page:?}"))
-            .px(px(inset))
-            .pb(px(inset))
-            .when(!browse, |scroll| scroll.pt(px(inset)))
+            .pb(inset)
             .when(matches!(page, Page::Home(_)), |scroll| {
                 scroll.on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
                     let delta = event.delta.pixel_delta(px(24.)).y;
@@ -260,8 +218,8 @@ impl MainView {
                     }
                 }))
             })
-            .child(div().w_full().max_w(px(inner)).mx_auto().child(body));
-        div()
+            .child(pane.column().child(body));
+        let content = div()
             .flex()
             .flex_col()
             .flex_1()
@@ -269,10 +227,11 @@ impl MainView {
             .children(match page {
                 Page::Home(tab) => self
                     .feed_status_bar(tab, palette, cx)
-                    .map(|bar| bar.w_full().max_w(px(inner)).mx_auto()),
+                    .map(|bar| pane.column().child(bar)),
                 _ => None,
             })
-            .child(ui::scroll_area(&state.scroll, scroll).children(overlay))
+            .child(ui::scroll_area(&state.scroll, scroll));
+        self.grid_surface(pane, grid, &state.scroll, content, palette, window, cx)
             .into_any_element()
     }
 

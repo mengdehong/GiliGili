@@ -11,6 +11,7 @@ use std::{
 use http::HeaderValue;
 use media_core::source::{LocalMedia, TrackVolume};
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::{
     Application,
@@ -234,6 +235,11 @@ pub enum MediaAvailability {
     ReadError(io::ErrorKind),
 }
 
+pub struct FetchContext<'a> {
+    pub cookie: Option<&'a HeaderValue>,
+    pub sponsor_server: Option<&'a Url>,
+}
+
 pub trait OfflineFiles: Send + Sync {
     fn open_queue(&self) -> Result<Box<dyn QueueStore>, String>;
     fn default_path(&self) -> Result<PathBuf, String>;
@@ -249,7 +255,7 @@ pub trait OfflineFiles: Send + Sync {
         &self,
         remote: &dyn OfflineDownloads,
         entry: &Entry,
-        cookie: Option<&HeaderValue>,
+        fetch: FetchContext<'_>,
         cancelled: &AtomicBool,
         report: &mut dyn FnMut(Progress),
     ) -> Result<u64, String>;
@@ -259,7 +265,7 @@ pub trait OfflineFiles: Send + Sync {
         remote: &dyn OfflineDownloads,
         entry: &Entry,
         kind: UpdateKind,
-        cookie: Option<&HeaderValue>,
+        fetch: FetchContext<'_>,
     ) -> Result<RefreshChange, String>;
 }
 
@@ -281,22 +287,22 @@ impl Application {
     pub fn download_offline(
         &self,
         entry: &Entry,
-        cookie: Option<&HeaderValue>,
+        fetch: FetchContext<'_>,
         cancelled: &AtomicBool,
         mut report: impl FnMut(Progress),
     ) -> Result<u64, String> {
         self.offline
-            .download(self.remote.as_ref(), entry, cookie, cancelled, &mut report)
+            .download(self.remote.as_ref(), entry, fetch, cancelled, &mut report)
     }
 
     pub fn refresh_offline(
         &self,
         entry: &Entry,
         kind: UpdateKind,
-        cookie: Option<&HeaderValue>,
+        fetch: FetchContext<'_>,
     ) -> Result<RefreshChange, String> {
         self.offline
-            .refresh(self.remote.as_ref(), entry, kind, cookie)
+            .refresh(self.remote.as_ref(), entry, kind, fetch)
     }
 }
 

@@ -121,17 +121,21 @@ impl LiveView {
     }
 
     pub(crate) fn dismiss_player(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.dismiss_chat_emotes(window, cx) {
+        if self.dismiss_control_menu(window, cx) {
             return true;
         }
-        if self.chat_composer_focused(window, cx) || self.fullscreen_chat {
+        if self.dismiss_chat_pane(window, cx) {
+            return true;
+        }
+        if self.chat_composer_focused(window, cx) {
             self.return_from_chat(window, cx);
             return true;
         }
-        if self.close_control_panel() {
-            window.focus(&self.focus, cx);
-            self.show_controls(window, cx);
-            cx.notify();
+        if self.dismiss_chat_message(window, cx) {
+            return true;
+        }
+        if self.fullscreen_chat {
+            self.return_from_chat(window, cx);
             return true;
         }
         if self.is_player_fullscreen(window) {
@@ -246,7 +250,7 @@ impl LiveView {
     ) -> bool {
         let fullscreen = self.is_player_fullscreen(window);
         if crate::ui::player::input::editing_input(window)
-            || !self.focus.is_focused(window)
+            || (shortcut != Shortcut::PlayPause && !self.focus.is_focused(window))
             || self.player_window.in_pip()
         {
             return false;

@@ -328,8 +328,10 @@ impl DetailView {
             if same_video {
                 self.reset_session_controls();
             }
+            self.stop(Some(window), cx);
+        } else {
+            self.stop_for_restart(Some(window), cx);
         }
-        self.stop(Some(window), cx);
         self.source = super::DetailSource::Video(link.clone());
         if same_video && let Load::Ready(video) = &mut self.detail {
             video.start = start.unwrap_or_else(|| video.start_for(&link));
@@ -389,10 +391,7 @@ impl DetailView {
             list.entries(),
             selected,
             self.options.reverse_from_first,
-            cx.global::<LocalHistory>()
-                .store()
-                .ok()
-                .filter(|_| !cx.global::<crate::Incognito>().is_enabled()),
+            LocalHistory::recent_playback(cx),
         )
         else {
             return;
@@ -1053,7 +1052,7 @@ impl DetailView {
                             self.palette,
                         )
                         .when(keyboard_focus && Some(tab) == selected, |chip| {
-                            chip.border_1().border_color(rgb(self.palette.accent))
+                            chip.bg(rgb(self.palette.accent).opacity(0.22))
                         })
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.select_sidebar_tab(tab, cx);

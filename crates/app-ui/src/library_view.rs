@@ -22,6 +22,7 @@ use crate::{
     account_view::AccountChanges,
     navigation::{Library, links::LinkPlayback},
     ui::{Palette, Read},
+    watch_sync,
 };
 
 #[derive(Clone, Copy)]
@@ -61,6 +62,7 @@ enum LibraryEvent {
         play_now: bool,
     },
     Playlist(Playlist<Episode>),
+    WatchSync(bool),
 }
 
 #[derive(Clone)]
@@ -124,12 +126,14 @@ pub struct LibraryView {
     list: LibraryList,
     search: Entity<InputState>,
     _search_events: Subscription,
+    _watch_sync_events: Option<Subscription>,
     keyword: String,
     watch_later: WatchLaterQuery,
     history_category: Option<HistoryCategory>,
     history_categories: Vec<HistoryCategory>,
     account: Option<LibraryAccount>,
     account_revision: u64,
+    history_watermark: u64,
     contents: Read<Contents>,
     actions: actions::Actions,
     selection: Option<BTreeSet<ListKey>>,
@@ -156,11 +160,18 @@ impl LibraryView {
             });
             (input, events)
         };
+        let _watch_sync_events = matches!(list, LibraryList::History).then(|| {
+            let sync = watch_sync::global(cx).clone();
+            watch_sync::refresh(false, cx);
+            cx.observe(&sync, |_, _, cx| cx.notify())
+        });
         let mut view = Self {
             account_revision: AccountChanges::revision(cx, list.purpose()),
+            history_watermark: 0,
             list,
             search,
             _search_events,
+            _watch_sync_events,
             keyword: String::new(),
             watch_later: WatchLaterQuery::default(),
             history_category: None,
@@ -186,8 +197,19 @@ impl LibraryView {
     }
 
     pub fn refresh_account(&mut self, cx: &mut Context<Self>) {
+        let history = matches!(self.list, LibraryList::History);
+        if history {
+            watch_sync::refresh(false, cx);
+        }
         if self.account_revision != AccountChanges::revision(cx, self.list.purpose()) {
             self.actions = actions::Actions::default();
+            self.first_page(&[], cx);
+        } else if history
+            && !self.actions.working()
+            && self.account.as_ref().is_some_and(|account| {
+                watch_sync::history_revision(account.uid, cx) > self.history_watermark
+            })
+        {
             self.first_page(&[], cx);
         }
     }
@@ -203,6 +225,9 @@ impl LibraryView {
 
     fn first_page(&mut self, removed: &[NonZeroU64], cx: &mut Context<Self>) {
         let list = self.list;
+        if matches!(list, LibraryList::History) {
+            self.history_watermark = watch_sync::history_watermark(cx);
+        }
         let revision = AccountChanges::revision(cx, list.purpose());
         let previous = self.account.as_ref().map(|account| account.uid);
         if revision != self.account_revision {
@@ -254,7 +279,6 @@ impl LibraryView {
                 }
                 view.contents = match result {
                     Ok(Some((account, page))) => {
-                        view.ensure_history_status(&account, cx);
                         view.account = Some(account);
                         page.map(|mut page| {
                             if let Some(categories) = page.categories.take() {
@@ -379,6 +403,16 @@ impl MainView {
                 return;
             }
             match event {
+                LibraryEvent::WatchSync(enabled) => {
+                    if cx.global::<crate::incognito::Incognito>().is_enabled() {
+                        return;
+                    }
+                    let saved = watch_sync::set_enabled(*enabled, cx);
+                    library.update(cx, |library, cx| {
+                        library.actions.notice = saved.err();
+                        cx.notify();
+                    });
+                }
                 LibraryEvent::Playlist(playlist) => {
                     let link = playlist.current().playback_link(true);
                     view.open_detail(link, None, Some(playlist.clone()), None, true, window, cx);

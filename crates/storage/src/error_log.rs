@@ -8,6 +8,7 @@ use std::{
 use tempfile::NamedTempFile;
 
 const LOG_LIMIT: u64 = 128 * 1024;
+pub(crate) const FILENAME: &str = "errors.log";
 static LOG: Mutex<()> = Mutex::new(());
 
 pub(crate) fn record(event: &str, detail: &str) {
@@ -52,7 +53,7 @@ pub(crate) fn clear_log() -> io::Result<()> {
 
 fn log_path() -> io::Result<PathBuf> {
     let directory = crate::paths::data_dir().map_err(io::Error::other)?;
-    Ok(directory.join("errors.log"))
+    Ok(directory.join(FILENAME))
 }
 
 fn tail(mut file: File, limit: u64) -> io::Result<Vec<u8>> {

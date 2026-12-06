@@ -1,4 +1,7 @@
-use app_core::history::PlaybackSettings;
+use app_core::{
+    accounts::{Identity, Purpose},
+    history::PlaybackSettings,
+};
 use gpui_kit::{
     AnyElement, Context, Div,
     assets::IconName,
@@ -51,6 +54,7 @@ type SubtitleNumber = (
 impl MainView {
     pub(super) fn playback_rows(&self, palette: Palette, cx: &Context<Self>) -> PlayerRows {
         const MINI_PLAYER: &str = "返回首页时在小窗继续播放";
+        const WATCH_SYNC: &str = "同步观看记录到 B 站";
         let mini_player_row = (
             Card::PlaybackBehavior,
             MINI_PLAYER,
@@ -63,6 +67,44 @@ impl MainView {
                 cx,
             )
             .into_any_element(),
+        );
+        let target = self
+            .account_view
+            .read(cx)
+            .snapshot()
+            .ok()
+            .and_then(|accounts| {
+                let identity = accounts.selected(Purpose::History);
+                matches!(identity, Identity::Saved(_)).then(|| accounts.label(identity))
+            });
+        let watch_sync_enabled = self.settings.watch_sync_enabled();
+        let target = target.map_or_else(
+            || "未选择观看记录账号".to_owned(),
+            |name| format!("同步至 {name}"),
+        );
+        let watch_sync_row = (
+            Card::PlaybackBehavior,
+            WATCH_SYNC,
+            "将后续播放进度同步至 B 站，关闭后仍保留本机续播",
+            div()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap_1()
+                .child(
+                    settings_switch("watch-sync-enabled", WATCH_SYNC, watch_sync_enabled, cx)
+                        .on_change(cx.listener(|view, &enabled, _, cx| {
+                            view.settings_error = crate::watch_sync::set_enabled(enabled, cx).err();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    hint(target, cx)
+                        .max_w(rems(14.))
+                        .text_right()
+                        .when(!watch_sync_enabled, |label| label.invisible()),
+                )
+                .into_any_element(),
         );
         let store = cx.global::<LocalHistory>().store();
         let options = store
@@ -83,7 +125,7 @@ impl MainView {
         let options = match options {
             Ok(options) => options,
             Err(error) => {
-                let mut rows = vec![mini_player_row, gesture_row];
+                let mut rows = vec![watch_sync_row, mini_player_row, gesture_row];
                 rows.extend([Card::PlaybackBehavior, Card::Subtitles].map(|card| {
                     (
                         card,
@@ -142,6 +184,7 @@ impl MainView {
                     .into_any_element(),
             )
         }));
+        rows.insert(0, watch_sync_row);
         rows.push(mini_player_row);
         let end_behaviors = [
             (None, "按播放入口"),

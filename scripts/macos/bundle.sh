@@ -39,5 +39,4 @@ done
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 
-ln -s /Applications "$staging/Applications"
-hdiutil create -ov -volname GiliGili -srcfolder "$staging" -format UDZO "$2"
+uvx dmgbuild@2.0.0 -s "$script_dir/installer.py" -D "staging=$staging" GiliGili "$2"

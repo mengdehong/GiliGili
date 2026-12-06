@@ -39,8 +39,8 @@ use crate::{
     ui::{
         self, AppendPage, Palette, Read,
         browse::{
-            FilterBar, FilterSelection, SubTabAlignment, filter_select, reset_filters, sort_select,
-            sub_tab, sub_tab_bar,
+            BrowseSections, FilterBar, FilterSelection, SubTabAlignment, filter_select,
+            reset_filters, sort_select, sub_tab, sub_tab_bar, sub_tab_row,
         },
     },
 };
@@ -726,28 +726,17 @@ impl MainView {
             Mode::Cards(CardList::Index) | Mode::Schedule => 0.6,
             Mode::Cards(_) => 1.,
         };
-        div()
-            .pt_2()
-            .flex()
-            .flex_col()
-            .gap_4()
+        let header = sub_tab_row()
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .pb_2()
-                    .border_b_1()
-                    .border_color(rgb(palette.border).opacity(0.65))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(tab_width)
-                            .max_w(relative(tabs_share))
-                            .child(sub_tab_bar(id, tabs, palette, SubTabAlignment::Start)),
-                    )
-                    .children(controls.map(|controls| div().flex_1().min_w_0().child(controls))),
+                    .flex_none()
+                    .w(tab_width)
+                    .max_w(relative(tabs_share))
+                    .child(sub_tab_bar(id, tabs, palette, SubTabAlignment::Start)),
             )
+            .children(controls.map(|controls| div().flex_1().min_w_0().child(controls)));
+        BrowseSections::tabbed(header, palette)
+            .render()
             .child(contents)
     }
 

@@ -4,7 +4,7 @@ default-members = [".", "crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.2"
+version = "0.1.5"
 edition = "2024"
 rust-version = "1.100.0"
 publish = false
@@ -108,6 +108,9 @@ app-ui.workspace = true
 media-mpv.workspace = true
 memory-allocator.workspace = true
 storage.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+platform.workspace = true
 
 [build-dependencies]
 embed-resource = "3.0.12"

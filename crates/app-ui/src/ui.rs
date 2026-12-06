@@ -31,10 +31,12 @@ mod auth_gate;
 pub(crate) mod browse;
 pub(crate) mod cdn;
 mod feed_cover;
+pub(crate) mod feedback;
 pub(crate) mod icons;
 pub(crate) mod image_cache;
 pub(crate) mod page;
 pub(crate) mod player;
+pub(crate) mod quality;
 pub(crate) mod search_picker;
 pub(crate) mod secondary_sidebar;
 pub(crate) mod settings;
@@ -697,6 +699,8 @@ fn status_panel(
 #[derive(Clone, Copy)]
 pub(crate) enum DialogSize {
     Small,
+    #[cfg(target_os = "macos")]
+    Uninstall,
     Large,
 }
 
@@ -708,6 +712,8 @@ pub(crate) fn dialog(
     use gpui_kit::component::dialog::DialogEntrance;
     let width = match size {
         DialogSize::Small => 420.,
+        #[cfg(target_os = "macos")]
+        DialogSize::Uninstall => 440.,
         DialogSize::Large => 720.,
     };
     let viewport = window.viewport_size();

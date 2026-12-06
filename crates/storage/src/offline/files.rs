@@ -9,11 +9,10 @@ use std::{
 use app_core::{
     download::{OfflineDownloads, Quality, Track},
     offline::{
-        Entry, Kind, MediaAvailability, MediaContent, MediaResponse, MediaTransport, Metadata,
-        OfflineFiles, Options, Progress, QueueStore, RefreshChange, UpdateKind,
+        Entry, FetchContext, Kind, MediaAvailability, MediaContent, MediaResponse, MediaTransport,
+        Metadata, OfflineFiles, Options, Progress, QueueStore, RefreshChange, UpdateKind,
     },
 };
-use http::HeaderValue;
 use media_core::source::{LocalMedia, LocalTracks};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
@@ -222,7 +221,10 @@ impl OfflineFiles for LocalFiles {
         &self,
         api: &dyn OfflineDownloads,
         entry: &Entry,
-        cookie: Option<&HeaderValue>,
+        FetchContext {
+            cookie,
+            sponsor_server,
+        }: FetchContext<'_>,
         cancelled: &AtomicBool,
         report: &mut dyn FnMut(Progress),
     ) -> Result<u64, String> {
@@ -368,9 +370,11 @@ impl OfflineFiles for LocalFiles {
                 });
             warn(&mut info, "弹幕", result);
             transport.check()?;
-            if episode.episode_id.is_none() {
+            if episode.episode_id.is_none()
+                && let Some(server) = sponsor_server
+            {
                 let result = api
-                    .download_sponsor(&episode)
+                    .download_sponsor(server, &episode)
                     .map(|clips| info.clips = clips)
                     .map_err(|error| error.to_string());
                 warn(&mut info, "空降片段", result);
@@ -398,7 +402,10 @@ impl OfflineFiles for LocalFiles {
         api: &dyn OfflineDownloads,
         entry: &Entry,
         kind: UpdateKind,
-        cookie: Option<&HeaderValue>,
+        FetchContext {
+            cookie,
+            sponsor_server,
+        }: FetchContext<'_>,
     ) -> Result<RefreshChange, String> {
         let episode = &entry.episode;
         let directory = entry.directory();
@@ -413,8 +420,9 @@ impl OfflineFiles for LocalFiles {
                 write_file(&directory.join(DANMAKU_FILE), &bytes).map_err(io_error)?;
             }
             UpdateKind::Sponsor if episode.episode_id.is_none() => {
+                let server = sponsor_server.ok_or("尚未配置空降助手服务器地址。")?;
                 info.clips = api
-                    .download_sponsor(episode)
+                    .download_sponsor(server, episode)
                     .map_err(|error| error.to_string())?;
             }
             UpdateKind::Sponsor | UpdateKind::Volume => {

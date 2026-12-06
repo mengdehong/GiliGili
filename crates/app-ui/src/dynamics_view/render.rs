@@ -249,7 +249,11 @@ impl DynamicsView {
         ]
     }
 
-    pub(crate) fn toolbar_actions(&self, entity: &Entity<Self>) -> Vec<ToolbarButton> {
+    pub(crate) fn toolbar_actions(
+        &self,
+        entity: &Entity<Self>,
+        cx: &gpui_kit::App,
+    ) -> Vec<ToolbarButton> {
         if self.composer.is_some() || self.panel.is_some() {
             return Vec::new();
         }
@@ -289,7 +293,16 @@ impl DynamicsView {
             ToolbarButton::icon(
                 MainView::icon_button(
                     "dynamic-refresh",
-                    IconName::RefreshCw,
+                    if feed
+                        .active
+                        .refreshed_unchanged
+                        .as_ref()
+                        .is_some_and(|feedback| feedback.read(cx).active())
+                    {
+                        IconName::Check
+                    } else {
+                        IconName::RefreshCw
+                    },
                     "刷新动态",
                     TOOLBAR_BUTTON,
                 )
@@ -585,14 +598,12 @@ impl DynamicsView {
                                                 );
                                             })),
                                     )
-                                    .child(
-                                        Button::new("dyn-topic-share")
-                                            .ghost()
-                                            .label("复制话题链接")
-                                            .on_click(cx.listener(move |view, _, window, cx| {
-                                                view.copy_link(&share, window, cx)
-                                            })),
-                                    )
+                                    .child(ui::feedback::copy_button(
+                                        "dyn-topic-share",
+                                        "复制话题链接",
+                                        share.to_string(),
+                                        |button| button.ghost(),
+                                    ))
                                     .child(
                                         Button::new("dyn-topic-report")
                                             .ghost()

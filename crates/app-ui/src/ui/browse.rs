@@ -1,7 +1,7 @@
 use std::cell::Cell;
 
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Pixels, Rems, RenderOnce, Rgba, ScrollHandle,
+    AnyElement, App, ClickEvent, Div, ElementId, Pixels, Rems, RenderOnce, Rgba, ScrollHandle,
     SharedString, Window,
     assets::IconName,
     base::{Tab, Tabs},
@@ -20,6 +20,47 @@ use super::Palette;
 const ROW_HEIGHT: Rems = rems(32. / 14.);
 pub(crate) const CONTROL_HEIGHT: Rems = rems(2.);
 const SCROLL_ARROW_WIDTH: Rems = rems(1.25);
+
+pub(crate) struct BrowseSections {
+    column: Div,
+    header: Option<Div>,
+}
+
+impl BrowseSections {
+    pub(crate) fn new() -> Self {
+        Self {
+            column: div().flex().flex_col().pt_2().gap_4(),
+            header: None,
+        }
+    }
+
+    pub(crate) fn tabbed(header: impl IntoElement, palette: Palette) -> Self {
+        let header = div()
+            .flex()
+            .flex_col()
+            .pb_2()
+            .border_b_1()
+            .border_color(rgb(palette.border).opacity(0.65))
+            .child(header);
+        Self {
+            header: Some(header),
+            ..Self::new()
+        }
+    }
+
+    pub(crate) fn leading(mut self, element: Option<impl IntoElement>) -> Self {
+        self.column = self.column.children(element);
+        self
+    }
+
+    pub(crate) fn render(self) -> Div {
+        self.column.children(self.header)
+    }
+}
+
+pub(crate) fn sub_tab_row() -> Div {
+    div().flex().items_center().min_w_0().gap_2()
+}
 
 pub(crate) enum SubTabAlignment {
     Start,
@@ -57,7 +98,7 @@ pub(crate) fn sub_tab_bar(
 pub(crate) struct SubTab {
     element: Tab,
     selected: bool,
-    divider: Option<gpui_kit::Div>,
+    divider: Option<Div>,
 }
 
 impl SubTab {

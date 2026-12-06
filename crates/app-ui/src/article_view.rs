@@ -10,8 +10,8 @@ use app_core::{
     video::VideoAccount,
 };
 use gpui_kit::{
-    AnyElement, AppContext, ClipboardItem, Context, Div, Entity, EventEmitter, FontWeight,
-    ObjectFit, ScrollHandle, Subscription, Task, Window,
+    AnyElement, AppContext, Context, Div, Entity, EventEmitter, FontWeight, ObjectFit,
+    ScrollHandle, Subscription, Task, Window,
     base::text::TextView,
     component::{
         Disableable, Selectable, WindowExt,
@@ -380,15 +380,12 @@ impl ArticleView {
             .flex()
             .flex_wrap()
             .gap_2()
-            .child(
-                Button::new("article-copy-link")
-                    .secondary()
-                    .label("复制链接")
-                    .on_click(move |_, window, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
-                        window.push_notification("已复制链接", cx);
-                    }),
-            )
+            .child(ui::feedback::copy_button(
+                "article-copy-link",
+                "复制链接",
+                url.to_string(),
+                |button| button.secondary(),
+            ))
             .child(
                 Button::new("article-browser")
                     .secondary()

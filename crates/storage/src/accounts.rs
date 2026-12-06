@@ -622,6 +622,27 @@ mod tests {
     }
 
     #[test]
+    fn forgetting_history_account_does_not_fall_back_to_another_saved_account() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = AccountStore::open(directory.path().join("accounts.sqlite3")).unwrap();
+        let history = qr_session(1);
+        let other = qr_session(2);
+        let history_uid = history.account().mid;
+        let other_identity = Identity::Saved(other.account().mid);
+        store.save(&history).unwrap();
+        store.save(&other).unwrap();
+        store.switch_all(other_identity).unwrap();
+        store
+            .switch(Purpose::History, Identity::Saved(history_uid))
+            .unwrap();
+
+        assert!(store.forget(history_uid).unwrap());
+        assert_eq!(store.selected(Purpose::History).unwrap(), Identity::Guest);
+        assert_eq!(store.selected(Purpose::Main).unwrap(), other_identity);
+        assert_eq!(store.accounts().unwrap(), [other.account().clone()]);
+    }
+
+    #[test]
     fn account_backup_replaces_sessions_and_keeps_purpose_selection() {
         let directory = tempfile::tempdir().unwrap();
         let source = AccountStore::open(directory.path().join("source.sqlite3")).unwrap();

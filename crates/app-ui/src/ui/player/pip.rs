@@ -197,7 +197,10 @@ impl<T: PipSource> PlayerWindow<T> {
                     player_window.notice = match opened {
                         Ok(pip) => {
                             player_window.pip = Some(pip);
-                            if !cfg!(target_os = "macos") && !wayland(cx) {
+                            #[cfg(windows)]
+                            platform::desktop::minimize_without_activation(window);
+                            #[cfg(target_os = "linux")]
+                            if !wayland(cx) {
                                 window.minimize_window();
                             }
                             None

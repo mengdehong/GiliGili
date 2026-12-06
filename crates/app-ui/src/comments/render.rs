@@ -9,8 +9,8 @@ use app_core::{
     links::{CommentAnchor, SpaceLink},
 };
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Div, FontWeight, HighlightStyle, KeyContext, MouseButton,
-    ObjectFit, Stateful, Window,
+    AnyElement, Context, Div, FontWeight, HighlightStyle, KeyContext, MouseButton, ObjectFit,
+    Stateful, Window,
     assets::IconName,
     base::{Button as RowButton, GlobalState, SelectableText, TextSelection},
     component::{
@@ -37,7 +37,7 @@ use super::{
 use crate::ui::{self, Load};
 use crate::{
     CurrentSettings, OpenContentLink, OpenSpace,
-    download_panel::{DownloadPanel, bangumi_source},
+    download_panel::{DownloadPanel, Origin, bangumi_source},
     settings_view::shortcut_keycaps,
     shortcuts::{
         COMMENT_INPUT_CONTEXT, COMMENT_REPLIES_CONTEXT, CommentCommand, SEND_COMMENT_SHORTCUT,
@@ -104,10 +104,11 @@ impl Render for CommentsView {
                         } else {
                             "缓存番剧"
                         })
-                        .on_click(cx.listener(move |view, _, _, cx| {
+                        .on_click(cx.listener(move |view, _, window, cx| {
                             if view.download_panel.take().is_none() {
-                                view.download_panel =
-                                    Some(cx.new(|cx| DownloadPanel::new(source.clone(), cx)));
+                                view.download_panel = Some(cx.new(|cx| {
+                                    DownloadPanel::new(source.clone(), Origin::Comments, window, cx)
+                                }));
                             }
                             cx.notify();
                         })),
@@ -988,26 +989,13 @@ impl CommentsView {
         let menu = move |mut menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
             let selection = TextSelection::selected_text(window, cx);
             if !selection.is_empty() {
-                menu = menu.item(
-                    PopupMenuItem::new("复制所选文字").on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(selection.clone()));
-                    }),
-                );
+                menu = menu.item(ui::feedback::copy_text_item("复制所选文字", selection));
             }
             let copy = copy.clone();
             let link = link.to_string();
             menu = menu
-                .item(
-                    PopupMenuItem::new("复制整条评论").on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new("复制评论链接").on_click(move |_, window, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                        window.push_notification("已复制评论链接", cx);
-                    }),
-                );
+                .item(ui::feedback::copy_text_item("复制整条评论", copy))
+                .item(ui::feedback::copy_text_item("复制评论链接", link));
             menu = super::export::menu(menu, &view, &export, window, cx);
             if let Some(mode) = view.upgrade().and_then(|view| {
                 view.read(cx)

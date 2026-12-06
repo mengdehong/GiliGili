@@ -1,12 +1,13 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     num::{NonZeroU32, NonZeroU64},
     time::Duration,
 };
 
 use app_core::{
     download::*,
-    segments::{Interval, PgcKind, PgcSegment},
+    pgc::Season as PgcSeason,
+    segments::{Interval, PgcKind, PgcSegment, Segments},
 };
 use media_core::source::{Media, MediaCandidate, TrackVolume};
 
@@ -18,8 +19,8 @@ use serde::{Deserialize, de::DeserializeOwned};
 use url::Url;
 
 use super::{
-    API, Api, Detail, Flag, Page, RequestError, SITE, Season, api_error, canonical_bvid, cover_url,
-    http_error, https_url,
+    API, Api, Detail, Flag, Page, RequestError, SITE, Season, SeasonEpisode, api_error,
+    canonical_bvid, cover_url, http_error, https_url,
     links::{Bvid, VideoId, VideoLink},
     pgc::{PlaybackEpisode, SeasonLink, Seasons},
     segments::pgc_kind,
@@ -42,46 +43,8 @@ impl Downloads for Api {
             Source::Season(id) => SeasonLink::Season(*id),
             Source::Media(id) => SeasonLink::Media(*id),
         };
-        let season = self.season(link, cookie)?;
-        let selected_id = season
-            .selected
-            .map(|(group, index)| season.sections[group].episodes[index].id);
-        let mut episodes: Vec<_> = season
-            .sections
-            .into_iter()
-            .flat_map(|group| group.episodes)
-            .filter_map(|item| {
-                Some(Episode {
-                    bvid: item.bvid?,
-                    aid: item.aid,
-                    cid: item.cid?,
-                    part: NonZeroU32::MIN,
-                    episode_id: Some(item.id),
-                    video_title: season.title.clone(),
-                    title: item.title,
-                    cover: item.cover.or_else(|| season.cover.clone()),
-                    duration_ms: item.duration_ms,
-                    group: None,
-                })
-            })
-            .collect();
-        let selected = episodes
-            .iter()
-            .position(|episode| episode.episode_id == selected_id)
-            .ok_or_else(|| RequestError::Unavailable("哔哩哔哩未提供可缓存的所选剧集。".into()))?;
-        for (order, episode) in episodes.iter_mut().enumerate() {
-            episode.group = Some(Group {
-                kind: GroupKind::Bangumi,
-                id: season.id,
-                title: season.title.clone(),
-                order: u32::try_from(order).unwrap_or(u32::MAX),
-            });
-        }
-        Ok(Catalog {
-            title: season.title,
-            episodes,
-            selected,
-        })
+        pgc_catalog(self.season(link, cookie)?)
+            .ok_or_else(|| RequestError::Unavailable("哔哩哔哩未提供可缓存的所选剧集。".into()))
     }
 
     fn download_streams(
@@ -242,14 +205,18 @@ impl OfflineDownloads for Api {
         })
     }
 
-    fn download_sponsor(&self, episode: &Episode) -> Result<Vec<Marker>, RequestError> {
+    fn download_sponsor(
+        &self,
+        server: &Url,
+        episode: &Episode,
+    ) -> Result<Vec<Marker>, RequestError> {
         if episode.episode_id.is_some() {
             return Ok(Vec::new());
         }
 
         let duration = episode.duration_ms as f64 / 1000.;
         Ok(sorted_markers(
-            self.default_community_segments(&episode.bvid, episode.cid)?
+            self.community_segments(server, &episode.bvid, episode.cid, false)?
                 .into_iter()
                 .map(|segment| {
                     let [start, end] = segment.spec.behavior().times(duration);
@@ -272,17 +239,16 @@ impl OfflineDownloads for Api {
         if let Some(id) = episode.episode_id {
             let catalog = self.download_catalog(&Source::Episode(id), cookie)?;
             return Ok(catalog
-                .episodes
-                .into_iter()
-                .nth(catalog.selected)
-                .and_then(|episode| episode.group));
+                .episode(catalog.selected)
+                .and_then(|episode| episode.group.clone()));
         }
         let detail = self.download_detail(&VideoId::Bv(episode.bvid.clone()), cookie)?;
         Ok(detail
             .ugc_season
             .as_ref()
             .into_iter()
-            .flat_map(collection_episodes)
+            .flat_map(collection_groups)
+            .flat_map(|(_, episodes)| episodes)
             .find(|entry| entry.bvid == episode.bvid && entry.cid == episode.cid)
             .and_then(|entry| entry.group))
     }
@@ -338,53 +304,7 @@ impl Api {
                 .map_err(|reason| RequestError::Unavailable(reason.into()))?;
         }
 
-        let bvid = canonical_bvid(&detail.bvid).ok_or_else(missing_data)?;
-        let aid = detail.aid.and_then(NonZeroU64::new);
-        let mut pages: Vec<_> = detail
-            .pages
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|page| video_part(page, &detail.title, detail.pic.as_deref(), &bvid, aid))
-            .collect();
-        pages.sort_unstable_by_key(|episode| episode.part);
-        pages.dedup_by_key(|episode| episode.part);
-        let part = link.part.unwrap_or(NonZeroU32::MIN);
-        let selected = pages
-            .iter()
-            .position(|episode| episode.part == part)
-            .ok_or_else(|| RequestError::Unavailable(format!("此视频没有可缓存的第 {part} P。")))?;
-        let cid = pages[selected].cid;
-
-        if let Some(season) = detail.ugc_season.as_ref() {
-            let mut episodes = collection_episodes(season);
-            if let Some(selected) = episodes
-                .iter()
-                .position(|episode| episode.bvid == bvid && episode.cid == cid)
-            {
-                for page in pages {
-                    if let Some(entry) = episodes
-                        .iter_mut()
-                        .find(|entry| entry.bvid == page.bvid && entry.cid == page.cid)
-                    {
-                        *entry = Episode {
-                            group: entry.group.clone(),
-                            ..page
-                        };
-                    }
-                }
-                return Ok(Catalog {
-                    title: season.title.clone().unwrap_or(detail.title),
-                    episodes,
-                    selected,
-                });
-            }
-        }
-        Ok(Catalog {
-            title: detail.title,
-            episodes: pages,
-            selected,
-        })
+        video_catalog(&detail, link.part.unwrap_or(NonZeroU32::MIN))
     }
 
     fn download_detail(
@@ -601,73 +521,183 @@ fn online_error(
     RequestError::PlaybackRestricted(restriction)
 }
 
-fn collection_episodes(season: &Season) -> Vec<Episode> {
+fn pgc_catalog(season: PgcSeason) -> Option<Catalog> {
+    let (group, index) = season.selected?;
+    let selected = &season.sections[group].episodes[index];
+    let bvid = selected.bvid.clone()?;
+    let cid = selected.cid?;
+    let mut order = 0_u32;
+    let groups = season
+        .sections
+        .into_iter()
+        .map(|section| {
+            let episodes = section
+                .episodes
+                .into_iter()
+                .filter_map(|item| {
+                    let episode = Episode {
+                        bvid: item.bvid?,
+                        aid: item.aid,
+                        cid: item.cid?,
+                        part: NonZeroU32::MIN,
+                        episode_id: Some(item.id),
+                        video_title: season.title.clone(),
+                        title: item.title,
+                        cover: item.cover.or_else(|| season.cover.clone()),
+                        duration_ms: item.duration_ms,
+                        group: Some(Group {
+                            kind: GroupKind::Bangumi,
+                            id: season.id,
+                            title: season.title.clone(),
+                            order,
+                        }),
+                    };
+                    order = order.saturating_add(1);
+                    Some(episode)
+                })
+                .collect();
+            (format!("{} · {}", season.title, section.title), episodes)
+        })
+        .collect();
+    Catalog::new(Vec::new(), groups, (&bvid, cid))
+}
+
+fn video_catalog(detail: &Detail, part: NonZeroU32) -> Result<Catalog, RequestError> {
+    let bvid = canonical_bvid(&detail.bvid).ok_or_else(missing_data)?;
+    let aid = detail.aid.and_then(NonZeroU64::new);
+    let mut pages: Vec<_> = detail
+        .pages
+        .iter()
+        .flatten()
+        .filter_map(|page| video_part(page, &detail.title, detail.pic.as_deref(), &bvid, aid))
+        .collect();
+    pages.sort_by_key(|episode| episode.part);
+    pages.dedup_by_key(|episode| episode.part);
+    let cid = pages
+        .iter()
+        .find(|episode| episode.part == part)
+        .map(|episode| episode.cid)
+        .ok_or_else(|| RequestError::Unavailable(format!("此视频没有可缓存的第 {part} P。")))?;
+    let groups = detail
+        .ugc_season
+        .as_ref()
+        .map(collection_groups)
+        .unwrap_or_default();
+    Catalog::new(pages, groups, (&bvid, cid)).ok_or_else(missing_data)
+}
+
+fn collection_groups(season: &Season) -> Vec<(String, Vec<Episode>)> {
     let Some(id) = season.id.and_then(NonZeroU64::new) else {
         return Vec::new();
     };
     let group_title = season.title.as_deref().unwrap_or("合集");
-    let mut episodes = Vec::new();
-    let mut seen = HashSet::new();
-    for entry in season
-        .sections
-        .iter()
-        .flatten()
-        .flat_map(|section| section.episodes.iter().flatten())
-    {
-        let Some(bvid) = entry.bvid.as_deref().and_then(canonical_bvid) else {
-            continue;
-        };
-        let arc = entry.arc.as_ref();
-        let title = arc
-            .and_then(|arc| arc.title.as_deref())
-            .or(entry.title.as_deref())
-            .unwrap_or(bvid.as_str());
-        let cover = arc.and_then(|arc| arc.pic.as_deref());
-        let aid = entry
-            .aid
-            .or_else(|| arc.and_then(|arc| arc.aid))
-            .and_then(NonZeroU64::new);
-        let mut parts: Vec<_> = entry
-            .pages
+    let mut groups = Vec::new();
+    let mut orders = HashMap::new();
+    for section in season.sections.iter().flatten() {
+        let title = section
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+            .unwrap_or(group_title);
+        let mut archives: Vec<Vec<Episode>> = Vec::new();
+        let mut archive_indices = HashMap::new();
+        let mut seen = HashSet::new();
+        for mut episode in section
+            .episodes
             .iter()
             .flatten()
-            .chain(entry.page.iter())
-            .filter_map(|page| video_part(page, title, cover, &bvid, aid))
-            .collect();
-        if parts.is_empty()
-            && let Some(cid) = entry.cid.and_then(NonZeroU64::new)
+            .flat_map(collection_entry_parts)
         {
-            parts.push(Episode {
-                bvid: bvid.clone(),
-                aid,
-                cid,
-                part: NonZeroU32::MIN,
-                episode_id: None,
-                video_title: title.to_owned(),
-                title: entry.title.clone().unwrap_or_else(|| title.to_owned()),
-                cover: cover.and_then(normalized_cover),
-                duration_ms: arc
-                    .and_then(|arc| arc.duration)
-                    .unwrap_or_default()
-                    .saturating_mul(1000),
-                group: None,
-            });
-        }
-        parts.sort_by_key(|episode| episode.part);
-        for mut episode in parts {
-            if !seen.insert((episode.bvid.clone(), episode.cid)) {
+            let key = (episode.bvid.clone(), episode.cid);
+            if !seen.insert(key.clone()) {
                 continue;
             }
+            let next_order = u32::try_from(orders.len()).unwrap_or(u32::MAX);
             episode.group = Some(Group {
                 kind: GroupKind::Collection,
                 id,
                 title: group_title.to_owned(),
-                order: u32::try_from(episodes.len()).unwrap_or(u32::MAX),
+                order: *orders.entry(key).or_insert(next_order),
             });
-            episodes.push(episode);
+            let index = *archive_indices
+                .entry(episode.bvid.clone())
+                .or_insert_with(|| {
+                    archives.push(Vec::new());
+                    archives.len() - 1
+                });
+            archives[index].push(episode);
+        }
+        for archive in &mut archives {
+            archive.sort_by_key(|episode| episode.part);
+        }
+        if archives.len() == 1 {
+            groups.extend(
+                archives
+                    .into_iter()
+                    .map(|episodes| (title.to_owned(), episodes)),
+            );
+            continue;
+        }
+        let mut singles = Vec::new();
+        let mut single_group_index = None;
+        for archive in archives {
+            if archive.len() == 1 {
+                single_group_index.get_or_insert(groups.len());
+                singles.extend(archive);
+            } else {
+                groups.push((archive[0].video_title.clone(), archive));
+            }
+        }
+        if let Some(index) = single_group_index {
+            groups.insert(index, (title.to_owned(), singles));
         }
     }
-    episodes
+    groups
+}
+
+fn collection_entry_parts(entry: &SeasonEpisode) -> Vec<Episode> {
+    let Some(bvid) = entry.bvid.as_deref().and_then(canonical_bvid) else {
+        return Vec::new();
+    };
+    let arc = entry.arc.as_ref();
+    let title = arc
+        .and_then(|arc| arc.title.as_deref())
+        .or(entry.title.as_deref())
+        .unwrap_or(bvid.as_str());
+    let cover = arc.and_then(|arc| arc.pic.as_deref());
+    let aid = entry
+        .aid
+        .or_else(|| arc.and_then(|arc| arc.aid))
+        .and_then(NonZeroU64::new);
+    let mut parts: Vec<_> = entry
+        .pages
+        .iter()
+        .flatten()
+        .chain(entry.page.iter())
+        .filter_map(|page| video_part(page, title, cover, &bvid, aid))
+        .collect();
+    if parts.is_empty()
+        && let Some(cid) = entry.cid.and_then(NonZeroU64::new)
+    {
+        parts.push(Episode {
+            bvid: bvid.clone(),
+            aid,
+            cid,
+            part: NonZeroU32::MIN,
+            episode_id: None,
+            video_title: title.to_owned(),
+            title: entry.title.clone().unwrap_or_else(|| title.to_owned()),
+            cover: cover.and_then(normalized_cover),
+            duration_ms: arc
+                .and_then(|arc| arc.duration)
+                .unwrap_or_default()
+                .saturating_mul(1000),
+            group: None,
+        });
+    }
+    parts.sort_by_key(|episode| episode.part);
+    parts
 }
 
 fn video_part(
@@ -1285,4 +1315,78 @@ pub(super) fn public_https_url(url: &str) -> Option<Url> {
 
 fn missing_data() -> RequestError {
     RequestError::InvalidResponse("哔哩哔哩未返回所需的缓存数据。".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn download_catalog_keeps_current_parts_alongside_collection_groups() {
+        let detail: Detail = serde_json::from_value(serde_json::json!({
+            "bvid": "BV1B7411m7LV",
+            "title": "动画一",
+            "owner": {"name": "上传者"},
+            "pages": [
+                {"page": 3, "cid": 103, "part": "第三集"},
+                {"page": 4, "cid": 0},
+                {"page": 1, "cid": 101, "part": "第一集"},
+                {"page": 2, "cid": 102, "part": "第二集"}
+            ],
+            "ugc_season": {
+                "id": 42,
+                "title": "动画合集",
+                "sections": [
+                    {"title": "动画", "episodes": [
+                        {"bvid": "BV1B7411m7LV", "page": {"page": 1, "cid": 101},
+                         "arc": {"title": "动画一"}},
+                        {"bvid": "BV1Q541167Qg", "cid": 201},
+                        {"bvid": "BV1B7411m7LV", "page": {"page": 2, "cid": 102},
+                         "arc": {"title": "动画一"}},
+                        {"bvid": "BV1xy411m7LV", "arc": {"title": "动画二"},
+                         "pages": [{"page": 2, "cid": 302}, {"page": 1, "cid": 301}]},
+                        {"bvid": "BV1xy411m7LV", "page": {"page": 2, "cid": 302}},
+                        {"bvid": "BV1xy111m7LV", "cid": 401}
+                    ]},
+                    {"title": "特典", "episodes": [{"bvid": "BV1Q541167Qg", "cid": 201}]},
+                    {"title": "缺失", "episodes": [{"bvid": "BV1Q541167Qg"}]}
+                ]
+            }
+        }))
+        .unwrap();
+
+        let catalog = video_catalog(&detail, NonZeroU32::new(3).unwrap()).unwrap();
+        let cids = |indices: &[EpisodeIndex]| {
+            indices
+                .iter()
+                .map(|&index| catalog.episode(index).unwrap().cid.get())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(cids(&catalog.parts), [101, 102, 103]);
+        assert_eq!(catalog.selected, catalog.parts[2]);
+        assert!(catalog.episode(catalog.selected).unwrap().group.is_none());
+        assert_eq!(catalog.entries().count(), 7);
+        assert_eq!(
+            catalog
+                .groups
+                .iter()
+                .map(|group| (group.title.as_str(), cids(&group.episodes)))
+                .collect::<Vec<_>>(),
+            [
+                ("动画一", vec![101, 102]),
+                ("动画", vec![201, 401]),
+                ("动画二", vec![301, 302]),
+                ("特典", vec![201])
+            ]
+        );
+        assert_eq!(catalog.groups[0].episodes, catalog.parts[..2]);
+        assert_eq!(catalog.groups[1].episodes[0], catalog.groups[3].episodes[0]);
+        let second = catalog.episode(catalog.parts[1]).unwrap();
+        assert_eq!(second.title, "第二集");
+        let offline_group = second.group.as_ref().unwrap();
+        assert_eq!(offline_group.kind, GroupKind::Collection);
+        assert_eq!(offline_group.id.get(), 42);
+        assert_eq!(offline_group.title, "动画合集");
+        assert_eq!(offline_group.order, 2);
+    }
 }

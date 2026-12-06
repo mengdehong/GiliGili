@@ -401,10 +401,63 @@ impl BrowseWidth {
     }
 }
 
-impl Default for BrowseWidth {
-    fn default() -> Self {
-        Self(7000)
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+pub(crate) struct FeedWidth {
+    auto: bool,
+    custom_width: f32,
+}
+
+impl FeedWidth {
+    const DEFAULT_WIDTH: f32 = 1100.;
+
+    pub(crate) fn fixed(width: f32) -> Self {
+        let mut preference = Self {
+            auto: false,
+            custom_width: width,
+        };
+        preference.normalize();
+        preference
     }
+
+    pub(crate) fn custom_width(self) -> f32 {
+        self.custom_width
+    }
+
+    pub(crate) fn is_auto(self) -> bool {
+        self.auto
+    }
+
+    pub(crate) fn with_auto(self, auto: bool) -> Self {
+        Self { auto, ..self }
+    }
+
+    fn normalize(&mut self) {
+        if !self.custom_width.is_finite() || self.custom_width <= 0. {
+            self.custom_width = Self::DEFAULT_WIDTH;
+        }
+    }
+}
+
+impl Default for FeedWidth {
+    fn default() -> Self {
+        Self::fixed(Self::DEFAULT_WIDTH)
+    }
+}
+
+fn deserialize_feed_width<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<FeedWidth, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SavedWidth {
+        Grid(FeedWidth),
+        Browse(BrowseWidth),
+    }
+
+    Ok(match SavedWidth::deserialize(deserializer)? {
+        SavedWidth::Grid(width) => width,
+        SavedWidth::Browse(width) => FeedWidth::default().with_auto(width == BrowseWidth::FILL),
+    })
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -441,7 +494,8 @@ pub struct Settings {
     pub(crate) reduce_motion: bool,
     pub(crate) scale: u16,
     pub(crate) wide_layout: bool,
-    pub(crate) browse_width: BrowseWidth,
+    #[serde(alias = "browse_width", deserialize_with = "deserialize_feed_width")]
+    pub(crate) feed_max_width: FeedWidth,
     pub(crate) home_card_width: u16,
     pub(crate) list_card_width: u16,
     pub(crate) search_filters_open: bool,
@@ -459,8 +513,14 @@ pub struct Settings {
     pub(crate) segments: app_core::segments::Preferences,
     pub(crate) offline_cache_path: Option<PathBuf>,
     pub(crate) persistent_incognito: bool,
+    #[serde(default = "legacy_watch_sync_choice")]
+    pub(crate) watch_sync_enabled: Option<bool>,
     pub(crate) webdav: WebDavSettings,
     pub(crate) network: NetworkPrefs,
+}
+
+fn legacy_watch_sync_choice() -> Option<bool> {
+    Some(false)
 }
 
 impl Default for Settings {
@@ -475,7 +535,7 @@ impl Default for Settings {
             reduce_motion: false,
             scale: Self::DEFAULT_SCALE,
             wide_layout: true,
-            browse_width: BrowseWidth::default(),
+            feed_max_width: FeedWidth::default(),
             home_card_width: 232,
             list_card_width: 260,
             search_filters_open: true,
@@ -493,6 +553,7 @@ impl Default for Settings {
             segments: Default::default(),
             offline_cache_path: None,
             persistent_incognito: false,
+            watch_sync_enabled: None,
             webdav: WebDavSettings::default(),
             network: NetworkPrefs::default(),
         }
@@ -504,6 +565,10 @@ impl Settings {
     pub(crate) const SCALE_RANGE: std::ops::RangeInclusive<u16> = 50..=200;
     pub(crate) const SCALE_STEP: u16 = 10;
 
+    pub(crate) fn watch_sync_enabled(&self) -> bool {
+        self.watch_sync_enabled == Some(true)
+    }
+
     pub(crate) fn normalize(&mut self) {
         self.navigation.normalize();
         self.shortcuts.normalize();
@@ -511,7 +576,7 @@ impl Settings {
         self.scale = self
             .scale
             .clamp(*Self::SCALE_RANGE.start(), *Self::SCALE_RANGE.end());
-        self.browse_width.normalize();
+        self.feed_max_width.normalize();
         for width in [
             &mut self.dynamics.feed_width,
             &mut self.dynamics.detail_width,
@@ -564,7 +629,7 @@ impl BackupSettings for Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppearanceMode, DarkTheme, HomeTab, NavigationPrefs, Settings};
+    use super::{AppearanceMode, DarkTheme, FeedWidth, HomeTab, NavigationPrefs, Settings};
 
     #[test]
     fn old_ranking_placement_does_not_change_the_remaining_home_views() {
@@ -602,6 +667,31 @@ mod tests {
     }
 
     #[test]
+    fn watch_sync_distinguishes_a_new_profile_from_legacy_settings() {
+        let new = Settings::default();
+        let legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(new.watch_sync_enabled, None);
+        assert_eq!(legacy.watch_sync_enabled, Some(false));
+        assert!(!new.watch_sync_enabled());
+        assert!(!legacy.watch_sync_enabled());
+
+        for choice in [None, Some(false), Some(true)] {
+            let settings = Settings {
+                watch_sync_enabled: choice,
+                ..Settings::default()
+            };
+            let saved = serde_json::to_value(settings).unwrap();
+            assert_eq!(
+                saved.get("watch_sync_enabled"),
+                Some(&serde_json::json!(choice))
+            );
+            let restored: Settings = serde_json::from_value(saved).unwrap();
+            assert_eq!(restored.watch_sync_enabled, choice);
+            assert_eq!(restored.watch_sync_enabled(), choice == Some(true));
+        }
+    }
+
+    #[test]
     fn settings_remember_search_filter_visibility() {
         let defaults: Settings = serde_json::from_str("{}").unwrap();
         assert!(defaults.search_filters_open);
@@ -613,6 +703,51 @@ mod tests {
         let saved = serde_json::to_vec(&collapsed).unwrap();
         let restored: Settings = serde_json::from_slice(&saved).unwrap();
         assert!(!restored.search_filters_open);
+    }
+
+    #[test]
+    fn settings_remember_the_custom_feed_width_in_auto_mode() {
+        let settings = Settings {
+            feed_max_width: FeedWidth::fixed(1360.).with_auto(true),
+            ..Settings::default()
+        };
+        let saved = serde_json::to_value(settings).unwrap();
+        assert!(saved.get("feed_max_width").is_some());
+        assert!(saved.get("browse_width").is_none());
+
+        let restored: Settings = serde_json::from_value(saved).unwrap();
+        assert!(restored.feed_max_width.is_auto());
+        assert_eq!(restored.feed_max_width.custom_width(), 1360.);
+        assert_eq!(
+            restored.feed_max_width.with_auto(false),
+            FeedWidth::fixed(1360.)
+        );
+    }
+
+    #[test]
+    fn settings_migrate_legacy_browse_width() {
+        let defaults: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.feed_max_width, FeedWidth::fixed(1100.));
+
+        for (browse_width, auto) in [(7000, false), (10_000, true)] {
+            let settings: Settings =
+                serde_json::from_value(serde_json::json!({ "browse_width": browse_width }))
+                    .unwrap();
+            assert_eq!(settings.feed_max_width.is_auto(), auto);
+            assert_eq!(settings.feed_max_width.custom_width(), 1100.);
+        }
+    }
+
+    #[test]
+    fn settings_normalize_invalid_feed_width_without_changing_mode() {
+        let mut settings: Settings = serde_json::from_value(serde_json::json!({
+            "feed_max_width": { "auto": true, "custom_width": -1 }
+        }))
+        .unwrap();
+        settings.normalize();
+
+        assert!(settings.feed_max_width.is_auto());
+        assert_eq!(settings.feed_max_width.custom_width(), 1100.);
     }
 
     #[test]

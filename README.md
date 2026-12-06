@@ -2,7 +2,7 @@
   <img src="./logo.svg" alt="GiliGili logo" width="128">
 </p>
 
-# GiliGili
+<h1 align="center">GiliGili</h1>
 
 GiliGili 是一个用 Rust 和 GPUI 构建的第三方哔哩哔哩桌面客户端，支持 macOS、Windows 和 Linux。
 
@@ -28,6 +28,9 @@ GiliGili 是一个用 Rust 和 GPUI 构建的第三方哔哩哔哩桌面客户�
   xattr -dr com.apple.quarantine "/Applications/GiliGili.app"
   open "/Applications/GiliGili.app"
   ```
+- Windows（x64）
+  - 下载并运行 `giligili-windows-x64.exe`。
+  - 当前 Windows 安装包未签名，Edge 等浏览器可能拦截下载，如要使用请选择保留下载
 - Linux（x86）
   ```sh
   chmod +x ./giligili-linux-x64.AppImage

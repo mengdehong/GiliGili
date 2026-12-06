@@ -27,7 +27,6 @@ impl DetailView {
         self.control_popover(
             "player-subtitle-popover",
             ControlPanel::Subtitles,
-            false,
             trigger,
             width.min(298.),
             (self.control_menu.active() == Some(ControlPanel::Subtitles))
@@ -36,7 +35,7 @@ impl DetailView {
         )
     }
 
-    fn subtitle_options(&self, cx: &Context<Self>) -> Div {
+    pub(in crate::detail) fn subtitle_options(&self, cx: &Context<Self>) -> Div {
         let status = match &self.playback {
             Playback::Active { status, .. } => self.subtitles.status(status),
             _ => None,

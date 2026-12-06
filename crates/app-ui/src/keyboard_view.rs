@@ -18,8 +18,8 @@ use crate::{
     preferences::{AppearanceMode, NavigationLayout},
     settings_view::{render_caps, shortcut_keycaps},
     shortcuts::{
-        self, COMMENT_REPLIES_CONTEXT, COMMENT_REPLIES_KEY, FIXED, FixedScope, Shortcut,
-        TabCommand, application_shortcuts, player_shortcuts,
+        self, COMMENT_REPLIES_CONTEXT, FIXED, FixedScope, Shortcut, TabCommand,
+        application_shortcuts, player_shortcuts,
     },
 };
 
@@ -221,12 +221,7 @@ impl MainView {
             .filter(|(action, _, _)| in_player(*action))
             .chain(application_shortcuts().filter(|(action, _, _)| application_available(*action)))
             .map(|(action, label, defaults)| {
-                let comment_handles_space =
-                    comment_replies && matches!(action, Shortcut::PlayPause | Shortcut::Mute);
-                let keys = bindings
-                    .keys(action, defaults)
-                    .filter(|&key| !comment_handles_space || key != COMMENT_REPLIES_KEY)
-                    .collect::<Vec<_>>();
+                let keys = bindings.keys(action, defaults).collect::<Vec<_>>();
                 (label, keys)
             });
         let (pane_keys, other_keys): (Vec<_>, Vec<_>) = FIXED

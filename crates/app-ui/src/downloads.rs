@@ -3,11 +3,13 @@ use std::{collections::BTreeMap, path::PathBuf};
 use app_core::{
     download::Episode,
     offline::{
-        Entry, Key, MediaAvailability, Options, QueueStore, RefreshChange, Scheduler, State,
-        TransferEvent, UpdateKind,
+        Entry, FetchContext, Key, MediaAvailability, Options, QueueStore, RefreshChange, Scheduler,
+        State, TransferEvent, UpdateKind,
     },
 };
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Global, Task};
+
+use crate::CurrentSettings;
 
 struct GlobalDownloads(Entity<Downloads>);
 
@@ -326,6 +328,7 @@ impl Downloads {
         let key = entry.key();
         let (sender, receiver) = async_channel::unbounded();
         let api = crate::application(cx);
+        let sponsor_server = cx.global::<CurrentSettings>().0.segments.configured_server();
         cx.background_executor()
             .spawn(async move {
                 let result = api
@@ -334,7 +337,10 @@ impl Downloads {
                     .and_then(|account| {
                         api.download_offline(
                             &entry,
-                            account.cookie.as_ref(),
+                            FetchContext {
+                                cookie: account.cookie.as_ref(),
+                                sponsor_server: sponsor_server.as_ref(),
+                            },
                             &cancelled,
                             |progress| {
                                 let _ = sender.try_send(TransferEvent::Progress(progress));
@@ -425,6 +431,7 @@ impl Downloads {
         }
         let kinds = kinds.to_vec();
         let api = crate::application(cx);
+        let sponsor_server = cx.global::<CurrentSettings>().0.segments.configured_server();
         let total = items.len() * kinds.len();
         let task = cx.spawn(async move |this, cx| {
             let (sender, receiver) = async_channel::unbounded();
@@ -435,7 +442,14 @@ impl Downloads {
                         for kind in &kinds {
                             let result = account.as_ref().map_err(|error| error.clone()).and_then(
                                 |account| {
-                                    api.refresh_offline(&entry, *kind, account.cookie.as_ref())
+                                    api.refresh_offline(
+                                        &entry,
+                                        *kind,
+                                        FetchContext {
+                                            cookie: account.cookie.as_ref(),
+                                            sponsor_server: sponsor_server.as_ref(),
+                                        },
+                                    )
                                 },
                             );
                             if sender.try_send((entry.key(), *kind, result)).is_err() {

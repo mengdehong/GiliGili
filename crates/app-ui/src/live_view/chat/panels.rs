@@ -1,7 +1,7 @@
 use std::num::NonZeroU64;
 
 use app_core::live_interaction::{MedalDisplayOption, RankPeriod, ShieldEdit, ShieldUser};
-use gpui_kit::{Context, Window, component::WindowExt};
+use gpui_kit::{Context, Focusable, Window, component::WindowExt};
 
 use super::{LiveView, Load, MedalList, Pane, Selection};
 
@@ -20,6 +20,16 @@ impl LiveView {
         }
         if open {
             self.load_pane(pane, window, cx);
+        }
+        if pane != Pane::Rank {
+            window.focus(
+                if open {
+                    &self.chat.pane_focus
+                } else {
+                    &self.focus
+                },
+                cx,
+            );
         }
         cx.notify();
     }
@@ -146,6 +156,11 @@ impl LiveView {
                 match result {
                     Ok(updated) => {
                         view.chat.follow_tail();
+                        if let ShieldEdit::AddUser(user) = &edit
+                            && matches!(&view.chat.session.selected, Some(Selection::Menu { message, .. }) if message.sender.as_ref().is_some_and(|sender| sender.uid == user.uid))
+                        {
+                            view.dismiss_chat_message(window, cx);
+                        }
                         if let Load::Ready(rules) = &mut view.chat.session.shields {
                             match edit {
                                 ShieldEdit::AddKeyword(keyword) => rules.keywords.push(keyword),
@@ -153,10 +168,6 @@ impl LiveView {
                                     rules.keywords.retain(|current| *current != keyword)
                                 }
                                 ShieldEdit::AddUser(user) => {
-                                    if matches!(&view.chat.session.selected, Some(Selection::Menu(message)) if message.sender.as_ref().is_some_and(|sender| sender.uid == user.uid))
-                                    {
-                                        view.chat.session.selected = None;
-                                    }
                                     let updated = updated
                                         .filter(|updated| updated.uid == user.uid)
                                         .unwrap_or(user);
@@ -174,6 +185,15 @@ impl LiveView {
                             view.chat
                                 .shield_input
                                 .update(cx, |state, cx| state.set_value("", window, cx));
+                            if view
+                                .chat
+                                .shield_input
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window)
+                            {
+                                window.focus(&view.focus, cx);
+                            }
                         }
                         if from_menu {
                             window.push_notification("已屏蔽发送者", cx);

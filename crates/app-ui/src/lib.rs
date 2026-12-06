@@ -36,7 +36,9 @@ mod shortcuts;
 mod shutdown;
 mod space_account_view;
 mod space_view;
+mod sponsor;
 mod ui;
+mod watch_sync;
 
 use std::{
     borrow::Cow,
@@ -60,7 +62,7 @@ use gpui_kit::{
     px, rgb,
 };
 
-use app_core::history::History as HistoryRepository;
+use app_core::history::{History as HistoryRepository, ResumePoint};
 use app_core::{
     Application, Episode, VideoCard,
     article::ArticleSource,
@@ -107,6 +109,8 @@ use ui::Palette;
 use app_core::backup::{CustomFont, FontChange, FontFile, LocalData};
 use media_core::playback::Backend;
 use platform::APP_NAME;
+
+const REPOSITORY_URL: &str = "https://github.com/mengdehong/GiliGili";
 
 struct Services {
     application: Application,
@@ -189,6 +193,20 @@ struct LocalHistory(Result<Box<dyn HistoryRepository>, String>);
 
 impl Global for LocalHistory {}
 
+struct WatchedCleared(u64);
+
+impl Global for WatchedCleared {}
+
+impl WatchedCleared {
+    fn revision(cx: &gpui_kit::App) -> u64 {
+        cx.try_global::<Self>().map_or(0, |state| state.0)
+    }
+
+    fn publish(cx: &mut gpui_kit::App) {
+        cx.set_global(Self(Self::revision(cx).wrapping_add(1)));
+    }
+}
+
 struct CurrentSettings(Settings);
 
 impl Global for CurrentSettings {}
@@ -247,6 +265,22 @@ impl LocalHistory {
 
     fn store(&self) -> Result<&dyn HistoryRepository, String> {
         self.0.as_deref().map_err(String::clone)
+    }
+
+    fn recent_playback(cx: &gpui_kit::App) -> impl Fn(&Bvid) -> Option<(i64, ResumePoint)> + '_ {
+        let store = (!cx.global::<Incognito>().is_enabled())
+            .then(|| cx.global::<LocalHistory>().store().ok())
+            .flatten();
+        let account = store.and_then(|_| application(cx).watch_sync_uid().ok().flatten());
+        move |bvid| {
+            let store = store?;
+            match account {
+                Some(uid) => store.resume_for_account(uid, bvid),
+                None => store.resume_with_recency(bvid),
+            }
+            .ok()
+            .flatten()
+        }
     }
 
     fn update_player_options(
@@ -386,6 +420,7 @@ struct MainView {
     window_events: Option<[Subscription; 5]>,
     _shared_settings: Subscription,
     _app_update: Subscription,
+    _sponsor: Subscription,
     #[cfg(any(target_os = "linux", windows))]
     _video_association: Subscription,
     _message_events: Subscription,
@@ -537,7 +572,7 @@ impl MainView {
                 match view.history.current() {
                     Route::Comments { view, .. } => view.update(cx, |comments, cx| comments.activate(cx)),
                     Route::Detail { view, .. } => {
-                        view.update(cx, |detail, cx| detail.video_account_changed(cx))
+                        view.update(cx, |detail, cx| detail.video_account_changed(window, cx))
                     }
                     Route::Live { view, .. } => {
                         view.update(cx, |live, cx| live.accounts_changed(window, cx))
@@ -631,6 +666,7 @@ impl MainView {
             window_events: None,
             _shared_settings: shared_settings,
             _app_update: cx.observe_global::<settings_view::AppUpdate>(|_, cx| cx.notify()),
+            _sponsor: cx.observe(&sponsor::connection(cx), |_, _, cx| cx.notify()),
             #[cfg(any(target_os = "linux", windows))]
             _video_association: cx.observe_global::<desktop::VideoAssociation>(|_, cx| cx.notify()),
             _message_events: message_events,
@@ -733,6 +769,9 @@ impl MainView {
         let window_audio_changed = current.media.window_audio != next.media.window_audio;
         let cache_limit_changed = current.network.cache_max_bytes != next.network.cache_max_bytes;
         let shortcuts_changed = next.shortcuts != current.shortcuts;
+        let watch_sync_changed = next.watch_sync_enabled() != current.watch_sync_enabled();
+        let sponsor_changed = next.segments.enabled != current.segments.enabled
+            || next.segments.server != current.segments.server;
         if motion_changed {
             ui::theme::reduce_motion(next.reduce_motion, cx);
         }
@@ -754,7 +793,13 @@ impl MainView {
                 .catalog()
                 .set_cache_max_bytes(next.network.cache_max_bytes);
         }
+        if sponsor_changed {
+            sponsor::set_preferences(&next.segments, cx);
+        }
         cx.global_mut::<CurrentSettings>().0 = next;
+        if watch_sync_changed {
+            watch_sync::reconcile(cx);
+        }
         if shortcuts_changed {
             shortcuts::bind_application_keys(cx);
         }
@@ -1968,6 +2013,9 @@ impl MainView {
                 }
                 if let Page::Settings(section) = page {
                     self.activate_settings_section(section, window, cx);
+                    if section == SettingsSection::Playback {
+                        self.recheck_sponsor_server(cx);
+                    }
                     #[cfg(any(target_os = "linux", windows))]
                     desktop::VideoAssociation::ensure_loaded(cx);
                     self.refresh_local_blocks(cx);
@@ -2111,10 +2159,24 @@ impl Render for MainView {
                 let PageContent::Search { view: search, .. } = &state.content else {
                     unreachable!()
                 };
-                search.update(cx, |search, cx| {
-                    search.set_layout(width, palette, &self.settings, cx)
+                let scroll = search.read(cx).results_scroll().cloned();
+                let pane = scroll.as_ref().map(|_| self.grid_pane(width, window, cx));
+                let grid = search.update(cx, |search, cx| {
+                    search.set_layout(
+                        width,
+                        pane.map(|pane| pane.width()),
+                        palette,
+                        &self.settings,
+                        cx,
+                    )
                 });
-                search.clone().into_any_element()
+                if let (Some(pane), Some(scroll)) = (pane, scroll) {
+                    self.grid_surface(pane, grid, &scroll, search.clone(), palette, window, cx)
+                        .into_any_element()
+                } else {
+                    self.cancel_browse_resize();
+                    search.clone().into_any_element()
+                }
             }
             Route::List(Page::Messages(_), state) => {
                 let PageContent::Messages { view: messages, .. } = &state.content else {
@@ -2192,8 +2254,7 @@ impl Render for MainView {
                 view.into_any_element()
             }
             Route::Favorites { view, .. } => {
-                view.update(cx, |favorites, cx| favorites.set_layout(width, palette, cx));
-                view.into_any_element()
+                self.favorites_surface(view, width, palette, window, cx)
             }
             Route::Archived(_) => unreachable!(),
         };
@@ -2524,17 +2585,38 @@ pub fn run(
     let prepare = {
         let local = local.clone();
         move || {
-            let (settings, settings_error) = match local.load_settings() {
+            let (mut settings, settings_error) = match local.load_settings() {
                 Ok(mut settings) => {
                     settings.normalize();
                     (settings, reset_error)
                 }
                 Err(error) => {
                     local.record_error("无法读取设置", &error.kind().to_string());
-                    (Settings::default(), Some(format!("无法读取设置：{error}")))
+                    (
+                        Settings {
+                            watch_sync_enabled: Some(false),
+                            ..Settings::default()
+                        },
+                        Some(format!("无法读取设置：{error}")),
+                    )
                 }
             };
             let api = connect(&settings.network)?;
+            if settings.watch_sync_enabled.is_none() {
+                let accounts = api.accounts().and_then(|store| store.accounts());
+                if accounts
+                    .as_ref()
+                    .map_or(true, |accounts| !accounts.is_empty())
+                {
+                    settings.watch_sync_enabled = Some(false);
+                    if settings_error.is_none()
+                        && accounts.is_ok()
+                        && let Err(error) = local.save_settings(&settings)
+                    {
+                        local.record_error("无法保存观看同步设置", &error.kind().to_string());
+                    }
+                }
+            }
             let history = LocalHistory::open(&api, local.as_ref());
             Ok((settings, settings_error, api, history))
         }
@@ -2592,13 +2674,13 @@ pub fn run(
         });
         media_session::init(settings.media.window_audio, cx);
         cx.set_global(Incognito::from_settings(&settings));
-        downloads::init(
-            downloads::cache_path(settings.offline_cache_path.as_ref(), cx),
-            cx,
-        );
+        let offline_root = downloads::cache_path(settings.offline_cache_path.as_ref(), cx);
         ui::theme::reduce_motion(settings.reduce_motion, cx);
         let window_prefs = settings.window;
+        sponsor::init(&settings.segments, cx);
         cx.set_global(CurrentSettings(settings));
+        watch_sync::init(cx);
+        downloads::init(offline_root, cx);
         cx.set_global(settings_view::AppUpdate::default());
         desktop::shell::init(cx);
         #[cfg(target_os = "macos")]

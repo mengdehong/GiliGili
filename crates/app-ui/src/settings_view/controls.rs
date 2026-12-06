@@ -200,6 +200,7 @@ pub(crate) struct SettingsChoice<I: SearchableListItem + PartialEq + 'static> {
     placeholder: SharedString,
     presentation: ChoicePresentation,
     disabled: bool,
+    muted: bool,
     change: Box<OnSelect<I::Value>>,
 }
 
@@ -245,6 +246,7 @@ where
             placeholder: current.1.into(),
             presentation: ChoicePresentation::Adaptive,
             disabled: false,
+            muted: false,
             change: Box::new(move |value, window, cx| {
                 let _ = view.update(cx, |view, cx| change(view, value, window, cx));
             }),
@@ -263,6 +265,11 @@ where
 
     pub(crate) fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    pub(super) fn muted(mut self, muted: bool) -> Self {
+        self.muted = muted;
         self
     }
 }
@@ -343,6 +350,9 @@ where
                     .accessibility_label(self.title)
                     .placeholder(self.placeholder)
                     .when(searchable, |select| select.search_placeholder("搜索字体"))
+                    .when(self.muted, |select| {
+                        select.text_color(cx.theme().muted_foreground)
+                    })
                     .bg(cx.theme().background)
                     .border_color(control_border(cx))
                     .h(CONTROL_HEIGHT)

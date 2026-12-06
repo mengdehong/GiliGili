@@ -31,7 +31,7 @@ use crate::{
     browse_nav::{BrowseSubpage, LiveTab},
     content::{
         BrowseCardLayout, CardGrid, GridSelection, PaginationTrigger, adjacent_category,
-        browse_sections, copy_link_menu, selection_outline,
+        copy_link_menu, plain_browse_grid, selection_outline,
     },
     detail::VideoIdentity,
     live_view::room_from_url,
@@ -43,7 +43,7 @@ use crate::{
     shortcuts::GridCommand,
     ui::{
         self, AppendPage, DialogSize, Palette, Read,
-        browse::{SubTabAlignment, sub_tab, sub_tab_bar},
+        browse::{BrowseSections, SubTabAlignment, sub_tab, sub_tab_bar, sub_tab_row},
     },
 };
 
@@ -477,8 +477,12 @@ impl MainView {
         let show_rooms = state.scope().is_some();
         let area_tab = state.tab == LiveTab::Area;
         drop(state);
-        let controls = area_tab.then(|| Self::live_area_controls(page, palette, cx));
-        browse_sections(controls, self.settings.scale()).when(show_rooms, |body| {
+        let body = if area_tab {
+            BrowseSections::tabbed(Self::live_area_controls(page, palette, cx), palette).render()
+        } else {
+            plain_browse_grid(self.settings.scale())
+        };
+        body.when(show_rooms, |body| {
             body.child(self.live_room_cards(page, grid, palette, window, cx))
         })
     }
@@ -606,11 +610,7 @@ impl MainView {
                     .child(preview),
             )
         });
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .min_w_0()
+        sub_tab_row()
             .child(div().flex().flex_1().min_w_0().child(tabs))
             .children(tools)
     }

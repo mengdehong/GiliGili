@@ -1,16 +1,25 @@
 use std::num::NonZeroU64;
 
-use app_core::timeline::{Chapter, SpriteGrid, Storyboard, Timeline};
+use app_core::timeline::{Chapter, Heatmap, SpriteGrid, Storyboard, Timeline};
 use serde::Deserialize;
 use serde_json::Value;
 use url::Url;
 
-use super::{Api, RequestError, SITE, cache::Kind, https_url, links::Bvid};
-use crate::bilibili::network::ResponseRead;
+use super::{Api, RequestError, SITE, cache::Kind, http_error, https_url, links::Bvid};
+use crate::bilibili::network::{HttpError, ResponseRead};
 
 impl Timeline for Api {
-    fn video_heat(&self, bvid: &Bvid, cid: NonZeroU64, aid: NonZeroU64) -> Option<Vec<f32>> {
-        let data: Value = self
+    fn video_heat(
+        &self,
+        bvid: &Bvid,
+        cid: NonZeroU64,
+        aid: NonZeroU64,
+    ) -> Result<Option<Heatmap>, RequestError> {
+        let map_error = |error: HttpError| {
+            eprintln!("读取哔哩哔哩 PBP 失败（CID {cid}）：{}", error.diagnostic());
+            http_error(error)
+        };
+        let response: WireHeatResponse = self
             .transport
             .get("https://bvc.bilivideo.com/pbp/data")
             .query_pairs([
@@ -22,10 +31,10 @@ impl Timeline for Api {
             .header("Origin", "https://www.bilibili.com")
             .header("Referer", format!("{SITE}video/{bvid}/"))
             .call()
-            .ok()?
+            .map_err(&map_error)?
             .read_json_limited(256 * 1024)
-            .ok()?;
-        normalized_heat(&data)
+            .map_err(&map_error)?;
+        response.into_heatmap().map_err(map_error)
     }
 
     fn video_chapters(&self, bvid: &Bvid, cid: NonZeroU64) -> Result<Vec<Chapter>, RequestError> {
@@ -55,24 +64,68 @@ impl Timeline for Api {
     }
 }
 
-fn normalized_heat(data: &Value) -> Option<Vec<f32>> {
-    let data = data.pointer("/modules/0/params/data").unwrap_or(data);
-    data["step_sec"].as_f64().filter(|step| *step > 0.)?;
-    let values = data["events"]["default"].as_array()?;
-    if !(2..=4096).contains(&values.len()) {
-        return None;
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WireHeatResponse {
+    Modular { modules: Vec<WireHeatModule> },
+    Flat(WireHeatData),
+}
+
+#[derive(Deserialize)]
+struct WireHeatModule {
+    name: Option<String>,
+    params: Option<Value>,
+}
+
+#[derive(Deserialize)]
+struct WireHeatParams {
+    data: WireHeatData,
+}
+
+#[derive(Deserialize)]
+struct WireHeatData {
+    step_sec: f64,
+    events: WireHeatEvents,
+}
+
+#[derive(Deserialize)]
+struct WireHeatEvents {
+    default: Option<Vec<f64>>,
+}
+
+impl WireHeatResponse {
+    fn into_heatmap(self) -> Result<Option<Heatmap>, HttpError> {
+        let data = match self {
+            Self::Modular { modules } => {
+                let allow_unnamed = modules.len() == 1;
+                let Some(module) =
+                    modules
+                        .into_iter()
+                        .find(|module| match module.name.as_deref() {
+                            Some("pbp") => true,
+                            None => allow_unnamed,
+                            _ => false,
+                        })
+                else {
+                    return Ok(None);
+                };
+                let params: WireHeatParams =
+                    serde_json::from_value(module.params.ok_or(HttpError::InvalidResponse)?)?;
+                params.data
+            }
+            Self::Flat(data) => data,
+        };
+
+        let values = match data.events.default {
+            Some(values) => values,
+            None if data.step_sec == 0. => return Ok(None),
+            None => return Err(HttpError::InvalidResponse),
+        };
+        if values.len() > 4096 {
+            return Err(HttpError::InvalidResponse);
+        }
+        Heatmap::normalize(data.step_sec, values).map_err(|_| HttpError::InvalidResponse)
     }
-    let values: Vec<_> = values
-        .iter()
-        .map(|value| value.as_f64().unwrap_or_default().max(0.))
-        .collect();
-    let peak = values.iter().copied().fold(0., f64::max);
-    (peak > 0.).then(|| {
-        values
-            .into_iter()
-            .map(|value| (value / peak) as f32)
-            .collect()
-    })
 }
 
 fn chapters(data: &Value) -> Vec<Chapter> {
@@ -162,9 +215,13 @@ fn timeline_asset_url(url: &str) -> Option<Url> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
-    use super::{VideoShot, chapters, normalized_heat};
+    use super::{Heatmap, HttpError, VideoShot, WireHeatResponse, chapters};
+
+    fn read_heat(value: Value) -> Result<Option<Heatmap>, HttpError> {
+        serde_json::from_value::<WireHeatResponse>(value)?.into_heatmap()
+    }
 
     #[test]
     fn reads_heat_in_both_player_response_shapes() {
@@ -172,16 +229,71 @@ mod tests {
             "step_sec": 3,
             "events": { "default": [0, 36, 18, 9] }
         });
-        let expected = Some(vec![0., 1., 0.5, 0.25]);
-        assert_eq!(normalized_heat(&data), expected);
+        let flat = read_heat(data.clone()).unwrap().unwrap();
+        let grouped = read_heat(json!({
+            "modules": [
+                { "params": { "data": "ignored" } },
+                { "name": "unrelated", "params": { "data": "ignored" } },
+                { "name": "pbp", "params": { "data": data } }
+            ]
+        }))
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(grouped, flat);
         assert_eq!(
-            normalized_heat(&json!({ "modules": [{ "params": { "data": data } }] })),
-            expected
+            read_heat(json!({ "modules": [{ "params": { "data": data } }] }))
+                .unwrap()
+                .unwrap(),
+            flat
         );
+        assert_eq!(flat.interval(), 3.);
         assert_eq!(
-            normalized_heat(&json!({ "step_sec": 0, "events": { "default": [] } })),
-            None
+            flat,
+            Heatmap::normalize(3., vec![0., 36., 18., 9.])
+                .unwrap()
+                .unwrap()
         );
+    }
+
+    #[test]
+    fn treats_absent_pbp_modules_and_empty_pbp_samples_as_no_heat() {
+        assert!(
+            read_heat(json!({ "modules": [{ "name": "unrelated" }] }))
+                .unwrap()
+                .is_none()
+        );
+        assert!(read_heat(json!({
+            "modules": [
+                { "name": "pbp", "params": { "data": { "step_sec": 0, "events": { "default": [] } } } }
+            ]
+        }))
+        .unwrap()
+        .is_none());
+    }
+
+    #[test]
+    fn reads_unavailable_pbp_as_no_heat() {
+        let heat = read_heat(json!({
+            "modules": [{
+                "name": "pbp",
+                "params": { "data": { "step_sec": 0, "events": {} } }
+            }]
+        }));
+        assert!(heat.unwrap().is_none());
+    }
+
+    #[test]
+    fn rejects_malformed_pbp_responses() {
+        for data in [
+            json!({ "wrong": [] }),
+            json!({ "modules": [{ "name": "pbp" }] }),
+            json!({ "step_sec": 2, "events": {} }),
+            json!({ "step_sec": 2, "events": { "default": [0, "36"] } }),
+            json!({ "step_sec": 0, "events": { "default": [0, 36] } }),
+        ] {
+            assert!(read_heat(data).is_err());
+        }
     }
 
     #[test]
