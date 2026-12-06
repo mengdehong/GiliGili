@@ -35,6 +35,30 @@ pub struct ResumePoint {
     pub position: Duration,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WatchProgress {
+    At(Duration),
+    Completed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WatchPoint {
+    pub cid: NonZeroU64,
+    pub progress: WatchProgress,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LocalWatch {
+    pub point: WatchPoint,
+    pub part: NonZeroU32,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AccountResume {
+    pub local: Option<LocalWatch>,
+    pub last_synced: Option<WatchPoint>,
+}
+
 #[derive(Clone, Copy, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SearchHint {
@@ -130,8 +154,26 @@ pub trait PlaybackHistory {
     fn set_playback_settings(&self, settings: PlaybackSettings) -> HistoryResult<()>;
     fn resume(&self, bvid: &Bvid) -> HistoryResult<Option<ResumePoint>>;
     fn resume_with_recency(&self, bvid: &Bvid) -> HistoryResult<Option<(i64, ResumePoint)>>;
+    fn resume_for_account(
+        &self,
+        uid: NonZeroU64,
+        bvid: &Bvid,
+    ) -> HistoryResult<Option<(i64, ResumePoint)>>;
     fn save_resume(&self, bvid: &Bvid, point: ResumePoint) -> HistoryResult<()>;
     fn clear_resume(&self, bvid: &Bvid, cid: NonZeroU64) -> HistoryResult<()>;
+    fn account_resume(&self, uid: NonZeroU64, bvid: &Bvid) -> HistoryResult<AccountResume>;
+    fn save_account_resume(
+        &self,
+        uid: NonZeroU64,
+        bvid: &Bvid,
+        watch: LocalWatch,
+    ) -> HistoryResult<()>;
+    fn save_synced_resume(
+        &self,
+        uid: NonZeroU64,
+        bvid: &Bvid,
+        point: WatchPoint,
+    ) -> HistoryResult<()>;
 }
 
 pub trait SearchRecords {

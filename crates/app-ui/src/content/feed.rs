@@ -24,7 +24,7 @@ use app_core::{
 use gpui_kit::{Context, FocusHandle, Task, Window};
 
 use crate::{
-    Incognito, LocalHistory, MainView, PageContent, PageState,
+    LocalHistory, MainView, PageContent, PageState,
     account_view::AccountChanges,
     browse_nav::PopularTab as Popular,
     navigation::{HomeTab, Page, Route},
@@ -855,12 +855,16 @@ impl MainView {
                     .selected
                     .as_ref()
                     .and_then(|id| cards.iter().position(|(_, card_id)| *card_id == id));
-                let history = history.filter(|_| !cx.global::<Incognito>().is_enabled());
                 let Some(PlaylistStart {
                     index,
                     order,
                     from_beginning,
-                }) = action.start(&entries, selected, reverse_from_first, history)
+                }) = action.start(
+                    &entries,
+                    selected,
+                    reverse_from_first,
+                    LocalHistory::recent_playback(cx),
+                )
                 else {
                     return;
                 };

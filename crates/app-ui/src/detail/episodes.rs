@@ -324,10 +324,7 @@ impl DetailView {
             list.entries(),
             selected,
             self.options.reverse_from_first,
-            cx.global::<LocalHistory>()
-                .store()
-                .ok()
-                .filter(|_| !cx.global::<crate::Incognito>().is_enabled()),
+            LocalHistory::recent_playback(cx),
         )
         else {
             return;

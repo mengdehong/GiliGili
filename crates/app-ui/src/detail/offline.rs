@@ -136,6 +136,10 @@ impl DetailView {
         let start = PlaybackStart::resolve(&detail, &link, position);
         self.source = DetailSource::Video(link);
         self.detail = Load::Ready(ReadyVideo {
+            saved_revision: crate::account_view::AccountChanges::revision(
+                cx,
+                app_core::accounts::Purpose::History,
+            ),
             detail,
             start,
             saved: Ok(position),

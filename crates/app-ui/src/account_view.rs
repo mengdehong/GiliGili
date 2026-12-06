@@ -89,6 +89,7 @@ impl AccountChanges {
                 changes.profiles = changes.profiles.wrapping_add(1);
             }
             cx.set_global(changes);
+            crate::watch_sync::reconcile(cx);
         }
     }
 }

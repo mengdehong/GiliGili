@@ -1,5 +1,5 @@
 use media_core::playlist::{Order, Playlist};
-use std::{collections::BTreeSet, num::NonZeroU64};
+use std::{collections::BTreeSet, future::Future, num::NonZeroU64};
 
 use app_core::{
     Application, RequestError,
@@ -8,15 +8,13 @@ use app_core::{
 };
 use gpui_kit::{Context, PromptLevel, Task, Window, component::WindowExt};
 
-use crate::{account_view::AccountChanges, ui::Load};
+use crate::{account_view::AccountChanges, watch_sync};
 
 use super::{LibraryAccount, LibraryEvent, LibraryList, LibraryView};
 
 #[derive(Default)]
 pub(super) struct Actions {
     work: Option<Task<()>>,
-    status_request: Option<Task<()>>,
-    pub(super) history_status: Option<Load<bool>>,
     pub(super) notice: Option<String>,
     pub(super) transfer: Option<TransferFolders>,
 }
@@ -32,6 +30,7 @@ pub(super) struct TransferFolders {
     pub(super) folders: Vec<Folder>,
 }
 
+#[derive(Clone)]
 pub(super) enum Change {
     RemoveLater(Vec<NonZeroU64>),
     ClearLater(WatchLaterCleanup),
@@ -136,13 +135,22 @@ impl LibraryView {
         + 'static,
     ) {
         let api = crate::application(cx);
+        let task = cx.background_executor().spawn(async move { request(api) });
+        self.track_action(window, cx, task, complete);
+    }
+
+    fn track_action<T: 'static>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        request: impl Future<Output = Result<T, RequestError>> + 'static,
+        complete: impl FnOnce(&mut Self, Result<T, RequestError>, &mut Window, &mut Context<Self>)
+        + 'static,
+    ) {
         let revision = self.account_revision;
         self.actions.notice = None;
         self.actions.work = Some(cx.spawn_in(window, async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { request(api) })
-                .await;
+            let result = request.await;
             let _ = view.update_in(cx, |view, window, cx| {
                 if revision != AccountChanges::revision(cx, view.list.purpose()) {
                     view.refresh_account(cx);
@@ -156,39 +164,9 @@ impl LibraryView {
         cx.notify();
     }
 
-    pub(super) fn ensure_history_status(
-        &mut self,
-        account: &LibraryAccount,
-        cx: &mut Context<Self>,
-    ) {
-        if !matches!(self.list, LibraryList::History) || self.actions.history_status.is_some() {
-            return;
-        }
-        let api = crate::application(cx);
-        let cookie = account.cookie.clone();
-        let revision = self.account_revision;
-        self.actions.history_status = Some(Load::Loading);
-        self.actions.status_request = Some(cx.spawn(async move |view, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { api.library().history_paused(&cookie) })
-                .await;
-            let _ = view.update(cx, |view, cx| {
-                if revision == AccountChanges::revision(cx, view.list.purpose()) {
-                    view.actions.status_request = None;
-                    view.actions.history_status = Some(result.into());
-                    cx.notify();
-                }
-            });
-        }));
-        cx.notify();
-    }
-
     pub(super) fn refresh_history_status(&mut self, cx: &mut Context<Self>) {
-        if let Some(account) = self.action_account(cx) {
-            self.actions.status_request.take();
-            self.actions.history_status = None;
-            self.ensure_history_status(&account, cx);
+        if matches!(self.list, LibraryList::History) && !self.actions.working() {
+            watch_sync::refresh(true, cx);
         }
     }
 
@@ -370,42 +348,69 @@ impl LibraryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let update_status = matches!(change, Change::PauseHistory(_));
-        self.run_action(
-            window,
-            cx,
-            move |api| {
-                change.submit(&api, &account)?;
-                Ok(change)
-            },
-            move |view, result, window, cx| {
-                match result {
-                    Ok(change) => {
-                        if let Some(receipt) = change.receipt() {
-                            window.push_notification(receipt, cx);
+        let operation = change.clone();
+        let complete =
+            move |view: &mut Self, result, window: &mut Window, cx: &mut Context<Self>| {
+                view.complete_change(change, result, window, cx);
+            };
+        if matches!(self.list, LibraryList::History) {
+            let refresh_shadow = matches!(operation, Change::PauseHistory(_));
+            let response = watch_sync::mutate_history(
+                account.uid,
+                refresh_shadow,
+                move |api| operation.submit(&api, &account),
+                cx,
+            );
+            self.track_action(
+                window,
+                cx,
+                async move {
+                    response?
+                        .recv()
+                        .await
+                        .map_err(|_| RequestError::Unavailable("观看记录操作未完成。".into()))?
+                },
+                complete,
+            );
+        } else {
+            self.run_action(
+                window,
+                cx,
+                move |api| operation.submit(&api, &account),
+                complete,
+            );
+        }
+    }
+
+    fn complete_change(
+        &mut self,
+        change: Change,
+        result: Result<(), RequestError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(()) => {
+                if let Some(receipt) = change.receipt() {
+                    window.push_notification(receipt, cx);
+                }
+                match change {
+                    Change::TransferLater(_, _, WatchLaterTransfer::Copy) => {
+                        if let Some(selection) = &mut self.selection {
+                            selection.clear();
                         }
-                        match change {
-                            Change::TransferLater(_, _, WatchLaterTransfer::Copy) => {
-                                if let Some(selection) = &mut view.selection {
-                                    selection.clear();
-                                }
-                                view.actions.transfer = None;
-                            }
-                            Change::RemoveLater(aids)
-                            | Change::TransferLater(aids, _, WatchLaterTransfer::Move) => {
-                                view.first_page(&aids, cx);
-                            }
-                            Change::PauseHistory(_) => {}
-                            _ => view.first_page(&[], cx),
-                        }
+                        self.actions.transfer = None;
                     }
-                    Err(error) => view.actions.notice = Some(format!("操作失败。{error}")),
+                    Change::RemoveLater(aids)
+                    | Change::TransferLater(aids, _, WatchLaterTransfer::Move) => {
+                        self.first_page(&aids, cx);
+                    }
+                    Change::PauseHistory(_) => {}
+                    _ => self.first_page(&[], cx),
                 }
-                if update_status {
-                    view.refresh_history_status(cx);
-                }
-            },
-        );
+            }
+            Err(error) => self.actions.notice = Some(format!("操作失败。{error}")),
+        }
     }
 
     pub(super) fn play_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {

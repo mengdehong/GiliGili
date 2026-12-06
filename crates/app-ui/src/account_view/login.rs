@@ -5,16 +5,17 @@ use std::{
 };
 
 use app_core::accounts::{
-    Identity, LoginTarget, Purpose, QrChallenge, Session,
+    Accounts, Identity, LoginTarget, Purpose, QrChallenge, Session,
     auth::{QrProgress, QrState},
 };
 use gpui_kit::{
-    App, ClipboardItem, Context, Div, Entity, RenderImage, Task, Window,
+    App, ClipboardItem, Context, Div, Entity, RenderImage, Subscription, Task, Window,
     base::input::InputState,
     component::{
         Disableable, WindowExt,
         alert::Alert,
         button::{Button, ButtonVariants},
+        checkbox::Checkbox,
         input::Input,
         notification::{Notification, NotificationDelivery},
     },
@@ -29,6 +30,7 @@ use smallvec::smallvec;
 use crate::{
     application,
     ui::{self, DialogSize, Palette},
+    watch_sync,
 };
 
 use super::{AccountChanges, Resume, button, muted};
@@ -43,6 +45,31 @@ pub(super) enum LoginIntent {
     Add,
     Refresh(NonZeroU64),
     ForPurpose(LoginTarget, Option<Resume>),
+}
+
+impl LoginIntent {
+    fn binds_history(&self, store: &dyn Accounts) -> bool {
+        store.selected(Purpose::History).is_ok_and(|history| {
+            self.binds_guest_history(history, || {
+                store.accounts().is_ok_and(|accounts| accounts.is_empty())
+            })
+        })
+    }
+
+    fn binds_guest_history(&self, history: Identity, first_account: impl FnOnce() -> bool) -> bool {
+        history == Identity::Guest
+            && match self {
+                Self::Add => first_account(),
+                Self::ForPurpose(
+                    LoginTarget {
+                        purpose,
+                        identity: Identity::Guest,
+                    },
+                    _,
+                ) => *purpose == Purpose::History || first_account(),
+                Self::Refresh(_) | Self::ForPurpose(_, _) => false,
+            }
+    }
 }
 
 pub(super) fn open(intent: LoginIntent, window: &mut Window, cx: &mut App) {
@@ -79,7 +106,9 @@ pub(super) struct Login {
     polling: Option<Task<()>>,
     importing_cookie: Option<Task<()>>,
     saving_qr: Option<Task<()>>,
+    watch_sync_choice: Option<bool>,
     notice: Option<String>,
+    _watch_sync_events: [Subscription; 2],
 }
 
 struct QrImage {
@@ -102,10 +131,31 @@ impl Login {
             polling: None,
             importing_cookie: None,
             saving_qr: None,
+            watch_sync_choice: None,
             notice: None,
+            _watch_sync_events: [
+                cx.observe_global::<AccountChanges>(Self::clear_stale_watch_sync_offer),
+                cx.observe_global::<crate::CurrentSettings>(Self::clear_stale_watch_sync_offer),
+            ],
         };
         login.start_qr(window, cx);
         login
+    }
+
+    fn offers_watch_sync(&self, cx: &App) -> bool {
+        watch_sync::onboarding_pending(cx)
+            && self.intent.as_ref().is_some_and(|intent| {
+                application(cx)
+                    .accounts()
+                    .is_ok_and(|store| intent.binds_history(store.as_ref()))
+            })
+    }
+
+    fn clear_stale_watch_sync_offer(&mut self, cx: &mut Context<Self>) {
+        if self.watch_sync_choice.is_some() && !self.offers_watch_sync(cx) {
+            self.watch_sync_choice = None;
+            cx.notify();
+        }
     }
 
     fn cancel_qr(&mut self) {
@@ -118,6 +168,7 @@ impl Login {
         self.cancel_qr();
         self.importing_cookie = None;
         self.saving_qr = None;
+        self.watch_sync_choice = None;
         self.cookie
             .update(cx, |input, cx| input.set_value("", window, cx));
     }
@@ -141,11 +192,20 @@ impl QrImage {
 }
 
 impl Login {
-    fn store_session(&mut self, session: &Session, window: &mut Window, cx: &mut Context<Self>) {
+    fn store_session(
+        &mut self,
+        session: &Session,
+        watch_sync_choice: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(intent) = self.intent.as_ref() else {
             return;
         };
         let saved = application(cx).accounts().and_then(|store| {
+            let watch_sync_choice = watch_sync_choice.filter(|_| {
+                watch_sync::onboarding_pending(cx) && intent.binds_history(store.as_ref())
+            });
             match intent {
                 LoginIntent::Add => store.save(session)?,
                 LoginIntent::Refresh(uid) => {
@@ -163,10 +223,10 @@ impl Login {
                     }
                 }
             }
-            Ok(store)
+            Ok((store, watch_sync_choice))
         });
-        let store = match saved {
-            Ok(store) => store,
+        let (store, watch_sync_choice) = match saved {
+            Ok(saved) => saved,
             Err(error) => {
                 self.notice = Some(error);
                 return;
@@ -176,6 +236,14 @@ impl Login {
         let intent = self.intent.take();
         self.cancel(window, cx);
         AccountChanges::notify(cx, None);
+        let watch_sync_save_failed = watch_sync_choice
+            .filter(|_| {
+                watch_sync::onboarding_pending(cx)
+                    && store
+                        .selected(Purpose::History)
+                        .is_ok_and(|selected| selected == Identity::Saved(session.account().mid))
+            })
+            .is_some_and(|enabled| watch_sync::set_enabled(enabled, cx).is_err());
         window.close_dialog(cx);
         match intent {
             Some(LoginIntent::Add) => {
@@ -232,6 +300,13 @@ impl Login {
             }
             None => {}
         }
+        if watch_sync_save_failed {
+            window.push_notification(
+                Notification::warning("已登录，但无法保存观看记录同步设置。请在设置中重试。")
+                    .delivery(NotificationDelivery::InApp),
+                cx,
+            );
+        }
     }
 
     fn login_with_cookie(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -249,7 +324,7 @@ impl Login {
             let _ = view.update_in(cx, |view, window, cx| {
                 view.importing_cookie = None;
                 match result {
-                    Ok(session) => view.store_session(&session, window, cx),
+                    Ok(session) => view.store_session(&session, None, window, cx),
                     Err(error) => view.notice = Some(error.to_string()),
                 }
                 cx.notify();
@@ -264,6 +339,9 @@ impl Login {
         self.qr = QrState::Loading;
         self.notice = None;
         let app = application(cx);
+        self.watch_sync_choice = self
+            .offers_watch_sync(cx)
+            .then_some(self.watch_sync_choice.unwrap_or(true));
         self.polling = Some(cx.spawn_in(window, async move |view, cx| {
             let executor = cx.background_executor().clone();
             let begin_app = app.clone();
@@ -309,7 +387,7 @@ impl Login {
                         QrProgress::Waiting => true,
                         QrProgress::Expired => false,
                         QrProgress::Confirmed(session) => {
-                            this.store_session(&session, window, cx);
+                            this.store_session(&session, this.watch_sync_choice, window, cx);
                             false
                         }
                         QrProgress::Failed(error) => {
@@ -413,6 +491,9 @@ impl Render for Login {
                     ),
                 )),
         };
+        let watch_sync_choice = self
+            .watch_sync_choice
+            .filter(|_| matches!(self.method, Method::Qr) && watch_sync::onboarding_pending(cx));
         div()
             .flex()
             .flex_col()
@@ -446,6 +527,23 @@ impl Render for Login {
                     .overflow_y_scroll()
                     .child(content),
             )
+            .children(watch_sync_choice.map(|enabled| {
+                div()
+                    .flex()
+                    .flex_none()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        Checkbox::new("login-watch-sync")
+                            .label("同步播放进度到 B 站观看记录")
+                            .checked(enabled)
+                            .on_change(cx.listener(|view, checked: &bool, _, cx| {
+                                view.watch_sync_choice = Some(*checked);
+                                cx.notify();
+                            })),
+                    )
+                    .child(muted(palette, "从下次播放生效，不补传旧记录，可随时关闭"))
+            }))
             .child(
                 div().flex().justify_center().child(
                     Button::new("other-login-method")
@@ -553,5 +651,33 @@ impl Login {
             )
             .on_click(cx.listener(|view, _, window, cx| view.start_qr(window, cx))),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_logins_that_assign_guest_history_offer_watch_sync() {
+        let uid = NonZeroU64::new(1).unwrap();
+        let for_purpose =
+            |purpose, uid| LoginIntent::ForPurpose(LoginTarget::for_account(purpose, uid), None);
+        let cases = [
+            (LoginIntent::Add, true, true),
+            (LoginIntent::Add, false, false),
+            (for_purpose(Purpose::History, None), false, true),
+            (for_purpose(Purpose::Recommendations, None), true, true),
+            (for_purpose(Purpose::Recommendations, None), false, false),
+            (LoginIntent::Refresh(uid), false, false),
+            (for_purpose(Purpose::History, Some(uid)), false, false),
+        ];
+        for (intent, first_account, offered) in cases {
+            assert_eq!(
+                intent.binds_guest_history(Identity::Guest, || first_account),
+                offered,
+            );
+            assert!(!intent.binds_guest_history(Identity::Saved(uid), || first_account));
+        }
     }
 }

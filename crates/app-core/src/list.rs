@@ -1,5 +1,8 @@
 use crate::{Episode, RequestError, links::LinkTarget};
-use crate::{history::History as HistoryRepository, links::VideoId};
+use crate::{
+    history::ResumePoint,
+    links::{Bvid, VideoId},
+};
 use chrono::{DateTime, Utc};
 use http::HeaderValue;
 use media_core::playlist::Order;
@@ -198,11 +201,10 @@ impl ListAction {
         entries: &[Episode],
         selected: Option<usize>,
         reverse_from_first: bool,
-        history: Option<&dyn HistoryRepository>,
+        resume_with_recency: impl Fn(&Bvid) -> Option<(i64, ResumePoint)>,
     ) -> Option<PlaylistStart> {
         let last = entries.len().checked_sub(1)?;
         let recent = || {
-            let history = history?;
             entries
                 .iter()
                 .enumerate()
@@ -210,7 +212,7 @@ impl ListAction {
                     let VideoId::Bv(bvid) = &episode.link.id else {
                         return None;
                     };
-                    let (recency, point) = history.resume_with_recency(bvid).ok()??;
+                    let (recency, point) = resume_with_recency(bvid)?;
                     episode
                         .link
                         .part

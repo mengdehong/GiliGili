@@ -513,8 +513,14 @@ pub struct Settings {
     pub(crate) segments: app_core::segments::Preferences,
     pub(crate) offline_cache_path: Option<PathBuf>,
     pub(crate) persistent_incognito: bool,
+    #[serde(default = "legacy_watch_sync_choice")]
+    pub(crate) watch_sync_enabled: Option<bool>,
     pub(crate) webdav: WebDavSettings,
     pub(crate) network: NetworkPrefs,
+}
+
+fn legacy_watch_sync_choice() -> Option<bool> {
+    Some(false)
 }
 
 impl Default for Settings {
@@ -547,6 +553,7 @@ impl Default for Settings {
             segments: Default::default(),
             offline_cache_path: None,
             persistent_incognito: false,
+            watch_sync_enabled: None,
             webdav: WebDavSettings::default(),
             network: NetworkPrefs::default(),
         }
@@ -557,6 +564,10 @@ impl Settings {
     pub(crate) const DEFAULT_SCALE: u16 = 100;
     pub(crate) const SCALE_RANGE: std::ops::RangeInclusive<u16> = 50..=200;
     pub(crate) const SCALE_STEP: u16 = 10;
+
+    pub(crate) fn watch_sync_enabled(&self) -> bool {
+        self.watch_sync_enabled == Some(true)
+    }
 
     pub(crate) fn normalize(&mut self) {
         self.navigation.normalize();
@@ -652,6 +663,31 @@ mod tests {
         for settings in [Settings::default(), serde_json::from_str("{}").unwrap()] {
             assert_eq!(settings.theme.mode(), AppearanceMode::Dark);
             assert_eq!(settings.theme.dark(), DarkTheme::Default);
+        }
+    }
+
+    #[test]
+    fn watch_sync_distinguishes_a_new_profile_from_legacy_settings() {
+        let new = Settings::default();
+        let legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(new.watch_sync_enabled, None);
+        assert_eq!(legacy.watch_sync_enabled, Some(false));
+        assert!(!new.watch_sync_enabled());
+        assert!(!legacy.watch_sync_enabled());
+
+        for choice in [None, Some(false), Some(true)] {
+            let settings = Settings {
+                watch_sync_enabled: choice,
+                ..Settings::default()
+            };
+            let saved = serde_json::to_value(settings).unwrap();
+            assert_eq!(
+                saved.get("watch_sync_enabled"),
+                Some(&serde_json::json!(choice))
+            );
+            let restored: Settings = serde_json::from_value(saved).unwrap();
+            assert_eq!(restored.watch_sync_enabled, choice);
+            assert_eq!(restored.watch_sync_enabled(), choice == Some(true));
         }
     }
 

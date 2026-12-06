@@ -22,7 +22,7 @@ impl HistoryStore {
         let mut connection = Connection::open(path)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute_batch(search::SCHEMA)?;
-        transaction.execute_batch(playback::SCHEMA)?;
+        playback::migrate(&transaction)?;
         transaction.execute_batch(options::SCHEMA)?;
         transaction.execute_batch(comments::SCHEMA)?;
         transaction.execute_batch(messages::SCHEMA)?;

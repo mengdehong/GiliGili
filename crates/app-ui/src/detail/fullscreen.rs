@@ -424,7 +424,7 @@ impl DetailView {
         let current = match (&self.playback, &self.detail) {
             (Playback::Active { checkpoint, .. }, super::Load::Ready(video)) => {
                 video.start.as_ref().ok().copied().map(|mut start| {
-                    let position = checkpoint.position.or_else(|| start.position.time());
+                    let position = checkpoint.position().or_else(|| start.position.time());
                     start.position = StartPosition::Resume(position.unwrap_or_default());
                     start
                 })

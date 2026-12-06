@@ -97,6 +97,7 @@ impl MainView {
             return;
         }
         cx.set_global(mode);
+        crate::watch_sync::reconcile(cx);
         if mode.is_enabled() != previous.is_enabled() {
             if let Some(Route::Detail { view, .. }) = self.playback_route() {
                 view.update(cx, |detail, cx| detail.incognito_changed(cx));

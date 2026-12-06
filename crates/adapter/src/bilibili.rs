@@ -27,6 +27,7 @@ pub mod subtitles;
 pub mod timeline;
 mod updates;
 pub mod video;
+mod watch_sync;
 
 use std::{
     collections::HashSet,
@@ -99,20 +100,35 @@ impl Api {
         fields: impl IntoIterator<Item = (&'static str, String)>,
         params: impl IntoIterator<Item = (&'static str, &'static str)>,
     ) -> Result<Envelope<T>, RequestError> {
+        self.web_post_envelope_with_timeout(endpoint, cookie, csrf, fields, params, None)
+    }
+
+    fn web_post_envelope_with_timeout<T: serde::de::DeserializeOwned>(
+        &self,
+        endpoint: &str,
+        cookie: &HeaderValue,
+        csrf: &str,
+        fields: impl IntoIterator<Item = (&'static str, String)>,
+        params: impl IntoIterator<Item = (&'static str, &'static str)>,
+        timeout: Option<Duration>,
+    ) -> Result<Envelope<T>, RequestError> {
         if csrf.is_empty() {
             return Err(RequestError::SignIn(
                 "当前登录缺少 CSRF 凭据，请重新登录。".into(),
             ));
         }
-        let response = self
+        let mut request = self
             .transport
             .post(format!("{API}{endpoint}"))
             .header(header::ACCEPT, "application/json")
             .header(header::COOKIE, cookie)
             .header(header::ORIGIN, WEB_ORIGIN)
             .header(header::REFERER, SITE)
-            .query_pairs(params)
-            .send_form(fields.into_iter().chain([("csrf", csrf.to_owned())]));
+            .query_pairs(params);
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
+        }
+        let response = request.send_form(fields.into_iter().chain([("csrf", csrf.to_owned())]));
         self.read_envelope(response.map_err(http_error)?)
     }
 

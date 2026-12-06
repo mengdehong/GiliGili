@@ -677,12 +677,16 @@ impl SearchView {
             .and_then(|store| store.player_options().ok())
             .unwrap_or_default()
             .reverse_from_first;
-        let history = history.filter(|_| !cx.global::<Incognito>().is_enabled());
         let Some(PlaylistStart {
             index,
             order,
             from_beginning,
-        }) = action.start(&entries, selected, reverse_from_first, history)
+        }) = action.start(
+            &entries,
+            selected,
+            reverse_from_first,
+            LocalHistory::recent_playback(cx),
+        )
         else {
             return;
         };

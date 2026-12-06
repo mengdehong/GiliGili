@@ -32,6 +32,7 @@ pub mod subtitles;
 pub mod timeline;
 pub mod updates;
 pub mod video;
+pub mod watch_sync;
 
 pub use catalog::{
     Assets, Catalog, Collection, CoverSize, Episode, RequestError, VideoCard, VideoDetail,
@@ -71,6 +72,7 @@ pub trait Remote:
     + timeline::Timeline
     + video::VideoActions
     + video::VideoInsights
+    + watch_sync::WatchRemote
     + accounts::auth::Authentication
     + danmaku::DanmakuService
     + interactive::InteractiveVideo

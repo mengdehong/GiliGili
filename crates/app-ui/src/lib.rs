@@ -38,6 +38,7 @@ mod space_account_view;
 mod space_view;
 mod sponsor;
 mod ui;
+mod watch_sync;
 
 use std::{
     borrow::Cow,
@@ -61,7 +62,7 @@ use gpui_kit::{
     px, rgb,
 };
 
-use app_core::history::History as HistoryRepository;
+use app_core::history::{History as HistoryRepository, ResumePoint};
 use app_core::{
     Application, Episode, VideoCard,
     article::ArticleSource,
@@ -249,6 +250,22 @@ impl LocalHistory {
 
     fn store(&self) -> Result<&dyn HistoryRepository, String> {
         self.0.as_deref().map_err(String::clone)
+    }
+
+    fn recent_playback(cx: &gpui_kit::App) -> impl Fn(&Bvid) -> Option<(i64, ResumePoint)> + '_ {
+        let store = (!cx.global::<Incognito>().is_enabled())
+            .then(|| cx.global::<LocalHistory>().store().ok())
+            .flatten();
+        let account = store.and_then(|_| application(cx).watch_sync_uid().ok().flatten());
+        move |bvid| {
+            let store = store?;
+            match account {
+                Some(uid) => store.resume_for_account(uid, bvid),
+                None => store.resume_with_recency(bvid),
+            }
+            .ok()
+            .flatten()
+        }
     }
 
     fn update_player_options(
@@ -728,6 +745,7 @@ impl MainView {
         let window_audio_changed = current.media.window_audio != next.media.window_audio;
         let cache_limit_changed = current.network.cache_max_bytes != next.network.cache_max_bytes;
         let shortcuts_changed = next.shortcuts != current.shortcuts;
+        let watch_sync_changed = next.watch_sync_enabled() != current.watch_sync_enabled();
         let sponsor_changed = next.segments.enabled != current.segments.enabled
             || next.segments.server != current.segments.server;
         if motion_changed {
@@ -755,6 +773,9 @@ impl MainView {
             sponsor::set_preferences(&next.segments, cx);
         }
         cx.global_mut::<CurrentSettings>().0 = next;
+        if watch_sync_changed {
+            watch_sync::reconcile(cx);
+        }
         if shortcuts_changed {
             shortcuts::bind_application_keys(cx);
         }
@@ -2398,17 +2419,38 @@ pub fn run(
     let prepare = {
         let local = local.clone();
         move || {
-            let (settings, settings_error) = match local.load_settings() {
+            let (mut settings, settings_error) = match local.load_settings() {
                 Ok(mut settings) => {
                     settings.normalize();
                     (settings, reset_error)
                 }
                 Err(error) => {
                     local.record_error("无法读取设置", &error.kind().to_string());
-                    (Settings::default(), Some(format!("无法读取设置：{error}")))
+                    (
+                        Settings {
+                            watch_sync_enabled: Some(false),
+                            ..Settings::default()
+                        },
+                        Some(format!("无法读取设置：{error}")),
+                    )
                 }
             };
             let api = connect(&settings.network)?;
+            if settings.watch_sync_enabled.is_none() {
+                let accounts = api.accounts().and_then(|store| store.accounts());
+                if accounts
+                    .as_ref()
+                    .map_or(true, |accounts| !accounts.is_empty())
+                {
+                    settings.watch_sync_enabled = Some(false);
+                    if settings_error.is_none()
+                        && accounts.is_ok()
+                        && let Err(error) = local.save_settings(&settings)
+                    {
+                        local.record_error("无法保存观看同步设置", &error.kind().to_string());
+                    }
+                }
+            }
             let history = LocalHistory::open(&api, local.as_ref());
             Ok((settings, settings_error, api, history))
         }
@@ -2471,6 +2513,7 @@ pub fn run(
         let window_prefs = settings.window;
         sponsor::init(&settings.segments, cx);
         cx.set_global(CurrentSettings(settings));
+        watch_sync::init(cx);
         downloads::init(offline_root, cx);
         cx.set_global(settings_view::AppUpdate::default());
         desktop::shell::init(cx);

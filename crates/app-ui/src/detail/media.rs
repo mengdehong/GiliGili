@@ -382,7 +382,9 @@ impl DetailView {
                 super::Progress::Seeking { position, .. } | super::Progress::Dragging(position) => {
                     Duration::try_from_secs_f64(*position).ok()
                 }
-                super::Progress::Following => status.confirmed_position.or(checkpoint.position),
+                super::Progress::Following => {
+                    status.confirmed_position.or_else(|| checkpoint.position())
+                }
             };
             media_core::playback::Start {
                 position,
