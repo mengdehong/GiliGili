@@ -49,7 +49,7 @@ jobs:
 
       - name: Install macOS build tools
         if: runner.os == 'macOS'
-        run: brew install mpv dylibbundler
+        run: brew install mpv dylibbundler uv
 
       - name: Install MinGW and Vulkan loader
         if: runner.os == 'Windows'
