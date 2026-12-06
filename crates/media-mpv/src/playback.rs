@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use libmpv2::{Error as MpvError, Mpv, events::Event, mpv_end_file_reason, mpv_error};
+use libmpv2::{Error as MpvError, Format, Mpv, events::Event, mpv_end_file_reason, mpv_error};
 use media_core::{
     playback::{
         AudioGate, Backend, Buffer, Command, Mode, Options, Phase, PlaybackInfo, Player, Reporter,
@@ -23,7 +23,24 @@ use media_core::{
 use renderer::Renderer;
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(8);
-const STATUS_INTERVAL: Duration = Duration::from_millis(100);
+const POSITION_INTERVAL: Duration = Duration::from_millis(100);
+const STATUS_INTERVAL: Duration = Duration::from_secs(1);
+const SUSPENDED_INTERVAL: Duration = Duration::from_millis(100);
+
+const STATUS_PROPERTIES: &[(&str, Format)] = &[
+    ("eof-reached", Format::Flag),
+    ("pause", Format::Flag),
+    ("paused-for-cache", Format::Flag),
+    ("seeking", Format::Flag),
+    ("seekable", Format::Flag),
+    ("duration", Format::Double),
+    ("speed", Format::Double),
+    ("volume", Format::Double),
+    ("sub-text", Format::String),
+    ("dwidth", Format::Int64),
+    ("dheight", Format::Int64),
+    ("video-out-params/rotate", Format::Int64),
+];
 
 #[derive(Default)]
 pub struct MpvBackend {
@@ -268,6 +285,10 @@ fn run(
     if let Some(trace) = startup_trace {
         trace.mark(StartupStage::MpvConfigured);
     }
+    for (id, &(name, format)) in STATUS_PROPERTIES.iter().enumerate() {
+        mpv.observe_property(name, format, id as u64)
+            .map_err(|error| format!("无法读取播放器状态（{error}）。"))?;
+    }
     let mut renderer = (!audio_only)
         .then(|| {
             Renderer::new(
@@ -454,61 +475,65 @@ fn play_url(
     let mut status = Status::default();
     let started = Instant::now();
     let mut next_status = started;
+    let mut next_position = started;
+    let mut position_sample = PositionSample::default();
     let mut pending_frame = None;
     let mut display_size = None;
     let mut rotation = 0;
     let mut info = None;
     let mut poll_interval = FRAME_INTERVAL;
     while !reporter.is_closed() {
+        let mut status_changed = false;
         match commands.recv_timeout(poll_interval) {
-            Ok(command) => {
-                match command {
-                    Command::Resize(size) => {
-                        geometry.viewport = size;
-                        continue;
-                    }
-                    Command::SetMirror(mirrored) => {
-                        geometry.mirrored = mirrored;
-                        continue;
-                    }
-                    Command::CaptureFrame { frame, reply } => {
-                        let result = renderer
-                            .as_ref()
-                            .ok_or_else(|| "视频画面不可用".to_owned())
-                            .and_then(|renderer| renderer.capture(&frame));
-                        let _ = reply.try_send(result);
-                        continue;
-                    }
-                    Command::SetSuperResolution(mode) => {
-                        if let Some(renderer) = renderer {
-                            renderer.set_super_resolution(mode)?;
-                        }
-                        continue;
-                    }
-                    Command::SetSubtitle { file, revision } => {
-                        subtitle.file = file;
-                        subtitle.revision = revision;
-                        subtitle.error = None;
-                        if stream.loaded() {
-                            subtitle.apply(mpv);
-                        }
-                        continue;
-                    }
-                    _ => {}
+            Ok(command) => match command {
+                Command::Resize(size) => {
+                    geometry.viewport = size;
+                    continue;
                 }
-                stream.command(&command);
-                if matches!(
-                    command,
-                    Command::TogglePause
-                        | Command::SetPaused(_)
-                        | Command::SetSpeed(_)
-                        | Command::Suspend
-                        | Command::Resume { .. }
-                ) {
-                    next_status = Instant::now();
+                Command::SetMirror(mirrored) => {
+                    geometry.mirrored = mirrored;
+                    continue;
                 }
-                control(mpv, command, mute, &mut poll_interval).map_err(stream_error)?;
-            }
+                Command::CaptureFrame { frame, reply } => {
+                    let result = renderer
+                        .as_ref()
+                        .ok_or_else(|| "视频画面不可用".to_owned())
+                        .and_then(|renderer| renderer.capture(&frame));
+                    let _ = reply.try_send(result);
+                    continue;
+                }
+                Command::SetSuperResolution(mode) => {
+                    if let Some(renderer) = renderer {
+                        renderer.set_super_resolution(mode)?;
+                    }
+                    status_changed = true;
+                }
+                Command::SetSubtitle { file, revision } => {
+                    subtitle.file = file;
+                    subtitle.revision = revision;
+                    subtitle.error = None;
+                    if stream.loaded() {
+                        subtitle.apply(mpv);
+                    }
+                    status_changed = true;
+                }
+                command => {
+                    stream.command(&command);
+                    status_changed = matches!(
+                        command,
+                        Command::TogglePause
+                            | Command::SetPaused(_)
+                            | Command::SetSpeed(_)
+                            | Command::SetVolume(_)
+                            | Command::Rotate(_)
+                            | Command::SeekTo { .. }
+                            | Command::Replay { .. }
+                            | Command::Suspend
+                            | Command::Resume { .. }
+                    );
+                    control(mpv, command, mute, &mut poll_interval).map_err(stream_error)?;
+                }
+            },
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 let _ = mpv.command("stop", &[]);
                 return Ok(());
@@ -538,8 +563,15 @@ fn play_url(
                     reconfigured = true;
                 }
                 Event::AudioReconfig | Event::VideoReconfig => reconfigured = true,
-                Event::Seek => stream.observe(StreamEvent::Seeking),
-                Event::PlaybackRestart => stream.observe(StreamEvent::Restarted),
+                Event::Seek => {
+                    stream.observe(StreamEvent::Seeking);
+                    status_changed = true;
+                }
+                Event::PlaybackRestart => {
+                    stream.observe(StreamEvent::Restarted);
+                    status_changed = true;
+                }
+                Event::PropertyChange { .. } | Event::QueueOverflow => status_changed = true,
                 Event::EndFile(reason) => stream
                     .end(reason == mpv_end_file_reason::Stop)
                     .map_err(|error| error.to_string())?,
@@ -549,7 +581,7 @@ fn play_url(
         }
 
         let now = Instant::now();
-        if stream.loaded() && (reconfigured || now >= next_status) {
+        if stream.loaded() && (reconfigured || status_changed || now >= next_status) {
             display_size = dimensions(mpv, "dwidth", "dheight");
             rotation = mpv
                 .get_property::<i64>("video-out-params/rotate")
@@ -589,31 +621,46 @@ fn play_url(
                 return Err(error.to_string().into());
             }
         };
-        let status_update = if stream.should_report(now >= next_status) {
-            next_status = now + STATUS_INTERVAL;
-            let (mut current, mut sample, observed_at) = read_status(mpv);
-            current.display_size = display_size.map(|[width, height]| {
-                if matches!(rotation, 90 | 270) {
-                    [height, width]
-                } else {
-                    [width, height]
-                }
-            });
-            current.info = info.clone();
-            current.subtitle_revision = subtitle.revision;
-            current.subtitle_error = subtitle.error.clone();
-            if subtitle.file.is_some() && subtitle.error.is_none() {
-                current.subtitle_text = mpv
-                    .get_property::<String>("sub-text")
-                    .ok()
+        let refresh_status =
+            trace_to_release.is_some() || status_changed || reconfigured || now >= next_status;
+        let status_update = if stream.should_report(refresh_status || now >= next_position) {
+            next_position = now + POSITION_INTERVAL;
+            let mut current = status.clone();
+            if refresh_status {
+                next_status = now + STATUS_INTERVAL;
+                read_status(mpv, &mut current, &mut position_sample);
+                current.display_size = display_size.map(|[width, height]| {
+                    if matches!(rotation, 90 | 270) {
+                        [height, width]
+                    } else {
+                        [width, height]
+                    }
+                });
+                current.info = info.clone();
+                current.subtitle_revision = subtitle.revision;
+                current.subtitle_error = subtitle.error.clone();
+                current.subtitle_text = (subtitle.file.is_some() && subtitle.error.is_none())
+                    .then(|| mpv.get_property::<String>("sub-text").ok())
+                    .flatten()
                     .filter(|text| !text.trim().is_empty());
+                if let Some(renderer) = renderer {
+                    current.super_resolution = renderer.super_resolution();
+                    current.supports_super_resolution = renderer.supports_super_resolution();
+                }
             }
-            if let Some(renderer) = renderer {
-                current.super_resolution = renderer.super_resolution();
-                current.supports_super_resolution = renderer.supports_super_resolution();
-            }
-            sample.seeking = mpv.get_property::<bool>("seeking").ok();
-            stream.update_status(&mut current, sample, observed_at);
+            let position = mpv
+                .get_property::<f64>("time-pos")
+                .ok()
+                .filter(|value| value.is_finite() && *value >= 0.);
+            let observed_at = Instant::now();
+            stream.update_status(
+                &mut current,
+                PositionSample {
+                    position,
+                    ..position_sample
+                },
+                observed_at,
+            );
             (status != current).then(|| {
                 status = current;
                 status.clone()
@@ -634,7 +681,7 @@ fn play_url(
     Ok(())
 }
 
-fn read_status(mpv: &Mpv) -> (Status, PositionSample, Instant) {
+fn read_status(mpv: &Mpv, status: &mut Status, sample: &mut PositionSample) {
     let flag = |name| mpv.get_property::<bool>(name).unwrap_or_default();
     let seconds = |name| {
         mpv.get_property::<f64>(name)
@@ -642,29 +689,17 @@ fn read_status(mpv: &Mpv) -> (Status, PositionSample, Instant) {
             .filter(|value| value.is_finite() && *value > 0.0)
             .unwrap_or_default()
     };
-    let position = mpv
-        .get_property::<f64>("time-pos")
+    sample.ended = flag("eof-reached");
+    sample.paused = flag("pause");
+    sample.buffering = flag("paused-for-cache");
+    sample.duration = seconds("duration");
+    sample.seeking = mpv.get_property::<bool>("seeking").ok();
+    status.seekable = flag("seekable");
+    status.speed = seconds("speed").max(0.01);
+    status.volume = mpv
+        .get_property::<f64>("volume")
         .ok()
-        .filter(|value| value.is_finite() && *value >= 0.);
-    let observed_at = Instant::now();
-    let sample = PositionSample {
-        ended: flag("eof-reached"),
-        paused: flag("pause"),
-        buffering: flag("paused-for-cache"),
-        position,
-        duration: seconds("duration"),
-        seeking: None,
-    };
-    let status = Status {
-        seekable: flag("seekable"),
-        speed: seconds("speed").max(0.01),
-        volume: mpv
-            .get_property::<f64>("volume")
-            .ok()
-            .map(|volume| volume.round() as u16),
-        ..Status::default()
-    };
-    (status, sample, observed_at)
+        .map(|volume| volume.round() as u16);
 }
 
 fn dimensions(mpv: &Mpv, width: &str, height: &str) -> Option<[u32; 2]> {
@@ -778,7 +813,7 @@ fn control(
         Command::TogglePause => mpv.command("cycle", &["pause"]),
         Command::SetPaused(paused) => mpv.set_property("pause", paused),
         Command::Suspend => {
-            *poll_interval = STATUS_INTERVAL;
+            *poll_interval = SUSPENDED_INTERVAL;
             mpv.set_property("pause", true)
         }
         Command::Resume { paused } => {

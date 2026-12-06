@@ -1,9 +1,9 @@
 use gpui_kit::{
-    Anchor, Bounds, Context, Div, FocusHandle, KeyDownEvent, Pixels, ScrollHandle, SharedString,
-    Window,
+    Anchor, App, Bounds, Context, Div, FocusHandle, KeyDownEvent, Pixels, ScrollHandle,
+    SharedString, WeakEntity, Window,
     base::{ElementExt, actions::Cancel},
     component::{
-        ActiveTheme, Disableable, Icon, Selectable,
+        Disableable, Icon, Selectable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         kbd::Kbd,
         popover::Popover,
@@ -27,7 +27,10 @@ use crate::{
     },
 };
 
-use super::{DetailView, Progress};
+use super::{
+    DetailView, Playback,
+    progress::{ProgressViews, STRIP_INSET},
+};
 
 mod speed;
 mod tools;
@@ -132,6 +135,55 @@ impl ControlPanel {
     }
 }
 
+pub(super) struct ControlStrip {
+    owner: WeakEntity<DetailView>,
+    fullscreen: bool,
+    pub(super) width: f32,
+    pub(super) visible: bool,
+    pub(super) progress: ProgressViews,
+}
+
+impl ControlStrip {
+    pub(super) fn new(
+        owner: WeakEntity<DetailView>,
+        fullscreen: bool,
+        slider: &gpui_kit::Entity<gpui_kit::base::slider::SliderState>,
+        focus: &FocusHandle,
+        cx: &mut App,
+    ) -> Self {
+        Self {
+            owner,
+            fullscreen,
+            width: 0.,
+            visible: true,
+            progress: ProgressViews::new(slider, focus, cx),
+        }
+    }
+}
+
+impl Render for ControlStrip {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.owner
+            .update(cx, |detail, cx| {
+                let active = match &detail.playback {
+                    Playback::Active { status, .. } => Some(status),
+                    _ => None,
+                };
+                detail
+                    .controls(
+                        active,
+                        &self.progress,
+                        self.width,
+                        self.fullscreen,
+                        window,
+                        cx,
+                    )
+                    .when(!self.fullscreen && !self.visible, |strip| strip.opacity(0.))
+            })
+            .unwrap_or_else(|_| div())
+    }
+}
+
 impl DetailView {
     pub(super) fn poster_play(&self, hint: Option<String>, cx: &Context<Self>) -> Div {
         let label = hint.as_deref().unwrap_or("播放视频").to_owned();
@@ -200,19 +252,18 @@ impl DetailView {
         }
     }
 
-    pub(super) fn controls(
+    fn controls(
         &self,
-        active: Option<(&Status, &Progress)>,
+        active: Option<&Status>,
+        progress: &ProgressViews,
         width: f32,
         fullscreen: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let idle = Status::default();
-        let (status, position) = active.map_or((&idle, 0.), |(status, progress)| {
-            (status, progress.position(status.position))
-        });
-        let (icon, label) = match active.map(|(status, _)| &status.phase) {
+        let status = active.unwrap_or(&idle);
+        let (icon, label) = match active.map(|status| &status.phase) {
             Some(Phase::Loading | Phase::Playing | Phase::Buffering) => ("pause", "暂停"),
             Some(Phase::Ended) => ("play", "重播"),
             _ => ("play", "播放"),
@@ -235,7 +286,7 @@ impl DetailView {
             (danmaku, None)
         };
         player::strip(self.controls_height(width), fullscreen)
-            .px(px(12.))
+            .px(px(STRIP_INSET))
             .when_some(strip_bounds, |strip, measured| {
                 strip.on_prepaint(move |bounds, window, cx| {
                     let changed =
@@ -246,7 +297,7 @@ impl DetailView {
                 })
             })
             .when(stacked, |strip| strip.pb_1())
-            .child(self.timeline(status, window, cx))
+            .child(self.timeline(status, progress, cx))
             .child(
                 player::control_row()
                     .child(
@@ -264,18 +315,7 @@ impl DetailView {
                                     cx.listener(|view, _, window, cx| view.toggle(window, cx)),
                                 ),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .font_family(cx.theme().mono_font_family.clone())
-                                    .line_height(px(16.))
-                                    .whitespace_nowrap()
-                                    .child(format!(
-                                        "{} / {}",
-                                        display_time(position, status.duration),
-                                        display_time(status.duration, status.duration)
-                                    )),
-                            ),
+                            .child(progress.time.clone()),
                     )
                     .children(middle.map(|toolbar| toolbar.flex_1()))
                     .child(
@@ -291,7 +331,7 @@ impl DetailView {
                             )
                             .child(self.volume_menu(popup_width, cx))
                             .child(self.tools_menu(
-                                active.map(|(status, _)| status),
+                                active,
                                 fullscreen,
                                 theater_available,
                                 popup_width,
@@ -732,19 +772,5 @@ impl DetailView {
             shortcut.and_then(|shortcut| self.shortcut_label(shortcut, cx)),
             |button, key| button.child(Kbd::label(key)),
         )
-    }
-}
-
-fn display_time(seconds: f64, duration: f64) -> String {
-    let seconds = seconds.max(0.) as u64;
-    if duration >= 3600. {
-        format!(
-            "{}:{:02}:{:02}",
-            seconds / 3600,
-            seconds / 60 % 60,
-            seconds % 60
-        )
-    } else {
-        format!("{:02}:{:02}", seconds / 60, seconds % 60)
     }
 }

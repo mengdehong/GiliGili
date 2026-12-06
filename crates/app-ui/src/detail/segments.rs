@@ -416,7 +416,7 @@ impl DetailView {
             .any(|behavior| matches!(behavior, Behavior::Skip(_)))
     }
 
-    fn manual_segment(&self) -> Option<Behavior> {
+    pub(super) fn manual_segment(&self) -> Option<Behavior> {
         self.manual_segments().next()
     }
 

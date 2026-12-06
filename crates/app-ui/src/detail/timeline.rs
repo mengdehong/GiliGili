@@ -2,16 +2,14 @@ use std::{io::Cursor, num::NonZeroU64, sync::Arc};
 
 use gpui_kit::{
     Bounds, Context, Corners, DispatchPhase, Div, HitboxBehavior, IntoElement, MouseExitEvent,
-    MouseMoveEvent, PathBuilder, Pixels, RenderImage, Window,
-    base::slider::{Slider, SliderIndicator, SliderThumb, SliderTrack},
-    canvas,
+    MouseMoveEvent, PathBuilder, Pixels, RenderImage, canvas,
     component::{
         button::Button,
         menu::{DropdownMenu, PopupMenuItem},
     },
     div, fill, point,
     prelude::*,
-    px, relative, rgb, size,
+    px, rgb, size,
 };
 use image::{ImageReader, Limits, imageops::FilterType};
 use smallvec::smallvec;
@@ -25,6 +23,8 @@ use app_core::{
 };
 
 use media_core::playback::Status;
+
+use super::progress::ProgressViews;
 
 use super::{DetailView, Playback, timestamp};
 
@@ -204,64 +204,15 @@ impl DetailView {
         }));
     }
 
-    pub(super) fn timeline(&self, status: &Status, window: &Window, cx: &Context<Self>) -> Div {
+    pub(super) fn timeline(
+        &self,
+        status: &Status,
+        progress: &ProgressViews,
+        cx: &Context<Self>,
+    ) -> Div {
         let duration = status.duration;
         use crate::ui::theme::player as color;
         let accent = rgb(self.palette.player().accent);
-        let disabled = duration <= 0. || !status.seekable;
-        let percent = self.slider.read(cx).percentage().end.clamp(0., 1.);
-        let focused = self.progress_focus.is_focused(window);
-        let slider = Slider::new(&self.slider)
-            .accessibility_label("播放进度")
-            .track_focus(&self.progress_focus.clone().tab_stop(!disabled || focused))
-            .disabled(disabled)
-            .h(px(24.))
-            .w_full()
-            .child(
-                SliderTrack::new(&self.slider)
-                    .disabled(disabled)
-                    .h_full()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .child(
-                        SliderIndicator::new(&self.slider)
-                            .relative()
-                            .w_full()
-                            .h(px(4.))
-                            .rounded(px(2.))
-                            .bg(rgb(color::TRACK))
-                            .child(
-                                div()
-                                    .w(relative(percent))
-                                    .h_full()
-                                    .rounded(px(2.))
-                                    .bg(accent),
-                            )
-                            .when(!disabled, |track| {
-                                track.child(
-                                    SliderThumb::new(&self.slider)
-                                        .absolute()
-                                        .left(relative(percent))
-                                        .top(px(-3.))
-                                        .ml(px(-5.))
-                                        .size(px(10.))
-                                        .rounded_full()
-                                        .bg(accent)
-                                        .when(focused, |thumb| {
-                                            thumb.child(
-                                                div()
-                                                    .absolute()
-                                                    .inset(px(-3.))
-                                                    .rounded_full()
-                                                    .border_1()
-                                                    .border_color(rgb(color::INK)),
-                                            )
-                                        }),
-                                )
-                            }),
-                    ),
-            );
         let view = cx.weak_entity();
         let cursor = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -382,7 +333,7 @@ impl DetailView {
                     )
                 },
             )
-            .child(slider)
+            .child(progress.track.clone())
             .children(
                 self.control_menu
                     .active()

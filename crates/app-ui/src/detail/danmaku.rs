@@ -540,6 +540,19 @@ impl DetailView {
         self.danmaku.index_request = Some(task);
     }
 
+    pub(super) fn refresh_playback_danmaku(&mut self, cx: &mut Context<Self>) -> bool {
+        let Playback::Active { status, .. } = &self.playback else {
+            return false;
+        };
+        let clock = status.danmaku_clock;
+        let page = self.danmaku.timeline_page;
+        self.update_danmaku(cx);
+        self.danmaku
+            .overlay
+            .update(cx, |overlay, cx| overlay.set_video_clock(clock, cx));
+        page != self.danmaku.timeline_page
+    }
+
     pub(super) fn update_danmaku(&mut self, cx: &mut Context<Self>) {
         if !self.danmaku.prefs.enabled || self.danmaku.has_closed_danmaku() {
             return;
@@ -721,7 +734,6 @@ impl DetailView {
                 cues: state.cues.clone(),
                 style: state.style(fullscreen),
                 timeline: Timeline::Video {
-                    clock: status.danmaku_clock,
                     seek_revision: status.seek_revision,
                     interaction,
                     mask: state.avoid_subjects().then(|| VideoMask {
