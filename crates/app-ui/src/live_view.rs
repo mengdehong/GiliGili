@@ -25,6 +25,7 @@ use crate::playback::{VideoFrame, update_in_owner_window};
 use crate::{
     CurrentSettings,
     account_view::AccountChanges,
+    background_playback::{Departure, MiniPlayerToggle, PlaybackSurface, Presentation},
     media_session::{self, Command as MediaCommand, MenuAction, MenuControls, TrackCommand},
     preferences::media::{CdnChoice, CdnKind, MediaChange, MediaPrefs},
     shutdown,
@@ -111,7 +112,7 @@ enum ToolPage {
 
 pub struct LiveView {
     room: NonZeroU64,
-    page_visible: bool,
+    surface: PlaybackSurface,
     info: Option<LiveRoomInfo>,
     anchor: Option<Anchor>,
     state: State,
@@ -195,7 +196,7 @@ impl LiveView {
         ];
         Self {
             room,
-            page_visible: false,
+            surface: PlaybackSurface::Hidden,
             info: None,
             anchor: None,
             state: State::Idle,
@@ -246,7 +247,7 @@ impl LiveView {
     }
 
     pub fn activate(&mut self, prefs: MediaPrefs, window: &mut Window, cx: &mut Context<Self>) {
-        self.page_visible = true;
+        self.surface = PlaybackSurface::Page;
         self.prefs = prefs;
         self.accounts = LiveAccounts::current(cx);
         self.volume.sync_slider(self.prefs.volume, window, cx);
@@ -260,18 +261,34 @@ impl LiveView {
         }
     }
 
-    pub fn deactivate(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.page_visible = false;
-        if self.player_window.in_pip()
-            || self.audio_only && matches!(self.state, State::Loading { .. } | State::Active(_))
-        {
+    pub(crate) fn deactivate(
+        &mut self,
+        departure: Departure,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Presentation> {
+        let active = matches!(self.state, State::Loading { .. } | State::Active(_));
+        let presentation = departure.presentation(
+            self.player_window.in_pip() || self.audio_only && active,
+            active,
+        );
+        self.surface = PlaybackSurface::on_departure(presentation);
+        if let Some(presentation) = presentation {
             self.player_focus_lost();
             self.close_control_panel();
             self.hide_overlay(cx);
-            return true;
+            if presentation == Presentation::Embedded {
+                self.fullscreen = None;
+                self.fullscreen_focus = None;
+                self.fullscreen_chat = false;
+                self.controls_locked = false;
+                self.controls_hovered = false;
+                self.sync_pip_menu(window, cx);
+            }
+        } else {
+            self.stop(Some(window), cx);
         }
-        self.stop(Some(window), cx);
-        false
+        presentation
     }
 
     pub fn accounts_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -313,6 +330,9 @@ impl LiveView {
     }
 
     pub fn stop(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.surface == PlaybackSurface::Embedded {
+            self.surface = PlaybackSurface::Hidden;
+        }
         self.player_window.remove(cx);
         self.fullscreen = None;
         self.controls_locked = false;
@@ -362,6 +382,23 @@ impl LiveView {
 
     fn close_control_panel(&mut self) -> bool {
         self.control_menu.close().is_some()
+    }
+
+    fn mini_player_toggle(&self) -> Option<MiniPlayerToggle> {
+        let active = self.active()?;
+        if active.paused {
+            Some(MiniPlayerToggle::Resume)
+        } else if matches!(active.status.phase, Phase::Playing | Phase::Buffering) {
+            Some(MiniPlayerToggle::Pause)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn toggle_mini_player(&mut self, cx: &mut Context<Self>) {
+        if self.mini_player_toggle().is_some() {
+            self.toggle_pause(cx);
+        }
     }
 
     fn toggle_pause(&mut self, cx: &mut Context<Self>) {
@@ -662,7 +699,10 @@ impl LiveView {
     }
 
     fn can_open_pip(&self, window: &Window) -> bool {
-        !self.audio_only && !self.player_window.in_pip() && !self.is_player_fullscreen(window)
+        !self.audio_only
+            && self.surface != PlaybackSurface::Embedded
+            && !self.player_window.in_pip()
+            && !self.is_player_fullscreen(window)
     }
 
     fn menu_pip(&self, window: &Window, cx: &App) -> Option<bool> {

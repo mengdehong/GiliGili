@@ -45,7 +45,7 @@ impl MainView {
             }
             return;
         }
-        if matches || !window.is_window_active() {
+        if matches || !window.is_window_active() || self.embedded_player().is_some() {
             return;
         }
         self.stop_feed_preview(window, cx);

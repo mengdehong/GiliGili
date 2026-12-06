@@ -1,5 +1,6 @@
 use crate::{
-    playback::render_frame,
+    background_playback::{MiniPlayerContent, MiniPlayerToggle, PlaybackSurface},
+    playback::{FrameOutput, render_frame},
     shortcuts::Shortcut,
     ui::{
         self,
@@ -39,6 +40,7 @@ impl DetailView {
 
     pub(super) fn enter_pip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.player_window.in_pip()
+            || self.surface == PlaybackSurface::Embedded
             || self.is_player_fullscreen(window)
             || !matches!(self.playback, Playback::Active { .. })
         {
@@ -61,6 +63,86 @@ impl DetailView {
     pub(super) fn stop_player_window(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
         self.player_window.reset(window, cx);
     }
+
+    pub(crate) fn mini_player(
+        &self,
+        available: [f32; 2],
+        window: &Window,
+        cx: &App,
+    ) -> MiniPlayerContent {
+        let notice = match &self.playback {
+            Playback::Idle if self.play_on_load => Some("正在加载视频…"),
+            Playback::Resolving => Some("正在加载视频…"),
+            Playback::Active { .. } if self.interaction_waiting() => Some("返回播放页继续互动"),
+            Playback::Active { status, .. } => match status.phase {
+                Phase::Loading => Some("正在加载视频…"),
+                Phase::Buffering => Some("正在缓冲…"),
+                Phase::Ended => Some("播放已结束"),
+                Phase::Failed(_) => Some("无法播放视频"),
+                Phase::Paused if self.media.audio_only => Some("音频已暂停"),
+                Phase::Playing if self.media.audio_only => Some("正在播放音频"),
+                _ => None,
+            },
+            Playback::Failed { .. } => Some("无法播放视频"),
+            _ => None,
+        };
+        MiniPlayerContent {
+            stage: self.compact_stage(available, FrameOutput::Window(window), cx),
+            notice,
+            playback: self.mini_player_toggle(),
+        }
+    }
+
+    fn mini_player_toggle(&self) -> Option<MiniPlayerToggle> {
+        if self.interaction_waiting() {
+            return None;
+        }
+        match &self.playback {
+            Playback::Active { status, .. } => match status.phase {
+                Phase::Paused => Some(MiniPlayerToggle::Resume),
+                Phase::Playing | Phase::Buffering => Some(MiniPlayerToggle::Pause),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub(crate) fn toggle_mini_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mini_player_toggle().is_some() {
+            self.toggle(window, cx);
+        }
+    }
+
+    fn compact_stage(&self, available: [f32; 2], output: FrameOutput<'_>, cx: &App) -> Div {
+        let Playback::Active {
+            player,
+            status,
+            progress,
+            ..
+        } = &self.playback
+        else {
+            return div().size_full();
+        };
+        let (frame, picture) = render_frame(
+            player.as_ref(),
+            self.video_options().fit,
+            status.display_size,
+            &self.frame,
+            available,
+            output,
+        );
+        div()
+            .size_full()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(frame)
+            .children(
+                self.danmaku_overlay(status, progress, false, picture, None, cx)
+                    .map(|overlay| div().absolute().inset_0().child(overlay)),
+            )
+    }
 }
 
 impl PipSource for DetailView {
@@ -81,7 +163,7 @@ impl PipSource for DetailView {
     }
 
     fn playback_page_visible(&self) -> bool {
-        self.page_visible
+        self.surface == PlaybackSurface::Page
     }
 
     fn pip_focus(&self) -> &FocusHandle {
@@ -100,40 +182,10 @@ impl PipSource for DetailView {
     }
 
     fn pip_content(&self, available: [f32; 2], window: &mut Window, cx: &App) -> PipContent {
-        let Playback::Active {
-            player,
-            status,
-            progress,
-            ..
-        } = &self.playback
-        else {
-            return PipContent {
-                stage: div(),
-                controls: PipControls::Video { paused: false },
-            };
-        };
-        let (frame, picture) = render_frame(
-            player.as_ref(),
-            self.video_options().fit,
-            status.display_size,
-            &self.frame,
-            available,
-            self.player_window.pip_output(window),
-        );
         PipContent {
-            stage: div()
-                .size_full()
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(frame)
-                .children(
-                    self.danmaku_overlay(status, progress, false, picture, None, cx)
-                        .map(|overlay| div().absolute().inset_0().child(overlay)),
-                ),
+            stage: self.compact_stage(available, self.player_window.pip_output(window), cx),
             controls: PipControls::Video {
-                paused: matches!(status.phase, Phase::Paused | Phase::Ended),
+                paused: matches!(&self.playback, Playback::Active { status, .. } if matches!(status.phase, Phase::Paused | Phase::Ended)),
             },
         }
     }

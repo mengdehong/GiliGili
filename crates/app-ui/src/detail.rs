@@ -58,6 +58,7 @@ use crate::playback::{FrameOutput, VideoFrame, render_frame, update_in_owner_win
 
 use crate::{
     Incognito, LocalHistory, OpenContentLink,
+    background_playback::{Departure, PlaybackSurface, Presentation},
     comments::CommentsView,
     content_links,
     download_panel::DownloadPanel,
@@ -142,7 +143,7 @@ struct RestartPlayback {
 }
 
 pub(crate) enum Deactivation {
-    Background,
+    Continued(Presentation),
     Buffered,
     Stopped,
 }
@@ -367,7 +368,7 @@ impl DetailSource {
 pub struct DetailView {
     api: Application,
     source: DetailSource,
-    page_visible: bool,
+    surface: PlaybackSurface,
     card: Option<VideoCard>,
     focus: FocusHandle,
     interaction_anchor: ScrollAnchor,
@@ -594,7 +595,7 @@ impl DetailView {
         let mut view = Self {
             api: crate::application(cx),
             source,
-            page_visible: true,
+            surface: PlaybackSurface::Page,
             card,
             focus,
             interaction_anchor: ScrollAnchor::for_handle(scroll.clone()),
@@ -835,8 +836,9 @@ impl DetailView {
                 } => retry,
                 _ => start,
             };
-            self.fullscreen.pending = self.page_visible && self.options.enter_fullscreen;
-            if self.page_visible {
+            self.fullscreen.pending =
+                self.surface == PlaybackSurface::Page && self.options.enter_fullscreen;
+            if self.surface == PlaybackSurface::Page {
                 window.focus(&self.focus, cx);
             }
             self.start_player(source, title, start, window, cx);
@@ -918,12 +920,14 @@ impl DetailView {
         self.cancel_player_input(cx);
         self.volume.reset_input();
         self.paused_while_hidden = false;
-        self.fullscreen.pending =
-            self.page_visible && self.options.enter_fullscreen && !self.media.audio_only;
+        self.fullscreen.pending = self.surface == PlaybackSurface::Page
+            && self.options.enter_fullscreen
+            && !self.media.audio_only;
         self.cancel_segment_preview();
         self.release_segment_effects();
         self.playback = Playback::Resolving;
-        if self.page_visible && !crate::ui::player::input::editing_input(window) {
+        if self.surface == PlaybackSurface::Page && !crate::ui::player::input::editing_input(window)
+        {
             window.focus(&self.focus, cx);
         }
         self.frame
@@ -1167,7 +1171,7 @@ impl DetailView {
     }
 
     fn theater_available(&self, window: &Window) -> bool {
-        self.page_visible
+        self.surface == PlaybackSurface::Page
             && !self.is_player_fullscreen(window)
             && !self.media.audio_only
             && !self.player_window.in_pip()
@@ -1216,7 +1220,7 @@ impl DetailView {
     }
 
     pub fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.page_visible = true;
+        self.surface = PlaybackSurface::Page;
         self.refresh_settings(cx);
         self.refresh_options(cx);
         self.refresh_video_relation(cx);
@@ -1273,21 +1277,34 @@ impl DetailView {
 
     pub(crate) fn deactivate(
         &mut self,
+        departure: Departure,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Deactivation {
-        self.page_visible = false;
+        let active = matches!(self.playback, Playback::Resolving | Playback::Active { .. });
+        let embeddable = match &self.playback {
+            Playback::Resolving => true,
+            Playback::Active { status, .. } => {
+                !matches!(status.phase, Phase::Ended | Phase::Failed(_))
+            }
+            _ => false,
+        };
+        let presentation = departure.presentation(
+            self.player_window.in_pip() || self.media.audio_only && active,
+            embeddable && !self.previewing_segment(),
+        );
+        self.surface = PlaybackSurface::on_departure(presentation);
         self.close_control_panel();
         self.sync_online_viewers(false, cx);
-        if self.player_window.in_pip()
-            || self.media.audio_only
-                && matches!(self.playback, Playback::Resolving | Playback::Active { .. })
-        {
+        if let Some(presentation) = presentation {
             self.cancel_player_input(cx);
             self.fullscreen = Fullscreen::default();
             self.hint.clear();
             self.sync_menu_controls(window, cx);
-            return Deactivation::Background;
+            if presentation == Presentation::Embedded {
+                self.end_cast(cx);
+            }
+            return Deactivation::Continued(presentation);
         }
         let selection = match &self.detail {
             Load::Ready(video) => video.start.as_ref().ok().copied(),
@@ -1366,7 +1383,12 @@ impl DetailView {
         }
     }
 
-    pub fn stop(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    pub(crate) fn stop_background(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.surface = PlaybackSurface::Hidden;
+        self.stop(window, cx);
+    }
+
+    pub(crate) fn stop(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.detach_player_surface(window.as_deref(), cx);
         self.episode_queue.cancel_related();
         self.interaction = InteractiveState::default();
@@ -1744,9 +1766,12 @@ impl DetailView {
         let video = !self.media.audio_only;
         MenuControls {
             muted: self.player_volume().level == 0,
-            pip: self
-                .player_window
-                .menu_state(video && frame_ready && !self.is_player_fullscreen(window)),
+            pip: self.player_window.menu_state(
+                video
+                    && frame_ready
+                    && self.surface != PlaybackSurface::Embedded
+                    && !self.is_player_fullscreen(window),
+            ),
             danmaku: (self.source.video_link().is_some() && video)
                 .then_some(self.danmaku.is_enabled()),
             captions: self.captions_menu_state(),
@@ -1761,7 +1786,9 @@ impl DetailView {
             video: video.then(|| media_session::VideoMenuControls {
                 theater: self.theater_available(window).then_some(self.theater),
                 screenshot: frame_ready,
-                stats: self.page_visible && !in_pip && !self.controls_locked(window),
+                stats: self.surface == PlaybackSurface::Page
+                    && !in_pip
+                    && !self.controls_locked(window),
             }),
         }
     }

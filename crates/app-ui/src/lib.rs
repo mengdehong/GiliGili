@@ -1,6 +1,7 @@
 use media_core::playlist::Playlist;
 mod account_view;
 mod article_view;
+mod background_playback;
 mod browse_nav;
 mod browser;
 mod comments;
@@ -72,6 +73,7 @@ use app_core::{
     pgc::Season,
 };
 use article_view::{ArticleEvent, ArticleView};
+use background_playback::{BackgroundPlayback, Departure};
 use comments::CommentsView;
 use content::HomeFeeds;
 use detail::{DanmakuPreferences, DetailView, OpenRelated, SearchText, SeasonEvent};
@@ -329,8 +331,6 @@ struct WindowStartup {
     route: StartupRoute,
 }
 
-struct BackgroundPlayback(Route);
-
 struct MainView {
     focus: FocusHandle,
     grid_focus: FocusHandle,
@@ -422,20 +422,24 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> Self {
         let settings = cx.global::<CurrentSettings>().0.clone();
-        let shared_settings = cx.observe_global::<CurrentSettings>(|view, cx| {
-            let settings = &cx.global::<CurrentSettings>().0;
-            if view.settings.webdav.prefs != settings.webdav.prefs {
-                view.data_settings.clear_webdav_check();
-            }
-            view.danmaku_rule_editor
-                .discard_stale(&settings.danmaku.rules);
-            view.settings = settings.clone();
-            view.sync_recommendations(false, cx);
-            view.messages.update(cx, |messages, cx| {
-                messages.set_preferences(view.settings.messages, cx)
+        let shared_settings =
+            cx.observe_global_in::<CurrentSettings>(window, |view, window, cx| {
+                let settings = &cx.global::<CurrentSettings>().0;
+                if view.settings.webdav.prefs != settings.webdav.prefs {
+                    view.data_settings.clear_webdav_check();
+                }
+                view.danmaku_rule_editor
+                    .discard_stale(&settings.danmaku.rules);
+                view.settings = settings.clone();
+                if !view.settings.media.home_mini_player {
+                    view.close_embedded_player(window, cx);
+                }
+                view.sync_recommendations(false, cx);
+                view.messages.update(cx, |messages, cx| {
+                    messages.set_preferences(view.settings.messages, cx)
+                });
+                cx.notify();
             });
-            cx.notify();
-        });
         let focus = cx.focus_handle();
         let live_input = cx.new(|cx| InputState::new(window, cx).placeholder("直播间号或直播链接"));
         let live_input_events =
@@ -861,7 +865,8 @@ impl MainView {
             Page::Mine(tab) => mine::MineSubpage::default_for(tab).map(Subpage::Mine),
             _ => None,
         });
-        self.leave_current(window, cx);
+        let departure = Departure::to_page(page, self.settings.media.home_mini_player);
+        self.leave_current_for(departure, window, cx);
         let cached = match (page, self.history.current()) {
             (Page::Settings(_), Route::List(Page::Settings(_), state)) => Some(state.clone()),
             _ => self.history.retained_page(page).cloned(),
@@ -1460,10 +1465,20 @@ impl MainView {
     }
 
     fn leave_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_current_for(Departure::Other, window, cx);
+    }
+
+    fn leave_current_for(
+        &mut self,
+        departure: Departure,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.remember_current_subpage(cx);
         self.shortcut_editor.cancel_capture();
         self.settings.scale = cx.global::<CurrentSettings>().0.scale;
         self.cancel_browse_resize();
+        self.cancel_mini_player_resize();
         self.clear_history_swipe_for_page_change(cx);
         self.cover_press.take();
         self.stop_feed_preview(window, cx);
@@ -1479,24 +1494,27 @@ impl MainView {
                 if let Some(sample) = view.read(cx).cdn_sample() {
                     self.cdn_settings.sample(sample);
                 }
-                match view.update(cx, |view, cx| view.deactivate(window, cx)) {
-                    detail::Deactivation::Background => true,
+                match view.update(cx, |view, cx| view.deactivate(departure, window, cx)) {
+                    detail::Deactivation::Continued(presentation) => Some(presentation),
                     detail::Deactivation::Buffered => {
                         let buffered = view.downgrade();
                         self.release_buffered_detail(Some(window), cx);
                         self.buffered_detail = Some(buffered);
-                        false
+                        None
                     }
-                    detail::Deactivation::Stopped => false,
+                    detail::Deactivation::Stopped => None,
                 }
             }
-            Route::Live { view, .. } => view.update(cx, |view, cx| view.deactivate(window, cx)),
-            _ => false,
+            Route::Live { view, .. } => {
+                view.update(cx, |view, cx| view.deactivate(departure, window, cx))
+            }
+            _ => None,
         };
-        if background {
+        if let Some(presentation) = background {
             let route = self.history.current().clone();
             self.stop_background_playback(Some(window), cx);
-            self.background_playback = Some(BackgroundPlayback(route));
+            self.background_playback =
+                Some(BackgroundPlayback::new(route, presentation, window, cx));
         }
         if window.is_fullscreen()
             && matches!(
@@ -1514,14 +1532,16 @@ impl MainView {
             _ => self
                 .background_playback
                 .as_ref()
-                .map(|playback| &playback.0),
+                .map(|playback| &playback.route),
         }
     }
 
     fn stop_background_playback(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        if let Some(BackgroundPlayback(route)) = self.background_playback.take() {
-            match route {
-                Route::Detail { view, .. } => view.update(cx, |view, cx| view.stop(window, cx)),
+        if let Some(playback) = self.background_playback.take() {
+            match playback.route {
+                Route::Detail { view, .. } => {
+                    view.update(cx, |view, cx| view.stop_background(window, cx))
+                }
                 Route::Live { view, .. } => view.update(cx, |view, cx| view.stop(window, cx)),
                 _ => unreachable!(),
             }
@@ -1612,7 +1632,8 @@ impl MainView {
                 if !visibility.is_visible() {
                     view.cancel_sidebar_drag(cx);
                     view.cancel_history_swipe(cx);
-                    if view.cancel_browse_resize() {
+                    let mini_player_resize_cancelled = view.cancel_mini_player_resize();
+                    if view.cancel_browse_resize() || mini_player_resize_cancelled {
                         cx.notify();
                     }
                     view.stop_feed_preview(window, cx);
@@ -1625,6 +1646,7 @@ impl MainView {
                     view.cancel_sidebar_drag(cx);
                     view.cancel_history_swipe(cx);
                     view.cancel_browse_resize();
+                    view.cancel_mini_player_resize();
                     view.stop_feed_preview(window, cx);
                     return;
                 }
@@ -1647,7 +1669,10 @@ impl MainView {
     }
 
     pub(crate) fn visibility_changed(&self, visibility: WindowVisibility, cx: &mut Context<Self>) {
-        match self.history.current() {
+        let route = self
+            .embedded_player()
+            .map_or_else(|| self.history.current(), |playback| &playback.route);
+        match route {
             Route::Detail { view, .. } => {
                 view.update(cx, |detail, cx| detail.visibility_changed(visibility, cx))
             }
@@ -1690,13 +1715,21 @@ impl MainView {
         {
             self.buffered_detail = None;
         }
-        self.leave_current(window, cx);
+        let departure = match target {
+            Route::List(page, _) => Departure::to_page(*page, self.settings.media.home_mini_player),
+            _ => Departure::Other,
+        };
+        self.leave_current_for(departure, window, cx);
         self.history.travel(direction);
         self.show_current(window, cx);
     }
 
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cover_press.take();
+        if self.cancel_mini_player_resize() {
+            cx.notify();
+            return;
+        }
         if self.browse_resize.pressed() {
             self.cancel_browse_resize();
             cx.notify();
@@ -1730,8 +1763,8 @@ impl MainView {
         if let Some(tab @ (Subpage::Browse(_) | Subpage::Dynamics(_))) = &subpage {
             self.restore_subpage(tab.clone(), window, cx);
         }
-        if let Some(BackgroundPlayback(background)) = &self.background_playback {
-            match (self.history.current(), background) {
+        if let Some(background) = &self.background_playback {
+            match (self.history.current(), &background.route) {
                 (Route::Detail { view, .. }, Route::Detail { view: retained, .. })
                     if view == retained =>
                 {
@@ -1877,6 +1910,7 @@ impl Render for MainView {
                 }
         };
         let height = (f32::from(window.viewport_size().height) - chrome * scale).max(1.);
+        let mini_player = self.mini_player([width, height], window, cx);
         let palette = self.palette(window);
         if let Route::List(Page::Settings(section), state) = self.history.current()
             && let PageContent::Settings { sections, .. } = &state.content
@@ -2256,6 +2290,7 @@ impl Render for MainView {
                         .flex_1()
                         .min_w_0()
                         .min_h_0()
+                        .relative()
                         .flex()
                         .flex_col()
                         .children(self.link_status.as_ref().map(|status| {
@@ -2266,7 +2301,8 @@ impl Render for MainView {
                                 .text_color(rgb(palette.muted))
                                 .child(status.clone())
                         }))
-                        .child(content),
+                        .child(content)
+                        .children(mini_player),
                 ),
             )
             .children(bar)

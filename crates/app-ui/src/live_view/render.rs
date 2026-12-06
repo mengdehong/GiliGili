@@ -18,6 +18,7 @@ use gpui_kit::{
 
 use crate::{
     OpenSpace, ShareMessage,
+    background_playback::{MiniPlayerContent, PlaybackSurface},
     detail::FITS,
     playback::{FrameOutput, render_frame},
     preferences::media::{CdnKind, LiveDisplay, SuperChatDisplay},
@@ -1451,6 +1452,30 @@ impl LiveView {
     }
 }
 
+impl LiveView {
+    pub(crate) fn mini_player(
+        &self,
+        available: [f32; 2],
+        window: &Window,
+        cx: &App,
+    ) -> MiniPlayerContent {
+        let notice = match self.state {
+            State::Offline => Some("直播间未开播"),
+            State::Failed(_) => Some("直播连接已结束"),
+            _ => None,
+        };
+        MiniPlayerContent {
+            stage: if notice.is_some() {
+                div().size_full()
+            } else {
+                self.stage(available, false, None, FrameOutput::Window(window), cx)
+            },
+            notice,
+            playback: self.mini_player_toggle(),
+        }
+    }
+}
+
 impl PipSource for LiveView {
     fn pip_activated(&self, window: &Window, cx: &mut Context<Self>) {
         self.focus_player(window, cx);
@@ -1469,7 +1494,7 @@ impl PipSource for LiveView {
     }
 
     fn playback_page_visible(&self) -> bool {
-        self.page_visible
+        self.surface == PlaybackSurface::Page
     }
 
     fn pip_focus(&self) -> &gpui_kit::FocusHandle {

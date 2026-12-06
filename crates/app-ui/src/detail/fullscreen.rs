@@ -238,10 +238,10 @@ impl DetailView {
     }
 
     pub fn visibility_changed(&mut self, visibility: WindowVisibility, cx: &mut Context<Self>) {
-        if !self.page_visible {
+        if self.surface == super::PlaybackSurface::Hidden {
             return;
         }
-        if !visibility.is_visible() {
+        if !visibility.is_visible() && self.surface == super::PlaybackSurface::Page {
             self.sync_online_viewers(false, cx);
         } else {
             cx.notify();

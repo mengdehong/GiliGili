@@ -50,6 +50,20 @@ type SubtitleNumber = (
 
 impl MainView {
     pub(super) fn playback_rows(&self, palette: Palette, cx: &Context<Self>) -> PlayerRows {
+        const MINI_PLAYER: &str = "返回首页时在小窗继续播放";
+        let mini_player_row = (
+            Card::PlaybackBehavior,
+            MINI_PLAYER,
+            "从视频或直播直接返回首页时，在应用内右下角继续播放。关闭此设置会停止当前小窗播放。",
+            self.settings_toggle(
+                "home-mini-player",
+                MINI_PLAYER,
+                self.settings.media.home_mini_player,
+                |settings| &mut settings.media.home_mini_player,
+                cx,
+            )
+            .into_any_element(),
+        );
         let store = cx.global::<LocalHistory>().store();
         let options = store
             .as_ref()
@@ -69,7 +83,7 @@ impl MainView {
         let options = match options {
             Ok(options) => options,
             Err(error) => {
-                let mut rows = vec![gesture_row];
+                let mut rows = vec![mini_player_row, gesture_row];
                 rows.extend([Card::PlaybackBehavior, Card::Subtitles].map(|card| {
                     (
                         card,
@@ -128,6 +142,7 @@ impl MainView {
                     .into_any_element(),
             )
         }));
+        rows.push(mini_player_row);
         let end_behaviors = [
             (None, "按播放入口"),
             (Some(EndBehavior::Stop), "暂停"),
