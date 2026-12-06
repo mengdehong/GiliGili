@@ -127,9 +127,20 @@ jobs:
       - name: Build Windows installer
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          INNO_URL: https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe
+          INNO_SHA256: a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          choco install nsis --yes --no-progress
+          $inno = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+          curl.exe --fail --location --retry 3 --output $inno $env:INNO_URL
+          if ((Get-FileHash $inno -Algorithm SHA256).Hash -ne $env:INNO_SHA256) {
+            throw 'Unexpected Inno Setup installer checksum'
+          }
+          $install = Start-Process $inno -ArgumentList '/VERYSILENT', '/NORESTART', '/SUPPRESSMSGBOXES', '/ALLUSERS' -Wait -PassThru
+          if ($install.ExitCode -ne 0) {
+            throw "Inno Setup installation exited with code $($install.ExitCode)."
+          }
           $binaryDir = [System.IO.Path]::GetDirectoryName($env:RELEASE_BINARY)
           ./scripts/windows/bundle.ps1 -BinaryDir $binaryDir -ResourcesDir $env:RELEASE_RESOURCES -MpvDir $env:MPV_DIR -MingwBin $env:MINGW_BIN -OutputPath "dist/$env:ARTIFACT_NAME"
 
