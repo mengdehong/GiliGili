@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    Context, Div, FocusHandle, Task, Window, WindowVisibility, div, prelude::*, px, relative, rgb,
-    rgba,
+    Context, Div, FocusHandle, Task, Window, WindowVisibility, component::Sizable, div, prelude::*,
+    px, relative, rgb, rgba,
 };
 
 use media_core::playback::{HoldRate, ProgressStyle};
@@ -388,15 +388,14 @@ impl DetailView {
                     },
                 )),
             )
-            .child(
-                ui::button("fullscreen-copy-link", "复制链接", false).on_click(cx.listener(
-                    |view, _, window, cx| {
-                        if let Some(link) = view.source.video_link() {
-                            view.copy_video_text(link.to_url().to_string(), window, cx);
-                        }
-                    },
-                )),
-            )
+            .children(self.source.video_link().map(|link| {
+                crate::ui::feedback::copy_button(
+                    "fullscreen-copy-link",
+                    "复制链接",
+                    link.to_url().to_string(),
+                    |button| button.small(),
+                )
+            }))
     }
 
     pub(super) fn fullscreen_button(
@@ -417,7 +416,10 @@ impl DetailView {
             |button| button.tooltip(chrome::EXIT_FULLSCREEN_TOOLTIP),
         )
         .track_focus(&self.fullscreen_focus)
-        .on_click(cx.listener(|view, _, window, cx| view.toggle_fullscreen(window, cx)))
+        .on_click(cx.listener(|view, event, window, cx| {
+            crate::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);
+            view.toggle_fullscreen(window, cx);
+        }))
     }
 
     pub(super) fn reload_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {

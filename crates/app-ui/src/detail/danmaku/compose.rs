@@ -268,7 +268,7 @@ impl DetailView {
         let origin = composer.input.read(cx).focus_handle(cx);
         window.focus(&origin, cx);
         self.load_danmaku_membership(cx);
-        self.open_keyboard_picker(ControlPanel::DanmakuStyle, index, origin, window, cx);
+        self.open_keyboard_picker(ControlPanel::DanmakuStyle, index, window, cx);
     }
 
     pub(in crate::detail) fn danmaku_style_choices(

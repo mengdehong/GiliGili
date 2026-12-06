@@ -2,14 +2,14 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{
     Along, Axis, Context, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, Task, TouchPhase,
-    Window, px,
+    Window, component::WindowExt, px,
 };
 use media_core::playback::NORMAL_RATE;
 
 use crate::{
     shortcuts::{MovePlayerPane, SeekInPlayerList, Shortcut, ShortcutBindings, release_key},
     ui::player::{
-        input::{ScrollAction, X11_RELEASE_DELAY},
+        input::{ScrollAction, X11_RELEASE_DELAY, editing_input, playback_space},
         volume::{STEP, VolumeAction},
     },
 };
@@ -201,13 +201,45 @@ pub(super) enum HeldKey {
 }
 
 impl DetailView {
+    pub(super) fn capture_space_down(
+        &mut self,
+        event: &gpui_kit::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.player_window.in_pip() || !playback_space(&event.keystroke, window) {
+            return;
+        }
+        if !window.has_active_dialog(cx)
+            && ShortcutBindings::resolve(&event.keystroke, cx) == Some(Shortcut::PlayPause)
+            && self.pressed_keys.accept(event, Shortcut::PlayPause, cx)
+        {
+            self.playback_key(Shortcut::PlayPause, event, window, cx);
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+    }
+
+    pub(super) fn capture_space_up(
+        &mut self,
+        event: &gpui_kit::KeyUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.player_window.in_pip() && playback_space(&event.keystroke, window) {
+            self.pressed_keys.release(event);
+            window.prevent_default();
+            cx.stop_propagation();
+        }
+    }
+
     pub(super) fn on_key_down(
         &mut self,
         event: &gpui_kit::KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.player_window.in_pip() || crate::ui::player::input::editing_input(window) {
+        if self.player_window.in_pip() || editing_input(window) {
             return;
         }
         let Some(pane) = self.keyboard_pane(window, cx) else {

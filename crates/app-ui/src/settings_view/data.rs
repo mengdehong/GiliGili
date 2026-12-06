@@ -17,8 +17,11 @@ use gpui_kit::{
 };
 
 use crate::{
-    CurrentSettings, InterfaceFonts, MainView, account_view::AccountChanges, local_data,
+    CurrentSettings, InterfaceFonts, MainView,
+    account_view::AccountChanges,
+    local_data,
     preferences::Settings,
+    ui::feedback::{COPIED_LABEL, Feedback},
 };
 
 use crate::ui::settings::{action_footer, form_grid, form_status, hint, inset_input};
@@ -54,6 +57,7 @@ pub(crate) struct DataSettings {
     webdav: [Entity<InputState>; WEBDAV_FIELDS.len()],
     webdav_check: Option<WebDavCheck>,
     manual: Option<(Format, Entity<TextareaState>)>,
+    copied: Option<(Format, Entity<Feedback>)>,
     notice: Option<String>,
     _webdav_events: [Subscription; WEBDAV_FIELDS.len()],
 }
@@ -82,6 +86,7 @@ impl DataSettings {
             webdav,
             webdav_check: None,
             manual: None,
+            copied: None,
             notice: None,
             _webdav_events: events,
         }
@@ -150,6 +155,16 @@ impl MainView {
             .manual
             .as_ref()
             .filter(|(target, _)| *target == format);
+        let export_label = if self
+            .data_settings
+            .copied
+            .as_ref()
+            .is_some_and(|(target, feedback)| *target == format && feedback.read(cx).active())
+        {
+            COPIED_LABEL
+        } else {
+            "导出"
+        };
         div()
             .flex()
             .flex_col()
@@ -157,7 +172,7 @@ impl MainView {
             .child(choices([
                 self.json_backup_menu(
                     "export-json",
-                    "导出",
+                    export_label,
                     format,
                     &[
                         ("复制 JSON", Self::copy_backup),
@@ -222,6 +237,7 @@ impl MainView {
             .secondary()
             .outline()
             .small()
+            .min_w(gpui_kit::px(76.))
             .label(label)
             .dropdown_caret(true)
             .disabled(DataSettings::busy(cx))
@@ -533,9 +549,9 @@ impl MainView {
                     })
                     .await
             },
-            |_, text, window, cx| {
+            move |view, text, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                window.push_notification("已复制 JSON 到剪贴板。", cx);
+                view.data_settings.copied = Some((format, Feedback::pulse(cx)));
             },
         );
     }

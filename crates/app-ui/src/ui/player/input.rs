@@ -4,10 +4,11 @@ use std::{
 };
 
 use gpui_kit::{
-    App, KeyBinding, KeyDownEvent, KeyUpEvent, ScrollDelta, ScrollEvent, ScrollSource, Window,
+    App, ClickEvent, FocusHandle, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke, ScrollDelta,
+    ScrollEvent, ScrollSource, Window,
 };
 
-use crate::shortcuts::{Shortcut, release_key};
+use crate::shortcuts::{PLAYBACK_SPACE, Shortcut, release_key};
 
 use super::volume::STEP;
 
@@ -78,6 +79,23 @@ pub(crate) fn editing_input(window: &Window) -> bool {
         .iter()
         .any(|id| context.contains(id))
     })
+}
+
+pub(crate) fn playback_space(keystroke: &Keystroke, window: &Window) -> bool {
+    keystroke.key == PLAYBACK_SPACE
+        && !keystroke.modifiers.modified()
+        && !crate::shortcuts::has_context(window, "Input")
+}
+
+pub(crate) fn focus_after_pointer(
+    event: &ClickEvent,
+    stage: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if matches!(event, ClickEvent::Mouse(_)) {
+        window.focus(stage, cx);
+    }
 }
 
 #[derive(Default)]

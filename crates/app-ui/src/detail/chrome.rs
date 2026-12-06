@@ -1,6 +1,5 @@
 use gpui_kit::{
-    Anchor, Bounds, Context, Div, FocusHandle, KeyDownEvent, Pixels, ScrollHandle, SharedString,
-    Window,
+    Anchor, Bounds, Context, Div, KeyDownEvent, Pixels, ScrollHandle, SharedString, Window,
     base::{ElementExt, actions::Cancel},
     component::{
         ActiveTheme, Disableable, Icon, Selectable,
@@ -20,6 +19,7 @@ use crate::{
     ui::{
         player::{
             self,
+            input::focus_after_pointer,
             menu::{self, HoverScope, HoverTarget, MenuActivation, MenuEvent, MenuPanel},
             volume::{MENU_WIDTH, VolumeMenu},
         },
@@ -63,7 +63,6 @@ pub(super) enum ControlPanel {
 pub(super) struct KeyboardPicker {
     pub(in crate::detail) index: usize,
     scroll: ScrollHandle,
-    origin: FocusHandle,
 }
 
 impl KeyboardPicker {
@@ -144,7 +143,10 @@ impl DetailView {
             .cursor_pointer()
             .group("poster-play")
             .accessibility_label(label)
-            .on_click(cx.listener(|view, _, window, cx| view.play(window, cx)))
+            .on_click(cx.listener(|view, event, window, cx| {
+                focus_after_pointer(event, &view.focus, window, cx);
+                view.play(window, cx);
+            }))
             .child(
                 div()
                     .id("poster-play-surface")
@@ -261,9 +263,12 @@ impl DetailView {
                                     cx,
                                 )
                                 .disabled(matches!(self.playback, super::Playback::Resolving))
-                                .on_click(
-                                    cx.listener(|view, _, window, cx| view.toggle(window, cx)),
-                                ),
+                                .on_click(cx.listener(
+                                    |view, event, window, cx| {
+                                        focus_after_pointer(event, &view.focus, window, cx);
+                                        view.toggle(window, cx);
+                                    },
+                                )),
                             )
                             .child(
                                 div()
@@ -309,7 +314,8 @@ impl DetailView {
                                     )
                                     .disabled(active.is_none())
                                     .on_click(cx.listener(
-                                        |view, _, window, cx| {
+                                        |view, event, window, cx| {
+                                            focus_after_pointer(event, &view.focus, window, cx);
                                             view.close_control_panel();
                                             view.enter_pip(window, cx);
                                             cx.notify();
@@ -334,7 +340,10 @@ impl DetailView {
                                     .selected(self.theater)
                                     .toggled(self.theater)
                                     .on_click(cx.listener(
-                                        |view, _, window, cx| view.toggle_theater(window, cx),
+                                        |view, event, window, cx| {
+                                            focus_after_pointer(event, &view.focus, window, cx);
+                                            view.toggle_theater(window, cx);
+                                        },
                                     )),
                                 )
                             })
@@ -367,7 +376,10 @@ impl DetailView {
         }
     }
 
-    fn dismiss_control_menu(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn dismiss_control_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::shortcuts::has_context(window, "Input") {
+            window.focus(&self.focus, cx);
+        }
         self.close_control_panel();
         self.show_controls(window, cx);
         cx.notify();
@@ -403,7 +415,6 @@ impl DetailView {
         &mut self,
         panel: ControlPanel,
         index: usize,
-        origin: FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -412,26 +423,20 @@ impl DetailView {
         self.open_control_panel(panel, window, cx);
         let scroll = ScrollHandle::new();
         scroll.scroll_to_item(index);
-        self.keyboard_picker = Some(KeyboardPicker {
-            index,
-            scroll,
-            origin,
-        });
+        self.keyboard_picker = Some(KeyboardPicker { index, scroll });
         if already_open {
             window.focus(&self.control_picker_focus, cx);
         }
         cx.notify();
     }
 
-    pub(in crate::detail) fn keyboard_control_origin(
+    pub(in crate::detail) fn reveal_keyboard_controls(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> FocusHandle {
-        let origin = self.focus.clone();
-        window.focus(&origin, cx);
+    ) {
+        window.focus(&self.focus, cx);
         self.scroll.set_offset(Default::default());
-        origin
     }
 
     fn keyboard_picker_key(
@@ -480,10 +485,9 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(picker) = &self.keyboard_picker else {
+        if self.keyboard_picker.is_none() {
             return;
-        };
-        let origin = picker.origin.clone();
+        }
         match self.control_menu.active() {
             Some(ControlPanel::Quality) => {
                 if !self.confirm_quality_row(index, window, cx) {
@@ -498,27 +502,15 @@ impl DetailView {
             Some(ControlPanel::DanmakuStyle) => self.select_danmaku_style(index, window, cx),
             _ => return,
         }
-        self.close_keyboard_picker(origin, window, cx);
+        self.dismiss_control_menu(window, cx);
     }
 
     fn cancel_keyboard_picker(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(picker) = &self.keyboard_picker {
-            self.close_keyboard_picker(picker.origin.clone(), window, cx);
+        if self.keyboard_picker.is_some() {
+            self.dismiss_control_menu(window, cx);
         } else {
             cx.propagate();
         }
-    }
-
-    fn close_keyboard_picker(
-        &mut self,
-        origin: FocusHandle,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.close_control_panel();
-        window.focus(&origin, cx);
-        self.show_controls(window, cx);
-        cx.notify();
     }
 
     fn hover_control_menu(
@@ -535,7 +527,6 @@ impl DetailView {
             panel,
             scope: HoverScope::Panel,
             locked: self.controls_locked(window),
-            player_focus: &self.focus,
         };
         if let Some(opened) =
             self.control_menu
@@ -651,7 +642,7 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> Popover {
         self.control_menu
-            .popover(id, panel, trigger, HoverScope::Panel)
+            .popover(id, panel, trigger)
             .on_open_change(cx.listener(move |view, opening: &bool, window, cx| {
                 if *opening {
                     view.open_control_panel(panel, window, cx);

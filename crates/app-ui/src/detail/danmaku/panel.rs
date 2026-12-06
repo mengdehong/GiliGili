@@ -165,7 +165,10 @@ impl DetailView {
                 .custom(toggle_style)
                 .selected(enabled)
                 .toggled(enabled)
-                .on_click(cx.listener(|view, _, _, cx| view.toggle_danmaku(cx))),
+                .on_click(cx.listener(|view, event, window, cx| {
+                    crate::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);
+                    view.toggle_danmaku(cx);
+                })),
             )
             .child(
                 self.danmaku_settings_popover(

@@ -3,9 +3,9 @@ mod motion;
 
 use std::time::Instant;
 
-use app_core::video::{Relation, Vote};
+use app_core::video::{CoinAmount, Relation, Vote};
 use gpui_kit::{
-    Context, Hsla, Stateful,
+    Context, Hsla, Stateful, Task,
     base::Button as SurfaceButton,
     canvas,
     component::{
@@ -18,7 +18,7 @@ use gpui_kit::{
     px, rgb,
 };
 
-use crate::ui;
+use crate::ui::{self, player::input::focus_after_pointer};
 
 use super::super::{button_row, video_icon};
 use super::{
@@ -27,7 +27,10 @@ use super::{
 };
 use hold::HoldState;
 pub(super) use motion::ReactionEffect;
-use motion::{EffectFrame, ReactionVisual, reaction_count};
+use motion::{
+    EffectFrame, NOTICE_FADE, NOTICE_HOLD, ReactionVisual, fraction, reaction_count,
+    reaction_notice,
+};
 
 const BUTTON_HEIGHT: f32 = 28.;
 const BUTTON_PAD: f32 = 8.;
@@ -142,19 +145,80 @@ impl TripleFeedback {
 pub(super) struct ReactionState {
     hold: HoldState,
     effect: Option<(ReactionEffect, Instant)>,
+    notice: Option<ReactionNotice>,
+}
+
+struct ReactionNotice {
+    site: ActionSite,
+    reaction: Reaction,
+    message: String,
+    started: Instant,
+    _expiry: Task<()>,
+}
+
+impl ReactionNotice {
+    fn fading(&self) -> bool {
+        self.started.elapsed() >= NOTICE_HOLD
+    }
+
+    fn opacity(&self) -> f32 {
+        1. - fraction(
+            self.started.elapsed().saturating_sub(NOTICE_HOLD),
+            NOTICE_FADE,
+        )
+    }
+}
+
+fn coin_limit_label() -> String {
+    format!("已投满 {} 枚", CoinAmount::LIMIT)
 }
 
 impl ReactionState {
     pub(super) fn show(&mut self, effect: ReactionEffect) {
         self.effect = Some((effect, Instant::now()));
     }
-
-    pub(super) fn clear_effect(&mut self) {
-        self.effect = None;
-    }
 }
 
 impl DetailView {
+    pub(in crate::detail::video) fn coins_at_limit(&self) -> bool {
+        self.relation()
+            .is_some_and(|relation| !CoinAmount::One.fits(relation.coins))
+    }
+
+    pub(in crate::detail::video) fn show_reaction_notice(
+        &mut self,
+        site: ActionSite,
+        reaction: Reaction,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.tools.actions.reactions.notice = Some(ReactionNotice {
+            site,
+            reaction,
+            message,
+            started: Instant::now(),
+            _expiry: cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(NOTICE_HOLD).await;
+                let _ = view.update(cx, |_, cx| cx.notify());
+                cx.background_executor().timer(NOTICE_FADE).await;
+                let _ = view.update(cx, |view, cx| {
+                    view.tools.actions.reactions.notice = None;
+                    cx.notify();
+                });
+            }),
+        });
+        cx.notify();
+    }
+
+    pub(in crate::detail::video) fn show_coin_limit(
+        &mut self,
+        site: ActionSite,
+        cx: &mut Context<Self>,
+    ) {
+        self.tools.actions.reactions.show(ReactionEffect::CoinLimit);
+        self.show_reaction_notice(site, Reaction::Coin, coin_limit_label(), cx);
+    }
+
     pub(in crate::detail) fn reaction_buttons(
         &self,
         site: ActionSite,
@@ -184,6 +248,20 @@ impl DetailView {
             .reactions
             .effect
             .map(|(effect, at)| (effect, at.elapsed()));
+        let notice = state
+            .reactions
+            .notice
+            .as_ref()
+            .filter(|notice| notice.site == site);
+        let hint = |reaction| {
+            notice
+                .filter(|notice| notice.reaction == reaction)
+                .map(|notice| reaction_notice(notice.message.clone(), notice.opacity()))
+        };
+        let notice_target = notice.map(|notice| notice.reaction);
+        let effect = effect.filter(|(effect, _)| {
+            !matches!(effect, ReactionEffect::CoinLimit) || notice_target == Some(Reaction::Coin)
+        });
         let error = match &state.viewer {
             Viewer::Failed(error)
             | Viewer::Signed {
@@ -230,22 +308,29 @@ impl DetailView {
                 )
         });
         let like_button = self.hold_button(
-            self.reaction_button(&like, likes, compact, cx)
-                .toggled(displayed.vote == Vote::Like)
-                .track_focus(&buttons.like)
-                .on_click(
-                    cx.listener(|view, event: &gpui_kit::ClickEvent, window, cx| {
-                        if !matches!(event, gpui_kit::ClickEvent::Mouse(_))
-                            && !view.tools.actions.reactions.hold.has_key()
-                        {
-                            view.run_video_change(Change::ToggleLike, window, cx);
-                        }
-                    }),
-                ),
+            self.reaction_button(
+                &like,
+                likes,
+                compact,
+                notice_target != Some(Reaction::Like),
+                cx,
+            )
+            .toggled(displayed.vote == Vote::Like)
+            .track_focus(&buttons.like)
+            .on_click(
+                cx.listener(|view, event: &gpui_kit::ClickEvent, window, cx| {
+                    if !matches!(event, gpui_kit::ClickEvent::Mouse(_))
+                        && !view.tools.actions.reactions.hold.has_key()
+                    {
+                        view.run_video_change(Change::ToggleLike, window, cx);
+                    }
+                }),
+            ),
             site,
             cx,
         );
-        let animate = charge.is_some_and(|frame| frame.ticking)
+        let animate = notice.is_some_and(ReactionNotice::fading)
+            || charge.is_some_and(|frame| frame.ticking)
             || (!cx.reduce_motion() && effect.is_some_and(|(effect, age)| effect.is_running(age)));
         Some(
             button_row()
@@ -258,6 +343,7 @@ impl DetailView {
                         .child(like_button)
                         .children(charging_fill)
                         .children(like.overlay(accent))
+                        .children(hint(Reaction::Like))
                         .children(self.hold_bounds(site, cx)),
                 )
                 .child(
@@ -271,21 +357,27 @@ impl DetailView {
                                     &coin,
                                     stats.and_then(|s| s.coins),
                                     compact,
+                                    notice_target != Some(Reaction::Coin),
                                     cx,
                                 )
                                 .track_focus(&buttons.coin),
                                 cx,
                             ),
                         )
-                        .children(coin.overlay(accent)),
+                        .children(coin.overlay(accent))
+                        .children(hint(Reaction::Coin)),
                 )
-                .child(self.favorite_buttons(
-                    site,
-                    &favorite,
-                    stats.and_then(|s| s.favorites),
-                    compact,
-                    cx,
-                ))
+                .child(
+                    self.favorite_buttons(
+                        site,
+                        &favorite,
+                        stats.and_then(|s| s.favorites),
+                        compact,
+                        notice_target != Some(Reaction::Favorite),
+                        cx,
+                    )
+                    .children(hint(Reaction::Favorite)),
+                )
                 .when(animate, |row| {
                     row.child(
                         canvas(
@@ -303,9 +395,10 @@ impl DetailView {
                         .child(self.video_caption(&error.to_string()))
                         .child(
                             self.video_button("retry-video-relation", "重试互动状态", false)
-                                .on_click(
-                                    cx.listener(|view, _, _, cx| view.refresh_video_relation(cx)),
-                                ),
+                                .on_click(cx.listener(|view, event, window, cx| {
+                                    focus_after_pointer(event, &view.focus, window, cx);
+                                    view.refresh_video_relation(cx);
+                                })),
                         )
                 })),
         )
@@ -316,6 +409,7 @@ impl DetailView {
         visual: &ReactionVisual,
         count: Option<u64>,
         compact: bool,
+        show_tooltip: bool,
         cx: &Context<Self>,
     ) -> Button {
         let reaction = visual.reaction;
@@ -333,10 +427,11 @@ impl DetailView {
             || label.to_owned(),
             |count| format!("{label} {}", ui::grouped_count(count)),
         );
-        let tooltip = if reaction == Reaction::Like {
-            format!("{accessible_label} · 长按三连")
-        } else {
-            accessible_label.clone()
+        let coin_at_limit = reaction == Reaction::Coin && self.coins_at_limit();
+        let tooltip = match reaction {
+            Reaction::Like => format!("{accessible_label} · 长按三连"),
+            Reaction::Coin if coin_at_limit => coin_limit_label(),
+            _ => accessible_label.clone(),
         };
         let tense = visual.charging.map_or(0., |frame| frame.tense);
         Button::new(reaction.id())
@@ -357,7 +452,7 @@ impl DetailView {
                             .blend(accent.opacity(0.12 * tint)),
                     ),
             )
-            .tooltip(tooltip)
+            .when(show_tooltip, |button| button.tooltip(tooltip))
             .accessibility_label(accessible_label)
             .child(
                 video_icon(reaction.icon(visual.selected), ICON_SIZE)
@@ -373,7 +468,7 @@ impl DetailView {
                     )
                 }))
             })
-            .when(self.video_busy(), |button| {
+            .when(self.video_busy() && !coin_at_limit, |button| {
                 button
                     .disabled(true)
                     .bg(accent.opacity(0.12 * tint))
@@ -387,6 +482,7 @@ impl DetailView {
         visual: &ReactionVisual,
         count: Option<u64>,
         compact: bool,
+        show_tooltip: bool,
         cx: &Context<Self>,
     ) -> Stateful<gpui_kit::Div> {
         let buttons = self.action_buttons(site, cx);
@@ -395,15 +491,19 @@ impl DetailView {
         let hover = cx.theme().tokens.button_hover;
         let pressed = cx.theme().tokens.button_active;
         let favorite = self
-            .reaction_button(visual, count, compact, cx)
+            .reaction_button(visual, count, compact, show_tooltip, cx)
             .rounded_tr(px(0.))
             .rounded_br(px(0.))
             .toggled(self.relation().is_some_and(|relation| relation.favorited))
             .track_focus(&buttons.favorite)
-            .on_click(cx.listener(move |view, _, window, cx| {
-                let origin = PanelOrigin::new(site, &view.action_buttons(site, cx).favorite);
-                view.favorite_video(origin, window, cx);
-            }));
+            .on_click(
+                cx.listener(move |view, event: &gpui_kit::ClickEvent, window, cx| {
+                    view.favorite_video(PanelOrigin::new(site), window, cx);
+                    if !view.tools.panel_open() {
+                        focus_after_pointer(event, &view.focus, window, cx);
+                    }
+                }),
+            );
         let arrow = SurfaceButton::new("choose-folders")
             .h(px(BUTTON_HEIGHT))
             .w(px(24.))
@@ -429,12 +529,14 @@ impl DetailView {
             })
             .disabled(self.video_busy())
             .track_focus(&buttons.folders)
-            .on_click(cx.listener(move |view, _, window, cx| {
+            .on_click(cx.listener(move |view, event, window, cx| {
                 if matches!(view.video_panel_at(site), Some(Panel::Folders(_))) {
                     view.dismiss_video_panel(window, cx);
                 } else {
-                    let origin = PanelOrigin::new(site, &view.action_buttons(site, cx).folders);
-                    view.open_video_folders(origin, window, cx);
+                    view.open_video_folders(PanelOrigin::new(site), window, cx);
+                    if !view.tools.panel_open() {
+                        focus_after_pointer(event, &view.focus, window, cx);
+                    }
                 }
             }));
         div()

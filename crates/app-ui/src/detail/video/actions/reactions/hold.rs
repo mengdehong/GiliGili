@@ -149,10 +149,6 @@ impl HoldState {
     }
 }
 
-fn activation_key(key: &str) -> bool {
-    matches!(key, "space" | "enter")
-}
-
 impl DetailView {
     pub(super) fn hold_button(
         &self,
@@ -172,6 +168,7 @@ impl DetailView {
                 MouseButton::Left,
                 cx.listener(move |view, _, window, cx| {
                     view.release_reaction_hold(input, None, window, cx);
+                    window.focus(&view.focus, cx);
                 }),
             )
             .on_mouse_up_out(
@@ -182,16 +179,17 @@ impl DetailView {
             )
             .on_key_down(cx.listener(move |view, event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
-                if activation_key(key) && !event.keystroke.modifiers.modified() {
+                if key == "enter" && !event.keystroke.modifiers.modified() {
                     window.prevent_default();
                     view.begin_like_shortcut(key, event.is_held, window, cx);
                     cx.stop_propagation();
                 }
             }))
             .on_key_up(cx.listener(|view, event: &KeyUpEvent, window, cx| {
-                if activation_key(&event.keystroke.key) {
+                if event.keystroke.key == "enter"
+                    && view.release_like_shortcut(&event.keystroke.key, window, cx)
+                {
                     window.prevent_default();
-                    view.release_like_shortcut(&event.keystroke.key, window, cx);
                     cx.stop_propagation();
                 }
             }))

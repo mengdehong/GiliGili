@@ -673,15 +673,12 @@ impl DynamicsView {
             .pt_2()
             .border_t_1()
             .border_color(rgb(self.palette.border))
-            .child(
-                Button::new("dynamic-copy-link")
-                    .ghost()
-                    .icon(IconName::Link2)
-                    .label("复制动态链接")
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        view.copy_link(&id.url(), window, cx)
-                    })),
-            )
+            .child(crate::ui::feedback::copy_button(
+                format!("dynamic-copy-link-{}", id.0),
+                "复制动态链接",
+                id.url().to_string(),
+                |button| button.ghost().icon(IconName::Link2),
+            ))
             .child(
                 Button::new("dynamic-share")
                     .ghost()

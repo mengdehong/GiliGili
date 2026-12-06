@@ -7,12 +7,12 @@ use app_core::{
     pgc::FollowStatus,
 };
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Div, ElementId, FontWeight, Pixels, Stateful, Window,
+    AnyElement, Context, Div, ElementId, FontWeight, Pixels, Stateful, Window,
     accesskit::Role,
     assets::IconName,
     base::{Tabs, input::InputState},
     component::{
-        Disableable, Icon, Sizable, WindowExt,
+        Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         input::{Input, Textarea},
@@ -371,14 +371,12 @@ impl FavoritesView {
             if info.is_public() {
                 let link = info.link();
                 tools = tools
-                    .child(
-                        Button::new("copy-favorite-folder-link")
-                            .label("复制收藏夹链接")
-                            .on_click(move |_, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(link.to_string()));
-                                window.push_notification("已复制收藏夹链接", cx);
-                            }),
-                    )
+                    .child(crate::ui::feedback::copy_button(
+                        "copy-favorite-folder-link",
+                        "复制收藏夹链接",
+                        link.to_string(),
+                        |button| button,
+                    ))
                     .child(
                         Button::new("share-favorite-folder")
                             .label("分享到动态")

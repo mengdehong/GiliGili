@@ -9,11 +9,8 @@ pub(crate) use grid::{BrowseCardLayout, CardGrid, GridSelection};
 pub(crate) use resize::{BrowseResize, ReadingPage};
 
 use gpui_kit::{
-    App, ClipboardItem, Context, Div, ScrollEvent, Window,
-    component::menu::{PopupMenu, PopupMenuItem},
-    div,
-    prelude::*,
-    px, rems, rgb,
+    App, Context, Div, ScrollEvent, Window, component::menu::PopupMenu, div, prelude::*, px, rems,
+    rgb,
 };
 
 use crate::{
@@ -63,9 +60,7 @@ pub(crate) fn copy_link_menu(
 ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu {
     move |menu, _, _| {
         let link = link.clone();
-        menu.item(PopupMenuItem::new("复制链接").on_click(move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-        }))
+        menu.item(ui::feedback::copy_text_item("复制链接", link))
     }
 }
 

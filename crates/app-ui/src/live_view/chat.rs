@@ -30,7 +30,8 @@ const SEND_CONFIRMATION_DURATION: Duration = Duration::from_millis(1600);
 pub(super) struct Chat {
     composer: Entity<InputState>,
     keyboard_focus: gpui_kit::FocusHandle,
-    emote_focus: gpui_kit::FocusHandle,
+    pane_focus: gpui_kit::FocusHandle,
+    selection_focus: gpui_kit::FocusHandle,
     shield_input: Entity<InputState>,
     scroll: ScrollHandle,
     session: RoomSession,
@@ -87,7 +88,10 @@ enum Pane {
 }
 
 enum Selection {
-    Menu(LiveDanmaku),
+    Menu {
+        row: usize,
+        message: LiveDanmaku,
+    },
     Info(LiveDanmaku),
     Report {
         message: LiveDanmaku,
@@ -170,7 +174,8 @@ impl Chat {
         Self {
             composer,
             keyboard_focus: cx.focus_handle().tab_stop(true),
-            emote_focus: cx.focus_handle().tab_stop(true),
+            pane_focus: cx.focus_handle(),
+            selection_focus: cx.focus_handle(),
             shield_input,
             scroll: ScrollHandle::new(),
             session: RoomSession::default(),
@@ -330,16 +335,34 @@ impl LiveView {
             .update(cx, |input, cx| input.focus(window, cx));
     }
 
-    pub(super) fn dismiss_chat_emotes(
+    pub(super) fn dismiss_chat_pane(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.chat.session.pane != Some(Pane::Emotes) {
+        let Some(pane) = self.chat.session.pane.filter(|pane| *pane != Pane::Rank) else {
+            return false;
+        };
+        if pane != Pane::Emotes && !self.chat.pane_focus.contains_focused(window, cx) {
             return false;
         }
-        self.toggle_chat_pane(Pane::Emotes, window, cx);
-        window.focus(&self.chat.emote_focus, cx);
+        self.toggle_chat_pane(pane, window, cx);
+        true
+    }
+
+    pub(super) fn dismiss_chat_message(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.chat.session.report.is_some() || self.chat.session.selected.take().is_none() {
+            return false;
+        }
+        self.chat.follow_tail();
+        if self.chat.selection_focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
         true
     }
 
@@ -451,7 +474,7 @@ impl LiveView {
                 view.chat.session.report.take();
                 match result {
                     Ok(()) => {
-                        view.chat.session.selected = None;
+                        view.dismiss_chat_message(window, cx);
                         window.push_notification("举报已提交", cx);
                     }
                     Err(error) => view.chat.session.feedback = Some(error.to_string()),

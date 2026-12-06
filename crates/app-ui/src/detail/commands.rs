@@ -109,7 +109,7 @@ impl DetailView {
                 self.copy_time_link(window, cx);
             }
             VideoCommand::DanmakuStyle => {
-                self.keyboard_control_origin(window, cx);
+                self.reveal_keyboard_controls(window, cx);
                 self.open_keyboard_danmaku_style(window, cx);
             }
             VideoCommand::DanmakuRules => {

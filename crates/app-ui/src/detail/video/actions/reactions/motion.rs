@@ -4,8 +4,14 @@ use std::{
 };
 
 use gpui_kit::{
-    Bounds, Hsla, LineCap, PathBuilder, PathStyle, Pixels, StrokeOptions, Transformation, Window,
-    canvas, div, point, prelude::*, px, radians, size,
+    AvailableSpace, Bounds, Hsla, LineCap, PathBuilder, PathStyle, Pixels, StrokeOptions,
+    Transformation, Window,
+    base::{POPUP_PRIORITY, Placement, Positioner},
+    canvas,
+    component::ActiveTheme,
+    div, point,
+    prelude::*,
+    px, radians, size,
 };
 
 use crate::ui;
@@ -18,7 +24,10 @@ const FADE: Duration = Duration::from_millis(120);
 const COIN_FLIP: Duration = Duration::from_millis(320);
 const COIN_LABEL: Duration = Duration::from_millis(400);
 const SHAKE: Duration = Duration::from_millis(220);
+const COIN_LIMIT_SHAKE: Duration = Duration::from_millis(200);
 const WAVE_STEP: Duration = Duration::from_millis(60);
+pub(super) const NOTICE_HOLD: Duration = Duration::from_millis(1200);
+pub(super) const NOTICE_FADE: Duration = FADE;
 
 #[derive(Clone, Copy)]
 pub(in crate::detail::video::actions) enum ReactionEffect {
@@ -29,6 +38,7 @@ pub(in crate::detail::video::actions) enum ReactionEffect {
     Coin(u8),
     Triple(TripleFeedback),
     Rejected(Reaction),
+    CoinLimit,
 }
 
 impl ReactionEffect {
@@ -41,6 +51,7 @@ impl ReactionEffect {
             Self::Coin(_) => COIN_LABEL,
             Self::Triple(_) => COIN_LABEL + 2 * WAVE_STEP,
             Self::Rejected(_) => SHAKE,
+            Self::CoinLimit => COIN_LIMIT_SHAKE,
         }
     }
 }
@@ -107,6 +118,14 @@ impl EffectFrame {
                     )
                 });
             }
+            ReactionEffect::CoinLimit if reaction == Reaction::Coin => {
+                frame.shake = running(age, COIN_LIMIT_SHAKE).map_or(0., |t| {
+                    interpolate(
+                        t,
+                        &[(0., 0.), (0.25, -3.), (0.5, 3.), (0.75, -1.5), (1., 0.)],
+                    )
+                });
+            }
             _ => {}
         }
         frame
@@ -128,6 +147,35 @@ impl EffectFrame {
         }
         transform.with_translation(point(px(tense), px(y)))
     }
+}
+
+pub(super) fn reaction_notice(message: String, opacity: f32) -> impl IntoElement {
+    canvas(
+        move |trigger, window, cx| {
+            let hint = div()
+                .bg(cx.theme().tokens.popover)
+                .text_color(cx.theme().popover_foreground)
+                .border_1()
+                .border_color(cx.theme().border)
+                .rounded(cx.theme().radius)
+                .max_w(px(320.))
+                .px_2()
+                .py_0p5()
+                .text_sm()
+                .child(message)
+                .opacity(opacity);
+            let mut popup = Positioner::side(trigger)
+                .placement(Placement::Top)
+                .offset(px(6.))
+                .child(hint)
+                .into_any_element();
+            popup.layout_as_root(AvailableSpace::min_size(), window, cx);
+            window.defer_draw(popup, point(px(0.), px(0.)), POPUP_PRIORITY, None);
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 fn interpolate(t: f32, stops: &[(f32, f32)]) -> f32 {
@@ -297,6 +345,21 @@ fn paint_arc(bounds: Bounds<Pixels>, radius: f32, progress: f32, color: Hsla, wi
 mod tests {
     use super::*;
     use app_core::video::{Relation, Vote};
+
+    #[test]
+    fn coin_limit_shake_moves_the_coin_button_for_200_ms() {
+        let effect = ReactionEffect::CoinLimit;
+        for (millis, offset) in [(0, 0.), (50, -3.), (100, 3.), (150, -1.5), (200, 0.)] {
+            let age = Duration::from_millis(millis);
+            assert_eq!(
+                EffectFrame::sample(Reaction::Coin, effect, age).shake,
+                offset
+            );
+            assert_eq!(EffectFrame::sample(Reaction::Like, effect, age).shake, 0.);
+        }
+        assert!(effect.is_running(Duration::from_millis(199)));
+        assert!(!effect.is_running(Duration::from_millis(200)));
+    }
 
     #[test]
     fn combo_only_animates_new_reactions_and_reports_actual_coin_delta() {

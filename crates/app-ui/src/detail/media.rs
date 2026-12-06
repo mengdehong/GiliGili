@@ -481,8 +481,8 @@ impl DetailView {
             .iter()
             .position(|choice| choice.action == QualityAction::Video(current))
             .unwrap_or(0);
-        let origin = self.keyboard_control_origin(window, cx);
-        self.open_keyboard_picker(ControlPanel::Quality, index, origin, window, cx);
+        self.reveal_keyboard_controls(window, cx);
+        self.open_keyboard_picker(ControlPanel::Quality, index, window, cx);
     }
 
     fn keyboard_quality_rows(

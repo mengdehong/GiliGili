@@ -9,7 +9,7 @@ use app_core::accounts::{
     auth::{QrProgress, QrState},
 };
 use gpui_kit::{
-    App, ClipboardItem, Context, Div, Entity, RenderImage, Task, Window,
+    App, Context, Div, Entity, RenderImage, Task, Window,
     base::input::InputState,
     component::{
         Disableable, WindowExt,
@@ -519,15 +519,12 @@ impl Login {
                         div()
                             .flex()
                             .gap_2()
-                            .child(
-                                button("copy-login-link", "复制链接", false, false).on_click(
-                                    move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            link.clone(),
-                                        ));
-                                    },
-                                ),
-                            )
+                            .child(crate::ui::feedback::copy_button(
+                                "copy-login-link",
+                                "复制链接",
+                                link,
+                                |button| button,
+                            ))
                             .child(
                                 button(
                                     "save-login-qr",

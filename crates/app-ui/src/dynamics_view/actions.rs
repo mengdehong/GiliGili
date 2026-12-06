@@ -10,8 +10,7 @@ use app_core::{
     messages::{ShareCard, ShareSource},
 };
 use gpui_kit::{
-    AppContext, ClipboardItem, Context, Entity, PromptLevel, Window, base::input::InputState,
-    component::WindowExt,
+    AppContext, Context, Entity, PromptLevel, Window, base::input::InputState, component::WindowExt,
 };
 
 use crate::{
@@ -322,18 +321,6 @@ impl DynamicsView {
                 cx.notify();
             });
         }));
-    }
-
-    pub(super) fn copy_link(
-        &mut self,
-        url: &url::Url,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
-        self.menu = None;
-        window.push_notification("已复制链接", cx);
-        cx.notify();
     }
 
     pub(super) fn share_post(&mut self, post: &Post, cx: &mut Context<Self>) {
