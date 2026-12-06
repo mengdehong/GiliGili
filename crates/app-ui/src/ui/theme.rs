@@ -18,6 +18,7 @@ pub const INK: u32 = 0x24292d;
 pub const MUTED: u32 = 0x585f65;
 pub const BORDER: u32 = shade(BACKGROUND, 0x000000, 9);
 const ACCENT: u32 = 0x5ab8ff;
+pub(crate) const SCROLLBAR_TRACK_WIDTH: f32 = 12.;
 const ACCENT_INK: u32 = 0x102735;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -281,7 +282,7 @@ pub(crate) fn apply(theme: ThemeSettings, window: &Window, family: &str, cx: &mu
     };
     let track = |style: base::ScrollbarTrackStyle| {
         style
-            .width(px(12.))
+            .width(px(SCROLLBAR_TRACK_WIDTH))
             .bg(transparent)
             .border_color(transparent)
     };

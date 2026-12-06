@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use app_core::list::Progress;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, Entity, FontWeight, RenderOnce, ScrollHandle, SharedString,
-    Stateful, Window,
+    AnyElement, App, Div, ElementId, Entity, FontWeight, Pixels, RenderOnce, ScrollHandle,
+    SharedString, Stateful, Window,
     assets::IconName,
     base::{Tab, Tabs, input::InputState},
     black,
@@ -139,6 +139,7 @@ pub(crate) struct PageLayout {
     header: AnyElement,
     body: Stateful<Div>,
     footer: Option<AnyElement>,
+    content_width: Option<Pixels>,
 }
 
 impl PageLayout {
@@ -152,6 +153,7 @@ impl PageLayout {
             header: header.into_any_element(),
             body,
             footer: None,
+            content_width: None,
         }
     }
 
@@ -160,18 +162,36 @@ impl PageLayout {
         self
     }
 
+    pub(crate) fn content_width(mut self, width: Option<Pixels>) -> Self {
+        self.content_width = width;
+        self
+    }
+
     pub(crate) fn render(self) -> Div {
+        let (header, body) = match self.content_width {
+            Some(width) => {
+                let column =
+                    |content: AnyElement| div().w_full().max_w(width).mx_auto().child(content);
+                (
+                    column(self.header).flex_none().into_any_element(),
+                    div()
+                        .id("page-grid-scroll")
+                        .child(column(self.body.into_any_element())),
+                )
+            }
+            None => (self.header, self.body),
+        };
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .px_4()
+            .when(self.content_width.is_none(), |page| page.px_4())
             .pt_4()
             .gap_3()
-            .child(self.header)
-            .child(scroll_area(&self.scroll, self.body.pb_4()))
+            .child(header)
+            .child(scroll_area(&self.scroll, body.pb_4()))
             .children(self.footer)
     }
 }

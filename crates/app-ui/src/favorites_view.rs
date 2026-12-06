@@ -18,7 +18,8 @@ use app_core::{
     video::VideoAccount,
 };
 use gpui_kit::{
-    Context, Entity, EventEmitter, PathPromptOptions, ScrollHandle, Subscription, Task, Window,
+    AnyElement, Context, Entity, EventEmitter, PathPromptOptions, ScrollHandle, Subscription, Task,
+    Window,
     base::input::{InputEvent, InputState, TextareaState},
     component::WindowExt,
     prelude::*,
@@ -29,6 +30,7 @@ use reorder::OrderList;
 use crate::{
     MainView, PageContent,
     account_view::AccountChanges,
+    content::CardGrid,
     detail::VideoIdentity,
     mine::MineSubpage,
     navigation::{Route, Subpage},
@@ -361,6 +363,7 @@ pub(crate) struct FavoritesView {
     notice: Option<String>,
     palette: Palette,
     width: f32,
+    grid_width: Option<f32>,
     scroll: ScrollHandle,
 }
 
@@ -415,18 +418,43 @@ impl FavoritesView {
             notice: None,
             palette: Palette::LIGHT,
             width: 720.,
+            grid_width: None,
             scroll: ScrollHandle::new(),
         };
         view.load(cx);
         view
     }
 
-    pub(crate) fn set_layout(&mut self, width: f32, palette: Palette, cx: &mut Context<Self>) {
-        if self.palette != palette || self.width != width {
+    fn set_layout(
+        &mut self,
+        width: f32,
+        grid_width: Option<f32>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) {
+        if (self.palette, self.width, self.grid_width) != (palette, width, grid_width) {
             self.palette = palette;
             self.width = width;
+            self.grid_width = grid_width;
             cx.notify();
         }
+    }
+
+    fn shows_folder_grid(&self) -> bool {
+        matches!(self.location, Location::Favorites)
+            && self.keyword.is_empty()
+            && self.page == 1
+            && !self.folders.is_empty()
+    }
+
+    fn grid_scroll(&self) -> Option<&ScrollHandle> {
+        let grid = self.panel.is_none()
+            && match &self.data {
+                Read::Ready(Page::Resources(_)) => self.shows_folder_grid(),
+                Read::Ready(Page::Subscriptions(page)) => !page.items.is_empty(),
+                _ => false,
+            };
+        grid.then_some(&self.scroll)
     }
 
     pub(crate) fn activate(&mut self, cx: &mut Context<Self>) {
@@ -1048,6 +1076,29 @@ fn source(
 }
 
 impl MainView {
+    pub(crate) fn favorites_surface(
+        &mut self,
+        view: Entity<FavoritesView>,
+        width: f32,
+        palette: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let scroll = view.read(cx).grid_scroll().cloned();
+        let pane = scroll.as_ref().map(|_| self.grid_pane(width, window, cx));
+        view.update(cx, |view, cx| {
+            view.set_layout(width, pane.map(|pane| pane.width()), palette, cx);
+        });
+        if let (Some(pane), Some(scroll)) = (pane, scroll) {
+            let grid = CardGrid::browse(pane.width(), &self.settings);
+            self.grid_surface(pane, grid, &scroll, view, palette, window, cx)
+                .into_any_element()
+        } else {
+            self.cancel_browse_resize();
+            view.into_any_element()
+        }
+    }
+
     pub(crate) fn open_favorites(
         &mut self,
         location: Location,

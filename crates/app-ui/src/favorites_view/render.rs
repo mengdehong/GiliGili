@@ -694,7 +694,9 @@ impl FavoritesView {
 
     fn collection_grid(&self, window: &Window, cx: &Context<Self>) -> (Div, Pixels) {
         let settings = &cx.global::<CurrentSettings>().0;
-        let width = (self.width - 2. * f32::from(window.rem_size())).max(1.);
+        let width = self
+            .grid_width
+            .unwrap_or_else(|| (self.width - 2. * f32::from(window.rem_size())).max(1.));
         let grid = CardGrid::browse(width, settings);
         let height = px((grid.width * 9. / 16.).min(200. * settings.scale()));
         (grid.container().gap_y(px(grid.gap)), height)
@@ -794,11 +796,7 @@ impl FavoritesView {
                 .as_ref()
                 .is_some_and(|info| info.owner.is_some());
         let rows = div().flex().flex_col().gap_2();
-        if matches!(self.location, Location::Favorites)
-            && self.keyword.is_empty()
-            && self.page == 1
-            && !self.folders.is_empty()
-        {
+        if self.shows_folder_grid() {
             return self.folder_grid(window, cx);
         }
         if resources.items.is_empty() {
@@ -1350,7 +1348,9 @@ impl Render for FavoritesView {
                 if self.work.is_some() {
                     header = header.filter(self.caption("正在处理…"));
                 }
-                PageLayout::new(&self.scroll, header, list).render()
+                PageLayout::new(&self.scroll, header, list)
+                    .content_width(self.grid_width.map(px))
+                    .render()
             }
             Location::Detail { title, .. } => {
                 let mut top = div().px_3().pt_3().flex().flex_col().gap_2();

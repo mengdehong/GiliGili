@@ -1960,10 +1960,24 @@ impl Render for MainView {
                 let PageContent::Search { view: search, .. } = &state.content else {
                     unreachable!()
                 };
-                search.update(cx, |search, cx| {
-                    search.set_layout(width, palette, &self.settings, cx)
+                let scroll = search.read(cx).results_scroll().cloned();
+                let pane = scroll.as_ref().map(|_| self.grid_pane(width, window, cx));
+                let grid = search.update(cx, |search, cx| {
+                    search.set_layout(
+                        width,
+                        pane.map(|pane| pane.width()),
+                        palette,
+                        &self.settings,
+                        cx,
+                    )
                 });
-                search.clone().into_any_element()
+                if let (Some(pane), Some(scroll)) = (pane, scroll) {
+                    self.grid_surface(pane, grid, &scroll, search.clone(), palette, window, cx)
+                        .into_any_element()
+                } else {
+                    self.cancel_browse_resize();
+                    search.clone().into_any_element()
+                }
             }
             Route::List(Page::Messages(_), state) => {
                 let PageContent::Messages { view: messages, .. } = &state.content else {
@@ -2041,8 +2055,7 @@ impl Render for MainView {
                 view.into_any_element()
             }
             Route::Favorites { view, .. } => {
-                view.update(cx, |favorites, cx| favorites.set_layout(width, palette, cx));
-                view.into_any_element()
+                self.favorites_surface(view, width, palette, window, cx)
             }
         };
         let content = match mine {
