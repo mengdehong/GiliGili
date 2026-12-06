@@ -1,5 +1,7 @@
 mod renderer;
 mod software;
+#[cfg(target_os = "macos")]
+mod wake;
 
 use std::{
     cell::Cell,
@@ -21,8 +23,12 @@ use media_core::{
 };
 
 use renderer::Renderer;
+#[cfg(target_os = "macos")]
+use wake::{ClientWake, Wake};
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(8);
+#[cfg(target_os = "macos")]
+const VIDEO_RENDER_LEAD: Duration = Duration::from_millis(30);
 const POSITION_INTERVAL: Duration = Duration::from_millis(100);
 const STATUS_INTERVAL: Duration = Duration::from_secs(1);
 const SUSPENDED_INTERVAL: Duration = Duration::from_millis(100);
@@ -48,7 +54,7 @@ pub struct MpvBackend {
 }
 
 struct MpvPlayer {
-    commands: mpsc::Sender<Command>,
+    commands: Option<mpsc::Sender<Command>>,
     audio: AudioGate,
     viewport: Cell<[u32; 2]>,
     worker: Option<thread::JoinHandle<()>>,
@@ -62,8 +68,12 @@ struct PlayerMute {
 }
 
 impl PlayerMute {
+    fn desired(&self) -> bool {
+        self.segment || self.background.muted()
+    }
+
     fn update(&mut self, mpv: &Mpv) -> libmpv2::Result<()> {
-        let muted = self.segment || self.background.muted();
+        let muted = self.desired();
         if muted != self.applied {
             mpv.set_property("mute", muted)?;
             self.applied = muted;
@@ -135,9 +145,11 @@ impl Backend for MpvBackend {
                     );
                 }
             })?;
+        #[cfg(target_os = "macos")]
+        audio.wake_worker_on_change(worker.thread().clone());
         Ok((
             Box::new(MpvPlayer {
-                commands,
+                commands: Some(commands),
                 audio,
                 viewport: Cell::default(),
                 worker: Some(worker),
@@ -167,7 +179,13 @@ impl Player for MpvPlayer {
     }
 
     fn send(&self, command: Command) {
-        let _ = self.commands.send(command);
+        if let Some(commands) = &self.commands {
+            let _ = commands.send(command);
+            #[cfg(target_os = "macos")]
+            if let Some(worker) = &self.worker {
+                worker.thread().unpark();
+            }
+        }
     }
 
     fn resize(&self, width: f32, height: f32, scale: f32) {
@@ -180,6 +198,13 @@ impl Player for MpvPlayer {
 
 impl Drop for MpvPlayer {
     fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.commands.take();
+            if let Some(worker) = &self.worker {
+                worker.thread().unpark();
+            }
+        }
         let mut stopping = self.stopping.lock().unwrap();
         stopping.retain(|worker| !worker.is_finished());
         if let Some(worker) = self.worker.take().filter(|worker| !worker.is_finished()) {
@@ -245,6 +270,24 @@ fn run(
         init.set_property("force-window", "no")?;
         init.set_property("osc", "no")?;
         init.set_property("osd-level", 0_i64)?;
+        #[cfg(target_os = "macos")]
+        for name in [
+            "load-scripts",
+            "load-stats-overlay",
+            "load-console",
+            "load-auto-profiles",
+            "load-select",
+            "load-positioning",
+            "load-commands",
+            "load-context-menu",
+            "input-default-bindings",
+            "osd-bar",
+        ] {
+            match init.set_option(name, "no") {
+                Ok(()) | Err(MpvError::Raw(mpv_error::OptionNotFound)) => {}
+                Err(error) => return Err(error),
+            }
+        }
         init.set_option("sub-auto", "no")?;
         init.set_option("sub-visibility", false)?;
         init.set_option("sid", "no")?;
@@ -268,6 +311,7 @@ fn run(
         init.set_property("video-sync", sync)?;
         #[cfg(target_os = "macos")]
         if !audio_only {
+            init.set_option("video-timing-offset", VIDEO_RENDER_LEAD.as_secs_f64())?;
             init.set_option(
                 "gpu-dumb-mode",
                 renderer::macos_render_mode(output.super_resolution),
@@ -292,6 +336,10 @@ fn run(
     if let Some(trace) = startup_trace {
         trace.mark(StartupStage::MpvConfigured);
     }
+    #[cfg(target_os = "macos")]
+    let wake = Wake::new();
+    #[cfg(target_os = "macos")]
+    let _client_wake = ClientWake::new(&mpv, wake.clone());
     for (id, &(name, format)) in STATUS_PROPERTIES.iter().enumerate() {
         mpv.observe_property(name, format, id as u64)
             .map_err(|error| format!("无法读取播放器状态（{error}）。"))?;
@@ -307,6 +355,10 @@ fn run(
         })
         .transpose()
         .map_err(|error| format!("无法初始化视频画面（{error}）。"))?;
+    #[cfg(target_os = "macos")]
+    if let Some(renderer) = &mut renderer {
+        renderer.enable_wake(wake.clone());
+    }
     if renderer.is_some()
         && let Some(trace) = startup_trace
     {
@@ -341,6 +393,8 @@ fn run(
                 &mpv,
                 &mut renderer,
                 commands,
+                #[cfg(target_os = "macos")]
+                &wake,
                 reporter,
                 &candidate,
                 &mut subtitle,
@@ -371,6 +425,10 @@ fn run(
                             )
                         },
                     )?);
+                    #[cfg(target_os = "macos")]
+                    if let Some(renderer) = &mut renderer {
+                        renderer.enable_wake(wake.clone());
+                    }
                     if let Some(trace) = startup_trace {
                         trace.mark(StartupStage::RendererFallbackReady);
                     }
@@ -452,6 +510,7 @@ fn play_url(
     mpv: &Mpv,
     renderer: &mut Option<Renderer<'_>>,
     commands: &mpsc::Receiver<Command>,
+    #[cfg(target_os = "macos")] wake: &Wake,
     reporter: &Reporter,
     candidate: &MediaCandidate,
     subtitle: &mut SubtitlePlayback,
@@ -477,6 +536,8 @@ fn play_url(
     )
     .map_err(stream_error)?;
     #[cfg(target_os = "macos")]
+    wake.request_events();
+    #[cfg(target_os = "macos")]
     if let Some(renderer) = renderer {
         renderer.discard_pending_frame();
     }
@@ -493,16 +554,57 @@ fn play_url(
     let mut rotation = 0;
     let mut info = None;
     let mut poll_interval = FRAME_INTERVAL;
+    #[cfg(target_os = "macos")]
+    let mut render_retry = None;
+    #[cfg(target_os = "macos")]
+    let mut last_frame_at = started;
     while !reporter.is_closed() {
         let mut status_changed = false;
-        match commands.recv_timeout(poll_interval) {
-            Ok(command) => match command {
+        #[cfg(target_os = "macos")]
+        let mut redraw = false;
+        #[cfg(target_os = "macos")]
+        let command = {
+            let mut deadline = if stream.ready() {
+                let deadline = next_position.min(next_status);
+                if renderer.is_some() && status.phase == Phase::Playing {
+                    deadline.max(last_frame_at + POSITION_INTERVAL)
+                } else {
+                    deadline
+                }
+            } else {
+                Instant::now() + POSITION_INTERVAL
+            };
+            if let Some(retry) = render_retry {
+                deadline = deadline.min(retry);
+            }
+            wake.wait(commands, deadline, || {
+                reporter.is_closed() || mute.desired() != mute.applied
+            })
+        };
+        #[cfg(not(target_os = "macos"))]
+        let command = match commands.recv_timeout(poll_interval) {
+            Ok(command) => Ok(Some(command)),
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(mpsc::RecvError),
+        };
+        match command {
+            Ok(Some(command)) => match command {
                 Command::Resize(size) => {
                     geometry.viewport = size;
+                    #[cfg(target_os = "macos")]
+                    {
+                        redraw = true;
+                    }
+                    #[cfg(not(target_os = "macos"))]
                     continue;
                 }
                 Command::SetMirror(mirrored) => {
                     geometry.mirrored = mirrored;
+                    #[cfg(target_os = "macos")]
+                    {
+                        redraw = true;
+                    }
+                    #[cfg(not(target_os = "macos"))]
                     continue;
                 }
                 Command::CaptureFrame { frame, reply } => {
@@ -511,11 +613,16 @@ fn play_url(
                         .ok_or_else(|| "视频画面不可用".to_owned())
                         .and_then(|renderer| renderer.capture(&frame));
                     let _ = reply.try_send(result);
+                    #[cfg(not(target_os = "macos"))]
                     continue;
                 }
                 Command::SetSuperResolution(mode) => {
                     if let Some(renderer) = renderer {
                         renderer.set_super_resolution(mode)?;
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        redraw = true;
                     }
                     status_changed = true;
                 }
@@ -545,17 +652,26 @@ fn play_url(
                     control(mpv, command, mute, &mut poll_interval).map_err(stream_error)?;
                 }
             },
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err(mpsc::RecvError) => {
                 let _ = mpv.command("stop", &[]);
                 return Ok(());
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(None) => {}
+        }
+        if reporter.is_closed() {
+            break;
         }
         mute.update(mpv).map_err(stream_error)?;
 
         stream.begin_poll();
         let mut reconfigured = false;
-        while let Some(event) = mpv.wait_event(0.0) {
+        #[cfg(target_os = "macos")]
+        let render_requested = wake.take_render();
+        #[cfg(target_os = "macos")]
+        let read_events = wake.take_events();
+        #[cfg(not(target_os = "macos"))]
+        let read_events = true;
+        while let Some(event) = read_events.then(|| mpv.wait_event(0.0)).flatten() {
             let event = event.map_err(|error| {
                 if matches!(error, MpvError::Raw(mpv_error::LoadingFailed)) {
                     stream.observe(StreamEvent::OpenFailed);
@@ -597,18 +713,54 @@ fn play_url(
 
         let now = Instant::now();
         if stream.loaded() && (reconfigured || status_changed || now >= next_status) {
-            display_size = dimensions(mpv, "dwidth", "dheight");
-            rotation = mpv
+            let size = dimensions(mpv, "dwidth", "dheight");
+            let angle = mpv
                 .get_property::<i64>("video-out-params/rotate")
                 .unwrap_or_default();
+            #[cfg(target_os = "macos")]
+            {
+                redraw |= size != display_size || angle != rotation;
+            }
+            display_size = size;
+            rotation = angle;
             if reconfigured || info.is_none() {
                 info = Some(Arc::new(playback_info(mpv, candidate, renderer.is_none())));
             }
         }
-        let mut frame = if let Some(renderer) = renderer {
-            renderer
+        #[cfg(target_os = "macos")]
+        let render_due = stream.loaded()
+            && (render_requested
+                || reconfigured
+                || redraw
+                || render_retry.is_some_and(|retry| now >= retry || status_changed)
+                || renderer.as_ref().is_some_and(Renderer::import_failed));
+        #[cfg(not(target_os = "macos"))]
+        let render_due = true;
+        let mut frame = if render_due && let Some(renderer) = renderer {
+            let frame = renderer
                 .frame(display_size, rotation, geometry.viewport, geometry.mirrored)
-                .map_err(PlayFailure::Render)?
+                .map_err(PlayFailure::Render)?;
+            #[cfg(target_os = "macos")]
+            {
+                let now = Instant::now();
+                render_retry = renderer.needs_retry().then(|| {
+                    now + if status.phase == Phase::Playing
+                        && !status_changed
+                        && !renderer.submission_blocked()
+                    {
+                        POSITION_INTERVAL
+                    } else {
+                        poll_interval
+                    }
+                });
+                if renderer.has_deferred_submission() {
+                    wake.request_render();
+                }
+                if frame.is_some() {
+                    last_frame_at = now;
+                }
+            }
+            frame
         } else {
             None
         };
@@ -623,12 +775,12 @@ fn play_url(
         let prepared = stream.prepare(now.duration_since(started), pending_frame.is_some(), || {
             mpv.get_property::<i64>("aid").is_ok_and(|track| track >= 1)
         });
-        let trace_to_release = match prepared {
+        let (became_ready, trace_to_release) = match prepared {
             Ok(true) => {
                 frame = pending_frame.take();
-                startup_trace.take()
+                (true, startup_trace.take())
             }
-            Ok(false) => None,
+            Ok(false) => (false, None),
             Err(error) => {
                 if error == StreamError::Timeout {
                     let _ = mpv.command("stop", &[]);
@@ -636,8 +788,11 @@ fn play_url(
                 return Err(error.to_string().into());
             }
         };
-        let refresh_status =
-            trace_to_release.is_some() || status_changed || reconfigured || now >= next_status;
+        #[cfg(target_os = "macos")]
+        if stream.ready() && !became_ready && frame.is_some() {
+            reporter.publish(None, frame.take());
+        }
+        let refresh_status = became_ready || status_changed || reconfigured || now >= next_status;
         let status_update = if stream.should_report(refresh_status || now >= next_position) {
             next_position = now + POSITION_INTERVAL;
             let mut current = status.clone();

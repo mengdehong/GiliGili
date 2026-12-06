@@ -6,9 +6,10 @@ use std::{
     path::{Path, PathBuf},
     pin::{Pin, pin},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
+    thread::Thread,
     time::{Duration, Instant},
 };
 
@@ -55,15 +56,29 @@ pub trait Player {
 }
 
 #[derive(Clone, Default)]
-pub struct AudioGate(Arc<AtomicBool>);
+pub struct AudioGate(Arc<AudioGateState>);
+
+#[derive(Default)]
+struct AudioGateState {
+    muted: AtomicBool,
+    worker: OnceLock<Thread>,
+}
 
 impl AudioGate {
     pub fn set_muted(&self, muted: bool) {
-        self.0.store(muted, Ordering::Relaxed);
+        if self.0.muted.swap(muted, Ordering::Release) != muted
+            && let Some(worker) = self.0.worker.get()
+        {
+            worker.unpark();
+        }
     }
 
     pub fn muted(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.0.muted.load(Ordering::Acquire)
+    }
+
+    pub fn wake_worker_on_change(&self, worker: Thread) {
+        let _ = self.0.worker.set(worker);
     }
 }
 

@@ -20,6 +20,8 @@ use media_core::playback::{
 };
 
 use super::software::SoftwareRenderer;
+#[cfg(target_os = "macos")]
+use super::wake::Wake;
 #[cfg(target_os = "linux")]
 use gpu::GpuRenderer as NativeRenderer;
 #[cfg(target_os = "macos")]
@@ -157,6 +159,34 @@ impl<'mpv> Renderer<'mpv> {
     }
 
     #[cfg(target_os = "macos")]
+    pub(super) fn enable_wake(&mut self, wake: std::sync::Arc<Wake>) {
+        match &mut self.output {
+            Output::Gpu(renderer) => renderer.context_mut().enable_wake(wake),
+            Output::Software(renderer) => renderer.context_mut().enable_wake(wake),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn needs_retry(&self) -> bool {
+        matches!(&self.output, Output::Gpu(renderer) if renderer.needs_retry())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn has_deferred_submission(&self) -> bool {
+        matches!(&self.output, Output::Gpu(renderer) if renderer.has_deferred_submission())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn submission_blocked(&self) -> bool {
+        matches!(&self.output, Output::Gpu(renderer) if renderer.submission_blocked())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn import_failed(&self) -> bool {
+        matches!(&self.output, Output::Gpu(renderer) if renderer.import_failed())
+    }
+
+    #[cfg(target_os = "macos")]
     pub fn discard_pending_frame(&mut self) {
         if let Output::Gpu(renderer) = &mut self.output {
             renderer.discard_pending_frame();
@@ -234,6 +264,8 @@ pub(super) fn render_image(
 pub(super) struct RenderContext<'mpv> {
     context: NonNull<sys::mpv_render_context>,
     mpv: PhantomData<&'mpv Mpv>,
+    #[cfg(target_os = "macos")]
+    wake: Option<std::sync::Arc<Wake>>,
 }
 
 impl<'mpv> RenderContext<'mpv> {
@@ -256,7 +288,21 @@ impl<'mpv> RenderContext<'mpv> {
         Ok(Self {
             context: NonNull::new(context).ok_or("播放器未返回渲染上下文")?,
             mpv: PhantomData,
+            #[cfg(target_os = "macos")]
+            wake: None,
         })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn enable_wake(&mut self, wake: std::sync::Arc<Wake>) {
+        unsafe {
+            sys::mpv_render_context_set_update_callback(
+                self.context.as_ptr(),
+                Some(Wake::on_render),
+                wake.context(),
+            );
+        }
+        self.wake = Some(wake);
     }
 
     pub(super) fn has_frame(&self) -> bool {
@@ -271,6 +317,16 @@ impl<'mpv> RenderContext<'mpv> {
 
 impl Drop for RenderContext<'_> {
     fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        if self.wake.is_some() {
+            unsafe {
+                sys::mpv_render_context_set_update_callback(
+                    self.context.as_ptr(),
+                    None,
+                    ptr::null_mut(),
+                );
+            }
+        }
         unsafe { sys::mpv_render_context_free(self.context.as_ptr()) };
     }
 }

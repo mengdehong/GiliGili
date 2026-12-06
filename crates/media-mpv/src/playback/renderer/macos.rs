@@ -68,8 +68,17 @@ pub(super) struct CglRenderer<'mpv> {
     super_resolution: SuperResolutionState<'mpv>,
     layout: Option<FrameLayout>,
     redraw: bool,
+    submission: Submission,
     max_size: u32,
     cgl: Cgl,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Submission {
+    #[default]
+    Idle,
+    Blocked,
+    Ready,
 }
 
 impl<'mpv> CglRenderer<'mpv> {
@@ -115,6 +124,7 @@ impl<'mpv> CglRenderer<'mpv> {
             super_resolution: SuperResolutionState::new(mpv, max_texture_size),
             layout: None,
             redraw: false,
+            submission: Submission::Idle,
             max_size,
             cgl,
         })
@@ -127,6 +137,32 @@ impl<'mpv> CglRenderer<'mpv> {
 
     pub(super) fn super_resolution(&self) -> SuperResolution {
         self.super_resolution.effective()
+    }
+
+    pub(super) fn context_mut(&mut self) -> &mut RenderContext<'mpv> {
+        &mut self.context
+    }
+
+    pub(super) fn needs_retry(&self) -> bool {
+        self.submission == Submission::Blocked
+            || self
+                .shared
+                .as_ref()
+                .is_some_and(|shared| shared.pending.is_some())
+    }
+
+    pub(super) fn has_deferred_submission(&self) -> bool {
+        self.submission == Submission::Ready
+    }
+
+    pub(super) fn submission_blocked(&self) -> bool {
+        self.submission == Submission::Blocked
+    }
+
+    pub(super) fn import_failed(&self) -> bool {
+        self.shared
+            .as_ref()
+            .is_some_and(|shared| shared.feedback.failure().is_some())
     }
 
     pub(super) fn frame(
@@ -155,24 +191,40 @@ impl<'mpv> CglRenderer<'mpv> {
             .layout
             .is_some_and(|previous| previous != layout || self.redraw);
         if let Some(shared) = &mut self.shared {
+            let requested = std::mem::take(&mut self.submission) != Submission::Idle || redraw;
             match shared.poll(layout) {
-                Ok(frame) => {
-                    if shared.pending.is_some() {
-                        return Ok(frame);
+                Ok(Some(frame)) => {
+                    if requested || self.context.has_frame() {
+                        self.submission = Submission::Ready;
+                    }
+                    return Ok(Some(frame));
+                }
+                Ok(None) if shared.pending.is_some() => {
+                    if requested || self.context.has_frame() {
+                        self.submission = Submission::Blocked;
+                    }
+                    return Ok(None);
+                }
+                Ok(None) => {
+                    if !requested && !self.context.has_frame() {
+                        return Ok(None);
                     }
                     let slot = match &mut shared.slots {
                         Some(slots) if slots.size == size => match slots.available() {
                             Some(slot) => Some(slot),
-                            None => return Ok(frame),
+                            None => {
+                                self.submission = Submission::Blocked;
+                                return Ok(None);
+                            }
                         },
                         _ => None,
                     };
-                    if !self.context.has_frame() && !redraw {
-                        return Ok(frame);
-                    }
                     self.super_resolution.update()?;
-                    match shared.submit(&self.context, &self.cgl, layout, slot) {
-                        Ok(()) => {
+                    match shared
+                        .submit(&self.context, &self.cgl, layout, slot)
+                        .and_then(|()| shared.poll(layout))
+                    {
+                        Ok(frame) => {
                             self.layout = Some(layout);
                             self.redraw = false;
                             return Ok(frame);
@@ -193,6 +245,7 @@ impl<'mpv> CglRenderer<'mpv> {
     }
 
     pub(super) fn discard_pending_frame(&mut self) {
+        self.submission = Submission::Idle;
         if let Some(pending) = self
             .shared
             .as_mut()
