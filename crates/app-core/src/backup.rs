@@ -113,6 +113,16 @@ pub trait LocalData<S>: Send + Sync {
     fn read_error_log(&self) -> io::Result<String>;
 
     fn clear_error_log(&self) -> io::Result<()>;
+
+    #[cfg(target_os = "macos")]
+    fn uninstall_data_size(&self, data: UninstallData) -> io::Result<u64>;
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+pub enum UninstallData {
+    CacheAndLogs,
+    Configuration,
 }
 
 pub trait PreparedImport<S>: Send {

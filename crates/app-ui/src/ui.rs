@@ -572,6 +572,8 @@ fn status_panel(
 #[derive(Clone, Copy)]
 pub(crate) enum DialogSize {
     Small,
+    #[cfg(target_os = "macos")]
+    Uninstall,
     Large,
 }
 
@@ -583,6 +585,8 @@ pub(crate) fn dialog(
     use gpui_kit::component::dialog::DialogEntrance;
     let width = match size {
         DialogSize::Small => 420.,
+        #[cfg(target_os = "macos")]
+        DialogSize::Uninstall => 440.,
         DialogSize::Large => 720.,
     };
     let viewport = window.viewport_size();

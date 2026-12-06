@@ -107,6 +107,8 @@ use app_core::backup::{CustomFont, FontChange, FontFile, LocalData};
 use media_core::playback::Backend;
 use platform::APP_NAME;
 
+const REPOSITORY_URL: &str = "https://github.com/mengdehong/GiliGili";
+
 struct Services {
     application: Application,
     local_data: Arc<dyn LocalData<Settings>>,

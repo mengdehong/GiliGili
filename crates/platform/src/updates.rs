@@ -112,7 +112,7 @@ fn install(target: &Path, package: NamedTempFile) -> Result<Handoff, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn installed_path() -> Option<PathBuf> {
+pub(crate) fn installed_path() -> Option<PathBuf> {
     let exe = env::current_exe().ok()?;
     let bundle = exe.parent()?.parent()?.parent()?;
     (bundle

@@ -1,3 +1,4 @@
+mod about;
 mod appearance;
 mod cdn;
 pub(crate) mod controls;
@@ -14,6 +15,8 @@ mod sections;
 mod segments;
 mod shortcuts;
 mod typography;
+#[cfg(target_os = "macos")]
+mod uninstall;
 mod updates;
 
 pub(crate) use cdn::{CdnSample, CdnSettings};
@@ -108,9 +111,8 @@ enum Card {
     Interactions,
     Comments,
     Dynamics,
-    Window,
-    Links,
-    Updates,
+    WindowAndSystem,
+    AboutAndUpdates,
     Diagnostics,
     Transport,
     ProxyAndRetry,
@@ -142,7 +144,7 @@ impl Card {
             | Self::DanmakuRules => Section::Danmaku,
             Self::Recommendations | Self::FeedPolicy | Self::FeedFilters => Section::Feed,
             Self::Interactions | Self::Comments | Self::Dynamics => Section::Community,
-            Self::Window | Self::Links | Self::Updates | Self::Diagnostics => Section::Desktop,
+            Self::WindowAndSystem | Self::AboutAndUpdates | Self::Diagnostics => Section::Desktop,
             Self::Transport | Self::ProxyAndRetry | Self::RequestCache => Section::Network,
             Self::Files | Self::Backup | Self::WebDav | Self::Reset => Section::Data,
         }
@@ -174,10 +176,15 @@ impl Card {
             Self::Interactions => "互动与通用",
             Self::Comments => "评论",
             Self::Dynamics => "动态",
-            Self::Window => "窗口与托盘",
-            Self::Links => "链接与文件关联",
-            Self::Updates => "应用更新",
-            Self::Diagnostics => "错误日志",
+            Self::WindowAndSystem => "窗口与系统",
+            Self::AboutAndUpdates => "关于与更新",
+            Self::Diagnostics => {
+                if cfg!(target_os = "macos") {
+                    "诊断与卸载"
+                } else {
+                    "诊断"
+                }
+            }
             Self::Transport => "传输协议",
             Self::ProxyAndRetry => "代理与重试",
             Self::RequestCache => "图片与网络请求缓存",
@@ -200,7 +207,7 @@ impl Card {
             Self::PlaybackQuality | Self::PlaybackAdvanced => Some("修改后下次播放生效"),
             Self::Transport | Self::ProxyAndRetry => Some(RESTART),
             #[cfg(not(target_os = "macos"))]
-            Self::Window => Some("系统标题栏修改后重启生效"),
+            Self::WindowAndSystem => Some("系统标题栏修改后重启生效"),
             _ => None,
         }
     }
@@ -396,11 +403,17 @@ impl MainView {
         let appearance_mode = settings.theme.mode();
         let matches = |card: Card, title: &str| {
             if filtering {
+                #[cfg(target_os = "macos")]
+                if card == Card::Diagnostics
+                    && title == uninstall::TITLE
+                    && uninstall::BUTTON_LABEL.contains(query)
+                {
+                    return true;
+                }
                 title.to_lowercase().contains(&query)
                     || card.heading().to_lowercase().contains(&query)
                     || card.section().label().contains(&query)
                     || card == Card::Theme && appearance::matches_theme(title, &query)
-                    || card == Card::Updates && "当前版本".contains(&query)
                     || card == Card::ProxyAndRetry && MaintenanceSettings::proxy_matches(&query)
                     || card == Card::FeedFilters && FeedSettings::matches(&query)
                     || card == Card::PlaybackSpeed
@@ -862,7 +875,7 @@ impl MainView {
             ),
             #[cfg(not(target_os = "macos"))]
             row(
-                Card::Window,
+                Card::WindowAndSystem,
                 "系统标题栏",
                 "",
                 self.settings_toggle(
@@ -875,7 +888,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Card::Window,
+                Card::WindowAndSystem,
                 "托盘图标",
                 "",
                 self.settings_toggle(
@@ -888,7 +901,7 @@ impl MainView {
                 .into_any_element(),
             ),
             row(
-                Card::Window,
+                Card::WindowAndSystem,
                 "关闭主窗口时",
                 if cfg!(target_os = "macos") {
                     "在后台运行时可从 Dock 或托盘恢复"
@@ -912,14 +925,14 @@ impl MainView {
             ),
             #[cfg(any(target_os = "linux", windows))]
             row(
-                Card::Links,
+                Card::WindowAndSystem,
                 "添加到系统打开方式",
                 "在系统菜单中用 GiliGili 打开常用视频文件",
                 self.video_association_control(palette, cx)
                     .into_any_element(),
             ),
             row(
-                Card::Links,
+                Card::WindowAndSystem,
                 "B 站深度链接",
                 if cfg!(target_os = "macos") {
                     "从 GiliGili.app 启动后，可将 bilibili:// 链接交给 GiliGili 打开"
@@ -933,10 +946,33 @@ impl MainView {
                     .on_click(|_, window, cx| crate::desktop::register_link_protocol(window, cx))
                     .into_any_element(),
             ),
-            matches(Card::Updates, "检查更新")
-                .then(|| (Card::Updates, self.update_card(cx).id("app-update-card"))),
+            ["检查更新", "当前版本", crate::APP_NAME]
+                .into_iter()
+                .any(|title| matches(Card::AboutAndUpdates, title))
+                .then(|| (Card::AboutAndUpdates, self.update_card(cx).id("app-update-card"))),
+            about::SUPPORT_KEYWORDS
+                .into_iter()
+                .any(|title| matches(Card::AboutAndUpdates, title))
+                .then(|| {
+                    (
+                        Card::AboutAndUpdates,
+                        about::repository_footer(cx).id("repository-footer"),
+                    )
+                }),
             matches(Card::Diagnostics, LOG_TITLE)
                 .then(|| (Card::Diagnostics, self.log_row(cx).id(LOG_TITLE))),
+            #[cfg(target_os = "macos")]
+            matches(Card::Diagnostics, uninstall::TITLE)
+                .then(platform::uninstall::Target::detect)
+                .flatten()
+                .and_then(|target| {
+                    row(
+                        Card::Diagnostics,
+                        uninstall::TITLE,
+                        uninstall::description(target.removal()),
+                        uninstall::button(target, cx).into_any_element(),
+                    )
+                }),
             row(
                 Card::Transport,
                 "启用 HTTP/2",
@@ -1351,9 +1387,9 @@ impl MainView {
         use crate::{desktop::VideoAssociation, ui::settings::settings_switch};
 
         let (enabled, status, error) = match cx.global::<VideoAssociation>() {
-            VideoAssociation::Loading => (false, Some("正在读取…"), None),
+            VideoAssociation::Loading => (false, Some("正在读取"), None),
             VideoAssociation::Ready(enabled, error) => (*enabled, None, error.as_ref()),
-            VideoAssociation::Changing(enabled) => (*enabled, Some("正在更新…"), None),
+            VideoAssociation::Changing(enabled) => (*enabled, Some("正在更新"), None),
             VideoAssociation::Unavailable(error) => {
                 return div()
                     .flex()

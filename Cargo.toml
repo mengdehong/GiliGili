@@ -106,6 +106,9 @@ app-ui.workspace = true
 media-mpv.workspace = true
 storage.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+platform.workspace = true
+
 [build-dependencies]
 embed-resource = "3.0.12"
 image = { workspace = true, features = ["ico"] }

@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use app_core::updates::{Check, DownloadProgress, Release, check_update};
 use chrono::{DateTime, Local};
 use gpui_kit::{
-    App, Div, FontWeight, Global, Task,
+    App, Div, Global, Task,
     assets::IconName,
     component::{
         ActiveTheme, Disableable, Sizable,
@@ -20,12 +20,15 @@ use tempfile::NamedTempFile;
 use crate::{
     MainView, application, local_data,
     ui::{
-        settings::{LABEL_SIZE, hint, row_inset},
+        settings::{hint, row_inset},
         tabular_numbers,
     },
 };
 
+use super::about;
+
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const BUILT_WITH: &str = "基于 Rust 与 GPUI 构建";
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 const BYTES_PER_MB: f64 = 1_000_000.;
 
@@ -33,6 +36,16 @@ const BYTES_PER_MB: f64 = 1_000_000.;
 pub(crate) struct AppUpdate(State);
 
 impl Global for AppUpdate {}
+
+#[cfg(target_os = "macos")]
+impl AppUpdate {
+    pub(super) fn installing(cx: &App) -> bool {
+        matches!(
+            cx.global::<Self>().0,
+            State::Installing { .. } | State::Restart(_)
+        )
+    }
+}
 
 #[derive(Default)]
 enum State {
@@ -84,18 +97,16 @@ enum Bar {
 }
 
 struct Card {
-    title: String,
-    detail: String,
+    status: String,
     action: Option<Button>,
     notes: Option<Button>,
     bar: Option<Bar>,
 }
 
 impl Card {
-    fn new(title: impl Into<String>, detail: impl Into<String>) -> Self {
+    fn new(status: impl Into<String>) -> Self {
         Self {
-            title: title.into(),
-            detail: detail.into(),
+            status: status.into(),
             action: None,
             notes: None,
             bar: None,
@@ -103,20 +114,19 @@ impl Card {
     }
 
     fn for_state(state: &State) -> Self {
-        let version = format!("当前版本 v{VERSION}");
         match state {
             State::Idle => Self {
                 action: Some(check_button()),
-                ..Self::new(version, "尚未检查更新")
+                ..Self::new(format!("尚未检查更新 · {BUILT_WITH}"))
             },
             State::Checking { .. } => Self {
                 action: Some(
                     check_button()
-                        .label("检查中…")
+                        .label("检查中")
                         .icon(IconName::RefreshCw)
                         .disabled(true),
                 ),
-                ..Self::new("正在检查更新…", version)
+                ..Self::new("正在检查更新")
             },
             State::Checked { result, at } => match result {
                 Check::Current | Check::Unpublished => {
@@ -131,10 +141,10 @@ impl Card {
                     };
                     Self {
                         action: Some(check_button()),
-                        ..Self::new(
-                            version,
-                            format!("{status} · 上次检查于 {}", at.format(format)),
-                        )
+                        ..Self::new(format!(
+                            "{status} · {BUILT_WITH} · 上次检查于 {}",
+                            at.format(format)
+                        ))
                     }
                 }
                 Check::Available(release) => {
@@ -167,10 +177,7 @@ impl Card {
                                 .child(IconName::ExternalLink)
                                 .on_click(move |_, _, cx| cx.open_url(url.as_str())),
                         ),
-                        ..Self::new(
-                            format!("发现新版本 v{}", release.version),
-                            format!("{version} · {detail}"),
-                        )
+                        ..Self::new(format!("发现新版本 v{} · {detail}", release.version))
                     }
                 }
             },
@@ -184,20 +191,17 @@ impl Card {
                     let percent = 100. * *received as f64 / *total as f64;
                     Self {
                         bar: Some(Bar::Download(percent)),
-                        ..Self::new(
-                            format!("正在下载 v{version}"),
-                            format!(
-                                "{:.1} / {:.1} MB · {:.1} MB/s",
-                                *received as f64 / BYTES_PER_MB,
-                                *total as f64 / BYTES_PER_MB,
-                                rate / BYTES_PER_MB
-                            ),
-                        )
+                        ..Self::new(format!(
+                            "正在下载 v{version} · {:.1} / {:.1} MB · {:.1} MB/s",
+                            *received as f64 / BYTES_PER_MB,
+                            *total as f64 / BYTES_PER_MB,
+                            rate / BYTES_PER_MB
+                        ))
                     }
                 }
                 Transfer::Verifying => Self {
                     bar: Some(Bar::Busy),
-                    ..Self::new(format!("正在校验 v{version}…"), "校验完成后可以重启安装")
+                    ..Self::new(format!("正在校验 v{version} · 校验完成后可以重启安装"))
                 },
             },
             State::Ready { release, .. } => Self {
@@ -207,11 +211,11 @@ impl Card {
                         .label("重启并安装")
                         .on_click(|_, _, cx| install_update(cx)),
                 ),
-                ..Self::new(format!("v{} 已就绪", release.version), version)
+                ..Self::new(format!("v{} 已就绪", release.version))
             },
             State::Installing { version, .. } => Self {
                 bar: Some(Bar::Busy),
-                ..Self::new(format!("正在安装 v{version}…"), "完成后将自动重启应用")
+                ..Self::new(format!("正在安装 v{version} · 完成后将自动重启应用"))
             },
             State::Failed { detail, .. } => Self {
                 action: Some(
@@ -221,10 +225,7 @@ impl Card {
                         .label("重试")
                         .on_click(|_, _, cx| retry_update(cx)),
                 ),
-                ..Self::new(
-                    "更新失败",
-                    format!("{}（{version}）", detail.trim_end_matches('。')),
-                )
+                ..Self::new(format!("更新失败 · {}", detail.trim_end_matches('。')))
             },
             #[cfg(target_os = "macos")]
             State::Restart(_) => Self {
@@ -234,30 +235,13 @@ impl Card {
                         .label("重启应用")
                         .on_click(|_, _, cx| restart(cx)),
                 ),
-                ..Self::new("更新已安装", "重启后生效")
+                ..Self::new("更新已安装 · 重启后生效")
             },
         }
     }
 
     fn render(self, failed: bool, cx: &App) -> Div {
-        let title = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x_2()
-            .text_size(LABEL_SIZE)
-            .line_height(rems(18. / 14.))
-            .font_weight(FontWeight::MEDIUM)
-            .child(self.title)
-            .children(self.notes);
-        let detail =
-            hint(self.detail, cx).when(failed, |detail| detail.text_color(cx.theme().danger));
-
-        let card = row_inset()
-            .flex()
-            .flex_col()
-            .font_features(tabular_numbers());
-        if let Some(bar) = self.bar {
+        let (progress, percent) = self.bar.map_or((None, None), |bar| {
             let (value, loading, percent, label) = match bar {
                 Bar::Download(value) => (
                     value as f32,
@@ -267,17 +251,8 @@ impl Card {
                 ),
                 Bar::Busy => (0., true, None, "正在处理更新"),
             };
-            card.child(title)
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .justify_between()
-                        .gap_x_2()
-                        .child(detail)
-                        .children(percent),
-                )
-                .child(
+            (
+                Some(
                     Progress::new("app-update-progress")
                         .xsmall()
                         .rounded_full()
@@ -285,9 +260,24 @@ impl Card {
                         .value(value)
                         .loading(loading)
                         .accessibility_label(label),
-                )
-        } else {
-            card.child(
+                ),
+                percent,
+            )
+        });
+        let title = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x_2()
+            .child(about::identity(format!("v{VERSION}"), cx))
+            .children(self.notes);
+        let status =
+            hint(self.status, cx).when(failed, |status| status.text_color(cx.theme().danger));
+        row_inset()
+            .flex()
+            .flex_col()
+            .font_features(tabular_numbers())
+            .child(
                 div()
                     .flex()
                     .flex_wrap()
@@ -295,15 +285,19 @@ impl Card {
                     .gap_2()
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
                             .flex_1()
-                            .min_w(rems(9.))
+                            .min_w(rems(12.))
                             .max_w_full()
-                            .child(title)
-                            .child(detail),
+                            .child(about::logo())
+                            .child(div().min_w_0().child(title).child(status)),
                     )
+                    .children(percent)
                     .children(self.action.map(|button| div().ml_auto().child(button))),
             )
-        }
+            .children(progress)
     }
 }
 

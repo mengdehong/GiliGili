@@ -1,5 +1,7 @@
 mod archive;
 mod font;
+#[cfg(target_os = "macos")]
+pub(crate) use font::FILENAME as CUSTOM_FONT_FILENAME;
 mod webdav;
 
 use std::{
@@ -113,6 +115,11 @@ impl<S: BackupSettings + Send + 'static> LocalData<S> for LocalFiles {
 
     fn clear_error_log(&self) -> io::Result<()> {
         error_log::clear_log()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn uninstall_data_size(&self, data: app_core::backup::UninstallData) -> io::Result<u64> {
+        crate::uninstall::size(data)
     }
 }
 

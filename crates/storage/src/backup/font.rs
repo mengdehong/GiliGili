@@ -12,7 +12,7 @@ use super::{read_bounded, write_private};
 
 const MAX_FONT_BYTES: usize = 48 * 1024 * 1024;
 pub(super) const MAX_RECORD_BYTES: usize = MAX_FONT_BYTES + 4096;
-pub(super) const FILENAME: &str = "custom-font";
+pub(crate) const FILENAME: &str = "custom-font";
 const RECORD_ERROR: &str = "自定义字体文件记录有误。";
 
 fn font_path(data_dir: &Path) -> PathBuf {

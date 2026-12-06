@@ -29,6 +29,6 @@ pub fn save(settings: &impl Serialize) -> io::Result<()> {
     Ok(())
 }
 
-fn settings_path() -> io::Result<PathBuf> {
+pub(crate) fn settings_path() -> io::Result<PathBuf> {
     Ok(config_dir()?.join("settings.json"))
 }
