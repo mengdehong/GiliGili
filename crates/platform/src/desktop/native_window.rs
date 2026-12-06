@@ -3,6 +3,17 @@ use gpui_kit::{App, Window};
 #[cfg(any(target_os = "macos", windows))]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+#[cfg(windows)]
+pub fn minimize_without_activation(window: &Window) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWMINNOACTIVE, ShowWindowAsync};
+
+    if let Ok(handle) = HasWindowHandle::window_handle(window)
+        && let RawWindowHandle::Win32(handle) = handle.as_raw()
+    {
+        unsafe { ShowWindowAsync(handle.hwnd.get() as _, SW_SHOWMINNOACTIVE) };
+    }
+}
+
 #[cfg(target_os = "macos")]
 use objc2_app_kit::{
     NSAnimatablePropertyContainer as _, NSAnimationContext, NSWindow, NSWindowAnimationBehavior,

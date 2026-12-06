@@ -101,7 +101,7 @@ impl PressedKeys {
         ) {
             return true;
         }
-        if cx.compositor_name() != "X11" {
+        if shortcut == Shortcut::Pip || cx.compositor_name() != "X11" {
             return !event.is_held;
         }
         let now = Instant::now();
