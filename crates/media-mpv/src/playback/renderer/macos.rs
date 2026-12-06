@@ -1,5 +1,5 @@
 use std::{
-    ffi::{CString, c_char, c_void},
+    ffi::{CStr, CString, c_char, c_void},
     ptr::{self, NonNull},
     rc::Rc,
     sync::Arc,
@@ -37,6 +37,8 @@ struct FrameLayout {
 
 #[link(name = "OpenGL", kind = "framework")]
 unsafe extern "C" {
+    #[link_name = "glGetString"]
+    fn gl_get_string(name: u32) -> *const u8;
     fn CGLChoosePixelFormat(
         attributes: *const u32,
         format: *mut *mut c_void,
@@ -76,7 +78,7 @@ impl<'mpv> CglRenderer<'mpv> {
         let gl = unsafe {
             glow::Context::from_loader_function(|name| {
                 let name = CString::new(name).unwrap();
-                get_proc_address(ptr::null_mut(), name.as_ptr())
+                get_proc_address(&name)
             })
         };
         let max_size = unsafe {
@@ -95,7 +97,7 @@ impl<'mpv> CglRenderer<'mpv> {
         let gl = Rc::new(gl);
         let framebuffer = Framebuffer::new(gl.clone())?;
         let mut init = sys::mpv_opengl_init_params {
-            get_proc_address: Some(get_proc_address),
+            get_proc_address: Some(mpv_get_proc_address),
             get_proc_address_ctx: ptr::null_mut(),
         };
         let context = RenderContext::new(
@@ -584,6 +586,32 @@ impl Drop for Cgl {
     }
 }
 
-unsafe extern "C" fn get_proc_address(_context: *mut c_void, name: *const c_char) -> *mut c_void {
-    unsafe { libc::dlsym(libc::RTLD_DEFAULT, name) }
+fn get_proc_address(name: &CStr) -> *mut c_void {
+    unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) }
+}
+
+unsafe extern "C" fn mpv_get_proc_address(
+    _context: *mut c_void,
+    name: *const c_char,
+) -> *mut c_void {
+    let name = unsafe { CStr::from_ptr(name) };
+    match name.to_bytes() {
+        b"glGetString" => mpv_gl_get_string as *mut c_void,
+        b"glQueryCounter"
+        | b"glQueryCounterEXT"
+        | b"glGetQueryObjecti64v"
+        | b"glGetQueryObjecti64vEXT"
+        | b"glGetQueryObjectui64v"
+        | b"glGetQueryObjectui64vEXT" => ptr::null_mut(),
+        _ => get_proc_address(name),
+    }
+}
+
+unsafe extern "C" fn mpv_gl_get_string(name: u32) -> *const u8 {
+    let value = unsafe { gl_get_string(name) };
+    if name == glow::VERSION && !value.is_null() {
+        c"3.2".as_ptr().cast()
+    } else {
+        value
+    }
 }
