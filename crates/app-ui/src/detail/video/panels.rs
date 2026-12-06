@@ -1,8 +1,6 @@
 use std::{
-    cell::Cell,
     collections::BTreeSet,
     num::{NonZeroU32, NonZeroU64},
-    rc::Rc,
     sync::Arc,
     time::Duration,
 };
@@ -92,20 +90,14 @@ impl CoinPicker {
 pub(super) struct Share {
     link: VideoLink,
     code: Option<Arc<RenderImage>>,
-    reveal_below: Rc<Cell<bool>>,
 }
 
-const SHARE_MENU_GAP: Pixels = px(6.);
-const FOLDER_MENU_GAP: Pixels = px(6.);
+const ACTION_POPOVER_GAP: Pixels = px(6.);
 const FOLDER_SEARCH_THRESHOLD: usize = 6;
 
 impl Share {
     fn new(link: VideoLink) -> Self {
-        Self {
-            link,
-            code: None,
-            reveal_below: Rc::new(Cell::new(true)),
-        }
+        Self { link, code: None }
     }
 
     fn toggle_code(&mut self) {
@@ -122,7 +114,6 @@ impl Share {
                 image
             )]))
         });
-        self.reveal_below.set(self.code.is_some());
     }
 }
 
@@ -189,7 +180,6 @@ impl PanelOrigin {
 pub(super) struct PanelLayout {
     height: Pixels,
     bottom: Pixels,
-    buttons_bottom: Pixels,
     scroll_y: Pixels,
 }
 
@@ -285,7 +275,6 @@ impl DetailView {
                 let current = PanelLayout {
                     height: last.bottom() - first.top(),
                     bottom: last.bottom() - offset.y,
-                    buttons_bottom: first.bottom() - offset.y,
                     scroll_y: offset.y,
                 };
                 let Some(previous) = layout.replace(Some(current)) else {
@@ -1089,47 +1078,48 @@ impl DetailView {
         let Some(Panel::Folders(picker)) = self.video_panel_at(site) else {
             return None;
         };
+        Some(self.action_popover(self.folder_options(picker, cx), cx))
+    }
+
+    fn action_popover(&self, content: Stateful<Div>, cx: &Context<Self>) -> impl IntoElement {
         let owner = cx.weak_entity();
-        let options = self.folder_options(picker, cx);
-        Some(
-            canvas(
-                move |trigger, window, cx| {
-                    let surface = options
-                        .popover_style(cx)
-                        .p_3()
-                        .role(gpui_kit::Role::Dialog)
-                        .tab_group()
-                        .key_context("PopoverContent")
-                        .on_action({
-                            let owner = owner.clone();
-                            move |_: &Cancel, window, cx| {
-                                _ = owner.update(cx, |view, cx| {
-                                    view.dismiss_video_panel(window, cx);
-                                });
-                            }
-                        })
-                        .on_mouse_down_out(move |event, window, cx| {
-                            if !trigger.contains(&event.position) {
-                                _ = owner.update(cx, |view, cx| {
-                                    view.dismiss_video_panel(window, cx);
-                                });
-                            }
-                        });
-                    let mut popup = Positioner::side(trigger)
-                        .placement(Placement::Bottom)
-                        .margin(px(8.))
-                        .occlude()
-                        .child(div().py(FOLDER_MENU_GAP).child(surface))
-                        .into_any_element();
-                    popup.layout_as_root(AvailableSpace::min_size(), window, cx);
-                    window.defer_draw(popup, point(px(0.), px(0.)), POPUP_PRIORITY, None);
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0()
-            .size_full(),
+        canvas(
+            move |trigger, window, cx| {
+                let surface = content
+                    .popover_style(cx)
+                    .p_3()
+                    .role(gpui_kit::Role::Dialog)
+                    .tab_group()
+                    .key_context("PopoverContent")
+                    .on_action({
+                        let owner = owner.clone();
+                        move |_: &Cancel, window, cx| {
+                            _ = owner.update(cx, |view, cx| {
+                                view.dismiss_video_panel(window, cx);
+                            });
+                        }
+                    })
+                    .on_mouse_down_out(move |event, window, cx| {
+                        if !trigger.contains(&event.position) {
+                            _ = owner.update(cx, |view, cx| {
+                                view.dismiss_video_panel(window, cx);
+                            });
+                        }
+                    });
+                let mut popup = Positioner::side(trigger)
+                    .placement(Placement::Bottom)
+                    .margin(px(8.))
+                    .occlude()
+                    .child(div().py(ACTION_POPOVER_GAP).child(surface))
+                    .into_any_element();
+                popup.layout_as_root(AvailableSpace::min_size(), window, cx);
+                window.defer_draw(popup, point(px(0.), px(0.)), POPUP_PRIORITY, None);
+            },
+            |_, _, _, _| {},
         )
+        .absolute()
+        .inset_0()
+        .size_full()
     }
 
     fn folder_options(&self, picker: &FolderPicker, cx: &Context<Self>) -> Stateful<Div> {
@@ -1532,36 +1522,33 @@ impl DetailView {
         self.run_video_change(change, window, cx);
     }
 
-    pub(super) fn video_share_button(&self, video: &VideoDetail, cx: &Context<Self>) -> Popover {
+    pub(super) fn video_share_button(&self, video: &VideoDetail, cx: &Context<Self>) -> Div {
         let site = ActionSite::Video;
         let share = match self.video_panel_at(site) {
             Some(Panel::Share(share)) => Some(share),
             _ => None,
         };
-        let focus = &self.action_buttons(site, cx).share;
         let trigger = self
             .tool_button("share-video", "share-ios", "分享", share.is_some())
-            .track_focus(focus)
-            .aria_expanded(share.is_some());
-        Popover::new("video-share")
-            .anchor(Anchor::TopRight)
-            .offset(SHARE_MENU_GAP)
-            .open(share.is_some())
-            .trigger(trigger)
-            .on_open_change(cx.listener(move |view, open: &bool, window, cx| {
-                if *open {
-                    let origin = PanelOrigin::new(site, &view.action_buttons(site, cx).share);
-                    view.open_video_share(origin, cx);
-                } else if matches!(view.video_panel_at(site), Some(Panel::Share(_))) {
+            .track_focus(&self.action_buttons(site, cx).share)
+            .aria_expanded(share.is_some())
+            .on_click(cx.listener(move |view, _, window, cx| {
+                if matches!(view.video_panel_at(site), Some(Panel::Share(_))) {
                     view.dismiss_video_panel(window, cx);
+                } else {
+                    let origin = PanelOrigin::new(site, &view.action_buttons(site, cx).share);
+                    view.open_video_share(origin, window, cx);
                 }
-            }))
-            .children(share.map(|share| self.video_share(share, video, cx)))
+            }));
+        div().relative().flex().flex_none().child(trigger).children(
+            share.map(|share| self.action_popover(self.video_share(share, video, cx), cx)),
+        )
     }
 
     pub(in crate::detail) fn open_video_share(
         &mut self,
         origin: PanelOrigin,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let part = self
@@ -1571,6 +1558,7 @@ impl DetailView {
             self.tools.close_panel();
             self.tools.panel = Some(Panel::Share(Share::new(link)));
             self.tools.panel_origin = Some(origin);
+            window.focus(self.tools.panel_focus.get_or_init(|| cx.focus_handle()), cx);
             cx.notify();
         }
     }
@@ -1593,7 +1581,7 @@ impl DetailView {
         }
     }
 
-    fn video_share(&self, share: &Share, video: &VideoDetail, cx: &Context<Self>) -> Div {
+    fn video_share(&self, share: &Share, video: &VideoDetail, cx: &Context<Self>) -> Stateful<Div> {
         let parts = video.parts();
         let selected = share.link.part;
         let position = share
@@ -1614,9 +1602,6 @@ impl DetailView {
         });
         let copy = address.clone();
         let external = address.clone();
-        let scroll = self.scroll.clone();
-        let layout = self.tools.action_layout.clone();
-        let reveal_below = share.reveal_below.clone();
         let row = |id, label: &str, icon| {
             Button::new(id)
                 .ghost()
@@ -1639,10 +1624,9 @@ impl DetailView {
                 self.video_button(("share-part", index), &title, part == selected)
                     .on_click(cx.listener(move |view, _, _, cx| view.select_share(part, None, cx)))
             });
-        div()
+        let content = div()
             .w(px(188.))
             .max_w_full()
-            .relative()
             .flex()
             .flex_col()
             .gap_1()
@@ -1708,40 +1692,11 @@ impl DetailView {
                     .gap_1()
                     .child(img(code).size(px(114.)).rounded_sm())
                     .child(self.video_caption("手机扫码观看"))
-            }))
-            .child(
-                canvas(
-                    move |bounds, window, _| {
-                        let Some(layout) = layout.get() else {
-                            return;
-                        };
-                        if !reveal_below.replace(false) {
-                            return;
-                        }
-                        let viewport = scroll.bounds();
-                        let offset = scroll.offset();
-                        let buttons_bottom = layout.buttons_bottom + offset.y;
-                        let menu_height =
-                            bounds.size.height + window.rem_size() * 1.5 + SHARE_MENU_GAP + px(8.);
-                        let adjustment = (buttons_bottom + menu_height - viewport.bottom())
-                            .min(offset.y + scroll.max_offset().y)
-                            .min(buttons_bottom - viewport.top() - px(36.));
-                        if adjustment > px(0.) {
-                            let scroll = scroll.clone();
-                            window.on_next_frame(move |window, _| {
-                                let mut offset = scroll.offset();
-                                offset.y -= adjustment;
-                                scroll.set_offset(offset);
-                                window.refresh();
-                            });
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0()
-                .size_full(),
-            )
+            }));
+        div()
+            .id("video-share")
+            .track_focus(self.tools.panel_focus.get_or_init(|| cx.focus_handle()))
+            .child(content)
     }
 
     fn open_video_notes(

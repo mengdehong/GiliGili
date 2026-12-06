@@ -102,7 +102,7 @@ impl DetailView {
             VideoCommand::Share => {
                 window.focus(&self.focus, cx);
                 let origin = self.shortcut_panel_origin(window);
-                self.open_video_share(origin, cx);
+                self.open_video_share(origin, window, cx);
                 self.interaction_anchor.scroll_to(window, cx);
             }
             VideoCommand::CopyTimeLink => {
