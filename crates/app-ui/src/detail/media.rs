@@ -10,7 +10,7 @@ use std::{
 };
 
 use app_core::{
-    RequestError,
+    Application, RequestError,
     pgc::PlaybackEpisode,
     streams::{
         AudioQualityPreference, AudioTranslation, PlaybackAccess, QualityAvailability, Rebuffering,
@@ -136,7 +136,12 @@ impl MediaState {
         Some(streams.catalog.video[streams.selection.video].quality)
     }
 
-    pub(super) fn resolve(&mut self, playback: ResolvedPlayback, prefs: &MediaPrefs) -> Source {
+    pub(super) fn resolve(
+        &mut self,
+        playback: ResolvedPlayback,
+        prefs: &MediaPrefs,
+        api: &Application,
+    ) -> Source {
         self.cdn_probe = CdnProbe::default();
         match playback {
             ResolvedPlayback::Local(local) => Source::Local(*local),
@@ -166,7 +171,10 @@ impl MediaState {
                     automatic: automatic.then(AutomaticQuality::default),
                     audio_preference,
                 });
-                Source::Online(self.online_source(prefs).expect("streams were selected"))
+                Source::Online(
+                    self.online_source(prefs, api)
+                        .expect("streams were selected"),
+                )
             }
         }
     }
@@ -191,13 +199,18 @@ impl MediaState {
             .then(|| (catalog.account_uid, catalog.translation.clone()))
     }
 
-    fn online_source(&self, prefs: &MediaPrefs) -> Option<media_core::source::Media> {
+    fn online_source(
+        &self,
+        prefs: &MediaPrefs,
+        api: &Application,
+    ) -> Option<media_core::source::Media> {
         let streams = self.streams.as_ref()?;
-        Some(
-            streams
-                .catalog
-                .media(streams.selection, self.cdn_host(prefs), self.audio_only),
-        )
+        Some(api.vod_media(
+            &streams.catalog,
+            streams.selection,
+            self.cdn_host(prefs),
+            self.audio_only,
+        ))
     }
 
     fn cdn_host<'a>(&'a self, prefs: &'a MediaPrefs) -> Option<&'a str> {
@@ -401,7 +414,7 @@ impl DetailView {
             }
         } else if let Some(media) = self
             .media
-            .online_source(&cx.global::<CurrentSettings>().0.media)
+            .online_source(&cx.global::<CurrentSettings>().0.media, &self.api)
         {
             Source::Online(media)
         } else {

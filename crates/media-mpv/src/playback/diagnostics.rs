@@ -14,6 +14,8 @@ use media_core::{
 };
 use url::Url;
 
+use super::external_audio_selected;
+
 const STATS_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
@@ -100,11 +102,12 @@ pub(super) fn playback_info(mpv: &Mpv, source: Option<&MediaCandidate>) -> Playb
         (None, primary_cdn)
     };
     let audio_cdn = audio.as_ref().and_then(|_| {
-        if mpv
-            .get_property::<String>("current-tracks/audio/external")
-            .is_ok_and(|external| external == "yes")
-        {
-            cdn_endpoint(source?.audio.as_deref()?)
+        if external_audio_selected(mpv) {
+            source?;
+            let actual_url = mpv
+                .get_property::<String>("current-tracks/audio/external-filename")
+                .ok()?;
+            cdn_endpoint(&actual_url)
         } else {
             main_audio_cdn
         }

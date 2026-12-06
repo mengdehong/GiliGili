@@ -42,7 +42,7 @@ pub use sessions::Sessions;
 
 pub const SITE: &str = "https://www.bilibili.com/";
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub trait Remote:
     catalog::Catalog
@@ -93,6 +93,7 @@ pub struct Application {
     repositories: Arc<dyn Repositories>,
     backup: Arc<dyn backup::BackupTransfer>,
     offline: Arc<dyn offline::OfflineFiles>,
+    vod_routes: Arc<Mutex<streams::RouteHistory>>,
 }
 
 impl Application {
@@ -107,6 +108,7 @@ impl Application {
             repositories: Arc::new(repositories),
             backup: Arc::new(backup),
             offline: Arc::new(offline),
+            vod_routes: Arc::default(),
         }
     }
 

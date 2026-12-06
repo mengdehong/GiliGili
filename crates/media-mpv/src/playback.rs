@@ -1,3 +1,4 @@
+mod audio_add;
 mod diagnostics;
 mod renderer;
 mod software;
@@ -16,11 +17,12 @@ use media_core::{
     playback::{
         AudioGate, Backend, Command, Mode, Options, Phase, Player, Reporter, StartupStage,
         StartupTrace, Status, SubtitleFile, Updates, VideoSync,
-        stream::{PositionSample, Retry, StreamError, StreamEvent, StreamState},
+        stream::{PositionSample, Retry, START_TIMEOUT, StreamError, StreamEvent, StreamState},
     },
-    source::{LocalTracks, MediaCandidate, Source, TrackVolume},
+    source::{AudioCandidates, LocalTracks, MediaCandidate, Source, TrackVolume},
 };
 
+use audio_add::AudioAdd;
 use diagnostics::{Measurements, playback_info};
 use renderer::Renderer;
 
@@ -54,6 +56,38 @@ impl PlayerMute {
             self.applied = muted;
         }
         Ok(())
+    }
+}
+
+#[derive(Default)]
+struct PlaybackPause {
+    paused: bool,
+    suspended: bool,
+    waiting_for_audio: bool,
+}
+
+impl PlaybackPause {
+    fn apply(&self, mpv: &Mpv) -> libmpv2::Result<()> {
+        mpv.set_property(
+            "pause",
+            self.paused || self.suspended || self.waiting_for_audio,
+        )
+    }
+
+    fn set_startup_hold(&mut self, mpv: &Mpv, held: bool) -> libmpv2::Result<()> {
+        if self.waiting_for_audio != held {
+            self.waiting_for_audio = held;
+            self.apply(mpv)?;
+        }
+        Ok(())
+    }
+
+    fn poll_interval(&self) -> Duration {
+        if self.suspended && !self.waiting_for_audio {
+            STATUS_INTERVAL
+        } else {
+            FRAME_INTERVAL
+        }
     }
 }
 
@@ -205,7 +239,12 @@ fn run(
                         .as_deref()
                         .map(local_path)
                         .transpose()?
-                        .map(str::to_owned);
+                        .map(|primary| {
+                            Arc::new(AudioCandidates {
+                                primary: primary.to_owned(),
+                                backups: Vec::new(),
+                            })
+                        });
                     (local_video(&parts)?, audio)
                 }
                 LocalTracks::Audio(path) => (local_path(&path)?.to_owned(), None),
@@ -298,10 +337,22 @@ fn run(
         viewport: [0, 0],
         mirrored: video.mirrored,
     };
+    let mut pause = PlaybackPause {
+        paused: start.paused,
+        ..PlaybackPause::default()
+    };
+    let mut exhausted_audio = Vec::new();
     let mut candidates = candidates.into_iter().peekable();
     'candidates: while let Some(candidate) = candidates.next() {
         if reporter.is_closed() {
             return Ok(());
+        }
+        if candidate.audio.as_ref().is_some_and(|audio| {
+            exhausted_audio
+                .iter()
+                .any(|exhausted| Arc::ptr_eq(audio, exhausted))
+        }) {
+            continue;
         }
         let video = renderer.is_some();
         let mut stream = StreamState::new(video, candidate.audio.is_some() || !video);
@@ -323,6 +374,7 @@ fn run(
                 &mut geometry,
                 &mut stream,
                 &mut mute,
+                &mut pause,
                 &mut startup_trace,
             );
             if result.is_err()
@@ -355,6 +407,10 @@ fn run(
                     last_error = match error {
                         PlayFailure::Stream(error) => error,
                         PlayFailure::Render(error) => format!("无法显示视频画面（{error}）。"),
+                        PlayFailure::ExhaustedAudio(audio) => {
+                            exhausted_audio.push(audio);
+                            StreamError::MissingAudio.to_string()
+                        }
                     };
                     match stream.retry() {
                         Retry::Stop => break 'candidates,
@@ -384,6 +440,7 @@ fn playback_position(mpv: &Mpv) -> Option<Duration> {
 enum PlayFailure {
     Stream(String),
     Render(String),
+    ExhaustedAudio(Arc<AudioCandidates>),
 }
 
 impl From<String> for PlayFailure {
@@ -435,11 +492,18 @@ fn play_url(
     geometry: &mut VideoGeometry,
     stream: &mut StreamState,
     mute: &mut PlayerMute,
+    pause: &mut PlaybackPause,
     startup_trace: &mut Option<StartupTrace>,
 ) -> Result<(), PlayFailure> {
     let stream_error = |error| format!("无法播放媒体流（{error}）。");
+    let split_audio = candidate
+        .audio
+        .as_ref()
+        .filter(|_| online && renderer.is_some());
+    let mut audio_backups = split_audio.into_iter().flat_map(|audio| &audio.backups);
+    let mut audio_add: Option<AudioAdd<'_>> = None;
     let mut file_options = Vec::new();
-    if let Some(audio) = &candidate.audio {
+    if let Some(audio) = candidate.audio.as_ref().map(|audio| &audio.primary) {
         file_options.push(format!("audio-files-append=%{}%{audio}", audio.len()));
     }
     if let Some(start) = start {
@@ -447,25 +511,30 @@ fn play_url(
     }
     let file_options = file_options.join(",");
     mute.update(mpv).map_err(stream_error)?;
+    if split_audio.is_some() {
+        pause.set_startup_hold(mpv, true).map_err(stream_error)?;
+    }
+    let started = Instant::now();
     mpv.command(
         "loadfile",
         &[&candidate.url, "replace", "-1", &file_options],
     )
     .map_err(stream_error)?;
+    if split_audio.is_none() {
+        pause.set_startup_hold(mpv, false).map_err(stream_error)?;
+    }
     if let Some(trace) = *startup_trace {
         trace.mark(StartupStage::LoadfileSent);
     }
     let mut status = Status::default();
-    let started = Instant::now();
     let mut next_status = started;
     let mut pending_frame = None;
     let mut display_size = None;
     let mut rotation = 0;
     let mut info = None;
     let mut measurements = Measurements::new(online);
-    let mut poll_interval = FRAME_INTERVAL;
     while !reporter.is_closed() {
-        match commands.recv_timeout(poll_interval) {
+        match commands.recv_timeout(pause.poll_interval()) {
             Ok(command) => {
                 match command {
                     Command::Resize(size) => {
@@ -516,9 +585,10 @@ fn play_url(
                 ) {
                     next_status = Instant::now();
                 }
-                control(mpv, command, mute, &mut poll_interval).map_err(stream_error)?;
+                control(mpv, command, mute, pause).map_err(stream_error)?;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
+                drop(audio_add.take());
                 let _ = mpv.command("stop", &[]);
                 return Ok(());
             }
@@ -583,17 +653,65 @@ fn play_url(
             }
             pending_frame = frame.take();
         }
-        let prepared = stream.prepare(now.duration_since(started), pending_frame.is_some(), || {
-            mpv.get_property::<i64>("aid").is_ok_and(|track| track >= 1)
-        });
+        let elapsed = now.duration_since(started);
+        let audio_available = || {
+            if split_audio.is_some() {
+                external_audio_selected(mpv)
+            } else {
+                mpv.get_property::<i64>("aid").is_ok_and(|track| track >= 1)
+            }
+        };
+        if let Some(command) = &mut audio_add {
+            match command.poll() {
+                Some(attached) => {
+                    audio_add = None;
+                    if let Some(trace) = *startup_trace {
+                        trace.mark(if attached && audio_available() {
+                            StartupStage::AudioFallbackAttached
+                        } else {
+                            StartupStage::AudioFallbackFailed
+                        });
+                    }
+                }
+                None if elapsed < START_TIMEOUT => continue,
+                None => {}
+            }
+        }
+        let prepared = if audio_add.is_some() {
+            Err(StreamError::Timeout)
+        } else {
+            stream.prepare(elapsed, pending_frame.is_some(), audio_available)
+        };
         let trace_to_release = match prepared {
             Ok(true) => {
+                pause.set_startup_hold(mpv, false).map_err(stream_error)?;
                 frame = pending_frame.take();
                 startup_trace.take()
             }
             Ok(false) => None,
+            Err(StreamError::MissingAudio) if let Some(audio) = split_audio => {
+                if reporter.is_closed() {
+                    return Ok(());
+                }
+                let Some(url) = audio_backups.next() else {
+                    return Err(PlayFailure::ExhaustedAudio(audio.clone()));
+                };
+                if elapsed >= START_TIMEOUT {
+                    let _ = mpv.command("stop", &[]);
+                    return Err(StreamError::Timeout.to_string().into());
+                }
+                audio_add =
+                    Some(AudioAdd::start(mpv, url).ok_or_else(|| {
+                        PlayFailure::Stream(StreamError::MissingAudio.to_string())
+                    })?);
+                if let Some(trace) = *startup_trace {
+                    trace.mark(StartupStage::AudioFallbackStarted);
+                }
+                continue;
+            }
             Err(error) => {
                 if error == StreamError::Timeout {
+                    drop(audio_add.take());
                     let _ = mpv.command("stop", &[]);
                 }
                 return Err(error.to_string().into());
@@ -699,22 +817,36 @@ fn dimensions(mpv: &Mpv, width: &str, height: &str) -> Option<[u32; 2]> {
     (width > 0 && height > 0).then_some([width, height])
 }
 
+fn external_audio_selected(mpv: &Mpv) -> bool {
+    matches!(
+        mpv.get_property::<bool>("current-tracks/audio/external"),
+        Ok(true)
+    )
+}
+
 fn control(
     mpv: &Mpv,
     command: Command,
     mute: &mut PlayerMute,
-    poll_interval: &mut Duration,
+    pause: &mut PlaybackPause,
 ) -> libmpv2::Result<()> {
     match command {
-        Command::TogglePause => mpv.command("cycle", &["pause"]),
-        Command::SetPaused(paused) => mpv.set_property("pause", paused),
+        Command::TogglePause => {
+            pause.paused = !pause.paused;
+            pause.apply(mpv)
+        }
+        Command::SetPaused(paused) => {
+            pause.paused = paused;
+            pause.apply(mpv)
+        }
         Command::Suspend => {
-            *poll_interval = STATUS_INTERVAL;
-            mpv.set_property("pause", true)
+            pause.suspended = true;
+            pause.apply(mpv)
         }
         Command::Resume { paused } => {
-            *poll_interval = FRAME_INTERVAL;
-            mpv.set_property("pause", paused)
+            pause.suspended = false;
+            pause.paused = paused;
+            pause.apply(mpv)
         }
         Command::SetSpeed(speed) => mpv.set_property("speed", speed),
         Command::SetVolume(volume) => mpv.set_property("volume", f64::from(volume)),
@@ -731,7 +863,8 @@ fn control(
         }
         Command::Replay { .. } => {
             mpv.command("seek", &["0", "absolute+exact"])?;
-            mpv.set_property("pause", false)
+            pause.paused = false;
+            pause.apply(mpv)
         }
     }
 }

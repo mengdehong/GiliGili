@@ -179,5 +179,7 @@ fn preview_source(api: &Application, card: &Card) -> Result<Source, RequestError
         &[Codec::Avc],
     );
     selection.audio = None;
-    Ok(Source::Online(catalog.media(selection, None, false)))
+    Ok(Source::Online(
+        api.vod_media(&catalog, selection, None, false),
+    ))
 }

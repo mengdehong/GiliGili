@@ -812,10 +812,19 @@ mod tests {
         );
 
         let follows = catalog.media(selected, Some("mirror.example"), false);
-        assert_eq!(follows.candidates[0].url, mirror);
-        assert_eq!(follows.candidates[0].audio.as_deref(), Some(mirror_audio));
-        assert_eq!(follows.candidates[1].url, mirror);
-        assert_eq!(follows.candidates[1].audio.as_deref(), Some(audio));
+        assert_eq!(
+            follows
+                .candidates
+                .iter()
+                .map(|candidate| candidate.url.as_str())
+                .collect::<Vec<_>>(),
+            [mirror, video]
+        );
+        for candidate in &follows.candidates {
+            let audio_candidates = candidate.audio.as_ref().unwrap();
+            assert_eq!(audio_candidates.primary, mirror_audio);
+            assert_eq!(audio_candidates.backups, [audio]);
+        }
 
         let audio_only = catalog.media(selected, Some("mirror.example"), true);
         assert_eq!(audio_only.candidates.len(), 2);

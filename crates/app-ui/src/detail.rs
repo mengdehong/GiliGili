@@ -1070,9 +1070,11 @@ impl DetailView {
                         if !view.cached_audio() {
                             view.start_danmaku(start.position.unwrap_or_default(), cx);
                         }
-                        let source = view
-                            .media
-                            .resolve(media, &cx.global::<crate::CurrentSettings>().0.media);
+                        let source = view.media.resolve(
+                            media,
+                            &cx.global::<crate::CurrentSettings>().0.media,
+                            &view.api,
+                        );
                         view.start_player(source, title, start, window, cx);
                     }
                     Err(error) => {
@@ -1562,6 +1564,12 @@ impl DetailView {
             let confirmed = current.confirmed_position.is_some()
                 && !matches!(*progress, Progress::Seeking { revision, .. }
                     if current.seek_revision < revision);
+            if confirmed
+                && matches!(current.phase, Phase::Playing | Phase::Paused)
+                && let Some(info) = &current.info
+            {
+                self.api.remember_vod_routes(info);
+            }
             let finished = confirmed
                 && current.phase == Phase::Ended
                 && (status.phase != Phase::Ended || status.confirmed_position.is_none());

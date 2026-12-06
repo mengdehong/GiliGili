@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +17,12 @@ pub struct Media {
 #[derive(Clone)]
 pub struct MediaCandidate {
     pub url: String,
-    pub audio: Option<String>,
+    pub audio: Option<Arc<AudioCandidates>>,
+}
+
+pub struct AudioCandidates {
+    pub primary: String,
+    pub backups: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
