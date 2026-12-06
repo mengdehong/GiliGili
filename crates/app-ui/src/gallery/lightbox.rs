@@ -9,7 +9,7 @@ use gpui_kit::{
     WindowBounds, WindowDecorations, WindowOptions,
     assets::IconName,
     component::{
-        ActiveTheme, Disableable, Icon, Sizable, TitleBar, WindowExt,
+        ActiveTheme, Disableable, Icon, Sizable, TitleBar,
         button::{Button, ButtonVariants},
         menu::{ContextMenuExt, PopupMenuItem},
     },
@@ -121,6 +121,7 @@ pub(crate) struct Lightbox {
     native: bool,
     saving: SaveStatus,
     copying: Option<Task<()>>,
+    copied: Option<Entity<ui::feedback::Feedback>>,
     notice: Option<String>,
     motion: Option<Result<Motion, String>>,
 }
@@ -156,6 +157,7 @@ impl Lightbox {
             native,
             saving: SaveStatus::Ready,
             copying: None,
+            copied: None,
             notice: None,
             motion: None,
         }
@@ -314,6 +316,7 @@ impl Lightbox {
             self.release_images(Some(window), cx);
             self.stop_motion(cx);
             self.index = index;
+            self.copied = None;
             self.rotation = None;
             self.camera = Camera::default();
             self.notice = None;
@@ -494,6 +497,12 @@ impl Lightbox {
         cx.notify();
     }
 
+    fn copy_label(&self, cx: &App) -> &'static str {
+        self.copied
+            .as_ref()
+            .map_or("复制", |feedback| feedback.read(cx).copied_label("复制"))
+    }
+
     fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.copying.is_some() {
             return;
@@ -504,7 +513,7 @@ impl Lightbox {
         self.notice = None;
         if photo.original.format() == ImageFormat::Png {
             cx.write_to_clipboard(ClipboardItem::new_image(&photo.original));
-            window.push_notification("已复制图片。", cx);
+            self.copied = Some(ui::feedback::Feedback::pulse(cx));
             cx.notify();
             return;
         }
@@ -520,13 +529,16 @@ impl Lightbox {
             image.write_to(&mut png, image::ImageFormat::Png).ok()?;
             Some(Image::from_bytes(ImageFormat::Png, png.into_inner()))
         });
+        let index = self.index;
         self.copying = Some(cx.spawn_in(window, async move |view, cx| {
             let image = copy.await;
-            let _ = view.update_in(cx, |view, window, cx| {
+            let _ = view.update_in(cx, |view, _, cx| {
                 view.copying = None;
                 if let Some(image) = &image {
                     cx.write_to_clipboard(ClipboardItem::new_image(image));
-                    window.push_notification("已复制图片。", cx);
+                    if view.index == index {
+                        view.copied = Some(ui::feedback::Feedback::pulse(cx));
+                    }
                 } else {
                     view.notice = Some("复制图片失败。".into());
                 }
@@ -688,7 +700,8 @@ impl Lightbox {
                     )
                     .child(div().w(px(1.)).h_4().mx_1().bg(rgba(0xffffff25)))
                     .child(
-                        control("photo-copy", "复制", "复制图片 (⌘/Ctrl+C)")
+                        control("photo-copy", self.copy_label(cx), "复制图片 (⌘/Ctrl+C)")
+                            .min_w(px(66.))
                             .disabled(!ready || self.copying.is_some())
                             .on_click(cx.listener(|view, _, window, cx| view.copy(window, cx))),
                     )
@@ -812,7 +825,9 @@ impl Lightbox {
             )
             .child(div().w(px(1.)).h(px(16.)).mx_1().bg(rgba(0xffffff25)))
             .child(
-                icon_control("photo-copy", IconName::Copy, "复制图片 (⌘/Ctrl+C)")
+                control("photo-copy", self.copy_label(cx), "复制图片 (⌘/Ctrl+C)")
+                    .h(px(28.))
+                    .min_w(px(66.))
                     .disabled(!ready || self.copying.is_some())
                     .on_click(cx.listener(|view, _, window, cx| view.copy(window, cx))),
             )
@@ -1066,12 +1081,7 @@ impl Render for Lightbox {
                                     let _ = save.update(cx, |view, cx| view.save(window, cx));
                                 }),
                             )
-                            .item(PopupMenuItem::new("复制图片链接").on_click(
-                                move |_, window, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                                    window.push_notification("已复制图片链接", cx);
-                                },
-                            ));
+                            .item(crate::ui::feedback::copy_text_item("复制图片链接", link));
                         let menu = if let Some(url) = url {
                             menu.item(
                                 PopupMenuItem::new("在浏览器打开图片")

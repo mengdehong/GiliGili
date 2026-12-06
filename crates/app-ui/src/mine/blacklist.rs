@@ -289,12 +289,15 @@ impl MainView {
                 ))
                 .separator()
                 .item(
-                    PopupMenuItem::new("复制 JSON").on_click(move |_, window, cx| {
-                        let _ = copy.update(cx, |view, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(view.blacklist_json()));
-                            window.push_notification("已复制本地黑名单", cx);
-                        });
-                    }),
+                    crate::ui::feedback::copy_menu_item(PopupMenuItem::new("复制 JSON")).on_click(
+                        move |_, _, cx| {
+                            let _ = copy.update(cx, |view, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    view.blacklist_json(),
+                                ));
+                            });
+                        },
+                    ),
                 )
                 .item(
                     PopupMenuItem::new("导出 JSON 文件")

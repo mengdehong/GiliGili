@@ -5,8 +5,8 @@ use app_core::{
     space::account::{OwnSpace, PrivacySetting, Profile, ProfileFields, SUBMISSION_URL, Sex},
 };
 use gpui_kit::{
-    App, ClipboardItem, Context, Div, Entity, EventEmitter, FontWeight, ObjectFit,
-    PathPromptOptions, Subscription, Task, Window,
+    App, Context, Div, Entity, EventEmitter, FontWeight, ObjectFit, PathPromptOptions,
+    Subscription, Task, Window,
     base::input::{InputState, TextareaState},
     component::{
         Disableable, WindowExt,
@@ -624,16 +624,19 @@ impl Render for SpaceAccountView {
                             .text_color(rgb(palette.muted))
                             .child(format!("UID {}", self.uid)),
                     )
-                    .child(
-                        ui::button("space-copy-uid", "复制 UID", false).on_click(cx.listener(
-                            |this, _, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    this.uid.to_string(),
-                                ));
-                                window.push_notification("已复制 UID。", cx);
-                            },
-                        )),
-                    )
+                    .child(ui::feedback::copy_button(
+                        "space-copy-uid",
+                        "复制 UID",
+                        self.uid.to_string(),
+                        |button| {
+                            button
+                                .min_h(px(32.))
+                                .max_w_full()
+                                .flex_none()
+                                .text_size(px(13.))
+                                .line_height(px(18.))
+                        },
+                    ))
                     .child(
                         ui::button("space-open-submission", "网页投稿", false)
                             .on_click(|_, _, cx| cx.open_url(SUBMISSION_URL)),

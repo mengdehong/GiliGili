@@ -9,14 +9,13 @@ use gpui_kit::{
 use platform::desktop::Quit;
 use serde::{Deserialize, Deserializer, Serialize};
 
-#[cfg(target_os = "macos")]
-use crate::{desktop::app_menu::Command as AppMenuCommand, media_session::MenuAction};
 use crate::{
     Back, CurrentSettings, Dismiss, FocusSettingsSearch, Forward, NavigatePrimary, NewWindow,
     OpenCommandPalette, RefreshPage, Search, Settings, ShortcutHelp, ToggleSidebar,
-    navigation::PrimaryNavigationPosition,
-    settings_view::OpenSettings,
+    navigation::PrimaryNavigationPosition, settings_view::OpenSettings,
 };
+#[cfg(target_os = "macos")]
+use crate::{desktop::app_menu::Command as AppMenuCommand, media_session::MenuAction};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -100,6 +99,7 @@ pub(crate) enum Shortcut {
 pub(crate) type ShortcutSpec = (Shortcut, &'static str, &'static [&'static str]);
 
 pub(crate) const PERCENT_KEYS: &[&str] = &["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+pub(crate) const PLAYBACK_SPACE: &str = "space";
 
 pub(crate) const PLAYER_GROUPS: &[(&str, &[ShortcutSpec])] = &[
     ("播放与进度", PLAYBACK),
@@ -109,7 +109,7 @@ pub(crate) const PLAYER_GROUPS: &[(&str, &[ShortcutSpec])] = &[
 ];
 
 const PLAYBACK: &[ShortcutSpec] = &[
-    (Shortcut::PlayPause, "播放／暂停", &["space"]),
+    (Shortcut::PlayPause, "播放／暂停", &[PLAYBACK_SPACE]),
     (Shortcut::VolumeUp, "提高音量（可长按）", &["up"]),
     (Shortcut::VolumeDown, "降低音量（可长按）", &["down"]),
     (Shortcut::Mute, "切换静音", &["m"]),
@@ -280,7 +280,11 @@ const APPLICATION: &[ApplicationShortcut] = &[
     },
     #[cfg(target_os = "macos")]
     ApplicationShortcut {
-        spec: (Shortcut::OpenLocalFile, "打开本地视频", &["shift-secondary-o"]),
+        spec: (
+            Shortcut::OpenLocalFile,
+            "打开本地视频",
+            &["shift-secondary-o"],
+        ),
         action: || Box::new(AppMenuCommand::OpenFile),
         context: "Global",
     },
@@ -304,7 +308,11 @@ const APPLICATION: &[ApplicationShortcut] = &[
     },
     #[cfg(target_os = "macos")]
     ApplicationShortcut {
-        spec: (Shortcut::ToggleWindowFullscreen, "切换窗口全屏", &["ctrl-secondary-f"]),
+        spec: (
+            Shortcut::ToggleWindowFullscreen,
+            "切换窗口全屏",
+            &["ctrl-secondary-f"],
+        ),
         action: || Box::new(AppMenuCommand::Fullscreen),
         context: "Global",
     },
@@ -316,7 +324,11 @@ const APPLICATION: &[ApplicationShortcut] = &[
     },
     #[cfg(target_os = "macos")]
     ApplicationShortcut {
-        spec: (Shortcut::HideOtherApps, "隐藏其他应用", &["alt-secondary-h"]),
+        spec: (
+            Shortcut::HideOtherApps,
+            "隐藏其他应用",
+            &["alt-secondary-h"],
+        ),
         action: || Box::new(AppMenuCommand::HideOthers),
         context: "Root",
     },
@@ -416,7 +428,6 @@ pub(crate) enum SeekInPlayerList {
 pub(crate) struct ShowDanmakuStyle;
 
 pub(crate) const COMMENT_REPLIES_CONTEXT: &str = "CommentReplies";
-pub(crate) const COMMENT_REPLIES_KEY: &str = "space";
 pub(crate) const COMMENT_INPUT_CONTEXT: &str = "CommentInput";
 
 #[derive(gpui_kit::Action, Clone, PartialEq)]
@@ -718,7 +729,7 @@ pub(crate) const FIXED: &[FixedShortcut] = &[
         .action(FixedAction::Comment(CommentCommand::Next)),
     FixedShortcut::new(
         "展开／收起楼中楼",
-        &[COMMENT_REPLIES_KEY],
+        &["shift-enter"],
         FixedScope::CommentReplies,
     ),
     FixedShortcut::new("查看评论图片", &["enter"], FixedScope::Comments)
@@ -735,6 +746,7 @@ pub(crate) const FIXED: &[FixedShortcut] = &[
 ];
 
 const MODALS: &str = "!Modal && !Dialog && !PopupMenu && !PopoverContent && !Sheet && !AppMenuBar";
+const PLAYBACK_POPOVER: &str = "PlayerPage > (Popover && !Input)";
 
 fn scoped_binding(
     key: &str,
@@ -755,6 +767,8 @@ fn context_predicate(context: &str, protect_input: bool) -> KeyBindingContextPre
 }
 
 pub(crate) fn bind_application_keys(cx: &mut App) {
+    let playback_popover =
+        KeyBinding::new(PLAYBACK_SPACE, gpui_kit::NoAction, Some(PLAYBACK_POPOVER));
     let fixed = FIXED
         .iter()
         .filter_map(|shortcut| shortcut.binding().map(|binding| (shortcut, binding)))
@@ -768,6 +782,11 @@ pub(crate) fn bind_application_keys(cx: &mut App) {
         .borrow()
         .bindings()
         .filter(|binding| {
+            if binding.action().as_any().is::<gpui_kit::NoAction>()
+                && binding.predicate() == playback_popover.predicate()
+            {
+                return false;
+            }
             #[cfg(target_os = "macos")]
             if binding.is_menu_only() && binding.action().as_any().is::<MenuAction>() {
                 return false;
@@ -791,9 +810,11 @@ pub(crate) fn bind_application_keys(cx: &mut App) {
             bindings.extend(native_binding_keys(key).map(|key| {
                 if matches!(
                     action,
-                    Shortcut::Quit | Shortcut::HideApp | Shortcut::HideOtherApps | Shortcut::CloseWindow
-                )
-                    && !protect_input
+                    Shortcut::Quit
+                        | Shortcut::HideApp
+                        | Shortcut::HideOtherApps
+                        | Shortcut::CloseWindow
+                ) && !protect_input
                 {
                     KeyBinding::load(&key, (shortcut.action)(), None, false, None, cx)
                         .expect("快捷键已通过验证")
@@ -820,6 +841,7 @@ pub(crate) fn bind_application_keys(cx: &mut App) {
             ));
         }
     }
+    bindings.push(playback_popover);
     #[cfg(target_os = "macos")]
     for (shortcut, _, defaults) in player_shortcuts() {
         let action = match shortcut {
@@ -836,7 +858,10 @@ pub(crate) fn bind_application_keys(cx: &mut App) {
             Shortcut::Stats => MenuAction::Stats,
             _ => continue,
         };
-        for key in overrides.keys(shortcut, defaults).flat_map(native_binding_keys) {
+        for key in overrides
+            .keys(shortcut, defaults)
+            .flat_map(native_binding_keys)
+        {
             let binding = KeyBinding::load(&key, Box::new(action), None, false, None, cx)
                 .expect("快捷键已通过验证");
             bindings.push(binding.for_menu());
@@ -914,6 +939,9 @@ impl ShortcutBindings {
     }
 
     pub(crate) fn conflict(&self, action: Shortcut, key: &str) -> Option<&'static str> {
+        if action != Shortcut::PlayPause && same_key(key, PLAYBACK_SPACE) {
+            return Some("播放／暂停");
+        }
         if self
             .0
             .get(&action)
@@ -988,6 +1016,7 @@ impl ShortcutBindings {
                 let key = parsed_key(&raw)?;
                 (!matches!(key.as_str(), DISMISS | "tab" | "shift-tab")
                     && !same_key(&key, COPY)
+                    && (action == Shortcut::PlayPause || !same_key(&key, PLAYBACK_SPACE))
                     && used.insert(key.clone()))
                 .then_some((action, Some(key)))
             })
@@ -1232,14 +1261,14 @@ mod tests {
     }
 
     #[test]
-    fn comment_reply_space_is_scoped_to_a_row_with_a_thread() {
+    fn comment_replies_do_not_take_playback_space() {
         let fixed = FIXED
             .iter()
             .find(|fixed| matches!(fixed.scope, FixedScope::CommentReplies))
             .unwrap();
         let (action, context, protect_input) = fixed.binding().unwrap();
         assert!(action.partial_eq(&CommentCommand::ToggleReplies));
-        assert_eq!(fixed.keys, &["space"]);
+        assert_eq!(fixed.keys, &["shift-enter"]);
         assert!(!fixed.overlaps(Shortcut::PlayPause));
 
         let predicate = context_predicate(context, protect_input);
@@ -1260,6 +1289,33 @@ mod tests {
             let stack = [with_replies.clone(), KeyContext::parse(blocked).unwrap()];
             assert!(predicate.depth_of(&stack).is_none());
         }
+    }
+
+    #[test]
+    fn space_does_not_open_a_popover_on_a_playback_page() {
+        let bindings = gpui_kit::Keymap::new(vec![
+            KeyBinding::new(
+                PLAYBACK_SPACE,
+                gpui_kit::base::actions::Confirm { secondary: false },
+                Some("Popover"),
+            ),
+            KeyBinding::new(PLAYBACK_SPACE, gpui_kit::NoAction, Some(PLAYBACK_POPOVER)),
+        ]);
+        let space = [Keystroke::parse(PLAYBACK_SPACE).unwrap()];
+        let popover = KeyContext::parse("Popover").unwrap();
+        let player = KeyContext::parse("Global PlayerPage").unwrap();
+        assert!(
+            !bindings
+                .bindings_for_input(&space, &[popover.clone()])
+                .0
+                .is_empty()
+        );
+        assert!(
+            bindings
+                .bindings_for_input(&space, &[player, popover])
+                .0
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1363,7 +1419,11 @@ mod tests {
             bindings.keys(Shortcut::Like, &["q"]).collect::<Vec<_>>(),
             ["y"]
         );
-        assert_eq!(bindings.keys(Shortcut::PlayPause, &["space"]).next(), None);
+        assert_eq!(
+            bindings.keys(Shortcut::PlayPause, &[PLAYBACK_SPACE]).next(),
+            Some(PLAYBACK_SPACE)
+        );
+        assert_eq!(bindings.keys(Shortcut::Mute, &["m"]).next(), Some("m"));
         let grid_left = FIXED
             .iter()
             .find(|fixed| matches!(fixed.scope, FixedScope::Grid(GridCommand::Left)))

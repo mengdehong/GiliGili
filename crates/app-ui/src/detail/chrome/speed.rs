@@ -81,8 +81,8 @@ impl DetailView {
             .iter()
             .position(|&rate| rate == selected)
             .unwrap_or(0);
-        let origin = self.keyboard_control_origin(window, cx);
-        self.open_keyboard_picker(ControlPanel::Speed, index, origin, window, cx);
+        self.reveal_keyboard_controls(window, cx);
+        self.open_keyboard_picker(ControlPanel::Speed, index, window, cx);
     }
 
     pub(super) fn speed_menu(&self, width: f32, cx: &Context<Self>) -> Stateful<Div> {

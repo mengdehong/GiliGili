@@ -7,10 +7,10 @@ use app_core::{
 };
 use chrono::{DateTime, Local};
 use gpui_kit::{
-    Anchor, AnyElement, App, ClipboardItem, Context, Div, FontWeight, Pixels, RenderOnce, Window,
+    Anchor, AnyElement, App, Context, Div, FontWeight, Pixels, RenderOnce, Window,
     assets::IconName,
     component::{
-        Disableable, Sizable, WindowExt,
+        Disableable, Sizable,
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
         skeleton::Skeleton,
@@ -943,14 +943,21 @@ impl MainView {
                 menu = menu.label(reason.clone()).separator();
             }
             if standalone {
-                menu = menu.item(action(
-                    "复制链接",
-                    MenuAction::CopyLink(card_link(&card.target)),
-                ));
+                let link = match &card.target {
+                    CardTarget::Video(id) => VideoLink {
+                        id: id.clone(),
+                        part: None,
+                        start: None,
+                    }
+                    .to_url()
+                    .to_string(),
+                    CardTarget::Season(url) | CardTarget::Dynamic(url) => url.to_string(),
+                };
+                menu = menu.item(ui::feedback::copy_text_item("复制链接", link));
             }
             if let CardTarget::Video(id) = &card.target {
                 if let Some(bvid) = card.bvid() {
-                    menu = menu.item(action("复制 BV 号", MenuAction::Copy(bvid.to_string())));
+                    menu = menu.item(ui::feedback::copy_text_item("复制 BV 号", bvid.to_string()));
                 }
                 if standalone {
                     menu = menu.item(action("加入稍后再看", MenuAction::Later(id.clone())));
@@ -1041,8 +1048,6 @@ fn card_link(target: &CardTarget) -> LinkTarget {
 
 #[derive(Clone)]
 enum MenuAction {
-    Copy(String),
-    CopyLink(LinkTarget),
     Later(app_core::links::VideoId),
     Summary(Feed, Box<Card>),
     Feedback(Source, CardTarget, Feedback),
@@ -1054,19 +1059,6 @@ enum MenuAction {
 impl MenuAction {
     fn run(self, view: &mut MainView, window: &mut Window, cx: &mut Context<MainView>) {
         match self {
-            Self::Copy(bvid) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(bvid));
-                window.push_notification("已复制 BV 号", cx);
-            }
-            Self::CopyLink(link) => {
-                let url = match link {
-                    LinkTarget::Video(link) => link.to_url(),
-                    LinkTarget::Page(url) => url,
-                    _ => return,
-                };
-                cx.write_to_clipboard(ClipboardItem::new_string(url.to_string()));
-                window.push_notification("已复制链接", cx);
-            }
             Self::Later(id) => view.add_watch_later(id, window, cx),
             Self::Summary(feed, card) => view.open_ai_summary(feed, *card, window, cx),
             Self::Feedback(source, target, feedback) => {

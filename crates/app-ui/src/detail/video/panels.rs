@@ -15,8 +15,8 @@ use app_core::{
     video::{AiSummary, CoinAmount, NotePage, Vote},
 };
 use gpui_kit::{
-    Anchor, AnyElement, AvailableSpace, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
-    Pixels, RenderImage, Stateful, Subscription, Window,
+    Anchor, AnyElement, AvailableSpace, ClipboardItem, Context, Div, Entity, FontWeight, Pixels,
+    RenderImage, Stateful, Subscription, Task, Window,
     assets::IconName,
     base::{Button as SurfaceButton, POPUP_PRIORITY, Placement, Positioner, actions::Cancel},
     canvas,
@@ -90,6 +90,7 @@ impl CoinPicker {
 pub(super) struct Share {
     link: VideoLink,
     code: Option<Arc<RenderImage>>,
+    copy_feedback: Option<Task<()>>,
 }
 
 const ACTION_POPOVER_GAP: Pixels = px(6.);
@@ -97,7 +98,11 @@ const FOLDER_SEARCH_THRESHOLD: usize = 6;
 
 impl Share {
     fn new(link: VideoLink) -> Self {
-        Self { link, code: None }
+        Self {
+            link,
+            code: None,
+            copy_feedback: None,
+        }
     }
 
     fn toggle_code(&mut self) {
@@ -164,15 +169,11 @@ pub(super) struct Notes {
 
 pub(in crate::detail) struct PanelOrigin {
     pub(super) site: ActionSite,
-    focus: FocusHandle,
 }
 
 impl PanelOrigin {
-    pub(super) fn new(site: ActionSite, focus: &FocusHandle) -> Self {
-        Self {
-            site,
-            focus: focus.clone(),
-        }
+    pub(super) fn new(site: ActionSite) -> Self {
+        Self { site }
     }
 }
 
@@ -203,10 +204,12 @@ impl DetailView {
         self.tools.panel = Some(panel);
         self.tools.panel_origin = Some(origin);
         self.tools.error = None;
-        if has_close_button {
-            let focus = self.tools.panel_close.get_or_init(|| cx.focus_handle());
-            window.focus(focus, cx);
-        }
+        let focus = if has_close_button {
+            &self.tools.panel_close
+        } else {
+            &self.tools.panel_focus
+        };
+        window.focus(focus.get_or_init(|| cx.focus_handle()), cx);
         cx.notify();
     }
 
@@ -215,34 +218,24 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let origin = self.tools.panel_origin.take();
-        self.tools.close_panel();
-        if let Some(origin) = origin {
-            window.focus(&origin.focus, cx);
-        }
-        cx.notify();
-    }
-
-    pub(super) fn close_video_panel_after_change(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self
-            .tools
-            .panel_focus
-            .get()
-            .is_some_and(|focus| focus.contains_focused(window, cx))
-        {
-            self.dismiss_video_panel(window, cx);
-        } else {
+        if self.tools.panel_open() {
+            window.focus(&self.focus, cx);
             self.tools.close_panel();
+            cx.notify();
         }
     }
 
     pub(super) fn video_panel_at(&self, site: ActionSite) -> Option<&Panel> {
         let origin = self.tools.panel_origin.as_ref()?;
         self.tools.panel.as_ref().filter(|_| origin.site == site)
+    }
+
+    pub(super) fn video_panel_has_focus(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.tools.panel_open()
+            && [&self.tools.panel_focus, &self.tools.panel_close]
+                .into_iter()
+                .filter_map(|focus| focus.get())
+                .any(|focus| focus.is_focused(window) || focus.contains_focused(window, cx))
     }
 
     pub(in crate::detail) fn reaction_popover_open(&self, site: ActionSite) -> bool {
@@ -361,7 +354,13 @@ impl DetailView {
         let focus = self.tools.panel_focus.get_or_init(|| cx.focus_handle());
         let duration = cx.theme().motion_tokens().duration_fast;
         Some(fade_in(
-            panel.id("video-action-panel").track_focus(focus),
+            panel
+                .id("video-action-panel")
+                .track_focus(focus)
+                .key_context("PopoverContent")
+                .on_action(cx.listener(|view, _: &Cancel, window, cx| {
+                    view.dismiss_video_panel(window, cx);
+                })),
             ("video-panel-entrance", self.tools.panel_revision),
             duration,
         ))
@@ -426,12 +425,12 @@ impl DetailView {
                             "查看笔记",
                             IconName::StickyNote,
                             |view, window, cx| {
-                                let origin = view.more_panel_origin(cx);
+                                let origin = PanelOrigin::new(ActionSite::Video);
                                 view.open_video_notes(NonZeroU32::MIN, Some(origin), window, cx);
                             },
                         ))
                         .item(item("举报视频", IconName::Flag, |view, window, cx| {
-                            let origin = view.more_panel_origin(cx);
+                            let origin = PanelOrigin::new(ActionSite::Video);
                             view.show_video_panel(Panel::Report, Some(origin), window, cx);
                         }));
                 }
@@ -452,17 +451,17 @@ impl DetailView {
                 }
                 if view.video_prefs.ai_summary {
                     menu = menu.item(item("AI 总结", IconName::Sparkles, |view, window, cx| {
-                        let origin = view.more_panel_origin(cx);
+                        let origin = PanelOrigin::new(ActionSite::Video);
                         view.open_ai_summary(origin, window, cx);
                     }));
                 }
                 menu
             })
-    }
-
-    fn more_panel_origin(&self, cx: &Context<Self>) -> PanelOrigin {
-        let site = ActionSite::Video;
-        PanelOrigin::new(site, &self.action_buttons(site, cx).more)
+            .on_open_change(cx.listener(|view, open: &bool, window, cx| {
+                if !open && !view.video_panel_has_focus(window, cx) {
+                    window.focus(&view.focus, cx);
+                }
+            }))
     }
 
     fn video_report(&self, video: &VideoDetail, cx: &Context<Self>) -> Div {
@@ -776,24 +775,22 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.video_target().is_none() || self.video_busy() {
+        if self.video_target().is_none() {
             return;
         }
-        if self
-            .relation()
-            .is_some_and(|relation| !CoinAmount::One.fits(relation.coins))
-        {
-            self.reject_reaction(
-                Reaction::Coin,
-                RequestError::Unavailable(format!("已投满 {} 枚", CoinAmount::LIMIT)),
-                window,
-                cx,
-            );
+        if self.coins_at_limit() {
+            self.show_coin_limit(origin.site, cx);
+            return;
+        }
+        if self.video_busy() {
             return;
         }
         let identity = match VideoIdentity::required(&self.api) {
             Ok(identity) => identity,
-            Err(error) => return self.reject_reaction(Reaction::Coin, error, window, cx),
+            Err(error) => {
+                window.focus(&self.focus, cx);
+                return self.reject_reaction(Reaction::Coin, error, window, cx);
+            }
         };
         let mid = identity.mid();
         if self.relation().is_none() {
@@ -830,16 +827,11 @@ impl DetailView {
             _ => None,
         };
         let open = picker.is_some();
-        let focus = self.action_buttons(site, cx).coin.clone();
-        if !open
-            && self
-                .relation()
-                .is_some_and(|relation| !CoinAmount::One.fits(relation.coins))
-        {
+        if !open && self.coins_at_limit() {
             return trigger
-                .tooltip(format!("已投满 {} 枚", CoinAmount::LIMIT))
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.open_coins(PanelOrigin::new(site, &focus), window, cx);
+                .on_click(cx.listener(move |view, event, window, cx| {
+                    crate::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);
+                    view.open_coins(PanelOrigin::new(site), window, cx);
                 }))
                 .into_any_element();
         }
@@ -852,7 +844,7 @@ impl DetailView {
             .trigger(trigger.aria_expanded(open))
             .on_open_change(cx.listener(move |view, open: &bool, window, cx| {
                 if *open {
-                    view.open_coins(PanelOrigin::new(site, &focus), window, cx);
+                    view.open_coins(PanelOrigin::new(site), window, cx);
                 } else if matches!(view.video_panel_at(site), Some(Panel::Coins(_))) {
                     view.dismiss_video_panel(window, cx);
                 }
@@ -989,25 +981,28 @@ impl DetailView {
         if self.video_busy() {
             return;
         }
-        let error = match picker.choice(Some(relation.coins), amount) {
+        let also_like = picker.also_like && relation.vote != Vote::Like;
+        match picker.choice(Some(relation.coins), amount) {
             CoinChoice::Waiting => return,
-            CoinChoice::Available => None,
-            CoinChoice::Insufficient => Some("硬币余额不足。".into()),
-            CoinChoice::Limit { remaining: 0 } => Some(format!("已投满 {} 枚", CoinAmount::LIMIT)),
-            CoinChoice::Limit { remaining } => Some(format!("还可补投 {remaining} 枚")),
-        };
-        if let Some(error) = error {
-            self.reject_reaction(Reaction::Coin, RequestError::Unavailable(error), window, cx);
-            return;
+            CoinChoice::Available => {}
+            CoinChoice::Insufficient => {
+                self.reject_reaction(
+                    Reaction::Coin,
+                    RequestError::Unavailable("硬币余额不足。".into()),
+                    window,
+                    cx,
+                );
+                return;
+            }
+            CoinChoice::Limit { remaining: 0 } => {
+                let site = self.shortcut_panel_origin(window).site;
+                self.dismiss_video_panel(window, cx);
+                self.show_coin_limit(site, cx);
+                return;
+            }
+            CoinChoice::Limit { .. } => return,
         }
-        self.run_video_change(
-            Change::Coin {
-                amount,
-                also_like: picker.also_like && relation.vote != Vote::Like,
-            },
-            window,
-            cx,
-        );
+        self.run_video_change(Change::Coin { amount, also_like }, window, cx);
     }
 
     pub(super) fn open_video_folders(
@@ -1024,7 +1019,7 @@ impl DetailView {
         };
         let identity = match VideoIdentity::required(&self.api) {
             Ok(identity) => identity,
-            Err(error) => return self.show_video_error(error, cx),
+            Err(error) => return self.reject_reaction(Reaction::Favorite, error, window, cx),
         };
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("筛选收藏夹…"));
         let events = cx.subscribe_in(&query, window, |view, _, event, window, cx| match event {
@@ -1044,7 +1039,6 @@ impl DetailView {
             window,
             cx,
         );
-        window.focus(self.tools.panel_focus.get_or_init(|| cx.focus_handle()), cx);
         self.request_panel(
             cx,
             move |api| {
@@ -1226,6 +1220,15 @@ impl DetailView {
                             ),
                         None => footer
                             .child(
+                                Button::new("cancel-video-folders")
+                                    .ghost()
+                                    .small()
+                                    .label("取消")
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        view.dismiss_video_panel(window, cx)
+                                    })),
+                            )
+                            .child(
                                 Button::new("new-video-folder")
                                     .ghost()
                                     .small()
@@ -1262,11 +1265,15 @@ impl DetailView {
                     {
                         return;
                     }
-                    if let Some(Panel::Folders(picker)) = &view.tools.panel
-                        && picker.editor.is_none()
-                        && !picker.query.read(cx).focus_handle(cx).is_focused(window)
+                    if view
+                        .tools
+                        .panel_focus
+                        .get()
+                        .is_some_and(|focus| focus.is_focused(window))
                     {
                         view.apply_video_folders(false, window, cx);
+                        window.prevent_default();
+                        cx.stop_propagation();
                     }
                 }),
             )
@@ -1536,7 +1543,7 @@ impl DetailView {
                 if matches!(view.video_panel_at(site), Some(Panel::Share(_))) {
                     view.dismiss_video_panel(window, cx);
                 } else {
-                    let origin = PanelOrigin::new(site, &view.action_buttons(site, cx).share);
+                    let origin = PanelOrigin::new(site);
                     view.open_video_share(origin, window, cx);
                 }
             }));
@@ -1601,6 +1608,11 @@ impl DetailView {
             })
         });
         let copy = address.clone();
+        let copy_label = if share.copy_feedback.is_some() {
+            crate::ui::feedback::COPIED_LABEL
+        } else {
+            "复制链接"
+        };
         let external = address.clone();
         let row = |id, label: &str, icon| {
             Button::new(id)
@@ -1631,10 +1643,30 @@ impl DetailView {
             .flex_col()
             .gap_1()
             .child(
-                row("copy-link", "复制链接", IconName::Link2).on_click(cx.listener(
-                    move |view, _, window, cx| {
-                        view.copy_video_text(copy.clone(), window, cx);
-                        view.dismiss_video_panel(window, cx);
+                row("copy-link", copy_label, IconName::Link2).on_click(cx.listener(
+                    move |view, event, window, cx| {
+                        let Some(Panel::Share(share)) = &mut view.tools.panel else {
+                            return;
+                        };
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                        share.copy_feedback = Some(cx.spawn(async move |view, cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(950))
+                                .await;
+                            let _ = view.update(cx, |view, cx| {
+                                if let Some(Panel::Share(share)) = &mut view.tools.panel {
+                                    share.copy_feedback = None;
+                                    cx.notify();
+                                }
+                            });
+                        }));
+                        if matches!(event, gpui_kit::ClickEvent::Mouse(_)) {
+                            window.focus(
+                                view.tools.panel_focus.get_or_init(|| cx.focus_handle()),
+                                cx,
+                            );
+                        }
+                        cx.notify();
                     },
                 )),
             )

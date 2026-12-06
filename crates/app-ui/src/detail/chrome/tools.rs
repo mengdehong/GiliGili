@@ -59,9 +59,13 @@ impl DetailView {
                         let _ = view.update(cx, |view, cx| action(view, window, cx));
                     })
             };
-            let menu = menu.item(row("复制当前时间点链接", "copy", can_copy, |view, window, cx| {
-                view.copy_time_link(window, cx);
-            }))
+            let menu = menu.item(crate::ui::feedback::copy_menu_item(row(
+                "复制当前时间点链接", "copy", can_copy, |view, _, cx| {
+                    if let Some(link) = view.time_link() {
+                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(link.to_url().to_string()));
+                    }
+                },
+            )))
             .item(row("截图当前帧", "camera", can_capture, DetailView::take_screenshot))
             .separator()
             .item(row("顺时针旋转 90°", "rotate-cw", video, |view, _, cx| view.rotate_clockwise(cx)))
@@ -173,6 +177,8 @@ impl DetailView {
     fn info_panel(&self, cx: &Context<Self>) -> Div {
         let palette = self.palette.player();
         let status = self.statistics_status();
+        let copy =
+            status.and_then(|status| statistics::copy_text(status, self.statistics_media_id()));
         let action = |id, label, icon, tooltip| {
             player::text_button(id, label, cx)
                 .small()
@@ -200,24 +206,20 @@ impl DetailView {
                         div()
                             .flex()
                             .gap_1()
-                            .child(
-                                action("copy-playback-info", "复制", "copy", "复制完整播放统计")
-                                    .disabled(
-                                        status.and_then(|status| status.info.as_ref()).is_none(),
-                                    )
-                                    .on_click(cx.listener(|view, _, window, cx| {
-                                        if let Some(text) =
-                                            view.statistics_status().and_then(|status| {
-                                                statistics::copy_text(
-                                                    status,
-                                                    view.statistics_media_id(),
-                                                )
-                                            })
-                                        {
-                                            view.copy_video_text(text, window, cx);
-                                        }
-                                    })),
-                            )
+                            .child(crate::ui::feedback::copy_button(
+                                "copy-playback-info",
+                                "复制",
+                                copy.clone().unwrap_or_default(),
+                                move |button| {
+                                    button
+                                        .small()
+                                        .h(px(26.))
+                                        .px_1()
+                                        .icon(Icon::empty().path("iconoir/copy.svg"))
+                                        .tooltip("复制完整播放统计")
+                                        .disabled(copy.is_none())
+                                },
+                            ))
                             .child(
                                 action("reload-video", "重载", "refresh", "重新加载视频").on_click(
                                     cx.listener(|view, _, window, cx| {

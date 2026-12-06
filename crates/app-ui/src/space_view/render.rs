@@ -10,10 +10,10 @@ use app_core::{
 };
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::{
-    Anchor, AnyElement, ClipboardItem, Context, Div, FontWeight, ObjectFit, Stateful, Window,
+    Anchor, AnyElement, Context, Div, FontWeight, ObjectFit, Stateful, Window,
     assets::IconName,
     component::{
-        ActiveTheme, Disableable, Icon, Selectable, Sizable, WindowExt,
+        ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
         menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
         tab::Tab,
@@ -220,14 +220,11 @@ impl SpaceView {
                 Anchor::TopRight,
                 move |menu, window, cx| {
                     let menu = menu.item(
-                        PopupMenuItem::new("分享主页")
-                            .icon(IconName::Copy)
-                            .on_click(move |_, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    LinkTarget::user_home(uid).into(),
-                                ));
-                                window.push_notification("已复制主页链接", cx);
-                            }),
+                        crate::ui::feedback::copy_text_item(
+                            "分享主页",
+                            LinkTarget::user_home(uid).into(),
+                        )
+                        .icon(IconName::Copy),
                     );
                     if let Some(view) = weak.as_ref().and_then(|view| view.upgrade()) {
                         view.read(cx).profile_menu(menu, &view, window)
@@ -360,38 +357,35 @@ impl SpaceView {
                                     }),
                             ),
                     )
-                    .child(
-                        self.flow().gap_y_0().child(
-                            Button::new("copy-space-uid")
-                                .ghost()
-                                .small()
-                                .px_0()
-                                .max_w_full()
-                                .group("space-uid")
-                                .cursor_pointer()
-                                .accessibility_label(format!("复制 UID {uid}"))
-                                .child(
-                                    self.muted(format!("UID {uid}"))
-                                        .min_w_0()
-                                        .truncate()
-                                        .font_family(cx.theme().mono_font_family.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .id("space-uid-icon")
-                                        .flex_none()
-                                        .opacity(0.)
-                                        .group_hover("space-uid", |icon| icon.opacity(1.))
-                                        .child(Icon::new(IconName::Copy).size(px(13. * scale))),
-                                )
-                                .on_click(move |_, window, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        uid.to_string(),
-                                    ));
-                                    window.push_notification("已复制 UID", cx);
-                                }),
-                        ),
-                    )
+                    .child(self.flow().gap_y_0().child(ui::feedback::copy_button(
+                        format!("copy-space-uid-{uid}"),
+                        format!("UID {uid}"),
+                        uid.to_string(),
+                        {
+                            let font = cx.theme().mono_font_family.clone();
+                            let muted = rgb(self.palette.muted);
+                            move |button| {
+                                button
+                                    .ghost()
+                                    .small()
+                                    .px_0()
+                                    .max_w_full()
+                                    .group("space-uid")
+                                    .cursor_pointer()
+                                    .font_family(font)
+                                    .text_color(muted)
+                                    .tooltip(format!("复制 UID {uid}"))
+                                    .child(
+                                        div()
+                                            .id("space-uid-icon")
+                                            .flex_none()
+                                            .opacity(0.)
+                                            .group_hover("space-uid", |icon| icon.opacity(1.))
+                                            .child(Icon::new(IconName::Copy).size(px(13. * scale))),
+                                    )
+                            }
+                        },
+                    )))
                     .when(!profile.description.trim().is_empty(), |identity| {
                         identity.child(self.muted(profile.description.clone()))
                     }),

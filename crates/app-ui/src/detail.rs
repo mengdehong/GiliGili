@@ -2166,6 +2166,8 @@ impl Render for DetailView {
             .on_action(cx.listener(Self::move_keyboard_pane))
             .on_action(cx.listener(Self::seek_from_list))
             .on_action(cx.listener(Self::show_keyboard_danmaku_style))
+            .capture_key_down(cx.listener(Self::capture_space_down))
+            .capture_key_up(cx.listener(Self::capture_space_up))
             .on_key_down(cx.listener(|view, event, window, cx| view.on_key_down(event, window, cx)))
             .on_key_up(cx.listener(|view, event, window, cx| {
                 if view.on_key_up(event, window, cx) {

@@ -120,7 +120,7 @@ impl DetailView {
         } else {
             ActionSite::Video
         };
-        PanelOrigin::new(site, &self.focus)
+        PanelOrigin::new(site)
     }
 
     fn video(&self) -> Option<&VideoDetail> {
@@ -276,10 +276,7 @@ impl DetailView {
                                 )
                                 .track_focus(&buttons.details)
                                 .on_click(cx.listener(move |view, _, window, cx| {
-                                    let origin = PanelOrigin::new(
-                                        site,
-                                        &view.action_buttons(site, cx).details,
-                                    );
+                                    let origin = PanelOrigin::new(site);
                                     view.toggle_video_details(origin, window, cx);
                                 })),
                         ),
@@ -388,9 +385,15 @@ impl DetailView {
                     .disabled(busy)
                     .rounded(px(12.))
                     .toggled(following)
-                    .on_click(
-                        cx.listener(|view, _, window, cx| view.toggle_owner_follow(window, cx)),
-                    )
+                    .on_click(cx.listener(|view, event, window, cx| {
+                        crate::ui::player::input::focus_after_pointer(
+                            event,
+                            &view.focus,
+                            window,
+                            cx,
+                        );
+                        view.toggle_owner_follow(window, cx);
+                    }))
                 }),
         );
         let metadata = button_row()
@@ -622,8 +625,12 @@ impl DetailView {
             }))
             .tooltip(format!("复制 {value}"))
             .accessibility_label(format!("复制 {value}"))
-            .child(label.to_owned())
-            .child(video_icon(if copied { "check" } else { "copy" }, 13.))
+            .child(if copied {
+                crate::ui::feedback::COPIED_LABEL.to_owned()
+            } else {
+                label.to_owned()
+            })
+            .when(!copied, |button| button.child(video_icon("copy", 13.)))
             .on_click(cx.listener(move |view, _, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
                 view.tools.copied_id = Some(id);
@@ -642,13 +649,13 @@ impl DetailView {
     }
 
     pub(super) fn copy_video_text(
-        &self,
+        &mut self,
         text: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        window.push_notification("已复制", cx);
+        self.player_hint(crate::ui::feedback::COPIED_LABEL, window, cx);
     }
 
     fn save_video_cover(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -723,11 +730,13 @@ impl DetailView {
         })
     }
 
-    pub(super) fn copy_time_link(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(link) = self
-            .share_position()
+    pub(super) fn time_link(&self) -> Option<VideoLink> {
+        self.share_position()
             .and_then(|position| self.share_link(self.selected_part(), Some(position)))
-        else {
+    }
+
+    pub(super) fn copy_time_link(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(link) = self.time_link() else {
             return false;
         };
         self.copy_video_text(link.to_url().to_string(), window, cx);

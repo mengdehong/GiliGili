@@ -15,12 +15,12 @@ use app_core::{
     offline::{Entry, Key, Kind, MediaAvailability, Metadata, State, UpdateKind},
 };
 use gpui_kit::{
-    Anchor, AnyElement, ClipboardItem, Context, Div, ElementId, Entity, Focusable, FontWeight,
-    ObjectFit, PathPromptOptions, PromptLevel, ScrollHandle, Subscription, Window,
+    Anchor, AnyElement, Context, Div, ElementId, Entity, Focusable, FontWeight, ObjectFit,
+    PathPromptOptions, PromptLevel, ScrollHandle, Subscription, Window,
     assets::IconName,
     base::input::{InputEvent, InputState},
     component::{
-        ActiveTheme, Disableable, Sizable, WindowExt,
+        ActiveTheme, Disableable, Sizable,
         button::{Button, ButtonVariants},
         checkbox::Checkbox,
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
@@ -795,14 +795,10 @@ impl MainView {
                             }
                         }
                     }))
-                    .item(
-                        PopupMenuItem::new("复制路径").on_click(move |_, window, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                copy.display().to_string(),
-                            ));
-                            window.push_notification("已复制缓存路径。", cx);
-                        }),
-                    )
+                    .item(ui::feedback::copy_text_item(
+                        "复制路径",
+                        copy.display().to_string(),
+                    ))
                 })
                 .item(
                     PopupMenuItem::new("恢复默认目录")

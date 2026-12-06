@@ -1,5 +1,5 @@
 use app_core::accounts::LoginTarget;
-use std::{num::NonZeroU64, rc::Rc};
+use std::{cell::RefCell, num::NonZeroU64, rc::Rc};
 
 use app_core::{
     Application, RequestError,
@@ -9,7 +9,8 @@ use app_core::{
     video::VideoTarget,
 };
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Stateful, Window,
+    AnyElement, App, ClickEvent, Context, Div, Element, IntoElement, RenderOnce, Stateful,
+    WeakEntity, Window,
     component::{
         Disableable, WindowExt,
         button::Button,
@@ -24,6 +25,7 @@ use crate::{
     account_view::{AccountChanges, offer_login},
     detail::VideoIdentity,
     navigation::Route,
+    ui::{self, feedback::Feedback},
 };
 
 use super::{CoverActivation, VideoCover};
@@ -44,6 +46,35 @@ impl VideoCreator {
 }
 
 type PlayCard = dyn Fn(&ClickEvent, &mut Window, &mut App);
+type CardItems = dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu;
+
+#[derive(IntoElement)]
+struct CardMenu {
+    card: Stateful<Div>,
+    video: VideoCardMenu,
+    extra: Box<CardItems>,
+}
+
+impl RenderOnce for CardMenu {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Self { card, video, extra } = self;
+        let link = video.link.to_url().to_string();
+        let id = Element::id(&card).unwrap_or_else(|| link.clone().into());
+        let favorite = Feedback::for_control((id, link), window, cx);
+        *video.favorite.borrow_mut() = Some(favorite.downgrade());
+        let badge = favorite.read(cx).active().then(|| {
+            let palette = ui::Palette::current(window, cx);
+            div().absolute().top_2().left_2().child(ui::badge(
+                palette,
+                "✓ 已收藏",
+                Some(palette.success),
+                false,
+            ))
+        });
+        VideoCover::bind(card.relative().children(badge), video.cover.clone())
+            .context_menu(move |menu, window, cx| extra(video.items(menu, cx), window, cx))
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct VideoCardMenu {
@@ -51,6 +82,7 @@ pub(crate) struct VideoCardMenu {
     anchor: Option<CommentAnchor>,
     play: Option<Rc<PlayCard>>,
     watch_later_item: Option<Rc<dyn Fn() -> PopupMenuItem>>,
+    favorite: Rc<RefCell<Option<WeakEntity<Feedback>>>>,
     creator: Option<VideoCreator>,
     cover: Option<VideoCover>,
 }
@@ -68,6 +100,7 @@ impl VideoCardMenu {
             anchor: None,
             play: None,
             watch_later_item: None,
+            favorite: Rc::default(),
             creator,
             cover,
         }
@@ -117,9 +150,12 @@ impl VideoCardMenu {
         let Some(video) = video else {
             return card.context_menu(extra).into_any_element();
         };
-        let card = VideoCover::bind(card, video.cover.clone());
-        card.context_menu(move |menu, window, cx| extra(video.items(menu, cx), window, cx))
-            .into_any_element()
+        CardMenu {
+            card,
+            video,
+            extra: Box::new(extra),
+        }
+        .into_any_element()
     }
 
     pub(crate) fn items(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
@@ -146,6 +182,7 @@ impl VideoCardMenu {
                 Box::new(VideoCardAction::Write(
                     VideoCardWrite::WatchLater(self.link.id.clone()),
                     revision,
+                    None,
                 )),
             )
         };
@@ -155,14 +192,10 @@ impl VideoCardMenu {
                 Box::new(VideoCardAction::Write(
                     VideoCardWrite::Favorite(self.link.id.clone()),
                     revision,
+                    self.favorite.borrow().clone(),
                 )),
             )
-            .item(
-                PopupMenuItem::new("复制链接").on_click(move |_, window, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                    window.push_notification("已复制视频链接", cx);
-                }),
-            )
+            .item(crate::ui::feedback::copy_text_item("复制链接", link))
             .menu(
                 "本地屏蔽 UP 主",
                 Box::new(VideoCardAction::Block(
@@ -183,7 +216,7 @@ impl VideoCardMenu {
 #[action(no_json)]
 pub(crate) enum VideoCardAction {
     Play(VideoLink, Option<CommentAnchor>),
-    Write(VideoCardWrite, u64),
+    Write(VideoCardWrite, u64, Option<WeakEntity<Feedback>>),
     Block(VideoId, Option<VideoCreator>),
 }
 
@@ -196,7 +229,7 @@ pub(crate) enum VideoCardWrite {
 
 enum WriteResult {
     WatchLater,
-    Favorited(String),
+    Favorited,
     ChooseFolder(VideoTarget, Vec<Folder>),
 }
 
@@ -266,7 +299,7 @@ impl VideoCardWrite {
             api.video_actions()
                 .set_video_folders(target, account, &[folder.id], &[])?;
         }
-        Ok(WriteResult::Favorited(folder.title.clone()))
+        Ok(WriteResult::Favorited)
     }
 }
 
@@ -281,9 +314,9 @@ impl MainView {
             VideoCardAction::Play(link, anchor) => {
                 self.open_detail(link.clone(), None, None, *anchor, true, window, cx);
             }
-            VideoCardAction::Write(action, revision) => {
+            VideoCardAction::Write(action, revision, feedback) => {
                 if video_card_account_current(*revision, window, cx) {
-                    self.run_video_card_write(action.clone(), window, cx);
+                    self.run_video_card_write(action.clone(), feedback.clone(), window, cx);
                 }
             }
             VideoCardAction::Block(id, creator) => {
@@ -313,9 +346,10 @@ impl MainView {
         }
     }
 
-    pub(crate) fn run_video_card_write(
+    fn run_video_card_write(
         &mut self,
         action: VideoCardWrite,
+        feedback: Option<WeakEntity<Feedback>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -327,7 +361,7 @@ impl MainView {
                     window,
                     cx,
                     move |view, window, cx| {
-                        view.run_video_card_write(action, window, cx);
+                        view.run_video_card_write(action, feedback, window, cx);
                     },
                 );
                 return;
@@ -364,15 +398,19 @@ impl MainView {
                 }
                 match result {
                     Ok(WriteResult::WatchLater) => window.push_notification("已加入稍后再看", cx),
-                    Ok(WriteResult::Favorited(folder)) => {
-                        window.push_notification(format!("已收藏到 {folder}"), cx)
+                    Ok(WriteResult::Favorited) => {
+                        if let Some(feedback) = feedback {
+                            let _ = feedback.update(cx, |state, cx| state.show(cx));
+                        }
                     }
                     Ok(WriteResult::ChooseFolder(target, folders)) => {
-                        view.choose_video_card_folder(target, folders, revision, window, cx);
+                        view.choose_video_card_folder(
+                            target, folders, revision, feedback, window, cx,
+                        );
                     }
                     Err(error) if error.needs_sign_in() => {
                         offer_login(target, window, cx, move |view, window, cx| {
-                            view.run_video_card_write(retry, window, cx);
+                            view.run_video_card_write(retry, feedback, window, cx);
                         });
                     }
                     Err(error) => window.push_notification(error.to_string(), cx),
@@ -387,6 +425,7 @@ impl MainView {
         target: VideoTarget,
         folders: Vec<Folder>,
         revision: u64,
+        feedback: Option<WeakEntity<Feedback>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -410,6 +449,7 @@ impl MainView {
                             let id = folder.id;
                             let view = view.clone();
                             let target = target.clone();
+                            let feedback = feedback.clone();
                             let label = if folder.contains_video {
                                 format!("{} · 已收藏", folder.title)
                             } else if folder.is_full() {
@@ -426,6 +466,7 @@ impl MainView {
                                         if video_card_account_current(revision, window, cx) {
                                             view.run_video_card_write(
                                                 VideoCardWrite::AddToFolder(target.clone(), id),
+                                                feedback.clone(),
                                                 window,
                                                 cx,
                                             );

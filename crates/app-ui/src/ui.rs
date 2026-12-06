@@ -31,6 +31,7 @@ mod auth_gate;
 pub(crate) mod browse;
 pub(crate) mod cdn;
 mod feed_cover;
+pub(crate) mod feedback;
 pub(crate) mod icons;
 pub(crate) mod page;
 pub(crate) mod player;

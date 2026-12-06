@@ -814,14 +814,18 @@ impl MainView {
             self.toolbar_tabs(cx)
         };
         match route {
-            Route::List(Page::Home(_), state) => {
+            Route::List(Page::Home(tab), state) => {
                 if self.settings.home_refresh
                     && (!self.settings.hide_top_on_scroll || !state.chrome_hidden.get())
                 {
                     actions.push(ToolbarButton::icon(
                         Self::icon_button(
                             "home-refresh",
-                            IconName::RefreshCw,
+                            if Self::home_refresh_unchanged(state, *tab, cx) {
+                                IconName::Check
+                            } else {
+                                IconName::RefreshCw
+                            },
                             "刷新首页",
                             TOOLBAR_BUTTON,
                         )
@@ -837,7 +841,7 @@ impl MainView {
                 actions.push(self.pgc_refresh_action(cx));
             }
             Route::Dynamics { view, .. } => {
-                actions.extend(view.read(cx).toolbar_actions(view));
+                actions.extend(view.read(cx).toolbar_actions(view, cx));
             }
             Route::Detail { .. } => {
                 actions.push(ToolbarButton::icon(

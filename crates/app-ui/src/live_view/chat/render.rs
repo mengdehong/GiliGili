@@ -6,10 +6,10 @@ use app_core::{
     },
 };
 use gpui_kit::{
-    Animation, AnimationExt, ClipboardItem, Context, Div, FontWeight, ObjectFit, Stateful,
+    Animation, AnimationExt, Context, Div, FontWeight, ObjectFit, Stateful, Window,
     assets::IconName,
     component::{
-        Icon, Selectable, Sizable, WindowExt,
+        Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
         input::Input,
     },
@@ -18,7 +18,11 @@ use gpui_kit::{
     px, rgb,
 };
 
-use crate::{OpenSpace, preferences::media::ChatMedals, ui};
+use crate::{
+    OpenSpace,
+    preferences::media::ChatMedals,
+    ui::{self, feedback::copy_button, player::input::focus_after_pointer},
+};
 
 use super::{LIKE_CONFIRMATION_DURATION, LiveView, Load, Pane, Selection};
 
@@ -45,7 +49,8 @@ impl LiveView {
                 ui::player::sidebar_tabs(palette)
                     .child(
                         ui::chip("live-chat-tab", "聊天", !rank, palette).on_click(cx.listener(
-                            |view, _, window, cx| {
+                            |view, event, window, cx| {
+                                focus_after_pointer(event, &view.focus, window, cx);
                                 if view.chat.session.pane == Some(Pane::Rank) {
                                     view.toggle_chat_pane(Pane::Rank, window, cx);
                                 }
@@ -54,7 +59,8 @@ impl LiveView {
                     )
                     .child(
                         ui::chip("live-rank", "贡献榜", rank, palette).on_click(cx.listener(
-                            |view, _, window, cx| {
+                            |view, event, window, cx| {
+                                focus_after_pointer(event, &view.focus, window, cx);
                                 if view.chat.session.pane != Some(Pane::Rank) {
                                     view.toggle_chat_pane(Pane::Rank, window, cx);
                                 }
@@ -96,7 +102,8 @@ impl LiveView {
                                         "清屏",
                                     )
                                     .on_click(cx.listener(
-                                        |view, _, _, cx| {
+                                        |view, event, window, cx| {
+                                            focus_after_pointer(event, &view.focus, window, cx);
                                             view.clear_chat();
                                             view.chat.session.selected = None;
                                             cx.notify();
@@ -110,7 +117,8 @@ impl LiveView {
                                         "回到底部",
                                     )
                                     .on_click(cx.listener(
-                                        |view, _, _, cx| {
+                                        |view, event, window, cx| {
+                                            focus_after_pointer(event, &view.focus, window, cx);
                                             view.chat.scroll.scroll_to_bottom();
                                             cx.notify();
                                         },
@@ -159,7 +167,8 @@ impl LiveView {
                         )
                         .child(
                             ui::page::icon_button("live-reply-cancel", IconName::X, "取消回复")
-                                .on_click(cx.listener(|view, _, _, cx| {
+                                .on_click(cx.listener(|view, event, window, cx| {
+                                    focus_after_pointer(event, &view.focus, window, cx);
                                     if view.chat.session.send.is_none() {
                                         view.chat.session.reply = None;
                                         cx.notify();
@@ -190,7 +199,6 @@ impl LiveView {
                                             .accessibility_label("表情")
                                             .selected(state.pane == Some(Pane::Emotes))
                                             .aria_expanded(state.pane == Some(Pane::Emotes))
-                                            .track_focus(&self.chat.emote_focus)
                                             .on_click(cx.listener(|view, _, window, cx| {
                                                 view.toggle_chat_pane(Pane::Emotes, window, cx)
                                             })),
@@ -249,7 +257,10 @@ impl LiveView {
             .child(
                 ui::chip("live-like", like_label, count > 0, palette)
                     .icon(IconName::Heart)
-                    .on_click(cx.listener(|view, _, window, cx| view.like_room(window, cx))),
+                    .on_click(cx.listener(|view, event, window, cx| {
+                        focus_after_pointer(event, &view.focus, window, cx);
+                        view.like_room(window, cx);
+                    })),
             )
             .children(confirmed_likes.map(|count| div().absolute().top_0().right_0().child(count)))
     }
@@ -278,7 +289,9 @@ impl LiveView {
                 gpui_kit::MouseButton::Right,
                 cx.listener({
                     let message = captured.clone();
-                    move |view, _, _, cx| view.select_chat_message(message.clone(), cx)
+                    move |view, _, window, cx| {
+                        view.select_chat_message(id, message.clone(), window, cx)
+                    }
                 }),
             )
             .child(
@@ -322,26 +335,33 @@ impl LiveView {
             .child(
                 ui::page::RowActions::default().child(
                     ui::page::icon_button(("live-chat-menu", id), IconName::Ellipsis, "弹幕操作")
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.select_chat_message(captured.clone(), cx)
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.select_chat_message(id, captured.clone(), window, cx)
                         })),
                 ),
             )
     }
 
-    fn select_chat_message(&mut self, message: LiveDanmaku, cx: &mut Context<Self>) {
+    fn select_chat_message(
+        &mut self,
+        row: usize,
+        message: LiveDanmaku,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.chat.session.report.is_none() {
             self.chat.follow_tail();
-            self.chat.session.selected = Some(Selection::Menu(message));
+            self.chat.session.selected = Some(Selection::Menu { row, message });
             self.chat.session.pane = None;
+            window.focus(&self.chat.selection_focus, cx);
             cx.notify();
         }
     }
 
-    fn chat_selection(&self, selection: &Selection, cx: &Context<Self>) -> Div {
+    fn chat_selection(&self, selection: &Selection, cx: &Context<Self>) -> Stateful<Div> {
         let palette = self.palette;
         let body = match selection {
-            Selection::Menu(message) => {
+            Selection::Menu { row, message } => {
                 let captured = message.clone();
                 let text = message.text.clone();
                 let report = message.clone();
@@ -357,16 +377,12 @@ impl LiveView {
                                 cx.notify();
                             })),
                     )
-                    .child(
-                        self.chat_button("live-copy-message", "复制弹幕", false)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                                view.chat.follow_tail();
-                                view.chat.session.selected = None;
-                                window.push_notification("弹幕已复制", cx);
-                                cx.notify();
-                            })),
-                    )
+                    .child(copy_button(
+                        ("live-copy-message", *row),
+                        "复制弹幕",
+                        text,
+                        |button| button.ghost().min_h_7().min_w(px(70.)).px_2(),
+                    ))
                     .children(message.sender.as_ref().map(|sender| {
                         let uid = sender.uid;
                         self.chat_button("live-sender-space", "发送者主页", false)
@@ -475,6 +491,8 @@ impl LiveView {
             }
         };
         div()
+            .id("live-chat-selection")
+            .track_focus(&self.chat.selection_focus)
             .flex_none()
             .border_t_1()
             .border_color(rgb(palette.border))
@@ -486,12 +504,9 @@ impl LiveView {
             .child(body.flex_1().min_w_0())
             .child(
                 ui::page::icon_button("live-message-close", IconName::X, "关闭弹幕操作").on_click(
-                    cx.listener(|view, _, _, cx| {
-                        if view.chat.session.report.is_none() {
-                            view.chat.follow_tail();
-                            view.chat.session.selected = None;
-                            cx.notify();
-                        }
+                    cx.listener(|view, event, window, cx| {
+                        focus_after_pointer(event, &view.focus, window, cx);
+                        view.dismiss_chat_message(window, cx);
                     }),
                 ),
             )
@@ -570,6 +585,7 @@ impl LiveView {
             return panel.flex_1().py_2().child(body).children(retry);
         }
         panel
+            .track_focus(&self.chat.pane_focus)
             .max_h(px(238.))
             .flex_none()
             .border_t_1()

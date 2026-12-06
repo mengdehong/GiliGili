@@ -1,7 +1,7 @@
 use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
-    Anchor, App, Context, Div, ElementId, FocusHandle, Stateful, Task, Window,
+    Anchor, Context, Div, ElementId, Stateful, Task, Window,
     component::{button::Button, popover::Popover},
     div,
     prelude::*,
@@ -20,11 +20,10 @@ pub(crate) enum HoverScope {
     Trigger,
 }
 
-pub(crate) struct HoverTarget<'a, P> {
+pub(crate) struct HoverTarget<P> {
     pub(crate) panel: P,
     pub(crate) scope: HoverScope,
     pub(crate) locked: bool,
-    pub(crate) player_focus: &'a FocusHandle,
 }
 
 pub(crate) struct MenuOpened<P> {
@@ -78,49 +77,34 @@ impl<P: MenuPanel> ControlMenu<P> {
         }
     }
 
-    pub(crate) fn popover(
-        &self,
-        id: &'static str,
-        panel: P,
-        trigger: Button,
-        scope: HoverScope,
-    ) -> Popover {
+    pub(crate) fn popover(&self, id: &'static str, panel: P, trigger: Button) -> Popover {
         let open = self.is_open_for(panel);
-        let focus = self
-            .hover
-            .as_ref()
-            .filter(|_| self.matches(panel, scope))
-            .map(|hover| &hover.focus);
         Popover::new(id)
             .anchor(Anchor::BottomCenter)
             .offset(px(6.))
             .open(open)
             .trigger(trigger.aria_expanded(open))
-            .when_some(focus, |popover, focus| popover.track_focus(focus))
     }
 
     pub(crate) fn hover<T: 'static>(
         &mut self,
-        target: HoverTarget<'_, P>,
+        target: HoverTarget<P>,
         event: MenuEvent,
         window: &Window,
         cx: &mut Context<T>,
-        dismiss: fn(&mut T, &Window, &mut Context<T>),
+        dismiss: fn(&mut T, &mut Window, &mut Context<T>),
     ) -> Option<MenuOpened<P>> {
         if event == MenuEvent::Trigger(true)
             && !self.is_open_for(target.panel)
             && window.is_window_active()
             && !target.locked
+            && !crate::shortcuts::has_context(window, "Input")
+            && (self.active.is_some() || !super::input::editing_input(window))
         {
-            let hover = MenuHover::begin(
-                self.hover.as_ref(),
-                self.active.is_some(),
-                target.player_focus,
-                window,
-                cx,
-            );
             let previous = self.active.replace(target.panel);
-            self.hover = Some(hover);
+            self.hover = Some(MenuHover {
+                pointer: MenuPointer::Inside(MenuRegion::Trigger),
+            });
             return Some(MenuOpened { previous });
         }
         if self.matches(target.panel, target.scope) {
@@ -149,34 +133,16 @@ enum MenuPointer {
 }
 
 struct MenuHover {
-    focus: FocusHandle,
     pointer: MenuPointer,
 }
 
 impl MenuHover {
-    fn begin(
-        previous: Option<&Self>,
-        menu_open: bool,
-        player_focus: &FocusHandle,
-        window: &Window,
-        cx: &App,
-    ) -> Self {
-        let focus = previous
-            .map(|hover| hover.focus.clone())
-            .or_else(|| (!menu_open).then(|| window.focused(cx)).flatten())
-            .unwrap_or_else(|| player_focus.clone());
-        Self {
-            focus,
-            pointer: MenuPointer::Inside(MenuRegion::Trigger),
-        }
-    }
-
     fn update<T: 'static>(
         state: &mut Option<Self>,
         event: MenuEvent,
         window: &Window,
         cx: &mut Context<T>,
-        dismiss: fn(&mut T, &Window, &mut Context<T>),
+        dismiss: fn(&mut T, &mut Window, &mut Context<T>),
     ) {
         let (region, hovered) = match event {
             MenuEvent::Trigger(hovered) => (MenuRegion::Trigger, hovered),
@@ -195,7 +161,11 @@ impl MenuHover {
             hover.pointer = MenuPointer::Leaving {
                 _task: cx.spawn_in(window, async move |view, cx| {
                     cx.background_executor().timer(MENU_DISMISS_DELAY).await;
-                    let _ = view.update_in(cx, |view, window, cx| dismiss(view, window, cx));
+                    let _ = view.update_in(cx, |view, window, cx| {
+                        if !crate::shortcuts::has_context(window, "Input") {
+                            dismiss(view, window, cx);
+                        }
+                    });
                 }),
             };
         }

@@ -562,7 +562,7 @@ impl MainView {
                 match view.history.current() {
                     Route::Comments(view) => view.update(cx, |comments, cx| comments.activate(cx)),
                     Route::Detail { view, .. } => {
-                        view.update(cx, |detail, cx| detail.video_account_changed(cx))
+                        view.update(cx, |detail, cx| detail.video_account_changed(window, cx))
                     }
                     Route::Live { view, .. } => {
                         view.update(cx, |live, cx| live.accounts_changed(window, cx))
