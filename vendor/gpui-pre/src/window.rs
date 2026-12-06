@@ -1238,6 +1238,12 @@ enum InputModality {
     Touch,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Presentation {
+    Scene,
+    Video,
+}
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -1304,7 +1310,7 @@ pub struct Window {
     pub(crate) visibility_observers:
         SingleSubscriberSet<Box<dyn FnMut(WindowVisibility, &mut Window, &mut App) -> bool>>,
     hovered: Rc<Cell<bool>>,
-    pub(crate) needs_present: Rc<Cell<bool>>,
+    pending_presentation: Rc<Cell<Option<Presentation>>>,
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
     /// `Some`, the scene must keep being presented even when nothing is redrawn.
     scene_animation_interval: Rc<Cell<Option<Duration>>>,
@@ -1756,7 +1762,7 @@ impl Window {
         #[cfg(feature = "profiler")]
         profiler::journal::record_window_visibility(handle.window_id(), visibility);
         let hovered = Rc::new(Cell::new(platform_window.is_hovered()));
-        let needs_present = Rc::new(Cell::new(false));
+        let pending_presentation = Rc::new(Cell::new(None::<Presentation>));
         let scene_animation_interval = Rc::new(Cell::new(None::<Duration>));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
         let input_rate_tracker = Rc::new(RefCell::new(InputRateTracker::default()));
@@ -1922,7 +1928,7 @@ impl Window {
             let mut cx = cx.to_async();
             let invalidator = invalidator.clone();
             let active = active.clone();
-            let needs_present = needs_present.clone();
+            let pending_presentation = pending_presentation.clone();
             let scene_animation_interval = scene_animation_interval.clone();
             let next_frame_callbacks = next_frame_callbacks.clone();
             let input_rate_tracker = input_rate_tracker.clone();
@@ -1987,7 +1993,7 @@ impl Window {
                     || force_render
                     || has_next_frame_callbacks
                     || request_frame_options.require_presentation
-                    || needs_present.get()
+                    || pending_presentation.get().is_some()
                     || high_rate_input;
                 let has_frame_demand =
                     has_demand_besides_animation || scene_animation_interval.get().is_some();
@@ -2086,10 +2092,11 @@ impl Window {
                 }
 
                 let should_draw = invalidator.is_dirty() || force_render;
-                let needs_present = request_frame_options.require_presentation
-                    || needs_present.get()
+                let requires_scene_presentation = request_frame_options.require_presentation
                     || scene_animation_interval.get().is_some()
                     || high_rate_input;
+                let needs_present =
+                    requires_scene_presentation || pending_presentation.get().is_some();
                 if should_draw {
                     measure("frame duration", || {
                         handle
@@ -2105,7 +2112,7 @@ impl Window {
                                 }
                                 let arena_clear_needed = window.draw(cx);
                                 window.advance_scene_animations(cx);
-                                window.present();
+                                window.present(Presentation::Scene);
                                 arena_clear_needed.clear(cx);
                             })
                             .with_context(|| {
@@ -2117,10 +2124,18 @@ impl Window {
                             .log_err();
                     })
                 } else if needs_present {
+                    let presentation = if !requires_scene_presentation
+                        && !has_next_frame_callbacks
+                        && pending_presentation.get() == Some(Presentation::Video)
+                    {
+                        Presentation::Video
+                    } else {
+                        Presentation::Scene
+                    };
                     handle
                         .update(&mut cx, |_, window, cx| {
                             window.advance_scene_animations(cx);
-                            window.present();
+                            window.present(presentation);
                         })
                         .with_context(|| {
                             format!("presenting frame for window {:?}", handle.window_id())
@@ -2524,7 +2539,7 @@ impl Window {
             visibility,
             visibility_observers: SingleSubscriberSet::new(),
             hovered,
-            needs_present,
+            pending_presentation,
             scene_animation_interval,
             input_rate_tracker,
             #[cfg(feature = "profiler")]
@@ -2628,7 +2643,7 @@ impl Window {
                 .retain(|callback| callback(visibility, self, cx));
         }
         #[cfg(feature = "profiler")]
-        if self.invalidator.is_dirty() || self.needs_present.get() {
+        if self.invalidator.is_dirty() || self.needs_present() {
             profiler::journal::record_frame_pending(self.handle.window_id(), Instant::now());
         }
     }
@@ -2683,7 +2698,7 @@ impl Window {
             "cursor_style": self.rendered_frame.cursor_style(self),
             "frame": {
                 "dirty": self.invalidator.is_dirty(),
-                "needs_present": self.needs_present.get(),
+                "needs_present": self.needs_present(),
                 "refreshing": self.refreshing,
                 "next_frame_callbacks": self.next_frame_callbacks.borrow().len(),
             },
@@ -4067,7 +4082,7 @@ impl Window {
         if self.focus != focus_before_listeners {
             self.refresh();
         }
-        self.needs_present.set(true);
+        self.pending_presentation.set(Some(Presentation::Scene));
 
         #[cfg(feature = "profiler")]
         {
@@ -4104,13 +4119,26 @@ impl Window {
         self.invalidator.replace_views(views);
     }
 
+    pub(crate) fn needs_present(&self) -> bool {
+        self.pending_presentation.get().is_some()
+    }
+
+    pub(crate) fn has_drawn_frame_to_present(&self) -> bool {
+        self.pending_presentation.get() == Some(Presentation::Scene)
+    }
+
     #[profiling::function]
-    fn present(&mut self) {
+    fn present(&mut self, presentation: Presentation) {
         #[cfg(feature = "profiler")]
         let _foreground_turn = profiler::journal::foreground_turn();
         #[cfg(feature = "profiler")]
         let present_start = Instant::now();
-        self.platform_window.draw(&self.rendered_frame.scene);
+        match presentation {
+            Presentation::Scene => self.platform_window.draw(&self.rendered_frame.scene),
+            Presentation::Video => self
+                .platform_window
+                .draw_video_frame(&self.rendered_frame.scene),
+        }
         #[cfg(feature = "profiler")]
         self.window_profiler.record_present(
             present_start,
@@ -4120,15 +4148,15 @@ impl Window {
                 || self.scene_animation_interval.get().is_some(),
             self.scene_animation_interval.get().is_some(),
         );
-        self.needs_present.set(false);
+        self.pending_presentation.set(None);
         profiling::finish_frame!();
     }
 
     /// Presents the most recently drawn frame if it hasn't been presented yet.
     #[cfg(all(test, feature = "profiler"))]
     pub fn present_if_needed(&mut self) {
-        if self.needs_present.get() {
-            self.present();
+        if self.needs_present() {
+            self.present(Presentation::Scene);
         }
     }
 
@@ -5986,7 +6014,9 @@ impl Window {
         };
 
         if changed {
-            self.needs_present.set(true);
+            if self.pending_presentation.get().is_none() {
+                self.pending_presentation.set(Some(Presentation::Video));
+            }
             self.platform_window.schedule_frame();
         }
         Ok(changed)

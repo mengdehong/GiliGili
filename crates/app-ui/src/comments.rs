@@ -1,5 +1,6 @@
 mod compose;
 mod export;
+mod feed;
 mod format;
 pub(crate) mod inline;
 mod keyboard;
@@ -113,6 +114,7 @@ type SectionHeading = Box<dyn Fn(&App) -> Option<AnyElement>>;
 pub struct CommentsView {
     keyboard_focus: FocusHandle,
     keyboard: KeyboardList,
+    feed_layout: feed::FeedLayout,
     player_pane: bool,
     api: Application,
     source: Option<Source>,
@@ -207,6 +209,7 @@ impl CommentsView {
         let keyboard_focus = cx.focus_handle().tab_stop(true);
         let mut view = Self {
             keyboard: KeyboardList::new(&keyboard_focus, window, cx),
+            feed_layout: feed::FeedLayout::default(),
             keyboard_focus,
             player_pane: false,
             api: crate::application(cx),

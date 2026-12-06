@@ -2351,7 +2351,7 @@ impl App {
                 if self.pending_effects.is_empty() {
                     for window in self.windows.values().filter_map(|window| window.as_deref()) {
                         if window.invalidator.is_dirty()
-                            || window.needs_present.get()
+                            || window.has_drawn_frame_to_present()
                             || !window.next_frame_callbacks.borrow().is_empty()
                         {
                             window.platform_window.schedule_frame();
