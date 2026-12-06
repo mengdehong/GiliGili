@@ -263,8 +263,10 @@ impl DetailView {
             if same_video {
                 self.reset_session_controls();
             }
+            self.stop(Some(window), cx);
+        } else {
+            self.stop_for_restart(Some(window), cx);
         }
-        self.stop(Some(window), cx);
         self.source = super::DetailSource::Video(link.clone());
         if same_video && let Load::Ready(video) = &mut self.detail {
             video.start = start.unwrap_or_else(|| video.start_for(&link));

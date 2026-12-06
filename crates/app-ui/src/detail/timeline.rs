@@ -1,8 +1,10 @@
-use std::{io::Cursor, num::NonZeroU64, sync::Arc};
+mod heat;
+
+use std::{io::Cursor, num::NonZeroU64, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     Bounds, Context, Corners, DispatchPhase, Div, HitboxBehavior, IntoElement, MouseExitEvent,
-    MouseMoveEvent, PathBuilder, Pixels, RenderImage, Window,
+    MouseMoveEvent, Pixels, RenderImage, Window,
     base::slider::{Slider, SliderIndicator, SliderThumb, SliderTrack},
     canvas,
     component::{
@@ -21,17 +23,21 @@ use app_core::{
     Application,
     links::Bvid,
     segments::Behavior,
-    timeline::{Chapter, SpriteFrame, SpriteGrid, Storyboard},
+    timeline::{Chapter, Heatmap, SpriteFrame, SpriteGrid, Storyboard},
 };
 
 use media_core::playback::Status;
+
+use heat::HeatLayer;
+
+use crate::ui::{player::vod, theme::player as color};
 
 use super::{DetailView, Playback, timestamp};
 
 #[derive(Default)]
 pub(super) struct Timeline {
     video: Option<(Bvid, NonZeroU64)>,
-    heat: Option<Arc<[f32]>>,
+    heat: Option<Rc<HeatLayer>>,
     chapters: Arc<[Chapter]>,
     preview: Option<Preview>,
     hover: Option<Hover>,
@@ -39,7 +45,7 @@ pub(super) struct Timeline {
 }
 
 enum Metadata {
-    Heat(Vec<f32>),
+    Heat(Heatmap),
     Chapters(Vec<Chapter>),
     Storyboard(Storyboard),
 }
@@ -63,21 +69,23 @@ struct Sheet {
 
 impl DetailView {
     pub(super) fn load_cached_timeline(&mut self, cx: &mut Context<Self>) {
-        self.clear_timeline(cx);
-        if let Some(cached) = &self.cached {
-            let key = cached.playlist.current();
-            self.timeline.video = Some((key.bvid.clone(), key.cid));
-            self.timeline.chapters = cached
-                .info
-                .chapters
-                .iter()
-                .map(|chapter| Chapter {
-                    start: chapter.start,
-                    end: chapter.end,
-                    title: chapter.title.clone(),
-                })
-                .collect();
-        }
+        let Some(cached) = &self.cached else {
+            return;
+        };
+        let key = cached.playlist.current();
+        let video = (key.bvid.clone(), key.cid);
+        let chapters = cached
+            .info
+            .chapters
+            .iter()
+            .map(|chapter| Chapter {
+                start: chapter.start,
+                end: chapter.end,
+                title: chapter.title.clone(),
+            })
+            .collect();
+        self.select_timeline(video, cx);
+        self.timeline.chapters = chapters;
     }
 
     pub(super) fn load_timeline(
@@ -87,12 +95,13 @@ impl DetailView {
         aid: Option<NonZeroU64>,
         cx: &mut Context<Self>,
     ) {
-        self.clear_timeline(cx);
-        self.timeline.video = Some((bvid, cid));
+        self.select_timeline((bvid, cid), cx);
         if let Some(aid) = aid {
             self.request_timeline(cx, move |api, bvid, cid| {
                 api.timeline()
                     .video_heat(bvid, cid, aid)
+                    .ok()
+                    .flatten()
                     .map(Metadata::Heat)
             });
         }
@@ -107,6 +116,11 @@ impl DetailView {
                 .video_storyboard(bvid, cid)
                 .map(Metadata::Storyboard)
         });
+    }
+
+    fn select_timeline(&mut self, video: (Bvid, NonZeroU64), cx: &mut Context<Self>) {
+        self.clear_timeline(cx);
+        self.timeline.video = Some(video);
     }
 
     pub(super) fn clear_timeline(&mut self, cx: &mut Context<Self>) {
@@ -135,7 +149,9 @@ impl DetailView {
             let Some(data) = data else { return };
             let _ = view.update(cx, |view, cx| {
                 match data {
-                    Metadata::Heat(points) => view.timeline.heat = Some(points.into()),
+                    Metadata::Heat(heat) => {
+                        view.timeline.heat = Some(Rc::new(HeatLayer::new(heat)))
+                    }
                     Metadata::Chapters(chapters) => view.timeline.chapters = chapters.into(),
                     Metadata::Storyboard(storyboard) => {
                         view.timeline.preview = Some(Preview {
@@ -206,36 +222,62 @@ impl DetailView {
 
     pub(super) fn timeline(&self, status: &Status, window: &Window, cx: &Context<Self>) -> Div {
         let duration = status.duration;
-        use crate::ui::theme::player as color;
         let accent = rgb(self.palette.player().accent);
-        let disabled = duration <= 0. || !status.seekable;
+        let has_duration = duration.is_finite() && duration > 0.;
+        let disabled = !has_duration || !status.seekable;
         let percent = self.slider.read(cx).percentage().end.clamp(0., 1.);
+        let watched_layer = has_duration.then(|| {
+            let wave = self.timeline.heat.clone();
+            let (top, height) = if wave.is_some() {
+                (vod::WAVE_TOP, vod::WAVE_HEIGHT)
+            } else {
+                (vod::WATCHED_TOP, vod::WATCHED_HEIGHT)
+            };
+            let watched = self.watched_ranges(cx).to_vec();
+            canvas(
+                |_, _, _| {},
+                move |bounds, (), window, _| match wave {
+                    Some(wave) => wave.paint(bounds, duration, &watched, accent, window),
+                    None => heat::paint_flat(bounds, duration, &watched, accent, window),
+                },
+            )
+            .absolute()
+            .top(px(top))
+            .w_full()
+            .h(px(height))
+        });
         let focused = self.progress_focus.is_focused(window);
+        let thumb_outline = 1.5;
+        let thumb_diameter = if self.timeline.hover.is_some() {
+            11.
+        } else {
+            8.
+        };
+        let thumb_size = thumb_diameter + 2. * thumb_outline;
         let slider = Slider::new(&self.slider)
             .accessibility_label("播放进度")
             .track_focus(&self.progress_focus.clone().tab_stop(!disabled || focused))
             .disabled(disabled)
-            .h(px(crate::ui::player::vod::TIMELINE_HEIGHT))
+            .h(px(vod::TIMELINE_HEIGHT))
             .w_full()
             .child(
                 SliderTrack::new(&self.slider)
                     .disabled(disabled)
-                    .h_full()
-                    .w_full()
-                    .flex()
-                    .items_center()
+                    .relative()
+                    .size_full()
                     .child(
                         SliderIndicator::new(&self.slider)
-                            .relative()
+                            .absolute()
+                            .top(px(vod::RAIL_TOP))
                             .w_full()
-                            .h(px(4.))
-                            .rounded(px(2.))
+                            .h(px(vod::RAIL_HEIGHT))
+                            .rounded(px(vod::RAIL_HEIGHT / 2.))
                             .bg(rgb(color::TRACK))
                             .child(
                                 div()
                                     .w(relative(percent))
                                     .h_full()
-                                    .rounded(px(2.))
+                                    .rounded(px(vod::RAIL_HEIGHT / 2.))
                                     .bg(accent),
                             )
                             .when(!disabled, |track| {
@@ -243,11 +285,18 @@ impl DetailView {
                                     SliderThumb::new(&self.slider)
                                         .absolute()
                                         .left(relative(percent))
-                                        .top(px(-3.))
-                                        .ml(px(-5.))
-                                        .size(px(10.))
+                                        .top(px((vod::RAIL_HEIGHT - thumb_size) / 2.))
+                                        .ml(px(-thumb_size / 2.))
+                                        .size(px(thumb_size))
                                         .rounded_full()
-                                        .bg(accent)
+                                        .bg(rgb(color::STRIP))
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .inset(px(thumb_outline))
+                                                .rounded_full()
+                                                .bg(accent),
+                                        )
                                         .when(focused, |thumb| {
                                             thumb.child(
                                                 div()
@@ -298,7 +347,6 @@ impl DetailView {
         .absolute()
         .size_full();
 
-        let heat = self.timeline.heat.clone();
         let chapters = self.timeline.chapters.clone();
         let segments = self.segment_markers(duration).collect::<Vec<_>>();
         let marker = rgb(color::INK);
@@ -308,29 +356,14 @@ impl DetailView {
             .flex()
             .flex_col()
             .child(cursor)
+            .children(watched_layer)
             .when(
-                heat.is_some() || !chapters.is_empty() || !segments.is_empty(),
+                has_duration && (!chapters.is_empty() || !segments.is_empty()),
                 move |bar| {
                     bar.child(
                         canvas(
                             |_, _, _| {},
                             move |bounds, (), window, _| {
-                                if let Some(heat) = heat {
-                                    let mut path = PathBuilder::fill();
-                                    path.move_to(bounds.bottom_left());
-                                    for (index, value) in heat.iter().enumerate() {
-                                        let fraction = index as f32 / (heat.len() - 1) as f32;
-                                        path.line_to(point(
-                                            bounds.left() + bounds.size.width * fraction,
-                                            bounds.bottom() - bounds.size.height * *value,
-                                        ));
-                                    }
-                                    path.line_to(bounds.bottom_right());
-                                    path.close();
-                                    if let Ok(path) = path.build() {
-                                        window.paint_path(path, accent.opacity(0.36));
-                                    }
-                                }
                                 for segment in &segments {
                                     let [start, end] = segment.behavior.times(duration);
                                     let x = bounds.left()
@@ -372,7 +405,7 @@ impl DetailView {
                         .absolute()
                         .top_0()
                         .w_full()
-                        .h(px(10.)),
+                        .h(px(vod::WAVE_BOTTOM)),
                     )
                 },
             )

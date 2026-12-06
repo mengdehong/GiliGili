@@ -433,7 +433,7 @@ impl DetailView {
         };
         let private = self.private_playback;
         let super_resolution = self.media.super_resolution;
-        self.stop(Some(window), cx);
+        self.stop_for_restart(Some(window), cx);
         self.media.super_resolution = super_resolution;
         if let Some(start) = current
             && let super::Load::Ready(video) = &mut self.detail
@@ -444,6 +444,6 @@ impl DetailView {
             }
         }
         self.play(window, cx);
-        self.private_playback |= private && current.is_some();
+        self.private_playback |= private;
     }
 }

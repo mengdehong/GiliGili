@@ -192,6 +192,20 @@ struct LocalHistory(Result<Box<dyn HistoryRepository>, String>);
 
 impl Global for LocalHistory {}
 
+struct WatchedCleared(u64);
+
+impl Global for WatchedCleared {}
+
+impl WatchedCleared {
+    fn revision(cx: &gpui_kit::App) -> u64 {
+        cx.try_global::<Self>().map_or(0, |state| state.0)
+    }
+
+    fn publish(cx: &mut gpui_kit::App) {
+        cx.set_global(Self(Self::revision(cx).wrapping_add(1)));
+    }
+}
+
 struct CurrentSettings(Settings);
 
 impl Global for CurrentSettings {}

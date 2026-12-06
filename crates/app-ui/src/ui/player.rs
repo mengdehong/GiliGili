@@ -37,7 +37,14 @@ pub(crate) mod vod {
     use super::{control, control_glyph};
 
     pub(crate) const CONTROL_SIZE: f32 = 28.;
-    pub(crate) const TIMELINE_HEIGHT: f32 = 24.;
+    pub(crate) const WAVE_TOP: f32 = 2.;
+    pub(crate) const WAVE_HEIGHT: f32 = 18.;
+    pub(crate) const WAVE_BOTTOM: f32 = WAVE_TOP + WAVE_HEIGHT;
+    pub(crate) const WATCHED_HEIGHT: f32 = 3.;
+    pub(crate) const WATCHED_TOP: f32 = WAVE_BOTTOM - WATCHED_HEIGHT;
+    pub(crate) const RAIL_TOP: f32 = WAVE_BOTTOM + 2.;
+    pub(crate) const RAIL_HEIGHT: f32 = 4.;
+    pub(crate) const TIMELINE_HEIGHT: f32 = RAIL_TOP + RAIL_HEIGHT + 8.;
 
     pub(crate) fn text_button(
         id: impl Into<ElementId>,

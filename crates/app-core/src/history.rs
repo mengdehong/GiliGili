@@ -13,6 +13,13 @@ use std::{
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+mod watched;
+
+pub use watched::{
+    LocalFileVersion, WatchedCoverage, WatchedHistory, WatchedKey, WatchedMedia, WatchedRevision,
+    WatchedSave,
+};
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PlaybackSettings {
     pub double_click_seek: bool,
@@ -205,6 +212,12 @@ pub trait MessageHistory {
 }
 
 pub trait History:
-    CommentHistory + PlayerPreferences + PlaybackHistory + SearchRecords + MessageHistory + Send
+    CommentHistory
+    + PlayerPreferences
+    + PlaybackHistory
+    + WatchedHistory
+    + SearchRecords
+    + MessageHistory
+    + Send
 {
 }

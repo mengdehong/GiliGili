@@ -4,7 +4,7 @@ use gpui_kit::{
     base::input::{InputEvent, InputState, TextareaState},
     component::{
         ActiveTheme, Disableable, Sizable, WindowExt,
-        button::{Button, ButtonVariants},
+        button::{Button, ButtonVariant, ButtonVariants},
         input::Textarea,
     },
     div,
@@ -12,7 +12,10 @@ use gpui_kit::{
     rems,
 };
 
-use crate::{MainView, local_data, offline_view::CachePathEditor, preferences::Settings, ui};
+use crate::{
+    Incognito, LocalHistory, MainView, WatchedCleared, local_data, offline_view::CachePathEditor,
+    preferences::Settings, ui,
+};
 
 use crate::ui::settings::{
     SECTION_PADDING, SettingRow, action_footer, form_status, hint, inset_input, row_inset,
@@ -30,6 +33,7 @@ const PROXY_HELP: &str = "留空直连";
 const RETRIES: &str = "重试次数";
 const RETRY_DELAY: &str = "重试间隔";
 pub(super) const LOG_TITLE: &str = "运行与错误日志";
+pub(super) const CLEAR_WATCHED: &str = "清除本地已看区间";
 
 pub(crate) struct MaintenanceSettings {
     pub(crate) cache_path: CachePathEditor,
@@ -249,6 +253,46 @@ impl MainView {
                     .on_click(cx.listener(|view, _, window, cx| view.save_cache_limit(window, cx))),
             );
         (status, apply)
+    }
+
+    pub(super) fn clear_watched_button(&self, cx: &Context<Self>) -> Button {
+        Button::new("clear-watched-coverage")
+            .danger()
+            .outline()
+            .small()
+            .label(CLEAR_WATCHED)
+            .disabled(cx.global::<Incognito>().is_enabled() || DataSettings::busy(cx))
+            .on_click(cx.listener(|_, _, window, cx| {
+                window.open_alert_dialog(cx, |dialog, _, _| {
+                    dialog
+                        .confirm()
+                        .centered()
+                        .title(CLEAR_WATCHED)
+                        .description("此操作清除所有账号在本机记录的已看区间，不会清除续播位置、离线文件或 B 站观看记录。")
+                        .ok_text("清除")
+                        .ok_variant(ButtonVariant::Danger)
+                        .cancel_text("取消")
+                        .on_ok(|_, window, cx| {
+                            if cx.global::<Incognito>().is_enabled() || DataSettings::busy(cx) {
+                                return true;
+                            }
+                            let result = cx.global::<LocalHistory>().store().and_then(|store| {
+                                store.clear_watched_coverage().map_err(|error| error.to_string())
+                            });
+                            match result {
+                                Ok(()) => {
+                                    WatchedCleared::publish(cx);
+                                    window.push_notification("已清除本地已看区间。", cx);
+                                }
+                                Err(error) => {
+                                    local_data(cx).record_error("无法清除本地已看区间", &error);
+                                    window.push_notification("无法清除本地已看区间。", cx);
+                                }
+                            }
+                            true
+                        })
+                });
+            }))
     }
 
     pub(super) fn log_row(&self, cx: &Context<Self>) -> Div {

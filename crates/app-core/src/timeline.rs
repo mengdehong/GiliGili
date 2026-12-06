@@ -4,6 +4,12 @@ use url::Url;
 
 use crate::{RequestError, links::Bvid};
 
+mod heatmap;
+mod watched;
+
+pub use heatmap::{Heatmap, InvalidHeatmap};
+pub use watched::{PlaybackPhase, PlaybackSample, TimeRange, WatchedIntervals, WatchedRanges};
+
 #[derive(Debug, PartialEq)]
 pub struct Chapter {
     pub start: f64,
@@ -60,7 +66,12 @@ impl Storyboard {
 }
 
 pub trait Timeline {
-    fn video_heat(&self, bvid: &Bvid, cid: NonZeroU64, aid: NonZeroU64) -> Option<Vec<f32>>;
+    fn video_heat(
+        &self,
+        bvid: &Bvid,
+        cid: NonZeroU64,
+        aid: NonZeroU64,
+    ) -> Result<Option<Heatmap>, RequestError>;
 
     fn video_chapters(&self, bvid: &Bvid, cid: NonZeroU64) -> Result<Vec<Chapter>, RequestError>;
 

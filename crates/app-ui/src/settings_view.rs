@@ -1017,6 +1017,12 @@ impl MainView {
                 )
             }),
             row(
+                Card::Files,
+                "本地已看区间",
+                "仅清除播放进度条的已看标记，保留续播位置与 B 站观看记录",
+                self.clear_watched_button(cx).into_any_element(),
+            ),
+            row(
                 Card::Backup,
                 "ZIP 数据包备份与恢复",
                 "数据包含登录凭据，请妥善保管",

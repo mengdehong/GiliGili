@@ -23,6 +23,7 @@ pub(crate) use subtitles::caption as subtitle_caption;
 mod timeline;
 mod video;
 mod watch;
+mod watched;
 
 use std::{
     num::{NonZeroU32, NonZeroU64},
@@ -50,7 +51,7 @@ use app_core::{
     Application, Episode, RequestError, VideoCard, VideoDetail,
     accounts::Purpose,
     comments::{Content, Subject, SubjectKind},
-    history::{PlaybackSettings, ResumePoint, WatchProgress},
+    history::{PlaybackSettings, ResumePoint, WatchProgress, WatchedMedia},
     links::{Bvid, CommentAnchor, VideoId, VideoLink},
     pgc::SeasonLink,
     streams::CatalogRequest,
@@ -112,6 +113,7 @@ use subtitles::Subtitles;
 use timeline::Timeline;
 pub(crate) use video::VideoIdentity;
 use video::VideoTools;
+use watched::{PlaybackItem, WatchedPlayback};
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -410,6 +412,7 @@ pub struct DetailView {
     return_playback: Option<ReturnPlayback>,
     playback: Playback,
     watch: Option<watch::Tracking>,
+    watched: WatchedPlayback,
     startup_trace: Option<StartupTrace>,
     private_playback: bool,
     settings: PlaybackSettings,
@@ -464,6 +467,7 @@ pub struct DetailView {
     palette: Palette,
     _slider_events: Subscription,
     _shutdown_events: Subscription,
+    _watched_events: [Subscription; 3],
     _sponsor: Subscription,
     _input_events: [Subscription; 4],
 }
@@ -614,6 +618,11 @@ impl DetailView {
         let volume = VolumeControl::new(media_prefs.volume, window, cx, Self::on_volume_action);
         let shutdown_events = cx.observe(&timer, |_, _, cx| cx.notify());
         let sponsor = cx.observe(&crate::sponsor::connection(cx), Self::sponsor_changed);
+        let watched_events = [
+            cx.observe_global::<Incognito>(Self::watched_context_changed),
+            cx.observe_global::<AccountChanges>(Self::watched_context_changed),
+            cx.observe_global::<crate::WatchedCleared>(Self::watched_context_changed),
+        ];
         let scroll = ScrollHandle::new();
         let mut view = Self {
             api: crate::application(cx),
@@ -640,6 +649,7 @@ impl DetailView {
             return_playback: None,
             playback: Playback::Idle,
             watch: None,
+            watched: WatchedPlayback::default(),
             startup_trace: None,
             private_playback: false,
             settings: PlaybackSettings::default(),
@@ -694,6 +704,7 @@ impl DetailView {
             palette: Palette::LIGHT,
             _slider_events: slider_events,
             _shutdown_events: shutdown_events,
+            _watched_events: watched_events,
             _sponsor: sponsor,
             _input_events: input_events,
         };
@@ -859,17 +870,20 @@ impl DetailView {
         if let DetailSource::File(path) = &self.source {
             let title = local_title(path);
             let source = Source::File(path.clone());
-            let start = match self.playback {
-                Playback::Failed {
-                    retry: Some(retry), ..
-                } => retry,
-                _ => start,
+            let retry = match self.playback {
+                Playback::Failed { retry, .. } => retry,
+                _ => None,
             };
+            let start = retry.unwrap_or(start);
+            let item = PlaybackItem::file(path);
+            self.private_playback =
+                cx.global::<Incognito>().is_enabled() || (retry.is_some() && self.private_playback);
             self.fullscreen.pending =
                 self.surface == PlaybackSurface::Page && self.options.enter_fullscreen;
             if self.surface == PlaybackSurface::Page {
                 window.focus(&self.focus, cx);
             }
+            self.watched.select(item);
             self.start_player(source, title, start, window, cx);
             return;
         }
@@ -1026,6 +1040,8 @@ impl DetailView {
             && !self.media.audio_only;
         self.cancel_segment_preview();
         self.release_segment_effects();
+        self.save_watched(true, cx);
+        self.watched.break_continuity();
         self.playback = Playback::Resolving;
         if self.surface == PlaybackSurface::Page && !crate::ui::player::input::editing_input(window)
         {
@@ -1060,13 +1076,23 @@ impl DetailView {
                 .background_executor()
                 .spawn(async move {
                     match local {
-                        Some(entry) => api
-                            .offline()
-                            .media(&entry)
-                            .map(|media| (ResolvedPlayback::Local(Box::new(media)), None, None))
-                            .map_err(|error| {
-                                RequestError::Retryable(format!("无法读取缓存媒体。{error}"))
-                            }),
+                        Some(entry) => {
+                            let item = entry.key();
+                            api.offline()
+                                .media(&entry)
+                                .map(|media| {
+                                    (
+                                        ResolvedPlayback::Local(Box::new(media)),
+                                        item.bvid,
+                                        item.cid,
+                                        None,
+                                        None,
+                                    )
+                                })
+                                .map_err(|error| {
+                                    RequestError::Retryable(format!("无法读取缓存媒体。{error}"))
+                                })
+                        }
                         None => {
                             let watch = match watch_plan {
                                 Some(plan) => plan.resolve(&api, &executor).await,
@@ -1113,14 +1139,20 @@ impl DetailView {
                                 fetch_catalog(&request, &api, trace)
                             })
                             .await?;
-                            Ok((ResolvedPlayback::Online(catalog, profile), last_part, watch))
+                            Ok((
+                                ResolvedPlayback::Online(catalog, profile),
+                                request.bvid,
+                                request.cid,
+                                last_part,
+                                watch,
+                            ))
                         }
                     }
                 })
                 .await;
             let _ = update_in_owner_window(&view, cx, |view, window, cx| {
                 match media {
-                    Ok((media, last_part, mut watch)) => {
+                    Ok((media, bvid, cid, last_part, mut watch)) => {
                         let account_changed = watch_revision.is_some_and(|revision| {
                             revision != AccountChanges::revision(cx, Purpose::History)
                         });
@@ -1174,7 +1206,6 @@ impl DetailView {
                             view.update_lists();
                         }
                         if resolve_context {
-                            let cid = selected_part.map_or(cid, |(cid, _)| cid);
                             view.load_playback_context(&bvid, aid, cid, episode.is_some(), cx);
                         }
                         if !view.cached_audio() {
@@ -1192,6 +1223,8 @@ impl DetailView {
                             );
                         }
                         view.watch = watch.map(|decision| decision.tracking);
+                        view.watched
+                            .select(PlaybackItem::Versioned(WatchedMedia::Part { bvid, cid }));
                         view.start_player(source, title, start, window, cx);
                     }
                     Err(error) => {
@@ -1258,6 +1291,7 @@ impl DetailView {
         };
         self.cancel_segment_preview();
         self.release_segment_effects();
+        self.watched.start(start);
         self.playback = Playback::Idle;
         self.playback = match crate::playback_backend(cx).start(
             source,
@@ -1453,6 +1487,7 @@ impl DetailView {
             self.player_window.in_pip() || self.media.audio_only && active,
             embeddable && !self.previewing_segment(),
         );
+        self.save_watched(true, cx);
         self.surface = PlaybackSurface::on_departure(presentation);
         self.close_control_panel();
         self.sync_online_viewers(false, cx);
@@ -1506,6 +1541,7 @@ impl DetailView {
             && status.phase != Phase::Loading
         {
             let position = checkpoint.latest;
+            self.watched.break_continuity();
             player.send(Command::Suspend);
             media_track.suspend();
             self.return_playback = Some(ReturnPlayback::Buffered(restart));
@@ -1521,7 +1557,11 @@ impl DetailView {
             return Deactivation::Buffered;
         }
         self.return_playback = restart.map(ReturnPlayback::Restart);
-        self.stop(Some(window), cx);
+        if restart.is_some() {
+            self.stop_for_restart(Some(window), cx);
+        } else {
+            self.stop(Some(window), cx);
+        }
         Deactivation::Stopped
     }
 
@@ -1542,7 +1582,7 @@ impl DetailView {
     pub(crate) fn release_buffer(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if let Some(ReturnPlayback::Buffered(restart)) = self.return_playback {
             self.return_playback = Some(ReturnPlayback::Restart(restart));
-            self.stop(window, cx);
+            self.stop_for_restart(window, cx);
         }
     }
 
@@ -1552,6 +1592,18 @@ impl DetailView {
     }
 
     pub(crate) fn stop(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.save_watched(true, cx);
+        self.watched = WatchedPlayback::default();
+        self.stop_player(window, cx);
+    }
+
+    fn stop_for_restart(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.save_watched(true, cx);
+        self.watched.break_continuity();
+        self.stop_player(window, cx);
+    }
+
+    fn stop_player(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.detach_player_surface(window.as_deref(), cx);
         self.episode_queue.cancel_related();
         self.interaction = InteractiveState::default();
@@ -1683,6 +1735,9 @@ impl DetailView {
                 cx.notify();
             }
         }
+        if update.status.is_some() {
+            self.bind_watched(cx);
+        }
         let Playback::Active {
             status,
             progress,
@@ -1693,15 +1748,16 @@ impl DetailView {
             return;
         };
         if let Some(current) = update.status {
-            let confirmed = current.confirmed_position.is_some()
-                && !matches!(*progress, Progress::Seeking { revision, .. }
-                    if current.seek_revision < revision);
+            let awaiting_seek = matches!(*progress, Progress::Seeking { revision, .. }
+                if current.seek_revision < revision);
+            let confirmed = current.confirmed_position.is_some() && !awaiting_seek;
             if confirmed
                 && matches!(current.phase, Phase::Playing | Phase::Paused)
                 && let Some(info) = &current.info
             {
                 self.api.remember_vod_routes(info);
             }
+            self.watched.observe(&current, awaiting_seek || previewing);
             if let Some(watch) = &mut self.watch {
                 watch.observe(&current, confirmed && !previewing && !trial, cx);
             }
@@ -1753,6 +1809,7 @@ impl DetailView {
             if let Some(position) = position {
                 self.save_position(position, cx);
             }
+            self.save_watched(finished || matches!(phase, Phase::Failed(_)), cx);
             if matches!(phase, Phase::Failed(_)) {
                 if let Some(watch) = &mut self.watch {
                     watch.flush(cx);
@@ -1882,6 +1939,7 @@ impl DetailView {
                         return;
                     }
                     self.private_playback = cx.global::<Incognito>().is_enabled();
+                    self.watched.break_continuity();
                     self.seek_revision += 1;
                     let revision = self.seek_revision;
                     *progress = Progress::Seeking {
@@ -2081,6 +2139,7 @@ impl DetailView {
             && status.duration > 0.
         {
             self.episode_queue.cancel_related();
+            self.watched.break_continuity();
             let position = position.clamp(0., status.duration);
             self.seek_revision += 1;
             let revision = self.seek_revision;

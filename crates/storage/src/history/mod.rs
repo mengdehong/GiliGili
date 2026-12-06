@@ -4,6 +4,7 @@ mod messages;
 mod options;
 mod playback;
 mod search;
+mod watched;
 
 use std::path::Path;
 
@@ -26,6 +27,7 @@ impl HistoryStore {
         transaction.execute_batch(options::SCHEMA)?;
         transaction.execute_batch(comments::SCHEMA)?;
         transaction.execute_batch(messages::SCHEMA)?;
+        transaction.execute_batch(watched::SCHEMA)?;
         transaction.commit()?;
         Ok(Self { connection })
     }
