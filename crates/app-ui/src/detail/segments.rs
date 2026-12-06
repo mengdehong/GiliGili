@@ -1,19 +1,24 @@
 mod panel;
 
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, time::Instant};
 
 use app_core::{
     RequestError,
     links::Bvid,
     segments::{
-        Behavior, CommunitySegment, Interval, PgcSegment, Policy, Preferences, SegmentSpec,
+        Behavior, CommunitySegment, Connection, Interval, PgcSegment, Policy, Preferences,
+        SegmentSpec,
     },
 };
-use gpui_kit::{Context, Task};
+use gpui_kit::{Context, Entity, Rgba, Task, rgb};
 
 use media_core::playback::{Command, Phase};
 
 use super::{DetailView, Playback, Progress};
+use crate::{
+    sponsor,
+    ui::{Palette, theme::segment_color},
+};
 
 #[derive(Clone, PartialEq, Eq)]
 struct Video {
@@ -43,6 +48,12 @@ struct Preview {
 struct Clips {
     community: Vec<CommunitySegment>,
     pgc: Vec<PgcSegment>,
+}
+
+pub(super) struct SegmentMarker {
+    pub behavior: Behavior,
+    pub label: &'static str,
+    pub color: Rgba,
 }
 
 #[derive(Clone, Copy)]
@@ -222,6 +233,20 @@ impl SegmentRun {
 }
 
 impl DetailView {
+    pub(super) fn sponsor_changed(&mut self, state: Entity<Connection>, cx: &mut Context<Self>) {
+        if state.read(cx).issue().is_none() {
+            self.segments.error = None;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn segment_notice(&self, cx: &Context<Self>) -> Option<sponsor::Notice> {
+        self.segments
+            .community_enabled()
+            .then(|| sponsor::notice(&self.segments.prefs, cx))
+            .flatten()
+    }
+
     pub fn set_segment_preferences(&mut self, prefs: &Preferences, cx: &mut Context<Self>) {
         if &self.segments.prefs == prefs {
             return;
@@ -289,8 +314,15 @@ impl DetailView {
         else {
             return;
         };
+        let Some(server) = self.segments.prefs.configured_server() else {
+            return;
+        };
+        let Some(attempt) =
+            sponsor::connection(cx).update(cx, |state, _| state.begin(&server, Instant::now()))
+        else {
+            return;
+        };
         self.segments.error = None;
-        let server = self.segments.prefs.server.clone();
         let api = self.api.clone();
         self.segments.request = Some(cx.spawn(async move |view, cx| {
             let response = cx
@@ -301,10 +333,15 @@ impl DetailView {
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
+                sponsor::finish(
+                    attempt,
+                    response.as_ref().map(|_| ()).map_err(|error| *error),
+                    cx,
+                );
                 view.segments.request = None;
                 match response {
                     Ok(clips) => view.segments.clips.community = clips,
-                    Err(error) => view.segments.error = Some(error),
+                    Err(error) => view.segments.error = Some(error.into()),
                 }
                 cx.notify();
             });
@@ -462,14 +499,18 @@ impl DetailView {
         }
     }
 
-    pub(super) fn segment_markers(
-        &self,
-        duration: f64,
-    ) -> impl Iterator<Item = (Behavior, &'static str)> {
+    pub(super) fn segment_markers(&self, duration: f64) -> impl Iterator<Item = SegmentMarker> {
         self.segments
             .clips
             .visible(&self.segments.prefs, duration)
-            .map(|(clip, behavior, _)| (behavior, clip.label()))
+            .map(|(clip, behavior, _)| SegmentMarker {
+                behavior,
+                label: clip.label(),
+                color: match clip {
+                    Clip::Community(segment) => segment_color(segment.spec.category()),
+                    Clip::Pgc(_) => rgb(Palette::DARK.success.ink),
+                },
+            })
     }
 }
 

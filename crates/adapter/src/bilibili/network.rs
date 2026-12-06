@@ -397,6 +397,14 @@ impl Request<'_> {
     }
 
     pub(super) fn call(self) -> Result<Response, HttpError> {
+        self.execute(false)
+    }
+
+    pub(super) fn call_allow_not_found(self) -> Result<Response, HttpError> {
+        self.execute(true)
+    }
+
+    fn execute(self, allow_not_found: bool) -> Result<Response, HttpError> {
         let request = self.builder.build()?;
         let headers = request.headers();
         let carries_credentials = headers.contains_key(header::COOKIE)
@@ -414,6 +422,13 @@ impl Request<'_> {
         } else {
             0
         };
+        let check_status = |response: Response| {
+            if allow_not_found && response.status() == StatusCode::NOT_FOUND {
+                Ok(response)
+            } else {
+                self.transport.check_status(response)
+            }
+        };
         for attempt in 1..=attempts {
             self.transport.check_cooldown(request.url())?;
             let Some(next) = request.try_clone() else {
@@ -422,7 +437,7 @@ impl Request<'_> {
             let delay = match client.execute(next) {
                 Ok(response) => {
                     let Some(delay) = response_retry_delay(request.url(), &response) else {
-                        return self.transport.check_status(response);
+                        return check_status(response);
                     };
                     delay
                 }
@@ -432,7 +447,7 @@ impl Request<'_> {
             thread::sleep(delay.max(self.transport.retry_delay * u32::from(attempt)));
         }
         self.transport.check_cooldown(request.url())?;
-        self.transport.check_status(client.execute(request)?)
+        check_status(client.execute(request)?)
     }
 }
 

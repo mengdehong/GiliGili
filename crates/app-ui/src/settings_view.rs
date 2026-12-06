@@ -55,6 +55,7 @@ use controls::{choice, field, segmented};
 use maintenance::LOG_TITLE;
 use playback::PlayerRows;
 use sections::PlaybackPanel;
+use segments::SPONSOR_BLOCK_TITLE;
 
 use crate::{
     FocusSettingsSearch, MainView, PageContent, PageState,
@@ -79,7 +80,6 @@ const RESTART: &str = "下次启动生效";
 const CACHE_PATH_LABEL: &str = "缓存路径";
 const WEBDAV_SYNC_LABEL: &str = "手动同步";
 const CUSTOM_RATE_TITLE: &str = "自定义倍速";
-const SPONSOR_BLOCK_TITLE: &str = "空降助手 · SponsorBlock";
 const READING_WIDTH: f32 = 720.;
 const READING_PADDING: f32 = 40.;
 
@@ -98,6 +98,7 @@ enum Card {
     PlaybackBehavior,
     PlaybackFullscreen,
     PlaybackSpeed,
+    SponsorBlock,
     PlaybackQuality,
     Subtitles,
     DanmakuDefaults,
@@ -135,6 +136,7 @@ impl Card {
             Self::PlaybackBehavior
             | Self::PlaybackFullscreen
             | Self::PlaybackSpeed
+            | Self::SponsorBlock
             | Self::PlaybackQuality
             | Self::PlaybackAdvanced => Section::Playback,
             Self::Subtitles => Section::Subtitles,
@@ -163,6 +165,7 @@ impl Card {
             Self::PlaybackBehavior => "播放与交互",
             Self::PlaybackFullscreen => "全屏",
             Self::PlaybackSpeed => "倍速与跳过",
+            Self::SponsorBlock => "空降助手",
             Self::Subtitles => "字幕策略与样式",
             Self::DanmakuDefaults => "点播默认显示",
             Self::DanmakuFilters => "点播默认过滤与避让",
@@ -419,6 +422,7 @@ impl MainView {
                     || card == Card::PlaybackSpeed
                         && title == CUSTOM_RATE_TITLE
                         && "恢复默认倍速列表".contains(&query)
+                    || card == Card::SponsorBlock && segments::matches(&query)
                     || card == Card::PlaybackQuality && media::matches_quality(title, &query)
                     || card == Card::PlaybackAdvanced && media::matches_advanced(title, &query)
             } else {
@@ -1104,33 +1108,21 @@ impl MainView {
             })
         });
         let can_reset_rates = rates.is_some();
-        let skips = if show_playback {
-            [
+        let skips = show_playback
+            .then(|| {
                 row(
                     Card::PlaybackSpeed,
                     "番剧片头与片尾",
                     "",
                     self.pgc_segment_settings(cx).into_any_element(),
-                ),
-                row(
-                    Card::PlaybackSpeed,
-                    SPONSOR_BLOCK_TITLE,
-                    "",
-                    self.sponsor_block_switch(cx).into_any_element(),
-                ),
-                (settings.segments.enabled && matches(Card::PlaybackSpeed, SPONSOR_BLOCK_TITLE))
-                    .then(|| {
-                        (
-                            Card::PlaybackSpeed,
-                            row_inset()
-                                .id("sponsor-block-details")
-                                .child(self.segment_settings(row_width, cx)),
-                        )
-                    }),
-            ]
-        } else {
-            [None, None, None]
-        };
+                )
+            })
+            .flatten();
+        let sponsor_block = (show_playback && matches(Card::SponsorBlock, SPONSOR_BLOCK_TITLE))
+            .then(|| self.sponsor_block_rows(row_width, palette, cx))
+            .into_iter()
+            .flatten()
+            .map(|row| (Card::SponsorBlock, row));
         let media = show_playback
             .then(|| {
                 self.quality_rows(&sections.playback, cx)
@@ -1155,7 +1147,8 @@ impl MainView {
             .chain(player)
             .chain(danmaku_rules)
             .chain(rates)
-            .chain(skips.into_iter().flatten())
+            .chain(skips)
+            .chain(sponsor_block)
             .chain(media)
         {
             if let Some((_, rows)) = cards.iter_mut().find(|(group, _)| *group == card) {

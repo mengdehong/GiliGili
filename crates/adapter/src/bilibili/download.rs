@@ -6,7 +6,7 @@ use std::{
 
 use app_core::{
     download::*,
-    segments::{Interval, PgcKind, PgcSegment},
+    segments::{Interval, PgcKind, PgcSegment, Segments},
 };
 use media_core::source::{Media, MediaCandidate, TrackVolume};
 
@@ -242,14 +242,18 @@ impl OfflineDownloads for Api {
         })
     }
 
-    fn download_sponsor(&self, episode: &Episode) -> Result<Vec<Marker>, RequestError> {
+    fn download_sponsor(
+        &self,
+        server: &Url,
+        episode: &Episode,
+    ) -> Result<Vec<Marker>, RequestError> {
         if episode.episode_id.is_some() {
             return Ok(Vec::new());
         }
 
         let duration = episode.duration_ms as f64 / 1000.;
         Ok(sorted_markers(
-            self.default_community_segments(&episode.bvid, episode.cid)?
+            self.community_segments(server, &episode.bvid, episode.cid, false)?
                 .into_iter()
                 .map(|segment| {
                     let [start, end] = segment.spec.behavior().times(duration);

@@ -3,6 +3,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use http::HeaderValue;
 use media_core::source::TrackVolume;
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::{
     RequestError, VideoDetail, VideoPart,
@@ -156,7 +157,11 @@ pub trait OfflineDownloads: Downloads + crate::Assets {
         cookie: Option<&HeaderValue>,
     ) -> Result<PlayInfo, RequestError>;
 
-    fn download_sponsor(&self, episode: &Episode) -> Result<Vec<Marker>, RequestError>;
+    fn download_sponsor(
+        &self,
+        server: &Url,
+        episode: &Episode,
+    ) -> Result<Vec<Marker>, RequestError>;
 
     fn download_group(
         &self,

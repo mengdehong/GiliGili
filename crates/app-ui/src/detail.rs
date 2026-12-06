@@ -448,6 +448,7 @@ pub struct DetailView {
     palette: Palette,
     _slider_events: Subscription,
     _shutdown_events: Subscription,
+    _sponsor: Subscription,
     _input_events: [Subscription; 4],
 }
 
@@ -596,6 +597,7 @@ impl DetailView {
         let media_prefs = MediaPrefs::default();
         let volume = VolumeControl::new(media_prefs.volume, window, cx, Self::on_volume_action);
         let shutdown_events = cx.observe(&timer, |_, _, cx| cx.notify());
+        let sponsor = cx.observe(&crate::sponsor::connection(cx), Self::sponsor_changed);
         let scroll = ScrollHandle::new();
         let mut view = Self {
             api: crate::application(cx),
@@ -675,6 +677,7 @@ impl DetailView {
             palette: Palette::LIGHT,
             _slider_events: slider_events,
             _shutdown_events: shutdown_events,
+            _sponsor: sponsor,
             _input_events: input_events,
         };
         view.refresh_settings(cx);

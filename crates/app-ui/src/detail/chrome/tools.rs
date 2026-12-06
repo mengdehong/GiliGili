@@ -244,6 +244,10 @@ impl DetailView {
             .flex()
             .flex_col()
             .gap_1()
+            .children(self.segment_notice(cx).and_then(|notice| {
+                self.segments_button(cx)
+                    .map(|button| row(button.tooltip(notice.message()), "list-video", None))
+            }))
             .when(video, |panel| {
                 panel
                     .child(self.picture_options(cx))
@@ -398,7 +402,10 @@ impl DetailView {
                     })
                     .children(status.and_then(|status| self.chapter_button(status, cx)))
                     .children(
-                        self.segments_button(cx)
+                        self.segment_notice(cx)
+                            .is_none()
+                            .then(|| self.segments_button(cx))
+                            .flatten()
                             .map(|button| row(button, "list-video", None)),
                     )
                     .children(self.manual_segment_button(cx).map(|button| {

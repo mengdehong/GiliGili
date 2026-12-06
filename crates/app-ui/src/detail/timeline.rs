@@ -301,8 +301,6 @@ impl DetailView {
         let heat = self.timeline.heat.clone();
         let chapters = self.timeline.chapters.clone();
         let segments = self.segment_markers(duration).collect::<Vec<_>>();
-        let skip = rgb(crate::ui::Palette::DARK.success.ink);
-        let mute = rgb(crate::ui::Palette::DARK.info.ink);
         let marker = rgb(color::INK);
         div()
             .relative()
@@ -333,23 +331,19 @@ impl DetailView {
                                         window.paint_path(path, accent.opacity(0.36));
                                     }
                                 }
-                                for (behavior, _) in &segments {
-                                    let [start, end] = behavior.times(duration);
+                                for segment in &segments {
+                                    let [start, end] = segment.behavior.times(duration);
                                     let x = bounds.left()
                                         + bounds.size.width * (start / duration) as f32;
                                     let width = (bounds.size.width
                                         * ((end - start) / duration) as f32)
                                         .max(px(2.));
-                                    let (y, color) = match behavior {
-                                        Behavior::Skip(_) => (bounds.bottom() - px(3.), skip),
-                                        Behavior::Mute(_) => (bounds.bottom() - px(3.), mute),
-                                        Behavior::Full => (bounds.top(), accent.opacity(0.6)),
-                                        Behavior::Poi(_) => (bounds.bottom() - px(6.), accent),
-                                    };
-                                    let height = if matches!(behavior, Behavior::Poi(_)) {
-                                        px(6.)
-                                    } else {
-                                        px(2.)
+                                    let (y, height) = match segment.behavior {
+                                        Behavior::Skip(_) | Behavior::Mute(_) => {
+                                            (bounds.bottom() - px(3.), px(2.))
+                                        }
+                                        Behavior::Full => (bounds.top(), px(2.)),
+                                        Behavior::Poi(_) => (bounds.bottom() - px(6.), px(6.)),
                                     };
                                     let left = x.min(bounds.right() - px(2.)).max(bounds.left());
                                     window.paint_quad(fill(
@@ -357,7 +351,7 @@ impl DetailView {
                                             point(left, y),
                                             size(width.min(bounds.right() - left), height),
                                         ),
-                                        color,
+                                        segment.color,
                                     ));
                                 }
                                 for chapter in
@@ -449,9 +443,9 @@ impl DetailView {
             caption.push_str(" · ");
             caption.push_str(&chapter.title);
         }
-        if let Some((_, label)) =
+        if let Some(segment) =
             self.segment_markers(duration)
-                .find(|(behavior, _)| match behavior {
+                .find(|segment| match segment.behavior {
                     Behavior::Skip(interval) | Behavior::Mute(interval) => {
                         interval.contains(position)
                     }
@@ -460,7 +454,7 @@ impl DetailView {
                 })
         {
             caption.push_str(" · ");
-            caption.push_str(label);
+            caption.push_str(segment.label);
         }
         let width = px(160.).min(hover.width);
         let left = (hover.width * hover.fraction - width * 0.5).clamp(px(0.), hover.width - width);

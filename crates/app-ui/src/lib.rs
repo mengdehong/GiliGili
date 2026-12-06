@@ -36,6 +36,7 @@ mod shortcuts;
 mod shutdown;
 mod space_account_view;
 mod space_view;
+mod sponsor;
 mod ui;
 
 use std::{
@@ -378,6 +379,7 @@ struct MainView {
     window_events: Option<[Subscription; 5]>,
     _shared_settings: Subscription,
     _app_update: Subscription,
+    _sponsor: Subscription,
     #[cfg(any(target_os = "linux", windows))]
     _video_association: Subscription,
     _message_events: Subscription,
@@ -623,6 +625,7 @@ impl MainView {
             window_events: None,
             _shared_settings: shared_settings,
             _app_update: cx.observe_global::<settings_view::AppUpdate>(|_, cx| cx.notify()),
+            _sponsor: cx.observe(&sponsor::connection(cx), |_, _, cx| cx.notify()),
             #[cfg(any(target_os = "linux", windows))]
             _video_association: cx.observe_global::<desktop::VideoAssociation>(|_, cx| cx.notify()),
             _message_events: message_events,
@@ -725,6 +728,8 @@ impl MainView {
         let window_audio_changed = current.media.window_audio != next.media.window_audio;
         let cache_limit_changed = current.network.cache_max_bytes != next.network.cache_max_bytes;
         let shortcuts_changed = next.shortcuts != current.shortcuts;
+        let sponsor_changed = next.segments.enabled != current.segments.enabled
+            || next.segments.server != current.segments.server;
         if motion_changed {
             ui::theme::reduce_motion(next.reduce_motion, cx);
         }
@@ -745,6 +750,9 @@ impl MainView {
             crate::application(cx)
                 .catalog()
                 .set_cache_max_bytes(next.network.cache_max_bytes);
+        }
+        if sponsor_changed {
+            sponsor::set_preferences(&next.segments, cx);
         }
         cx.global_mut::<CurrentSettings>().0 = next;
         if shortcuts_changed {
@@ -1833,6 +1841,9 @@ impl MainView {
                 }
                 if let Page::Settings(section) = page {
                     self.activate_settings_section(section, window, cx);
+                    if section == SettingsSection::Playback {
+                        self.recheck_sponsor_server(cx);
+                    }
                     #[cfg(any(target_os = "linux", windows))]
                     desktop::VideoAssociation::ensure_loaded(cx);
                     self.refresh_local_blocks(cx);
@@ -2455,13 +2466,12 @@ pub fn run(
         });
         media_session::init(settings.media.window_audio, cx);
         cx.set_global(Incognito::from_settings(&settings));
-        downloads::init(
-            downloads::cache_path(settings.offline_cache_path.as_ref(), cx),
-            cx,
-        );
+        let offline_root = downloads::cache_path(settings.offline_cache_path.as_ref(), cx);
         ui::theme::reduce_motion(settings.reduce_motion, cx);
         let window_prefs = settings.window;
+        sponsor::init(&settings.segments, cx);
         cx.set_global(CurrentSettings(settings));
+        downloads::init(offline_root, cx);
         cx.set_global(settings_view::AppUpdate::default());
         desktop::shell::init(cx);
         #[cfg(target_os = "macos")]
