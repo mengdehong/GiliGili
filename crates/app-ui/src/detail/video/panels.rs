@@ -604,7 +604,9 @@ impl DetailView {
                                             .h(px(cover_height))
                                             .rounded_md()
                                             .overflow_hidden()
-                                            .child(ui::video_cover(card.cover.as_ref())),
+                                            .child(ui::finished_recommendation_cover(
+                                                card.cover.as_ref(),
+                                            )),
                                     )
                                     .child(
                                         div()

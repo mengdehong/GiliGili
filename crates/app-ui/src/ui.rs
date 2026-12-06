@@ -335,19 +335,20 @@ impl CoverAssets {
     }
 
     fn related_preview(
-        url: &Arc<str>,
+        requested: &CoverSource,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Arc<RenderImage>> {
-        let variants = cx.global::<Self>().0.get(url)?.clone();
+        let variants = cx.global::<Self>().0.get(&requested.url)?.clone();
         variants
             .into_iter()
+            .filter(|variant| *variant != requested.variant)
             .filter_map(|variant| {
                 let CoverVariant::RelatedTile(size) = variant else {
                     return None;
                 };
                 let source = CoverSource {
-                    url: url.clone(),
+                    url: requested.url.clone(),
                     variant,
                 };
                 let image = window.use_asset::<CoverImage>(&source, cx).flatten()?;
@@ -460,6 +461,10 @@ pub(crate) fn video_cover(url: Option<&String>) -> Div {
     outline_cover(cover(url, ObjectFit::Cover))
 }
 
+pub(crate) fn finished_recommendation_cover(url: Option<&String>) -> Div {
+    outline_cover(cover_with_related_preview(url, CoverVariant::Thumbnail))
+}
+
 pub(crate) fn related_cover(url: Option<&String>, warm_finished: bool, window: &Window) -> Div {
     let width = px(96.);
     let height = px(54.);
@@ -481,11 +486,7 @@ pub(crate) fn related_cover(url: Option<&String>, warm_finished: bool, window: &
         .flex_none()
         .rounded_md()
         .overflow_hidden()
-        .child(outline_cover(cover_image(
-            url.map(|url| variant.source(url)),
-            ObjectFit::Cover,
-            COVER_RADIUS,
-        )))
+        .child(outline_cover(cover_with_related_preview(url, variant)))
 }
 
 fn outline_cover(cover: Div) -> Div {
@@ -505,8 +506,12 @@ pub(crate) fn cover_with_radius(url: Option<&String>, fit: ObjectFit, radius: Pi
 }
 
 pub(crate) fn player_cover(url: Option<&String>) -> Div {
+    cover_with_related_preview(url, CoverVariant::Thumbnail)
+}
+
+fn cover_with_related_preview(url: Option<&String>, variant: CoverVariant) -> Div {
     Cover {
-        source: url.map(|url| CoverVariant::Thumbnail.source(url)),
+        source: url.map(|url| variant.source(url)),
         fit: ObjectFit::Cover,
         radius: COVER_RADIUS,
         reuse_related: true,
@@ -577,7 +582,7 @@ impl RenderOnce for Cover {
                     CoverAssets::image(&source, window, cx)
                         .or_else(|| {
                             if self.reuse_related {
-                                CoverAssets::related_preview(&source.url, window, cx)
+                                CoverAssets::related_preview(&source, window, cx)
                             } else {
                                 None
                             }
