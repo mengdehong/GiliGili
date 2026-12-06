@@ -16,11 +16,11 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    rgb,
+    px, rgb,
 };
 
 use crate::{
-    download_panel::DownloadPanel,
+    download_panel::{DownloadPanel, Origin},
     downloads::{self, RefreshRequest, Refreshed},
     ui::Load,
 };
@@ -269,9 +269,15 @@ impl DetailView {
         })
     }
 
-    pub(super) fn open_download_panel(&mut self, source: Source, cx: &mut Context<Self>) {
+    pub(super) fn open_download_panel(
+        &mut self,
+        source: Source,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.download_panel.is_none() {
-            self.download_panel = Some(cx.new(|cx| DownloadPanel::new(source, cx)));
+            self.download_panel =
+                Some(cx.new(|cx| DownloadPanel::new(source, Origin::Playback, window, cx)));
             cx.notify();
         }
     }
@@ -292,9 +298,11 @@ impl DetailView {
                 label,
                 self.download_panel.is_some(),
             )
-            .on_click(cx.listener(move |view, _, _, cx| {
+            .size(px(28.))
+            .rounded(px(6.))
+            .on_click(cx.listener(move |view, _, window, cx| {
                 if view.download_panel.take().is_none() {
-                    view.open_download_panel(source.clone(), cx);
+                    view.open_download_panel(source.clone(), window, cx);
                 }
                 cx.notify();
             })),

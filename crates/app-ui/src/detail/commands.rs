@@ -92,7 +92,7 @@ impl DetailView {
         match command {
             VideoCommand::Download => {
                 if let Some(source) = self.download_source() {
-                    self.open_download_panel(source, cx);
+                    self.open_download_panel(source, window, cx);
                     window.focus(&self.download_focus, cx);
                     self.interaction_anchor.scroll_to(window, cx);
                 }

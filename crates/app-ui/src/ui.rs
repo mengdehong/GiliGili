@@ -34,6 +34,7 @@ mod feed_cover;
 pub(crate) mod icons;
 pub(crate) mod page;
 pub(crate) mod player;
+pub(crate) mod quality;
 pub(crate) mod search_picker;
 pub(crate) mod secondary_sidebar;
 pub(crate) mod settings;

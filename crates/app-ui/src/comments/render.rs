@@ -37,7 +37,7 @@ use super::{
 use crate::ui::{self, Load};
 use crate::{
     CurrentSettings, OpenContentLink, OpenSpace,
-    download_panel::{DownloadPanel, bangumi_source},
+    download_panel::{DownloadPanel, Origin, bangumi_source},
     settings_view::shortcut_keycaps,
     shortcuts::{
         COMMENT_INPUT_CONTEXT, COMMENT_REPLIES_CONTEXT, CommentCommand, SEND_COMMENT_SHORTCUT,
@@ -104,10 +104,11 @@ impl Render for CommentsView {
                         } else {
                             "缓存番剧"
                         })
-                        .on_click(cx.listener(move |view, _, _, cx| {
+                        .on_click(cx.listener(move |view, _, window, cx| {
                             if view.download_panel.take().is_none() {
-                                view.download_panel =
-                                    Some(cx.new(|cx| DownloadPanel::new(source.clone(), cx)));
+                                view.download_panel = Some(cx.new(|cx| {
+                                    DownloadPanel::new(source.clone(), Origin::Comments, window, cx)
+                                }));
                             }
                             cx.notify();
                         })),

@@ -624,6 +624,7 @@ impl Season {
 
 #[derive(Deserialize)]
 struct Section {
+    title: Option<String>,
     episodes: Option<Vec<SeasonEpisode>>,
 }
 

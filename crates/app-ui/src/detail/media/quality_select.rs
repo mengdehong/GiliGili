@@ -20,7 +20,9 @@ use gpui_kit::{
     rems, rgb, transparent_black,
 };
 
-use super::{DetailView, Palette, SelectedStreams, stream_track, video_quality_label};
+use crate::ui::quality::{audio_label, nominal_audio_bitrate, video_label};
+
+use super::{DetailView, Palette, SelectedStreams, stream_track};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::detail) enum QualityAction {
@@ -167,11 +169,7 @@ pub(super) fn video_choices(
         action: QualityAction::Video(None),
         label: if selected.is_none() {
             let track = &streams.catalog.video[streams.selection.video];
-            format!(
-                "自动 · {}",
-                video_quality_label(track.quality, &track.label)
-            )
-            .into()
+            format!("自动 · {}", video_label(track.quality, &track.label)).into()
         } else {
             "自动".into()
         },
@@ -188,7 +186,7 @@ pub(super) fn video_choices(
     });
     std::iter::once(automatic)
         .chain(options.into_iter().map(|option| {
-            let label = video_quality_label(option.quality, option.label);
+            let label = video_label(option.quality, option.label);
             let reason = match option.availability {
                 QualityAvailability::Playable => None,
                 QualityAvailability::Membership if member => Some("未提供可播流"),
@@ -231,27 +229,12 @@ pub(super) fn audio_short_label(track: &AudioTrack) -> &str {
     }
 }
 
-fn audio_option_label(track: &AudioTrack) -> &str {
-    match AudioQuality::from_code(track.quality) {
-        Some(AudioQuality::HiRes) => "Hi-Res 无损",
-        Some(AudioQuality::Kbps192) => "高音质",
-        Some(AudioQuality::Kbps132) => "标准音质",
-        Some(AudioQuality::Kbps64) => "省流音质",
-        _ => &track.label,
-    }
-}
-
 fn audio_bitrate(track: &AudioTrack) -> Option<SharedString> {
     if let Some(bitrate) = track.bitrate_bps {
         let kbps = (bitrate.get().saturating_add(500) / 1_000).max(1);
         return Some(format!("{kbps} kbps").into());
     }
-    match AudioQuality::from_code(track.quality)? {
-        quality @ (AudioQuality::Kbps192 | AudioQuality::Kbps132 | AudioQuality::Kbps64) => {
-            Some(quality.label().into())
-        }
-        _ => None,
-    }
+    nominal_audio_bitrate(track.quality).map(Into::into)
 }
 
 fn audio_choices(streams: &SelectedStreams, automatic: Option<&AudioTrack>) -> QualityChoices {
@@ -262,7 +245,7 @@ fn audio_choices(streams: &SelectedStreams, automatic: Option<&AudioTrack>) -> Q
             audio: Some(AudioChoice {
                 trigger: automatic.map_or_else(
                     || "自动".into(),
-                    |track| format!("自动 · {}", audio_option_label(track)).into(),
+                    |track| format!("自动 · {}", audio_label(track.quality, &track.label)).into(),
                 ),
                 bitrate: automatic.and_then(audio_bitrate),
             }),
@@ -270,7 +253,7 @@ fn audio_choices(streams: &SelectedStreams, automatic: Option<&AudioTrack>) -> Q
         })
         .chain(streams.catalog.audio.iter().map(|track| QualityChoice {
             action: QualityAction::Audio(AudioQualityPreference::Fixed(track.quality)),
-            label: audio_option_label(track).to_owned().into(),
+            label: audio_label(track.quality, &track.label).to_owned().into(),
             audio: Some(AudioChoice {
                 trigger: audio_short_label(track).to_owned().into(),
                 bitrate: audio_bitrate(track),

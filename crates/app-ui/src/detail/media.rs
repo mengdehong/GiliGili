@@ -38,6 +38,7 @@ use crate::{
         self,
         cdn::{CdnLines, CdnProbe},
         player::volume::{VolumeAction, VolumeChange},
+        quality::video_label,
         theme::Palette,
     },
 };
@@ -100,23 +101,6 @@ impl SelectedStreams {
             video: video.unwrap_or(defaults.video),
             ..defaults
         }
-    }
-}
-
-fn video_quality_label(quality: u32, label: &str) -> &str {
-    match VideoQuality::from_code(quality) {
-        Some(VideoQuality::P8k) => "8K",
-        Some(VideoQuality::Hdr) => "HDR",
-        Some(VideoQuality::P4k) => "4K",
-        Some(VideoQuality::P1080p60) => "1080P60",
-        Some(VideoQuality::P1080High) => "1080P+",
-        Some(VideoQuality::P1080) => "1080P",
-        Some(VideoQuality::P720p60) => "720P60",
-        Some(VideoQuality::P720) => "720P",
-        Some(VideoQuality::P480) => "480P",
-        Some(VideoQuality::P360) => "360P",
-        Some(VideoQuality::P240) => "240P",
-        _ => label,
     }
 }
 
@@ -466,7 +450,7 @@ impl DetailView {
                     .map(|option| {
                         (
                             Some(option.quality),
-                            video_quality_label(option.quality, option.label).to_owned(),
+                            video_label(option.quality, option.label).to_owned(),
                         )
                     }),
             )
@@ -815,7 +799,7 @@ impl DetailView {
                 )
             } else {
                 let track = &streams.catalog.video[streams.selection.video];
-                (Some(video_quality_label(track.quality, &track.label)), None)
+                (Some(video_label(track.quality, &track.label)), None)
             }
         });
         let automatic = streams.is_some_and(|streams| {
