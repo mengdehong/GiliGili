@@ -32,7 +32,7 @@ pub(crate) const EXIT_FULLSCREEN_TOOLTIP: &str = "退出全屏  [Esc]";
 const FRAME_RADIUS: f32 = 6.;
 
 pub(crate) fn control_delay(long: bool) -> Duration {
-    Duration::from_secs(if long { 30 } else { 3 })
+    Duration::from_secs(if long { 30 } else { 2 })
 }
 
 #[derive(Clone, Copy)]
