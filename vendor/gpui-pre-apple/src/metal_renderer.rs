@@ -553,9 +553,19 @@ impl MetalRenderer {
         )?;
 
         let instance_buffer_pool = self.instance_buffer_pool.clone();
+        #[cfg(target_os = "macos")]
+        let surface_frames = Cell::new(
+            scene
+                .surfaces
+                .iter()
+                .filter_map(|surface| surface.video_frame.clone())
+                .collect::<Vec<_>>(),
+        );
         let frame_resources = Cell::new(Some((writer.finish(), surface_textures)));
         let block = RcBlock::new(
             move |_: ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                #[cfg(target_os = "macos")]
+                drop(surface_frames.take());
                 if let Some((instance_buffer, _surface_textures)) = frame_resources.take() {
                     instance_buffer_pool.lock().release(instance_buffer);
                 }

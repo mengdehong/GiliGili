@@ -148,6 +148,13 @@ impl<'mpv> Renderer<'mpv> {
         Ok(Some(Frame::Pixels(BgraImage::from_bgra(image))))
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn discard_pending_frame(&mut self) {
+        if let Output::Gpu(renderer) = &mut self.output {
+            renderer.discard_pending_frame();
+        }
+    }
+
     pub fn capture(&self, _frame: &SharedFrame) -> Result<BgraImage, String> {
         #[cfg(target_os = "macos")]
         {

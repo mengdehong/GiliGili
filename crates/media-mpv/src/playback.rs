@@ -469,6 +469,10 @@ fn play_url(
         &[&candidate.url, "replace", "-1", &file_options],
     )
     .map_err(stream_error)?;
+    #[cfg(target_os = "macos")]
+    if let Some(renderer) = renderer {
+        renderer.discard_pending_frame();
+    }
     if let Some(trace) = *startup_trace {
         trace.mark(StartupStage::LoadfileSent);
     }
@@ -564,6 +568,10 @@ fn play_url(
                 }
                 Event::AudioReconfig | Event::VideoReconfig => reconfigured = true,
                 Event::Seek => {
+                    #[cfg(target_os = "macos")]
+                    if let Some(renderer) = renderer {
+                        renderer.discard_pending_frame();
+                    }
                     stream.observe(StreamEvent::Seeking);
                     status_changed = true;
                 }
