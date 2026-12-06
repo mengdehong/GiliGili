@@ -271,7 +271,7 @@ jobs:
             fi
           }
           verify_tag
-          draft_url=$(gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --target "$commit" --draft --verify-tag --generate-notes -- "$packages"/release/*)
+          draft_url=$(gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes -- "$packages"/release/*)
           draft_id=$(gh api --method GET --paginate --slurp "repos/$GITHUB_REPOSITORY/releases" -f per_page=100 \
             | jq -er --arg url "$draft_url" --arg tag "$GITHUB_REF_NAME" '
                 [.[][] | select(.draft and .html_url == $url and .tag_name == $tag)]
@@ -279,7 +279,7 @@ jobs:
               ')
           verify_tag
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$draft_id" \
-            -f "tag_name=$GITHUB_REF_NAME" -f "target_commitish=$commit" -F draft=false --jq .html_url
+            -F draft=false --jq .html_url
 
   publish_aur:
     name: Publish AUR packages
