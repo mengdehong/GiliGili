@@ -119,7 +119,7 @@ impl DetailView {
         let Some(link) = self.source.video_link() else {
             return;
         };
-        self.detail = Load::Ready(ReadyVideo::new(detail, link, cx));
+        self.detail = Load::Ready(ReadyVideo::new(detail, link, self.restart_is_private(), cx));
         self.refresh_options(cx);
         self.refresh_video_relation(cx);
     }

@@ -36,7 +36,7 @@ use crate::{
 };
 
 pub(crate) enum ArticleEvent {
-    Comments(Content, Url),
+    Comments(app_core::comments::Source, Content, Url),
     Dynamic(DynamicId),
     SignIn,
 }
@@ -218,6 +218,10 @@ impl ArticleView {
         }
     }
 
+    pub(crate) fn comment_content(&self) -> Option<Content> {
+        self.article()?.comment_content()
+    }
+
     fn open_anchor(&mut self, cx: &mut Context<Self>) {
         if self.active
             && self.article().is_some()
@@ -233,7 +237,11 @@ impl ArticleView {
         {
             let url = article.source.url();
             let url = anchor.map_or_else(|| url.clone(), |anchor| anchor.url(&url));
-            cx.emit(ArticleEvent::Comments(content, url));
+            let source = match article.source {
+                ArticleSource::Read(id) => app_core::comments::Source::Article(id),
+                ArticleSource::Opus(id) => app_core::comments::Source::Dynamic(id),
+            };
+            cx.emit(ArticleEvent::Comments(source, content, url));
         }
     }
 

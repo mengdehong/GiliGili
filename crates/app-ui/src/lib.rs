@@ -87,7 +87,8 @@ use library_view::LibraryView;
 use live_view::LiveView;
 use messages_view::{MessageEvent, MessagesView};
 use navigation::{
-    Destination, History, HomeTab, Library, MessageTab, MineTab, Page, Route, Subpage,
+    ArchivedRoute, CommentsVisit, Destination, History, HomeTab, Library, MessageTab, MineTab,
+    Page, Route, Subpage,
     chrome::Sidebar,
     links::{LinkPlayback, PlaybackLink},
     swipe::{HistorySwipe, SwipeCue},
@@ -335,6 +336,7 @@ struct WindowStartup {
 const DETAIL_BUFFER_GRACE: Duration = Duration::from_secs(25);
 
 struct BufferedDetail {
+    visit_id: u64,
     view: WeakEntity<DetailView>,
     expires_at: Instant,
     _expiry: Task<()>,
@@ -533,7 +535,7 @@ impl MainView {
                     feed.update(cx, |feed, cx| feed.account_changed(false, cx));
                 }
                 match view.history.current() {
-                    Route::Comments(view) => view.update(cx, |comments, cx| comments.activate(cx)),
+                    Route::Comments { view, .. } => view.update(cx, |comments, cx| comments.activate(cx)),
                     Route::Detail { view, .. } => {
                         view.update(cx, |detail, cx| detail.video_account_changed(cx))
                     }
@@ -1076,11 +1078,14 @@ impl MainView {
                 return;
             }
             match event {
-                ArticleEvent::Comments(content, url) => {
+                ArticleEvent::Comments(source, content, url) => {
                     view.leave_current(window, cx);
-                    let comments = cx.new(|cx| CommentsView::page_with_content(content.clone(), url.clone(), window, cx));
-                    article.update(cx, |article, cx| article.track_comments(&comments, cx));
-                    view.history.push(Route::Comments(comments));
+                    let route = Self::comments_route(Rc::new(CommentsVisit {
+                        source: *source,
+                        url: url.clone(),
+                        article: Some(article.downgrade()),
+                    }), Some(content.clone()), window, cx);
+                    view.history.push(route);
                     view.show_current(window, cx);
                 }
                 ArticleEvent::Dynamic(id) => {
@@ -1116,9 +1121,38 @@ impl MainView {
             return;
         }
         self.leave_current(window, cx);
-        let page = cx.new(|cx| CommentsView::page(source, url, window, cx));
-        self.history.push(Route::Comments(page));
+        let route = Self::comments_route(
+            Rc::new(CommentsVisit {
+                source,
+                url,
+                article: None,
+            }),
+            None,
+            window,
+            cx,
+        );
+        self.history.push(route);
         self.show_current(window, cx);
+    }
+
+    fn comments_route(
+        visit: Rc<CommentsVisit>,
+        content: Option<app_core::comments::Content>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Route {
+        let article = visit.article.as_ref().and_then(WeakEntity::upgrade);
+        let content = content.or_else(|| article.as_ref()?.read(cx).comment_content());
+        let view = cx.new(|cx| match content {
+            Some(content) => {
+                CommentsView::page_with_content(content, visit.url.clone(), window, cx)
+            }
+            None => CommentsView::page(visit.source, visit.url.clone(), window, cx),
+        });
+        if let Some(article) = article {
+            article.update(cx, |article, cx| article.track_comments(&view, cx));
+        }
+        Route::Comments { view, visit }
     }
 
     fn open_dynamics(
@@ -1373,6 +1407,18 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let route = self.detail_route(detail, window, cx);
+        self.history.push(route);
+        self.enter_playback_history(window, cx);
+        cx.notify();
+    }
+
+    fn detail_route(
+        &mut self,
+        detail: Entity<DetailView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Route {
         detail.update(cx, |detail, cx| {
             detail.set_accounts(self.account_view.clone(), cx);
             detail.set_related_filters(&self.settings.feed.filters);
@@ -1476,7 +1522,16 @@ impl MainView {
                 ),
             }
         });
-        self.history.push(Route::Detail {
+        let presentation = cx.observe_in(&detail, window, |owner, detail, window, cx| {
+            if owner.background_playback.as_ref().is_some_and(|background| {
+                background.is_external()
+                    && matches!(&background.route, Route::Detail { view, .. } if *view == detail)
+            }) && !detail.read(cx).has_external_presentation() {
+                owner.stop_background_playback(Some(window), cx);
+                cx.notify();
+            }
+        });
+        Route::Detail {
             view: detail,
             _subscriptions: Rc::new([
                 search_text,
@@ -1484,10 +1539,9 @@ impl MainView {
                 related,
                 media,
                 season_event,
+                presentation,
             ]),
-        });
-        self.enter_playback_history(window, cx);
-        cx.notify();
+        }
     }
 
     fn leave_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1520,8 +1574,9 @@ impl MainView {
         }
         self.cancel_pending_link(cx);
         self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
-        let route = self.history.current();
-        let background = match route {
+        let visit_id = self.history.current_visit_id();
+        let route = self.history.current().clone();
+        let background = match &route {
             Route::Detail { view, .. } => {
                 if let Some(sample) = view.read(cx).cdn_sample() {
                     self.cdn_settings.sample(sample);
@@ -1530,31 +1585,45 @@ impl MainView {
                     detail::Deactivation::Continued(presentation) => Some(presentation),
                     detail::Deactivation::Buffered => {
                         let buffered = view.downgrade();
-                        self.buffer_detail(buffered, window, cx);
+                        self.buffer_detail(visit_id, buffered, window, cx);
                         None
                     }
-                    detail::Deactivation::Stopped => None,
+                    detail::Deactivation::Stopped => {
+                        self.archive_detail(visit_id, view, cx);
+                        None
+                    }
                 }
             }
             Route::Live { view, .. } => {
                 view.update(cx, |view, cx| view.deactivate(departure, window, cx))
             }
+            Route::Comments { visit, .. } => {
+                self.history
+                    .archive(visit_id, ArchivedRoute::Comments(visit.clone()));
+                None
+            }
             _ => None,
         };
         if let Some(presentation) = background {
-            let route = self.history.current().clone();
+            self.release_buffered_detail(Some(window), cx);
             self.stop_background_playback(Some(window), cx);
-            self.background_playback =
-                Some(BackgroundPlayback::new(route, presentation, window, cx));
+            self.background_playback = Some(BackgroundPlayback::new(
+                visit_id,
+                route.clone(),
+                presentation,
+                window,
+                cx,
+            ));
         }
-        if window.is_fullscreen()
-            && matches!(
-                self.history.current(),
-                Route::Detail { .. } | Route::Live { .. }
-            )
-        {
+        if window.is_fullscreen() && route.is_playback() {
             window.toggle_fullscreen();
         }
+    }
+
+    fn archive_detail(&mut self, id: u64, view: &Entity<DetailView>, cx: &mut Context<Self>) {
+        let visit = view.read(cx).visit(cx);
+        self.history
+            .archive(id, ArchivedRoute::Detail(Rc::new(visit)));
     }
 
     fn playback_route(&self) -> Option<&Route> {
@@ -1571,7 +1640,8 @@ impl MainView {
         if let Some(playback) = self.background_playback.take() {
             match playback.route {
                 Route::Detail { view, .. } => {
-                    view.update(cx, |view, cx| view.stop_background(window, cx))
+                    self.archive_detail(playback.visit_id, &view, cx);
+                    view.update(cx, |view, cx| view.stop_background(window, cx));
                 }
                 Route::Live { view, .. } => view.update(cx, |view, cx| view.stop(window, cx)),
                 _ => unreachable!(),
@@ -1581,6 +1651,7 @@ impl MainView {
 
     fn buffer_detail(
         &mut self,
+        visit_id: u64,
         view: WeakEntity<DetailView>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1592,16 +1663,15 @@ impl MainView {
                 .timer(expires_at.saturating_duration_since(Instant::now()))
                 .await;
             let _ = playback::update_in_owner_window(&owner, cx, |owner, window, cx| {
-                if owner
-                    .buffered_detail
-                    .as_ref()
-                    .is_some_and(|buffered| buffered.expires_at == expires_at)
-                {
+                if owner.buffered_detail.as_ref().is_some_and(|buffered| {
+                    buffered.visit_id == visit_id && buffered.expires_at == expires_at
+                }) {
                     owner.release_buffered_detail(Some(window), cx);
                 }
             });
         });
         self.buffered_detail = Some(BufferedDetail {
+            visit_id,
             view,
             expires_at,
             _expiry: expiry,
@@ -1613,12 +1683,13 @@ impl MainView {
             && let Some(view) = buffered.view.upgrade()
         {
             view.update(cx, |view, cx| view.release_buffer(window, cx));
+            self.archive_detail(buffered.visit_id, &view, cx);
         }
     }
 
     fn enter_playback_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(buffered) = self.buffered_detail.as_ref()
-            && matches!(self.history.current(), Route::Detail { view, .. } if *view == buffered.view)
+            && self.history.current_visit_id() == buffered.visit_id
             && Instant::now() < buffered.expires_at
         {
             self.buffered_detail.take();
@@ -1785,7 +1856,7 @@ impl MainView {
         };
         let departure = match target {
             Route::List(page, _) => Departure::to_page(*page, self.settings.media.home_mini_player),
-            Route::Detail { .. } | Route::Live { .. } => Departure::Playback,
+            route if route.is_playback() => Departure::Playback,
             _ => Departure::Other,
         };
         self.leave_current_for(departure, window, cx);
@@ -1812,7 +1883,9 @@ impl MainView {
                 view.update(cx, |view, cx| view.dismiss_player(window, cx))
             }
             Route::Live { view, .. } => view.update(cx, |view, cx| view.dismiss_player(window, cx)),
-            Route::Comments(view) => view.update(cx, |view, cx| view.dismiss_panel(window, cx)),
+            Route::Comments { view, .. } => {
+                view.update(cx, |view, cx| view.dismiss_panel(window, cx))
+            }
             _ => self
                 .current_favorites()
                 .is_some_and(|view| view.update(cx, FavoritesView::dismiss_panel)),
@@ -1828,11 +1901,19 @@ impl MainView {
     }
 
     fn show_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(
-            self.history.current(),
-            Route::Detail { .. } | Route::Live { .. }
-        ) {
+        if self.history.current().is_playback() {
             self.enter_playback_history(window, cx);
+        }
+        if let Route::Archived(route) = self.history.current().clone() {
+            let route = match route {
+                ArchivedRoute::Detail(visit) => {
+                    let detail =
+                        cx.new(|cx| DetailView::restore(&visit, self.timer.clone(), window, cx));
+                    self.detail_route(detail, window, cx)
+                }
+                ArchivedRoute::Comments(visit) => Self::comments_route(visit, None, window, cx),
+            };
+            self.history.replace_current(route);
         }
         let subpage = self.history.subpage();
         if let Some(tab @ (Subpage::Browse(_) | Subpage::Dynamics(_))) = &subpage {
@@ -1919,7 +2000,7 @@ impl MainView {
             Route::Live { view, .. } => view.update(cx, |live, cx| {
                 live.activate(self.settings.media.clone(), window, cx)
             }),
-            Route::Comments(comments) => {
+            Route::Comments { view: comments, .. } => {
                 window.focus(&self.focus, cx);
                 comments.update(cx, |comments, cx| comments.activate(cx));
             }
@@ -1943,6 +2024,7 @@ impl MainView {
                 window.focus(&self.focus, cx);
                 view.update(cx, |favorites, cx| favorites.activate(cx));
             }
+            Route::Archived(_) => unreachable!(),
         }
         if let Some(subpage) =
             subpage.filter(|subpage| !matches!(subpage, Subpage::Browse(_) | Subpage::Dynamics(_)))
@@ -1956,6 +2038,7 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        ui::begin_image_cache_frame(window, self.history.current_visit_id(), cx);
         let feed_cover_frame = match self.history.current() {
             Route::List(Page::Home(_), _) => ui::FeedCoverFrame::Home,
             Route::Detail { .. } | Route::Live { .. }
@@ -2055,7 +2138,7 @@ impl Render for MainView {
                 view.update(cx, |live, cx| live.set_layout(width, height, palette, cx));
                 view.into_any_element()
             }
-            Route::Comments(comments) => {
+            Route::Comments { view: comments, .. } => {
                 comments.update(cx, |comments, cx| {
                     comments.set_layout(
                         width,
@@ -2112,6 +2195,7 @@ impl Render for MainView {
                 view.update(cx, |favorites, cx| favorites.set_layout(width, palette, cx));
                 view.into_any_element()
             }
+            Route::Archived(_) => unreachable!(),
         };
         let content = match mine {
             Some(layout) => self

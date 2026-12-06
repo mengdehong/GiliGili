@@ -4,7 +4,7 @@ mod feed;
 mod format;
 pub(crate) mod inline;
 mod keyboard;
-mod pictures;
+pub(crate) mod pictures;
 mod render;
 mod sent;
 mod thread;

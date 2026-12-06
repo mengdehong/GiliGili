@@ -8,12 +8,15 @@ use std::{
     rc::Rc,
 };
 
-use app_core::messages::NoticeKind;
-use gpui_kit::{Entity, Subscription, assets::IconName};
+use app_core::{comments::Source as CommentSource, messages::NoticeKind};
+use gpui_kit::{Entity, Subscription, WeakEntity, assets::IconName};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    detail::DetailView, preferences::NavigationPrefs, settings_view::Section as SettingsSection,
+    article_view::ArticleView,
+    detail::{DetailView, DetailVisit},
+    preferences::NavigationPrefs,
+    settings_view::Section as SettingsSection,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
@@ -237,7 +240,10 @@ impl Page {
 #[derive(Clone)]
 pub enum Route {
     List(Page, Rc<crate::PageState>),
-    Comments(Entity<crate::comments::CommentsView>),
+    Comments {
+        view: Entity<crate::comments::CommentsView>,
+        visit: Rc<CommentsVisit>,
+    },
     Article {
         view: Entity<crate::article_view::ArticleView>,
         _events: Rc<Subscription>,
@@ -258,15 +264,35 @@ pub enum Route {
     },
     Detail {
         view: Entity<DetailView>,
-        _subscriptions: Rc<[Subscription; 5]>,
+        _subscriptions: Rc<[Subscription; 6]>,
     },
     Live {
         view: Entity<crate::live_view::LiveView>,
         _volume: Rc<Subscription>,
     },
+    Archived(ArchivedRoute),
+}
+
+#[derive(Clone)]
+pub(crate) enum ArchivedRoute {
+    Detail(Rc<DetailVisit>),
+    Comments(Rc<CommentsVisit>),
+}
+
+pub(crate) struct CommentsVisit {
+    pub source: CommentSource,
+    pub url: url::Url,
+    pub article: Option<WeakEntity<ArticleView>>,
 }
 
 impl Route {
+    pub(crate) fn is_playback(&self) -> bool {
+        matches!(
+            self,
+            Self::Detail { .. } | Self::Live { .. } | Self::Archived(ArchivedRoute::Detail(_))
+        )
+    }
+
     pub(crate) fn mine_tab(&self) -> Option<MineTab> {
         match self {
             Self::List(Page::Mine(tab), _) => Some(*tab),
@@ -279,6 +305,7 @@ impl Route {
 pub struct History {
     routes: Vec<Visit>,
     current: usize,
+    next_visit_id: u64,
     retained_pages: HashMap<Page, Rc<crate::PageState>>,
 }
 
@@ -306,6 +333,7 @@ impl Subpage {
 }
 
 struct Visit {
+    id: u64,
     route: Route,
     subpage: Option<Subpage>,
 }
@@ -315,6 +343,7 @@ impl History {
         let mut history = Self {
             routes: Vec::new(),
             current: 0,
+            next_visit_id: 0,
             retained_pages: HashMap::new(),
         };
         history.push(route);
@@ -323,6 +352,20 @@ impl History {
 
     pub fn current(&self) -> &Route {
         &self.routes[self.current].route
+    }
+
+    pub(crate) fn current_visit_id(&self) -> u64 {
+        self.routes[self.current].id
+    }
+
+    pub(crate) fn replace_current(&mut self, route: Route) {
+        self.routes[self.current].route = route;
+    }
+
+    pub(crate) fn archive(&mut self, id: u64, route: ArchivedRoute) {
+        if let Ok(index) = self.routes.binary_search_by_key(&id, |visit| visit.id) {
+            self.routes[index].route = Route::Archived(route);
+        }
     }
 
     pub(crate) fn subpage(&self) -> Option<Subpage> {
@@ -393,11 +436,12 @@ impl History {
                 Route::Live { .. } => Some(Destination::Live),
                 Route::Dynamics { .. } => Some(Destination::Dynamics),
                 Route::Detail { .. }
-                | Route::Comments(_)
+                | Route::Comments { .. }
                 | Route::Article { .. }
                 | Route::PgcReviews(_)
                 | Route::Space { .. }
-                | Route::Favorites { .. } => None,
+                | Route::Favorites { .. }
+                | Route::Archived(_) => None,
             })
     }
 
@@ -418,7 +462,9 @@ impl History {
         };
         self.routes.truncate(self.current + 1);
         self.current = self.routes.len();
-        self.routes.push(Visit { route, subpage });
+        let id = self.next_visit_id;
+        self.next_visit_id = id.checked_add(1).expect("visit ID exhausted");
+        self.routes.push(Visit { id, route, subpage });
     }
 }
 
@@ -432,6 +478,49 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn archived_visit_materializes_in_place_without_replacing_forward_history() {
+        let page = |destination| {
+            PageState::list(
+                Page::Section(destination),
+                ScrollHandle::new(),
+                PageContent::Plain,
+            )
+        };
+        let mut history = History::new(page(Destination::Search));
+        history.push(page(Destination::Anime));
+        let archived_id = history.current_visit_id();
+        history.push(page(Destination::Live));
+        let forward_id = history.current_visit_id();
+
+        let visit = Rc::new(CommentsVisit {
+            source: CommentSource::Dynamic(std::num::NonZeroU64::MIN),
+            url: url::Url::parse("https://t.bilibili.com/1").unwrap(),
+            article: None,
+        });
+        history.archive(archived_id, ArchivedRoute::Comments(visit.clone()));
+        assert!(history.travel(-1));
+        assert!(
+            matches!(history.current(), Route::Archived(ArchivedRoute::Comments(saved)) if Rc::ptr_eq(saved, &visit))
+        );
+        assert_eq!(history.destination(), Some(Destination::Search));
+
+        history.replace_current(page(Destination::Anime));
+        assert_eq!(history.current_visit_id(), archived_id);
+        assert!(history.travel(1));
+        assert_eq!(history.current_visit_id(), forward_id);
+
+        assert!(history.travel(-1));
+        history.push(page(Destination::Dynamics));
+        assert!(history.current_visit_id() > forward_id);
+        history.archive(forward_id, ArchivedRoute::Comments(visit));
+        assert!(matches!(
+            history.current(),
+            Route::List(Page::Section(Destination::Dynamics), _)
+        ));
+        assert!(history.route_at_offset(1).is_none());
+    }
 
     #[test]
     fn home_cover_depth_follows_the_current_branch_without_replacing_home_state() {

@@ -322,7 +322,8 @@ impl DetailView {
 
     pub fn pause_for_timer(&mut self, cx: &mut Context<Self>) {
         self.play_on_load = false;
-        if matches!(self.playback, Playback::Idle | Playback::Resolving) {
+        self.return_playback = None;
+        if matches!(self.playback, Playback::Idle | Playback::Resolving(_)) {
             self.end_startup(media_core::playback::StartupStage::PlaybackCancelled);
         }
         self.paused_while_hidden = false;
@@ -339,7 +340,7 @@ impl DetailView {
                     initial.paused = true;
                 }
             }
-            Playback::Resolving => {
+            Playback::Resolving(_) => {
                 self.playback_request.take();
                 self.playback = Playback::Idle;
                 self.fullscreen.pending = false;

@@ -116,12 +116,70 @@ pub(super) struct EpisodeQueue {
     playlist: Option<Playlist<Episode>>,
     source: Option<EpisodeList>,
     autoplay: bool,
+    restored_order: Option<GeneratedQueueOrder>,
     related_seen: HashSet<Bvid>,
     related_request: Option<Task<()>>,
     related_notice: Option<String>,
 }
 
+pub(super) struct EpisodeQueueVisit {
+    playlist: Option<Playlist<Episode>>,
+    source: Option<EpisodeList>,
+    autoplay: bool,
+    order: GeneratedQueueOrder,
+}
+
+#[derive(Clone, Copy)]
+struct GeneratedQueueOrder {
+    parts: Order,
+    collection: Order,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reopening_then_leaving_before_metadata_keeps_queue_orientation() {
+        let mut visit = EpisodeQueue::new(None, false).visit();
+        visit.source = Some(EpisodeList::Collection);
+        visit.autoplay = true;
+        visit.order.collection = Order::Reverse;
+
+        let archived_again = EpisodeQueue::restore(&visit).visit();
+
+        assert!(archived_again.source == Some(EpisodeList::Collection));
+        assert!(archived_again.autoplay);
+        assert_eq!(archived_again.order.collection, Order::Reverse);
+        assert_eq!(archived_again.order.parts, Order::Forward);
+    }
+}
+
 impl EpisodeQueue {
+    pub(super) fn visit(&self) -> EpisodeQueueVisit {
+        EpisodeQueueVisit {
+            playlist: self.playlist.clone(),
+            source: self.source,
+            autoplay: self.autoplay,
+            order: self.restored_order.unwrap_or_else(|| GeneratedQueueOrder {
+                parts: self.parts.as_ref().map_or(Order::Forward, Playlist::order),
+                collection: self
+                    .collection
+                    .as_ref()
+                    .map_or(Order::Forward, |collection| collection.list.order()),
+            }),
+        }
+    }
+
+    pub(super) fn restore(visit: &EpisodeQueueVisit) -> Self {
+        Self {
+            source: visit.source,
+            autoplay: visit.autoplay,
+            restored_order: Some(visit.order),
+            ..Self::new(visit.playlist.clone(), false)
+        }
+    }
+
     pub(super) fn new(playlist: Option<Playlist<Episode>>, play_now: bool) -> Self {
         let source = (play_now && playlist.is_some()).then_some(EpisodeList::Playlist);
         Self {
@@ -130,6 +188,7 @@ impl EpisodeQueue {
             playlist,
             source,
             autoplay: source.is_some(),
+            restored_order: None,
             related_seen: HashSet::new(),
             related_request: None,
             related_notice: None,
@@ -178,6 +237,7 @@ impl DetailView {
         };
         let detail = &mut video.detail;
         let queue = &mut self.episode_queue;
+        let order = queue.restored_order.take();
         if let Some(list) = &mut queue.parts
             && detail.matches_id(&list.current().link.id)
         {
@@ -204,7 +264,11 @@ impl DetailView {
                     duration: part.duration,
                 })
                 .collect();
-            queue.parts = Playlist::new(entries, index, Order::Forward);
+            queue.parts = Playlist::new(
+                entries,
+                index,
+                order.map_or(Order::Forward, |order| order.parts),
+            );
         }
         if let Some(list) = &mut queue.playlist {
             sync_playlist(list, detail, number);
@@ -216,7 +280,8 @@ impl DetailView {
         }
         queue.collection = detail.collection.take().and_then(|collection| {
             let index = episode_index(&collection.episodes, detail, number)?;
-            Playlist::new(collection.episodes, index, Order::Forward).map(|list| CollectionQueue {
+            let order = order.map_or(Order::Forward, |order| order.collection);
+            Playlist::new(collection.episodes, index, order).map(|list| CollectionQueue {
                 title: collection.title,
                 list,
                 id: collection.id,
@@ -347,7 +412,7 @@ impl DetailView {
         queue.cancel_related();
         if !from_beginning && self.is_current_episode(&link) {
             match &self.playback {
-                Playback::Resolving => {}
+                Playback::Resolving(_) => {}
                 Playback::Active { status, .. } => {
                     if matches!(status.phase, Phase::Paused | Phase::Ended) {
                         self.toggle(window, cx);
@@ -858,7 +923,7 @@ impl DetailView {
             Playback::Active { .. } => {
                 self.media_command(super::TrackCommand::System(MediaCommand::Play), window, cx)
             }
-            Playback::Resolving => {}
+            Playback::Resolving(_) => {}
         }
     }
 

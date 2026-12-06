@@ -72,7 +72,7 @@ impl DetailView {
     ) -> MiniPlayerContent {
         let notice = match &self.playback {
             Playback::Idle if self.play_on_load => Some("正在加载视频…"),
-            Playback::Resolving => Some("正在加载视频…"),
+            Playback::Resolving(_) => Some("正在加载视频…"),
             Playback::Active { .. } if self.interaction_waiting() => Some("返回播放页继续互动"),
             Playback::Active { status, .. } => match status.phase {
                 Phase::Loading => Some("正在加载视频…"),

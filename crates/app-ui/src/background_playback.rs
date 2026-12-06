@@ -69,12 +69,14 @@ enum BackgroundSurface {
 }
 
 pub(crate) struct BackgroundPlayback {
+    pub(crate) visit_id: u64,
     pub(crate) route: Route,
     surface: BackgroundSurface,
 }
 
 impl BackgroundPlayback {
     pub(crate) fn new(
+        visit_id: u64,
         route: Route,
         presentation: Presentation,
         window: &mut Window,
@@ -87,7 +89,15 @@ impl BackgroundPlayback {
                 resize: Resize::new(window, cx),
             },
         };
-        Self { route, surface }
+        Self {
+            visit_id,
+            route,
+            surface,
+        }
+    }
+
+    pub(crate) fn is_external(&self) -> bool {
+        matches!(self.surface, BackgroundSurface::External)
     }
 
     fn embedded_focus(&self) -> Option<&FocusHandle> {
@@ -133,13 +143,16 @@ impl MainView {
     }
 
     fn restore_embedded_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(route) = self
+        let Some((visit_id, route)) = self
             .embedded_player()
-            .map(|playback| playback.route.clone())
+            .map(|playback| (playback.visit_id, playback.route.clone()))
         else {
             return;
         };
         self.leave_current(window, cx);
+        if let Route::Detail { view, .. } = &route {
+            self.archive_detail(visit_id, view, cx);
+        }
         self.history.push(route);
         self.show_current(window, cx);
     }

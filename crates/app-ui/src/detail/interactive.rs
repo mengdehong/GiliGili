@@ -132,7 +132,7 @@ impl DetailView {
                 .and_then(|start| start.position.time()),
             _ => None,
         };
-        self.playback = Playback::Resolving;
+        self.playback = Playback::Resolving(Start::default());
         window.focus(&self.focus, cx);
         let api = self.api.clone();
         self.interaction.request = Some(cx.spawn_in(window, async move |view, cx| {

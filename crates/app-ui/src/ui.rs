@@ -1,14 +1,13 @@
 pub(crate) mod export;
 
 use std::{
-    collections::HashMap,
     num::{NonZeroU16, NonZeroU32},
     ops::Range,
     sync::{Arc, LazyLock},
 };
 
 use gpui_kit::{
-    AnyElement, App, Asset, Div, ElementId, FontFeatures, FontWeight, Global, HighlightStyle, Hsla,
+    AnyElement, App, Asset, Div, ElementId, FontFeatures, FontWeight, HighlightStyle, Hsla,
     ImageSource, ListState, ObjectFit, Pixels, RenderImage, RenderOnce, ScrollEvent, ScrollHandle,
     SharedString, Stateful, StyledText, Task, Window,
     assets::IconName,
@@ -24,7 +23,7 @@ use gpui_kit::{
     px, rgb,
 };
 use image::{DynamicImage, imageops::FilterType};
-use smallvec::{SmallVec, smallvec};
+use smallvec::smallvec;
 
 use app_core::{CoverSize, RequestError};
 
@@ -33,6 +32,7 @@ pub(crate) mod browse;
 pub(crate) mod cdn;
 mod feed_cover;
 pub(crate) mod icons;
+pub(crate) mod image_cache;
 pub(crate) mod page;
 pub(crate) mod player;
 pub(crate) mod search_picker;
@@ -45,6 +45,8 @@ pub(crate) use auth_gate::AuthGateEmptyState;
 pub(crate) use feed_cover::{
     FeedCoverFrame, begin_feed_cover_frame, feed_cover, release_home_covers,
 };
+pub(crate) use image_cache::begin_image_cache_frame;
+use image_cache::{ImageCache, ImageKey, PageImage};
 pub use theme::Palette;
 
 pub(crate) const INLINE_OBJECT: char = '\u{fffc}';
@@ -297,7 +299,7 @@ pub(crate) fn append_loading(cx: &App) -> Div {
 struct CoverImage;
 
 #[derive(Clone, Hash, PartialEq, Eq)]
-struct CoverSource {
+pub(crate) struct CoverSource {
     url: Arc<str>,
     variant: CoverVariant,
 }
@@ -319,70 +321,19 @@ impl CoverVariant {
     }
 }
 
-#[derive(Default)]
-struct CoverAssets(HashMap<Arc<str>, SmallVec<[CoverVariant; 1]>>);
-
-impl Global for CoverAssets {}
-
-impl CoverAssets {
-    fn track(source: &CoverSource, cx: &mut App) {
-        let variants = cx
-            .default_global::<Self>()
-            .0
-            .entry(source.url.clone())
-            .or_default();
-        if !variants.contains(&source.variant) {
-            variants.push(source.variant);
-        }
+impl PageImage for CoverImage {
+    fn key(source: &CoverSource) -> ImageKey {
+        ImageKey::Cover(source.clone())
     }
 
-    fn image(source: &CoverSource, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
-        Self::track(source, cx);
-        window.use_asset::<CoverImage>(source, cx).flatten()
-    }
-
-    fn related_preview(
-        requested: &CoverSource,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<Arc<RenderImage>> {
-        let variants = cx.global::<Self>().0.get(&requested.url)?.clone();
-        variants
-            .into_iter()
-            .filter(|variant| *variant != requested.variant)
-            .filter_map(|variant| {
-                let CoverVariant::RelatedTile(size) = variant else {
-                    return None;
-                };
-                let source = CoverSource {
-                    url: requested.url.clone(),
-                    variant,
-                };
-                let image = window.use_asset::<CoverImage>(&source, cx).flatten()?;
-                Some((size.width, image))
-            })
-            .max_by_key(|(width, _)| *width)
-            .map(|(_, image)| image)
+    fn image(output: &Option<Arc<RenderImage>>) -> Option<&Arc<RenderImage>> {
+        output.as_ref()
     }
 }
 
 pub(crate) fn clear_cover_assets(window: &mut Window, cx: &mut App) {
     feed_cover::clear(window, cx);
-    if cx.has_global::<CoverAssets>() {
-        let assets = cx.remove_global::<CoverAssets>();
-        for (url, variants) in assets.0 {
-            for variant in variants {
-                let source = CoverSource {
-                    url: url.clone(),
-                    variant,
-                };
-                if let Some(Some(image)) = cx.fetch_asset::<CoverImage>(&source) {
-                    cx.drop_image(image, Some(window));
-                }
-                cx.remove_asset::<CoverImage>(&source);
-            }
-        }
-    }
+    ImageCache::clear(window, cx);
     cx.refresh_windows();
 }
 
@@ -438,7 +389,7 @@ fn fit_cover(picture: DynamicImage, size: CoverSize) -> DynamicImage {
     }
 }
 
-fn render_cover(picture: DynamicImage) -> Arc<RenderImage> {
+pub(crate) fn render_cover(picture: DynamicImage) -> Arc<RenderImage> {
     let mut picture = picture.into_rgba8();
     for pixel in picture.pixels_mut() {
         pixel.0.swap(0, 2);
@@ -475,8 +426,7 @@ pub(crate) fn finished_recommendation_cover(url: Option<&String>) -> Div {
 
 pub(crate) fn warm_finished_recommendation_cover(url: &str, cx: &mut App) {
     let source = CoverVariant::Thumbnail.source(url);
-    CoverAssets::track(&source, cx);
-    cx.fetch_asset::<CoverImage>(&source);
+    ImageCache::warm::<CoverImage>(&source, cx);
 }
 
 pub(crate) fn related_cover(url: Option<&String>, window: &Window) -> Div {
@@ -496,7 +446,7 @@ pub(crate) fn related_cover(url: Option<&String>, window: &Window) -> Div {
         )))
 }
 
-fn cover_size(width: Pixels, height: Pixels, scale: f32) -> CoverSize {
+pub(crate) fn cover_size(width: Pixels, height: Pixels, scale: f32) -> CoverSize {
     let physical = |value: Pixels| {
         NonZeroU16::new((f32::from(value) * scale).ceil() as u16).unwrap_or(NonZeroU16::MIN)
     };
@@ -541,7 +491,7 @@ pub(crate) fn load_original_image(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
-    CoverAssets::image(&CoverVariant::Original.source(url), window, cx)
+    ImageCache::use_image::<CoverImage>(&CoverVariant::Original.source(url), window, cx).flatten()
 }
 
 pub(crate) fn original_image(url: &str, fit: ObjectFit) -> Div {
@@ -605,10 +555,11 @@ impl RenderOnce for Cover {
             .rounded(self.radius)
             .children(self.source.map(move |source| {
                 img(ImageSource::Custom(Arc::new(move |window, cx| {
-                    CoverAssets::image(&source, window, cx)
+                    ImageCache::use_image::<CoverImage>(&source, window, cx)
+                        .flatten()
                         .or_else(|| {
                             if self.reuse_related {
-                                CoverAssets::related_preview(&source, window, cx)
+                                ImageCache::related_preview(&source, window, cx)
                             } else {
                                 None
                             }

@@ -185,6 +185,7 @@ pub struct CoverSize {
 pub trait Assets {
     fn cover(&self, url: &str) -> Result<Vec<u8>, RequestError>;
     fn sized_cover(&self, url: &str, size: CoverSize) -> Result<Vec<u8>, RequestError>;
+    fn width_cover(&self, url: &str, width: NonZeroU16) -> Result<Vec<u8>, RequestError>;
     fn original_cover(&self, url: &str) -> Result<Vec<u8>, RequestError>;
     fn write_live_photo(
         &self,

@@ -310,7 +310,7 @@ impl DetailView {
                                     Some(Shortcut::PlayPause),
                                     cx,
                                 )
-                                .disabled(matches!(self.playback, super::Playback::Resolving))
+                                .disabled(matches!(self.playback, super::Playback::Resolving(_)))
                                 .on_click(
                                     cx.listener(|view, _, window, cx| view.toggle(window, cx)),
                                 ),
