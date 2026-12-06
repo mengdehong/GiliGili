@@ -15,14 +15,14 @@ destination=$5
 
 [[ ! -e $destination && ! -L $destination ]] || fail "Destination already exists: $destination"
 
-asset_names='[
-    "giligili-arch-x64.pkg.tar.zst",
-    "giligili-aur.tar.gz",
-    "giligili-bin-aur.tar.gz",
-    "giligili-linux-x64.AppImage",
-    "giligili-macos-arm64.dmg",
-    "giligili-windows-x64.exe"
-]'
+asset_destinations='{
+    "giligili-arch-x64.pkg.tar.zst": "release",
+    "giligili-aur.tar.gz": "aur",
+    "giligili-bin-aur.tar.gz": "aur",
+    "giligili-linux-x64.AppImage": "release",
+    "giligili-macos-arm64.dmg": "release",
+    "giligili-windows-x64.exe": "release"
+}'
 
 run=$(
     gh api --method GET --paginate --slurp "repos/$repo/actions/workflows/$workflow/runs" \
@@ -43,26 +43,28 @@ printf 'Using build run %s, attempt %s, for %s\n' "$run_id" "$run_attempt" "$com
 
 artifacts=$(
     gh api --method GET --paginate --slurp "repos/$repo/actions/runs/$run_id/artifacts" -f per_page=100 \
-        | jq -er --argjson names "$asset_names" '
+        | jq -er --argjson destinations "$asset_destinations" '
             def positive_integer: type == "number" and . > 0 and floor == .;
             def sha256: type == "string" and test("\\Asha256:[0-9a-fA-F]{64}\\z");
             [.[].artifacts[]]
-            | if (map(.name) | sort) != ($names | sort) then
+            | if (map(.name) | sort) != ($destinations | keys) then
                   error("Unexpected build artifact names: \(map(.name) | sort | tojson)")
               else . end
             | map(if .expired != false then error("Artifact is expired or missing expiration status: \(.name)")
                   elif (.id | positive_integer) and (.size_in_bytes | positive_integer) and (.digest | sha256) then .
                   else error("Invalid artifact ID, size or digest: \(.name)") end)
             | if (map(.id) | unique | length) != length then error("Duplicate build artifact IDs")
-              else .[] | [.name, .id, .size_in_bytes, (.digest | ltrimstr("sha256:") | ascii_downcase)] | @tsv end
+              else .[] | [.name, $destinations[.name], .id, .size_in_bytes, (.digest | ltrimstr("sha256:") | ascii_downcase)] | @tsv end
         '
 )
 
 staging=$(mktemp -d -- "${destination}.XXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
 
-while IFS=$'\t' read -r name id size digest; do
-    file=$staging/$name
+mkdir -- "$staging/release" "$staging/aur"
+
+while IFS=$'\t' read -r name directory id size digest; do
+    file=$staging/$directory/$name
     gh api --method GET "repos/$repo/actions/artifacts/$id/zip" > "$file"
     actual_size=$(stat -c %s -- "$file")
     [[ $actual_size == "$size" ]] || fail "Incorrect size for $name: expected $size, got $actual_size"

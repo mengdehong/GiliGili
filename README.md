@@ -29,7 +29,9 @@ GiliGili 是一个用 Rust 和 GPUI 构建的第三方哔哩哔哩桌面客户�
   chmod +x ./giligili-linux-x64.AppImage
   ./giligili-linux-x64.AppImage
   ```
-  - Arch Linux 可下载 `giligili-arch-x64.pkg.tar.zst`，使用 `sudo pacman -U ./giligili-arch-x64.pkg.tar.zst` 安装。
+- Arch Linux
+  - 从 AUR 安装预编译版 [giligili-bin](https://aur.archlinux.org/packages/giligili-bin)，例如运行 `paru -S giligili-bin`。
+  - 如需从源码构建，安装 [giligili](https://aur.archlinux.org/packages/giligili)，例如运行 `paru -S giligili`。
 
 ## 声明
 
