@@ -877,7 +877,7 @@ impl LiveView {
                     ToolPage::Picture => (224., self.picture_panel(palette, cx)),
                     ToolPage::Display => (420., self.display_panel(palette, cx)),
                     ToolPage::Timer => (300., div().child(self.timer.clone())),
-                    ToolPage::Info => (340., self.info_panel(palette)),
+                    ToolPage::Info => (player::statistics::WIDTH, self.info_panel(palette)),
                     ToolPage::Share => (330., self.share_panel(palette, cx)),
                 };
                 Some(
@@ -1356,43 +1356,7 @@ impl LiveView {
     }
 
     fn info_panel(&self, palette: Palette) -> Div {
-        let info = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .text_sm()
-            .text_color(rgb(palette.muted));
-        let Some(info_data) = self.active().and_then(|active| active.status.info.as_ref()) else {
-            return info.child("正在读取播放信息…");
-        };
-        info.children(
-            info_data
-                .resolution
-                .map(|[width, height]| format!("视频分辨率 {width} × {height}")),
-        )
-        .child(format!(
-            "解码 {} · 音视频同步 {}",
-            info_data.hwdec,
-            info_data.sync.as_deref().unwrap_or("未报告")
-        ))
-        .children(
-            info_data
-                .buffer
-                .map(|buffer| format!("缓冲 {} MiB · {} 秒", buffer.mib, buffer.seconds)),
-        )
-        .children(
-            info_data
-                .video_cdn
-                .as_ref()
-                .map(|host| format!("视频 CDN {host}")),
-        )
-        .children(
-            info_data
-                .audio_cdn
-                .as_ref()
-                .map(|host| format!("音频 CDN {host}")),
-        )
-        .children(info_data.tracks.iter().cloned())
+        player::statistics::body(self.active().map(|active| &active.status), None, palette)
     }
 
     fn share_panel(&self, palette: Palette, cx: &Context<Self>) -> Div {

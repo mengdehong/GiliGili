@@ -1,7 +1,7 @@
 use gpui_kit::{
     AnyElement, Context, Div, Window,
     component::{
-        Disableable, Icon, Selectable,
+        Disableable, Icon, Selectable, Sizable, Size,
         menu::{ContextMenuExt, PopupMenuItem},
     },
     div,
@@ -17,10 +17,13 @@ use crate::{
     CurrentSettings,
     settings_view::{OpenSettings, Section},
     shortcuts::Shortcut,
-    ui,
+    ui::{
+        self,
+        player::{self, statistics},
+    },
 };
 
-use super::super::{FullscreenMode, Playback, seek};
+use super::super::{FullscreenMode, Load, Playback, seek};
 use super::{ControlPanel, DetailView};
 
 impl DetailView {
@@ -97,14 +100,17 @@ impl DetailView {
             Some(ControlPanel::Timer) => (300., Some(div().child(self.timer.clone()))),
             Some(ControlPanel::Audio) => (295., Some(self.audio_options(cx))),
             Some(ControlPanel::Translation) => (295., Some(self.translation_options(cx))),
-            Some(ControlPanel::Info) => (380., Some(self.info_panel(cx))),
+            Some(ControlPanel::Info) => (statistics::WIDTH, Some(self.info_panel(cx))),
             Some(ControlPanel::Seek) => (280., Some(self.seek_editor(cx))),
             Some(ControlPanel::Segments) => (540., self.segment_panel(cx)),
             Some(ControlPanel::DanmakuList) => (420., self.danmaku_list(None, cx)),
             _ => (tools_width, None),
         };
         let content = content.map(|body| {
-            if self.control_menu.active() == Some(ControlPanel::Tools) {
+            if matches!(
+                self.control_menu.active(),
+                Some(ControlPanel::Tools | ControlPanel::Info)
+            ) {
                 return body;
             }
             div()
@@ -132,6 +138,89 @@ impl DetailView {
             content,
             cx,
         )
+    }
+
+    fn info_panel(&self, cx: &Context<Self>) -> Div {
+        let palette = self.palette.player();
+        let status = self.statistics_status();
+        let action = |id, label, icon, tooltip| {
+            player::text_button(id, label, cx)
+                .small()
+                .h(px(26.))
+                .px_1()
+                .icon(Icon::empty().path(format!("iconoir/{icon}.svg")))
+                .tooltip(tooltip)
+        };
+        div()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_1()
+                    .pb_1()
+                    .child(
+                        action("tools-back", "统计信息", "arrow-left", "返回本场播放工具")
+                            .with_size(Size::Size(px(26.)))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.open_control_panel(ControlPanel::Tools, window, cx)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(
+                                action("copy-playback-info", "复制", "copy", "复制完整播放统计")
+                                    .disabled(
+                                        status.and_then(|status| status.info.as_ref()).is_none(),
+                                    )
+                                    .on_click(cx.listener(|view, _, window, cx| {
+                                        if let Some(text) =
+                                            view.statistics_status().and_then(|status| {
+                                                statistics::copy_text(
+                                                    status,
+                                                    view.statistics_media_id(),
+                                                )
+                                            })
+                                        {
+                                            view.copy_video_text(text, window, cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                action("reload-video", "重载", "refresh", "重新加载视频").on_click(
+                                    cx.listener(|view, _, window, cx| {
+                                        view.reload_video(window, cx)
+                                    }),
+                                ),
+                            ),
+                    ),
+            )
+            .child(statistics::body(
+                status,
+                self.statistics_media_id(),
+                palette,
+            ))
+    }
+
+    fn statistics_status(&self) -> Option<&Status> {
+        match &self.playback {
+            Playback::Active { status, .. } => Some(status),
+            _ => None,
+        }
+    }
+
+    fn statistics_media_id(&self) -> Option<String> {
+        self.source.video_link()?;
+        let Load::Ready(video) = &self.detail else {
+            return None;
+        };
+        let cid = self
+            .interaction
+            .active_cid()
+            .or_else(|| video.start.as_ref().ok().map(|start| start.cid))?;
+        Some(format!("{} · CID {cid}", video.detail.bvid))
     }
 
     fn session_tools(&self, status: Option<&Status>, fullscreen: bool, cx: &Context<Self>) -> Div {

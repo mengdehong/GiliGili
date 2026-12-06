@@ -1,6 +1,7 @@
 pub(crate) mod input;
 pub(crate) mod menu;
 pub(crate) mod pip;
+pub(crate) mod statistics;
 pub(crate) mod volume;
 
 use std::time::Duration;

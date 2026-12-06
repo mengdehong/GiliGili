@@ -38,6 +38,7 @@ const DANMAKU_POPOVER_WIDTH: Pixels = px(316.);
 const DANMAKU_POPOVER_INSET: Pixels = px(12.);
 const DANMAKU_POPOVER_GAP: Pixels = px(8.);
 const DANMAKU_POPOVER_PADDING: Pixels = px(10.);
+const INFO_POPOVER_OFFSET: Pixels = px(26.);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ControlPanel {
@@ -598,6 +599,11 @@ impl DetailView {
             .when(lower_row, |popover| {
                 popover.offset(px(player::CONTROL_SIZE + 10.))
             })
+            .when(
+                panel == ControlPanel::Tools
+                    && self.control_menu.active() == Some(ControlPanel::Info),
+                |popover| popover.offset(INFO_POPOVER_OFFSET),
+            )
             .when(track_focus, |popover| {
                 popover.track_focus(&self.control_picker_focus)
             });

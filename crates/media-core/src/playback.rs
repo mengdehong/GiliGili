@@ -310,6 +310,7 @@ pub struct Status {
     pub danmaku_clock: crate::danmaku::Clock,
     pub display_size: Option<[u32; 2]>,
     pub info: Option<Arc<PlaybackInfo>>,
+    pub stats: PlaybackStats,
     pub subtitle_revision: u64,
     pub subtitle_text: Option<String>,
     pub subtitle_error: Option<String>,
@@ -319,15 +320,75 @@ pub struct Status {
     pub supports_super_resolution: bool,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlaybackInfo {
+    pub video: Option<VideoStreamInfo>,
+    pub audio: Option<AudioStreamInfo>,
+    pub video_cdn: Option<CdnEndpoint>,
+    pub audio_cdn: Option<CdnEndpoint>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CdnEndpoint {
+    pub host: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VideoStreamInfo {
     pub resolution: Option<[u32; 2]>,
-    pub tracks: Vec<String>,
-    pub hwdec: String,
-    pub sync: Option<String>,
-    pub buffer: Option<Buffer>,
-    pub video_cdn: Option<String>,
-    pub audio_cdn: Option<String>,
+    pub codec: Option<String>,
+    pub source_fps: Option<f64>,
+    pub color: VideoColor,
+    pub decoder: Option<String>,
+    pub hardware_decoder: Option<HardwareDecoder>,
+    pub hardware_decoder_mode: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HardwareDecoder {
+    Software,
+    Hardware(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VideoColor {
+    pub primaries: Option<String>,
+    pub transfer: Option<String>,
+    pub matrix: Option<String>,
+    pub pixel_format: Option<String>,
+    pub bit_depth: Option<u8>,
+    pub dynamic_range: Option<DynamicRange>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DynamicRange {
+    Sdr,
+    Pq,
+    Hlg,
+    Hdr10,
+    DolbyVision { profile: u8, level: Option<u8> },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AudioStreamInfo {
+    pub codec: Option<String>,
+    pub sample_rate: Option<u32>,
+    pub channels: Option<String>,
+    pub channel_count: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlaybackStats {
+    pub render_fps: Option<f64>,
+    pub decoder_dropped_frames: Option<u64>,
+    pub output_dropped_frames: Option<u64>,
+    pub video_bitrate: Option<u64>,
+    pub audio_bitrate: Option<u64>,
+    pub av_offset_seconds: Option<f64>,
+    pub buffer_seconds: Option<f64>,
+    pub buffer_bytes: Option<u64>,
+    pub input_bytes_per_second: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]

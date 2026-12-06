@@ -1,3 +1,4 @@
+mod diagnostics;
 mod renderer;
 mod software;
 
@@ -13,13 +14,14 @@ use std::{
 use libmpv2::{Error as MpvError, Mpv, events::Event, mpv_end_file_reason, mpv_error};
 use media_core::{
     playback::{
-        AudioGate, Backend, Buffer, Command, Mode, Options, Phase, PlaybackInfo, Player, Reporter,
-        StartupStage, StartupTrace, Status, SubtitleFile, Updates, VideoSync,
+        AudioGate, Backend, Command, Mode, Options, Phase, Player, Reporter, StartupStage,
+        StartupTrace, Status, SubtitleFile, Updates, VideoSync,
         stream::{PositionSample, Retry, StreamError, StreamEvent, StreamState},
     },
     source::{LocalTracks, MediaCandidate, Source, TrackVolume},
 };
 
+use diagnostics::{Measurements, playback_info};
 use renderer::Renderer;
 
 const FRAME_INTERVAL: Duration = Duration::from_millis(8);
@@ -315,6 +317,7 @@ fn run(
                 commands,
                 reporter,
                 &candidate,
+                referer.is_some(),
                 &mut subtitle,
                 position,
                 &mut geometry,
@@ -426,6 +429,7 @@ fn play_url(
     commands: &mpsc::Receiver<Command>,
     reporter: &Reporter,
     candidate: &MediaCandidate,
+    online: bool,
     subtitle: &mut SubtitlePlayback,
     start: Option<Duration>,
     geometry: &mut VideoGeometry,
@@ -458,6 +462,7 @@ fn play_url(
     let mut display_size = None;
     let mut rotation = 0;
     let mut info = None;
+    let mut measurements = Measurements::new(online);
     let mut poll_interval = FRAME_INTERVAL;
     while !reporter.is_closed() {
         match commands.recv_timeout(poll_interval) {
@@ -497,6 +502,10 @@ fn play_url(
                     _ => {}
                 }
                 stream.command(&command);
+                if matches!(command, Command::SeekTo { .. } | Command::Replay { .. }) {
+                    measurements.reset_render();
+                    next_status = Instant::now();
+                }
                 if matches!(
                     command,
                     Command::TogglePause
@@ -538,7 +547,11 @@ fn play_url(
                     reconfigured = true;
                 }
                 Event::AudioReconfig | Event::VideoReconfig => reconfigured = true,
-                Event::Seek => stream.observe(StreamEvent::Seeking),
+                Event::Seek => {
+                    stream.observe(StreamEvent::Seeking);
+                    measurements.reset_render();
+                    next_status = Instant::now();
+                }
                 Event::PlaybackRestart => stream.observe(StreamEvent::Restarted),
                 Event::EndFile(reason) => stream
                     .end(reason == mpv_end_file_reason::Stop)
@@ -554,9 +567,6 @@ fn play_url(
             rotation = mpv
                 .get_property::<i64>("video-out-params/rotate")
                 .unwrap_or_default();
-            if reconfigured || info.is_none() {
-                info = Some(Arc::new(playback_info(mpv, candidate, renderer.is_none())));
-            }
         }
         let mut frame = if let Some(renderer) = renderer {
             renderer
@@ -589,6 +599,9 @@ fn play_url(
                 return Err(error.to_string().into());
             }
         };
+        if stream.ready() && (reconfigured || info.is_none()) {
+            info = Some(Arc::new(playback_info(mpv, online.then_some(candidate))));
+        }
         let status_update = if stream.should_report(now >= next_status) {
             next_status = now + STATUS_INTERVAL;
             let (mut current, mut sample, observed_at) = read_status(mpv);
@@ -613,7 +626,16 @@ fn play_url(
                 current.supports_super_resolution = renderer.supports_super_resolution();
             }
             sample.seeking = mpv.get_property::<bool>("seeking").ok();
+            let not_seeking = sample.seeking == Some(false);
             stream.update_status(&mut current, sample, observed_at);
+            if let Some(info) = &info {
+                current.stats = measurements.read(
+                    mpv,
+                    observed_at,
+                    info,
+                    not_seeking && current.phase == Phase::Playing,
+                );
+            }
             (status != current).then(|| {
                 status = current;
                 status.clone()
@@ -628,6 +650,9 @@ fn play_url(
             } else {
                 StartupStage::AudioReady
             });
+        }
+        if frame.is_some() {
+            measurements.frame();
         }
         reporter.publish(status_update, frame);
     }
@@ -672,100 +697,6 @@ fn dimensions(mpv: &Mpv, width: &str, height: &str) -> Option<[u32; 2]> {
     let width = dimension(width)?;
     let height = dimension(height)?;
     (width > 0 && height > 0).then_some([width, height])
-}
-
-fn cdn_host(source: &str) -> Option<String> {
-    let source = if let Some(edl) = source.strip_prefix("edl://%") {
-        let (length, entries) = edl.split_once('%')?;
-        entries.get(..length.parse::<usize>().ok()?)?
-    } else {
-        source
-    };
-    let url = url::Url::parse(source).ok()?;
-    (url.scheme() == "https")
-        .then(|| url.host_str().map(str::to_owned))
-        .flatten()
-}
-
-#[cfg(test)]
-#[test]
-fn segmented_playback_reports_the_first_segments_cdn() {
-    let first = "https://first.example/a;b?signature=first";
-    let second = "https://second.example/video?signature=second";
-    let edl = format!("edl://%{}%{first};%{}%{second}", first.len(), second.len());
-    assert_eq!(cdn_host(&edl).as_deref(), Some("first.example"));
-}
-
-fn playback_info(mpv: &Mpv, media: &MediaCandidate, audio_only: bool) -> PlaybackInfo {
-    let count = mpv
-        .get_property::<i64>("track-list/count")
-        .unwrap_or_default()
-        .clamp(0, 64);
-    let tracks = (0..count)
-        .filter_map(|index| {
-            let track = |name| {
-                mpv.get_property::<String>(&format!("track-list/{index}/{name}"))
-                    .ok()
-                    .filter(|value| !value.is_empty())
-            };
-            let kind = match track("type")?.as_str() {
-                "audio" => "音频",
-                "video" => "视频",
-                _ => return None,
-            };
-            let external = mpv
-                .get_property::<bool>(&format!("track-list/{index}/external"))
-                .unwrap_or_default();
-            let fields = ["codec", "lang", "title"]
-                .into_iter()
-                .filter(|field| !external || *field != "title")
-                .filter_map(track)
-                .filter(|field| !field.contains("://"));
-            let selected = mpv
-                .get_property::<bool>(&format!("track-list/{index}/selected"))
-                .unwrap_or_default();
-            let name = fields.collect::<Vec<_>>().join(" · ");
-            Some(format!(
-                "{kind} #{}{}{}",
-                index + 1,
-                if selected { "（当前）" } else { "" },
-                if name.is_empty() {
-                    name
-                } else {
-                    format!(" · {name}")
-                },
-            ))
-        })
-        .collect();
-    PlaybackInfo {
-        resolution: dimensions(mpv, "video-params/w", "video-params/h"),
-        tracks,
-        hwdec: mpv
-            .get_property::<String>("hwdec-current")
-            .map(|mode| {
-                if mode == "no" {
-                    "软件解码".into()
-                } else {
-                    mode
-                }
-            })
-            .unwrap_or_else(|_| "未报告".into()),
-        sync: mpv.get_property("options/video-sync").ok(),
-        buffer: mpv
-            .get_property::<i64>("options/demuxer-max-bytes")
-            .ok()
-            .zip(mpv.get_property::<f64>("options/cache-secs").ok())
-            .map(|(bytes, seconds)| Buffer {
-                mib: (bytes / (1024 * 1024)) as u16,
-                seconds: seconds as u16,
-            }),
-        video_cdn: (!audio_only).then(|| cdn_host(&media.url)).flatten(),
-        audio_cdn: media
-            .audio
-            .as_deref()
-            .or_else(|| audio_only.then_some(media.url.as_str()))
-            .and_then(cdn_host),
-    }
 }
 
 fn control(
