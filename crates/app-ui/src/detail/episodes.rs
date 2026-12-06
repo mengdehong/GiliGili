@@ -985,7 +985,7 @@ impl DetailView {
                             self.palette,
                         )
                         .when(keyboard_focus && Some(tab) == selected, |chip| {
-                            chip.border_1().border_color(rgb(self.palette.accent))
+                            chip.bg(rgb(self.palette.accent).opacity(0.22))
                         })
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.select_sidebar_tab(tab, cx);

@@ -233,38 +233,20 @@ pub(super) fn reaction_count(
         .as_ref()
         .filter(|(old, _)| old == &current)
         .map_or(0., |(_, t)| 1. - t);
-    let color = muted.blend(accent.opacity(highlight));
-    let baseline = if count < 10_000 {
-        "0,000".to_owned()
-    } else {
-        current.clone()
-    };
     let count_slot = div()
-        .relative()
-        .overflow_hidden()
         .font_features(ui::tabular_numbers())
-        .text_color(color)
-        .child(div().opacity(0.).child(baseline));
+        .text_color(muted.blend(accent.opacity(highlight)));
     if let Some((old, t)) = transition.filter(|(old, _)| old != &current) {
+        let layer = |text| div().col_start(1).row_start(1).relative().child(text);
         count_slot
-            .child(
-                div()
-                    .absolute()
-                    .right_0()
-                    .top(px(-4. * t))
-                    .opacity(1. - t)
-                    .child(old),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .right_0()
-                    .top(px(4. * (1. - t)))
-                    .opacity(t)
-                    .child(current),
-            )
+            .grid()
+            .grid_cols_max_content(1)
+            .grid_rows_max_content(1)
+            .overflow_hidden()
+            .child(layer(old).top(px(-4. * t)).opacity(1. - t))
+            .child(layer(current).top(px(4. * (1. - t))).opacity(t))
     } else {
-        count_slot.child(div().absolute().inset_0().text_right().child(current))
+        count_slot.child(current)
     }
 }
 
