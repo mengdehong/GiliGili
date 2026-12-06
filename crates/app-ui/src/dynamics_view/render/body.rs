@@ -2,8 +2,8 @@ use std::{num::NonZeroU64, ops::Range, sync::LazyLock};
 
 use app_core::dynamics::{DynamicId, Post, Segment, Topic};
 use gpui_kit::{
-    App, Bounds, Context, HighlightStyle, InteractiveText, ObjectFit, StyledText, WeakEntity,
-    Window, canvas, div, point, prelude::*, px, rgb, size,
+    App, Bounds, Context, HighlightStyle, InteractiveText, ObjectFit, WeakEntity, Window, canvas,
+    div, point, prelude::*, px, rgb, size,
 };
 use regex::Regex;
 use url::Url;
@@ -14,7 +14,6 @@ use crate::{
     ui,
 };
 
-const SLOT: char = '\u{fffc}';
 const EMOJI_SIZE: gpui_kit::Pixels = px(20.);
 const EMOJI_PADDING: gpui_kit::Pixels = px(1.);
 
@@ -100,19 +99,11 @@ impl RenderOnce for BodyText {
             } = segment
                 && let Some(image) = ui::load_original_image(url, window, cx)
             {
-                text.push(SLOT);
+                text.push(ui::INLINE_OBJECT);
                 images.push((start, image));
-                let range = start..text.len();
                 if self.emote_hints {
-                    clickable.push((range.clone(), TextAction::Emoji(token.clone())));
+                    clickable.push((start..text.len(), TextAction::Emoji(token.clone())));
                 }
-                highlights.push((
-                    range,
-                    HighlightStyle {
-                        fade_out: Some(1.),
-                        ..Default::default()
-                    },
-                ));
                 continue;
             }
             if matches!(segment, Segment::Lottery { .. }) {
@@ -150,14 +141,14 @@ impl RenderOnce for BodyText {
         }
 
         let (ranges, actions): (Vec<_>, Vec<_>) = clickable.into_iter().unzip();
-        let styled = StyledText::new(text)
-            .with_highlights(highlights)
-            .with_inline_widths(
-                images
-                    .iter()
-                    .map(|(offset, _)| (*offset, emoji_width))
-                    .collect(),
-            );
+        let styled = ui::inline_text(
+            text,
+            highlights,
+            images
+                .iter()
+                .map(|(offset, _)| (*offset, emoji_width))
+                .collect(),
+        );
         let layout = styled.layout().clone();
         let view = self.view;
         let text = InteractiveText::new(format!("dynamic-body-{}", self.id.0), styled).on_click(
@@ -188,10 +179,10 @@ impl RenderOnce for BodyText {
                             let visible = layout.text();
                             let clip = window.content_mask().bounds;
                             for (offset, image) in images {
-                                let end = offset + SLOT.len_utf8();
+                                let end = offset + ui::INLINE_OBJECT.len_utf8();
                                 if visible
                                     .get(offset..end)
-                                    .is_none_or(|text| !text.starts_with(SLOT))
+                                    .is_none_or(|text| !text.starts_with(ui::INLINE_OBJECT))
                                 {
                                     continue;
                                 }

@@ -3,14 +3,16 @@ pub(crate) mod export;
 use std::{
     collections::HashSet,
     num::NonZeroU32,
+    ops::Range,
     sync::{Arc, LazyLock},
 };
 
 use gpui_kit::{
-    AnyElement, App, Asset, Div, ElementId, FontFeatures, FontWeight, Global, Hsla, ImageSource,
-    ListState, ObjectFit, Pixels, RenderImage, RenderOnce, ScrollEvent, ScrollHandle, Stateful,
-    Task, Window,
+    AnyElement, App, Asset, Div, ElementId, FontFeatures, FontWeight, Global, HighlightStyle, Hsla,
+    ImageSource, ListState, ObjectFit, Pixels, RenderImage, RenderOnce, ScrollEvent, ScrollHandle,
+    SharedString, Stateful, StyledText, Task, Window,
     assets::IconName,
+    combine_highlights,
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
@@ -41,6 +43,31 @@ pub(crate) mod tick_slider;
 pub(crate) use auth_gate::AuthGateEmptyState;
 pub(crate) use feed_cover::{begin_feed_cover_frame, feed_cover};
 pub use theme::Palette;
+
+pub(crate) const INLINE_OBJECT: char = '\u{fffc}';
+
+pub(crate) fn inline_text(
+    text: impl Into<SharedString>,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    widths: Vec<(usize, Pixels)>,
+) -> StyledText {
+    let styled = StyledText::new(text);
+    if widths.is_empty() {
+        return styled.with_highlights(highlights);
+    }
+    let hidden = widths.iter().map(|&(offset, _)| {
+        (
+            offset..offset + INLINE_OBJECT.len_utf8(),
+            HighlightStyle {
+                fade_out: Some(1.),
+                ..Default::default()
+            },
+        )
+    });
+    styled
+        .with_highlights(combine_highlights(highlights, hidden))
+        .with_inline_widths(widths)
+}
 
 pub(crate) fn abbreviated_count(count: u64) -> String {
     match count {

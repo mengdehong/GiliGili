@@ -2,9 +2,9 @@ use std::{cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc};
 
 use app_core::comments::{Emote, EmoteSize};
 use gpui_kit::{
-    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, HighlightStyle,
-    HitboxBehavior, InspectorElementId, IntoElement, LayoutId, Pixels, SharedString, StyledText,
-    Subscription, Window,
+    AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, HitboxBehavior,
+    InspectorElementId, IntoElement, LayoutId, Pixels, SharedString, StyledText, Subscription,
+    Window,
     base::{TextSelectionHandle, TextSelectionRegistration, TextSelectionRun},
     div, img, point,
     prelude::*,
@@ -15,7 +15,6 @@ use crate::ui::{self, Palette};
 
 use super::render::highlights;
 
-const SLOT: char = '\u{fffc}';
 const PADDING: Pixels = px(1.);
 
 struct Slot {
@@ -69,7 +68,7 @@ impl Message {
             };
             widths.push((slot.offset, slot.width()));
             slots.push(slot);
-            text.push(SLOT);
+            text.push(ui::INLINE_OBJECT);
             consumed = offset + emote.token.len();
         }
         text.push_str(&message[consumed..]);
@@ -130,25 +129,13 @@ impl Message {
         hints: bool,
         palette: Palette,
     ) -> AnyElement {
-        let mut styles = highlights(&self.text, tokens, palette.accent);
+        let styles = highlights(&self.text, tokens, palette.accent);
         if self.slots.is_empty() {
             return gpui_kit::base::SelectableText::new("comment-message", self.text)
                 .highlights(styles)
                 .into_any_element();
         }
-        styles.extend(self.slots.iter().map(|slot| {
-            (
-                slot.offset..slot.offset + SLOT.len_utf8(),
-                HighlightStyle {
-                    color: Some(transparent_black()),
-                    ..Default::default()
-                },
-            )
-        }));
-        styles.sort_unstable_by_key(|(range, _)| range.start);
-        let styled = StyledText::new(self.text.clone())
-            .with_highlights(styles)
-            .with_inline_widths(self.widths);
+        let styled = ui::inline_text(self.text.clone(), styles, self.widths);
         InlineText {
             text: self.text,
             slots: self.slots,
@@ -186,7 +173,7 @@ impl InlineText {
         {
             text.push_str(&self.text[start..slot.offset]);
             text.push_str(&slot.emote.token);
-            start = slot.offset + SLOT.len_utf8();
+            start = slot.offset + ui::INLINE_OBJECT.len_utf8();
         }
         text.push_str(&self.text[start..range.end]);
         text
@@ -194,7 +181,7 @@ impl InlineText {
 
     fn emote_bounds(&self, slot: &Slot) -> Option<Bounds<Pixels>> {
         let layout = self.styled.layout();
-        let end = layout.position_for_index(slot.offset + SLOT.len_utf8())?;
+        let end = layout.position_for_index(slot.offset + ui::INLINE_OBJECT.len_utf8())?;
         Some(Bounds::new(
             point(
                 end.x - slot.width() + PADDING,
