@@ -1,8 +1,8 @@
 pub(crate) mod export;
 
 use std::{
-    collections::HashSet,
-    num::NonZeroU32,
+    collections::HashMap,
+    num::{NonZeroU16, NonZeroU32},
     ops::Range,
     sync::{Arc, LazyLock},
 };
@@ -23,9 +23,10 @@ use gpui_kit::{
     prelude::*,
     px, rgb,
 };
-use smallvec::smallvec;
+use image::{DynamicImage, imageops::FilterType};
+use smallvec::{SmallVec, smallvec};
 
-use app_core::RequestError;
+use app_core::{CoverSize, RequestError};
 
 mod auth_gate;
 pub(crate) mod browse;
@@ -294,25 +295,84 @@ pub(crate) fn append_loading(cx: &App) -> Div {
 struct CoverImage;
 
 #[derive(Clone, Hash, PartialEq, Eq)]
-enum CoverSource {
-    Thumbnail(String),
-    Original(String),
+struct CoverSource {
+    url: Arc<str>,
+    variant: CoverVariant,
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum CoverVariant {
+    Thumbnail,
+    RelatedTile(CoverSize),
+    Original,
+}
+
+impl CoverVariant {
+    fn source(self, url: &str) -> CoverSource {
+        CoverSource {
+            url: url.into(),
+            variant: self,
+        }
+    }
 }
 
 #[derive(Default)]
-struct CoverAssets(HashSet<CoverSource>);
+struct CoverAssets(HashMap<Arc<str>, SmallVec<[CoverVariant; 1]>>);
 
 impl Global for CoverAssets {}
+
+impl CoverAssets {
+    fn image(source: &CoverSource, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+        let variants = cx
+            .default_global::<Self>()
+            .0
+            .entry(source.url.clone())
+            .or_default();
+        if !variants.contains(&source.variant) {
+            variants.push(source.variant);
+        }
+        window.use_asset::<CoverImage>(source, cx).flatten()
+    }
+
+    fn related_preview(
+        url: &Arc<str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Arc<RenderImage>> {
+        let variants = cx.global::<Self>().0.get(url)?.clone();
+        variants
+            .into_iter()
+            .filter_map(|variant| {
+                let CoverVariant::RelatedTile(size) = variant else {
+                    return None;
+                };
+                let source = CoverSource {
+                    url: url.clone(),
+                    variant,
+                };
+                let image = window.use_asset::<CoverImage>(&source, cx).flatten()?;
+                Some((size.width, image))
+            })
+            .max_by_key(|(width, _)| *width)
+            .map(|(_, image)| image)
+    }
+}
 
 pub(crate) fn clear_cover_assets(window: &mut Window, cx: &mut App) {
     feed_cover::clear(window, cx);
     if cx.has_global::<CoverAssets>() {
         let assets = cx.remove_global::<CoverAssets>();
-        for source in assets.0 {
-            if let Some(Some(image)) = cx.fetch_asset::<CoverImage>(&source) {
-                cx.drop_image(image, Some(window));
+        for (url, variants) in assets.0 {
+            for variant in variants {
+                let source = CoverSource {
+                    url: url.clone(),
+                    variant,
+                };
+                if let Some(Some(image)) = cx.fetch_asset::<CoverImage>(&source) {
+                    cx.drop_image(image, Some(window));
+                }
+                cx.remove_asset::<CoverImage>(&source);
             }
-            cx.remove_asset::<CoverImage>(&source);
         }
     }
     cx.refresh_windows();
@@ -328,17 +388,48 @@ impl Asset for CoverImage {
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         let app = crate::application(cx);
         async move {
-            let bytes = match source {
-                CoverSource::Thumbnail(url) => app.catalog().cover(&url),
-                CoverSource::Original(url) => app.catalog().original_cover(&url),
-            }
-            .ok()?;
-            Some(render_cover(image::load_from_memory(&bytes).ok()?))
+            let (bytes, size) = match source.variant {
+                CoverVariant::Thumbnail => (app.catalog().cover(&source.url), None),
+                CoverVariant::RelatedTile(size) => {
+                    (app.catalog().sized_cover(&source.url, size), Some(size))
+                }
+                CoverVariant::Original => (app.catalog().original_cover(&source.url), None),
+            };
+            let picture = image::load_from_memory(&bytes.ok()?).ok()?;
+            Some(render_cover(match size {
+                Some(size) => fit_cover(picture, size),
+                None => picture,
+            }))
         }
     }
 }
 
-fn render_cover(picture: image::DynamicImage) -> Arc<RenderImage> {
+fn fit_cover(picture: DynamicImage, size: CoverSize) -> DynamicImage {
+    let (width, height) = (picture.width(), picture.height());
+    let target_width = u32::from(size.width.get());
+    let target_height = u32::from(size.height.get());
+    if width <= target_width && height <= target_height {
+        return picture;
+    }
+    let scale = (f64::from(target_width) / f64::from(width))
+        .max(f64::from(target_height) / f64::from(height))
+        .min(1.);
+    let crop_width = ((f64::from(target_width) / scale).round() as u32).min(width);
+    let crop_height = ((f64::from(target_height) / scale).round() as u32).min(height);
+    let crop = picture.crop_imm(
+        (width - crop_width) / 2,
+        (height - crop_height) / 2,
+        crop_width,
+        crop_height,
+    );
+    if scale < 1. {
+        crop.resize_exact(target_width, target_height, FilterType::Triangle)
+    } else {
+        crop
+    }
+}
+
+fn render_cover(picture: DynamicImage) -> Arc<RenderImage> {
     let mut picture = picture.into_rgba8();
     for pixel in picture.pixels_mut() {
         pixel.0.swap(0, 2);
@@ -366,9 +457,39 @@ impl RenderOnce for CoverOutline {
 }
 
 pub(crate) fn video_cover(url: Option<&String>) -> Div {
-    cover(url, ObjectFit::Cover)
-        .relative()
-        .child(CoverOutline(COVER_RADIUS))
+    outline_cover(cover(url, ObjectFit::Cover))
+}
+
+pub(crate) fn related_cover(url: Option<&String>, warm_finished: bool, window: &Window) -> Div {
+    let width = px(96.);
+    let height = px(54.);
+    let scale = window.scale_factor();
+    let physical = |value: Pixels| {
+        NonZeroU16::new((f32::from(value) * scale).ceil() as u16).unwrap_or(NonZeroU16::MIN)
+    };
+    let variant = if warm_finished {
+        CoverVariant::Thumbnail
+    } else {
+        CoverVariant::RelatedTile(CoverSize {
+            width: physical(width),
+            height: physical(height),
+        })
+    };
+    div()
+        .w(width)
+        .h(height)
+        .flex_none()
+        .rounded_md()
+        .overflow_hidden()
+        .child(outline_cover(cover_image(
+            url.map(|url| variant.source(url)),
+            ObjectFit::Cover,
+            COVER_RADIUS,
+        )))
+}
+
+fn outline_cover(cover: Div) -> Div {
+    cover.relative().child(CoverOutline(COVER_RADIUS))
 }
 
 pub fn cover(url: Option<&String>, fit: ObjectFit) -> Div {
@@ -376,7 +497,21 @@ pub fn cover(url: Option<&String>, fit: ObjectFit) -> Div {
 }
 
 pub(crate) fn cover_with_radius(url: Option<&String>, fit: ObjectFit, radius: Pixels) -> Div {
-    cover_image(url.cloned().map(CoverSource::Thumbnail), fit, radius)
+    cover_image(
+        url.map(|url| CoverVariant::Thumbnail.source(url)),
+        fit,
+        radius,
+    )
+}
+
+pub(crate) fn player_cover(url: Option<&String>) -> Div {
+    Cover {
+        source: url.map(|url| CoverVariant::Thumbnail.source(url)),
+        fit: ObjectFit::Cover,
+        radius: COVER_RADIUS,
+        reuse_related: true,
+    }
+    .container()
 }
 
 pub(crate) fn load_original_image(
@@ -384,18 +519,16 @@ pub(crate) fn load_original_image(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
-    let source = CoverSource::Original(url.to_owned());
-    cx.default_global::<CoverAssets>().0.insert(source.clone());
-    window.use_asset::<CoverImage>(&source, cx).flatten()
+    CoverAssets::image(&CoverVariant::Original.source(url), window, cx)
 }
 
 pub(crate) fn original_image(url: &str, fit: ObjectFit) -> Div {
-    cover_image(Some(CoverSource::Original(url.to_owned())), fit, px(0.))
+    cover_image(Some(CoverVariant::Original.source(url)), fit, px(0.))
 }
 
 pub(crate) fn avatar(url: Option<&String>) -> Div {
     cover_image(
-        url.cloned().map(CoverSource::Thumbnail),
+        url.map(|url| CoverVariant::Thumbnail.source(url)),
         ObjectFit::Cover,
         px(64.),
     )
@@ -403,18 +536,20 @@ pub(crate) fn avatar(url: Option<&String>) -> Div {
 
 pub(crate) fn original_avatar(url: Option<&String>) -> Div {
     cover_image(
-        url.cloned().map(CoverSource::Original),
+        url.map(|url| CoverVariant::Original.source(url)),
         ObjectFit::Contain,
         px(64.),
     )
 }
 
 fn cover_image(source: Option<CoverSource>, fit: ObjectFit, radius: gpui_kit::Pixels) -> Div {
-    div().size_full().overflow_hidden().child(Cover {
+    Cover {
         source,
         fit,
         radius,
-    })
+        reuse_related: false,
+    }
+    .container()
 }
 
 #[derive(IntoElement)]
@@ -422,6 +557,13 @@ struct Cover {
     source: Option<CoverSource>,
     fit: ObjectFit,
     radius: gpui_kit::Pixels,
+    reuse_related: bool,
+}
+
+impl Cover {
+    fn container(self) -> Div {
+        div().size_full().overflow_hidden().child(self)
+    }
 }
 
 impl RenderOnce for Cover {
@@ -432,13 +574,14 @@ impl RenderOnce for Cover {
             .rounded(self.radius)
             .children(self.source.map(move |source| {
                 img(ImageSource::Custom(Arc::new(move |window, cx| {
-                    let assets = cx.default_global::<CoverAssets>();
-                    if !assets.0.contains(&source) {
-                        assets.0.insert(source.clone());
-                    }
-                    window
-                        .use_asset::<CoverImage>(&source, cx)
-                        .flatten()
+                    CoverAssets::image(&source, window, cx)
+                        .or_else(|| {
+                            if self.reuse_related {
+                                CoverAssets::related_preview(&source.url, window, cx)
+                            } else {
+                                None
+                            }
+                        })
                         .map(Ok)
                 })))
                 .size_full()

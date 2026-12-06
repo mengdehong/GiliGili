@@ -2435,7 +2435,7 @@ impl DetailView {
     fn player_cover_image(&self, cover: Option<&String>) -> Div {
         match &self.cached {
             Some(cached) => cache_cover(cached.cover.clone(), ObjectFit::Cover),
-            None => ui::cover(cover, ObjectFit::Cover),
+            None => ui::player_cover(cover),
         }
     }
 

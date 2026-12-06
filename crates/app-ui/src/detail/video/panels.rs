@@ -98,6 +98,7 @@ pub(super) struct Share {
 const SHARE_MENU_GAP: Pixels = px(6.);
 const FOLDER_MENU_GAP: Pixels = px(6.);
 const FOLDER_SEARCH_THRESHOLD: usize = 6;
+const MAX_FINISHED_RECOMMENDATIONS: usize = 3;
 
 impl Share {
     fn new(link: VideoLink) -> Self {
@@ -570,7 +571,8 @@ impl DetailView {
 
     pub(in crate::detail) fn playback_finished(&self, size: [f32; 2], cx: &Context<Self>) -> Div {
         let [width, height] = size;
-        let count = ((width - 40.) / 180.).floor().clamp(1., 3.) as usize;
+        let count =
+            (((width - 40.) / 180.).floor() as usize).clamp(1, MAX_FINISHED_RECOMMENDATIONS);
         let recommendations = match &self.tools.related {
             Some(Load::Ready(cards)) if !cards.is_empty() && height >= 210. => {
                 let card_width =
@@ -737,15 +739,11 @@ impl DetailView {
                     .when(selected == Some(index), |row| {
                         row.border_color(accent).bg(accent.opacity(0.12))
                     })
-                    .child(
-                        div()
-                            .w(px(96.))
-                            .h(px(54.))
-                            .flex_none()
-                            .rounded_md()
-                            .overflow_hidden()
-                            .child(ui::video_cover(card.cover.as_ref())),
-                    )
+                    .child(ui::related_cover(
+                        card.cover.as_ref(),
+                        index < MAX_FINISHED_RECOMMENDATIONS,
+                        window,
+                    ))
                     .child(
                         div()
                             .flex()

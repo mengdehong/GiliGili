@@ -6,14 +6,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::{fit_cover, render_cover};
 use app_core::CoverSize;
 use gpui_kit::{
     App, Div, EntityId, Global, ObjectFit, RenderImage, RenderOnce, Task, Window, WindowId, canvas,
     component::ActiveTheme, div, prelude::*,
 };
-use image::{DynamicImage, imageops::FilterType};
-
-use super::render_cover;
 
 const CACHE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_LOADS: usize = 16;
@@ -286,34 +284,10 @@ impl RenderOnce for FeedCover {
     }
 }
 
-fn fit_cover(picture: DynamicImage, size: CoverSize) -> DynamicImage {
-    let (width, height) = (picture.width(), picture.height());
-    let target_width = u32::from(size.width.get());
-    let target_height = u32::from(size.height.get());
-    if width <= target_width && height <= target_height {
-        return picture;
-    }
-    let scale = (f64::from(target_width) / f64::from(width))
-        .max(f64::from(target_height) / f64::from(height))
-        .min(1.);
-    let crop_width = ((f64::from(target_width) / scale).round() as u32).min(width);
-    let crop_height = ((f64::from(target_height) / scale).round() as u32).min(height);
-    let crop = picture.crop_imm(
-        (width - crop_width) / 2,
-        (height - crop_height) / 2,
-        crop_width,
-        crop_height,
-    );
-    if scale < 1. {
-        crop.resize_exact(target_width, target_height, FilterType::Triangle)
-    } else {
-        crop
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::DynamicImage;
 
     #[test]
     fn feed_cover_profiles_use_display_scale() {
