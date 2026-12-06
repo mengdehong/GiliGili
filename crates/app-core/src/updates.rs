@@ -28,6 +28,7 @@ pub struct Package {
 
 pub struct Release {
     pub version: Version,
+    pub notes_url: Url,
     pub package: Option<Package>,
 }
 
@@ -37,9 +38,20 @@ pub enum Check {
     Available(Release),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadProgress {
+    Downloading { received: u64 },
+    Verifying,
+}
+
 pub trait Updates {
     fn latest_release(&self, package: Option<PackageKind>) -> Result<Option<Release>, String>;
-    fn download_update(&self, package: &Package, output: &mut dyn Write) -> Result<(), String>;
+    fn download_update(
+        &self,
+        package: &Package,
+        output: &mut dyn Write,
+        progress: &mut dyn FnMut(DownloadProgress),
+    ) -> Result<(), String>;
 }
 
 pub fn check_update(
@@ -73,11 +85,17 @@ mod tests {
             self.requested.set(true);
             Ok(Some(Release {
                 version: Version::new(1, 0, 0),
+                notes_url: Url::parse("https://example.com/releases/1.0.0").unwrap(),
                 package: None,
             }))
         }
 
-        fn download_update(&self, _: &Package, _: &mut dyn Write) -> Result<(), String> {
+        fn download_update(
+            &self,
+            _: &Package,
+            _: &mut dyn Write,
+            _: &mut dyn FnMut(DownloadProgress),
+        ) -> Result<(), String> {
             unreachable!()
         }
     }

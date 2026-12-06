@@ -933,12 +933,8 @@ impl MainView {
                     .on_click(|_, window, cx| crate::desktop::register_link_protocol(window, cx))
                     .into_any_element(),
             ),
-            custom_row(
-                Card::Updates,
-                "检查更新",
-                Some(self.update_description(cx)),
-                self.update_controls(cx).into_any_element(),
-            ),
+            matches(Card::Updates, "检查更新")
+                .then(|| (Card::Updates, self.update_card(cx).id("app-update-card"))),
             matches(Card::Diagnostics, LOG_TITLE)
                 .then(|| (Card::Diagnostics, self.log_row(cx).id(LOG_TITLE))),
             row(
