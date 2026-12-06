@@ -266,6 +266,13 @@ fn run(
             VideoSync::Desync => "desync",
         };
         init.set_property("video-sync", sync)?;
+        #[cfg(target_os = "macos")]
+        if !audio_only {
+            init.set_option(
+                "gpu-dumb-mode",
+                renderer::macos_render_mode(output.super_resolution),
+            )?;
+        }
         let size = format!("{}MiB", output.buffer.mib);
         init.set_option("demuxer-max-bytes", size.as_str())?;
         init.set_option(

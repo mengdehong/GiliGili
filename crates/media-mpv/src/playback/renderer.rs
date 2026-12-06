@@ -104,6 +104,10 @@ impl<'mpv> Renderer<'mpv> {
     pub fn set_super_resolution(&mut self, _mode: SuperResolution) -> Result<(), String> {
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if let Output::Gpu(renderer) = &mut self.output {
+            #[cfg(target_os = "macos")]
+            self.mpv
+                .set_property("options/gpu-dumb-mode", macos_render_mode(_mode))
+                .map_err(|error| error.to_string())?;
             return renderer.set_super_resolution(_mode);
         }
         Ok(())
@@ -177,6 +181,14 @@ impl<'mpv> Renderer<'mpv> {
             }
             Output::Software(_) => Err("视频画面不可用".into()),
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn macos_render_mode(super_resolution: SuperResolution) -> &'static str {
+    match super_resolution {
+        SuperResolution::Off => "yes",
+        SuperResolution::Efficiency | SuperResolution::Quality => "auto",
     }
 }
 
