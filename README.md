@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./logo.svg" alt="GiliGili logo" width="128">
+</p>
+
 # GiliGili
 
 GiliGili 是一个用 Rust 和 GPUI 构建的第三方哔哩哔哩桌面客户端，支持 macOS、Windows 和 Linux。
