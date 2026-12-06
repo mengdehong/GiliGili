@@ -65,6 +65,7 @@ pub(super) struct VideoTools {
     error: Option<String>,
     related: Option<Load<Vec<crate::VideoCard>>>,
     related_request: Option<Task<()>>,
+    finished_recommendations_warmed: bool,
     actions: ActionState,
 }
 

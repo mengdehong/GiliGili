@@ -779,7 +779,11 @@ impl CommentsView {
                     .flex_none()
                     .rounded_full()
                     .overflow_hidden()
-                    .child(ui::avatar(row.author.avatar.as_ref())),
+                    .child(ui::comment_avatar(
+                        row.author.avatar.as_ref(),
+                        px(avatar),
+                        window,
+                    )),
             );
         let name = match author {
             Some(uid) => self

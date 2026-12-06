@@ -306,6 +306,7 @@ struct CoverSource {
 enum CoverVariant {
     Thumbnail,
     RelatedTile(CoverSize),
+    CommentAvatar(CoverSize),
     Original,
 }
 
@@ -324,19 +325,7 @@ struct CoverAssets(HashMap<Arc<str>, SmallVec<[CoverVariant; 1]>>);
 impl Global for CoverAssets {}
 
 impl CoverAssets {
-    fn image(source: &CoverSource, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
-        if matches!(source.variant, CoverVariant::RelatedTile(_))
-            && cx
-                .try_global::<Self>()
-                .and_then(|assets| assets.0.get(&source.url))
-                .is_some_and(|variants| variants.contains(&CoverVariant::Thumbnail))
-            && let Some(Some(image)) = cx.fetch_asset::<CoverImage>(&CoverSource {
-                url: source.url.clone(),
-                variant: CoverVariant::Thumbnail,
-            })
-        {
-            return Some(image);
-        }
+    fn track(source: &CoverSource, cx: &mut App) {
         let variants = cx
             .default_global::<Self>()
             .0
@@ -345,6 +334,10 @@ impl CoverAssets {
         if !variants.contains(&source.variant) {
             variants.push(source.variant);
         }
+    }
+
+    fn image(source: &CoverSource, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+        Self::track(source, cx);
         window.use_asset::<CoverImage>(source, cx).flatten()
     }
 
@@ -403,18 +396,19 @@ impl Asset for CoverImage {
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         let app = crate::application(cx);
         async move {
-            let (bytes, size) = match source.variant {
-                CoverVariant::Thumbnail => (app.catalog().cover(&source.url), None),
-                CoverVariant::RelatedTile(size) => {
-                    (app.catalog().sized_cover(&source.url, size), Some(size))
-                }
-                CoverVariant::Original => (app.catalog().original_cover(&source.url), None),
-            };
-            let picture = image::load_from_memory(&bytes.ok()?).ok()?;
-            Some(render_cover(match size {
-                Some(size) => fit_cover(picture, size),
-                None => picture,
-            }))
+            let catalog = app.catalog();
+            let decode =
+                |result: Result<Vec<u8>, RequestError>| image::load_from_memory(&result.ok()?).ok();
+            let picture = match source.variant {
+                CoverVariant::Thumbnail => decode(catalog.cover(&source.url)),
+                CoverVariant::RelatedTile(size) => decode(catalog.sized_cover(&source.url, size))
+                    .map(|picture| fit_cover(picture, size)),
+                CoverVariant::CommentAvatar(size) => decode(catalog.sized_cover(&source.url, size))
+                    .or_else(|| decode(catalog.original_cover(&source.url)))
+                    .map(|picture| fit_cover(picture, size)),
+                CoverVariant::Original => decode(catalog.original_cover(&source.url)),
+            }?;
+            Some(render_cover(picture))
         }
     }
 }
@@ -479,28 +473,37 @@ pub(crate) fn finished_recommendation_cover(url: Option<&String>) -> Div {
     outline_cover(cover_with_related_preview(url, CoverVariant::Thumbnail))
 }
 
-pub(crate) fn related_cover(url: Option<&String>, warm_finished: bool, window: &Window) -> Div {
+pub(crate) fn warm_finished_recommendation_cover(url: &str, cx: &mut App) {
+    let source = CoverVariant::Thumbnail.source(url);
+    CoverAssets::track(&source, cx);
+    cx.fetch_asset::<CoverImage>(&source);
+}
+
+pub(crate) fn related_cover(url: Option<&String>, window: &Window) -> Div {
     let width = px(96.);
     let height = px(54.);
-    let scale = window.scale_factor();
-    let physical = |value: Pixels| {
-        NonZeroU16::new((f32::from(value) * scale).ceil() as u16).unwrap_or(NonZeroU16::MIN)
-    };
-    let variant = if warm_finished {
-        CoverVariant::Thumbnail
-    } else {
-        CoverVariant::RelatedTile(CoverSize {
-            width: physical(width),
-            height: physical(height),
-        })
-    };
+    let size = cover_size(width, height, window.scale_factor());
     div()
         .w(width)
         .h(height)
         .flex_none()
         .rounded_md()
         .overflow_hidden()
-        .child(outline_cover(cover_with_related_preview(url, variant)))
+        .child(outline_cover(cover_image(
+            url.map(|url| CoverVariant::RelatedTile(size).source(url)),
+            ObjectFit::Cover,
+            COVER_RADIUS,
+        )))
+}
+
+fn cover_size(width: Pixels, height: Pixels, scale: f32) -> CoverSize {
+    let physical = |value: Pixels| {
+        NonZeroU16::new((f32::from(value) * scale).ceil() as u16).unwrap_or(NonZeroU16::MIN)
+    };
+    CoverSize {
+        width: physical(width),
+        height: physical(height),
+    }
 }
 
 fn outline_cover(cover: Div) -> Div {
@@ -548,6 +551,15 @@ pub(crate) fn original_image(url: &str, fit: ObjectFit) -> Div {
 pub(crate) fn avatar(url: Option<&String>) -> Div {
     cover_image(
         url.map(|url| CoverVariant::Thumbnail.source(url)),
+        ObjectFit::Cover,
+        px(64.),
+    )
+}
+
+pub(crate) fn comment_avatar(url: Option<&String>, diameter: Pixels, window: &Window) -> Div {
+    let size = cover_size(diameter, diameter, window.scale_factor());
+    cover_image(
+        url.map(|url| CoverVariant::CommentAvatar(size).source(url)),
         ObjectFit::Cover,
         px(64.),
     )
@@ -790,4 +802,23 @@ pub(crate) fn after_next_draw(
     callback: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
     window.on_next_frame(move |window, _| window.on_next_frame(callback));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comment_avatar_decode_bounds_follow_display_scale() {
+        let root = cover_size(px(32.), px(32.), 2.);
+        assert_eq!((root.width.get(), root.height.get()), (64, 64));
+        let reply = cover_size(px(24.), px(24.), 2.);
+        assert_eq!((reply.width.get(), reply.height.get()), (48, 48));
+        let fractional = cover_size(px(24.), px(24.), 1.3);
+        assert_eq!((fractional.width.get(), fractional.height.get()), (32, 32));
+
+        let image = fit_cover(DynamicImage::new_rgba8(512, 512), root);
+        assert_eq!((image.width(), image.height()), (64, 64));
+        assert_eq!(19 * image.as_bytes().len(), 311_296);
+    }
 }

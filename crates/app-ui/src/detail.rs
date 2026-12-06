@@ -590,6 +590,7 @@ impl DetailView {
             cx.new(|cx| chrome::ControlStrip::new(owner, true, &slider, &progress_focus, cx));
         let slider_events = cx.subscribe_in(&slider, window, |view, _, event, window, cx| {
             view.scrub(event, cx);
+            view.warm_finished_recommendations(cx);
             view.sync_progress(true, window, cx);
             if matches!(event, SliderEvent::Release(SliderValue::Single(_)))
                 && !window.last_input_was_keyboard()
@@ -1297,7 +1298,24 @@ impl DetailView {
     }
 
     pub fn set_related_filters(&mut self, filters: &Filters) {
+        let previous = &self.related_filters;
+        let changed = previous.apply_to_related != filters.apply_to_related
+            || (filters.apply_to_related
+                && (previous.titles != filters.titles
+                    || previous
+                        .title_pattern
+                        .as_ref()
+                        .map(|pattern| pattern.as_str())
+                        != filters
+                            .title_pattern
+                            .as_ref()
+                            .map(|pattern| pattern.as_str())
+                    || previous.min_seconds != filters.min_seconds
+                    || previous.min_views != filters.min_views));
         self.related_filters = filters.clone();
+        if changed {
+            self.reset_related_videos();
+        }
     }
 
     pub(crate) fn has_buffered_player(&self) -> bool {
@@ -1702,6 +1720,7 @@ impl DetailView {
         } else {
             self.update_segments();
         }
+        self.warm_finished_recommendations(cx);
         let behavior = self.end_behavior();
         if finished
             && !branching
@@ -2012,6 +2031,7 @@ impl Render for DetailView {
         if !self.starting_video(cx) || self.sidebar_tab == Some(SidebarTab::Recommendations) {
             self.ensure_related_videos(cx);
         }
+        self.warm_finished_recommendations(cx);
         let fullscreen = self.is_player_fullscreen(window);
         self.sync_online_viewers(window.visibility().is_visible(), cx);
         let root = div()
