@@ -1,13 +1,17 @@
-use std::num::{NonZeroU32, NonZeroU64};
+use std::{
+    num::{NonZeroU32, NonZeroU64},
+    time::Duration,
+};
 
 use app_core::{
     article::ArticleSource,
     search::{
         ArticleRegion, Category, ContentSort, Filters, PublishedRange, Search, SearchDefault,
-        SearchDefaultAction, SearchItem, SearchPage, UserKind, UserSort, VideoDuration,
-        VideoRegion,
+        SearchDefaultAction, SearchItem, SearchPage, SearchVideo, UserKind, UserSort,
+        VideoDuration, VideoRegion,
     },
 };
+use chrono::DateTime;
 
 use serde::{
     Deserialize,
@@ -460,6 +464,8 @@ enum Entry {
         title: Option<String>,
         author: Option<String>,
         duration: Option<String>,
+        play: Option<u64>,
+        pubdate: Option<i64>,
         pic: Option<String>,
         mid: Option<u64>,
     },
@@ -510,19 +516,31 @@ impl Entry {
                 title,
                 author,
                 duration,
+                play,
+                pubdate,
                 pic,
                 mid,
-            } => (
-                LinkTarget::Video(VideoLink {
-                    id: VideoId::Bv(Bvid::parse(bvid.as_deref()?)?),
-                    part: None,
-                    start: None,
-                }),
-                title,
-                [author, duration],
-                pic.as_deref().and_then(search_cover),
-                mid.and_then(NonZeroU64::new),
-            ),
+            } => {
+                return Some(SearchItem {
+                    target: LinkTarget::Video(VideoLink {
+                        id: VideoId::Bv(Bvid::parse(bvid.as_deref()?)?),
+                        part: None,
+                        start: None,
+                    }),
+                    title: nonempty(title.as_deref()?)?,
+                    subtitle: String::new(),
+                    video: Some(SearchVideo {
+                        author: author.as_deref().and_then(nonempty),
+                        duration: duration.as_deref().and_then(search_duration),
+                        views: play,
+                        published: pubdate
+                            .filter(|&timestamp| timestamp > 0)
+                            .and_then(|timestamp| DateTime::from_timestamp(timestamp, 0)),
+                    }),
+                    cover: pic.as_deref().and_then(search_cover),
+                    uid: mid.and_then(NonZeroU64::new),
+                });
+            }
             Self::Season {
                 season_id,
                 title,
@@ -598,12 +616,9 @@ impl Entry {
             ),
             Self::Ignored => return None,
         };
-        let author = matches!(target, LinkTarget::Video(_))
-            .then(|| subtitle[0].as_deref().and_then(nonempty))
-            .flatten();
         Some(SearchItem {
             target,
-            author,
+            video: None,
             title: nonempty(title.as_deref()?)?,
             subtitle: subtitle
                 .iter()
@@ -615,6 +630,34 @@ impl Entry {
             uid,
         })
     }
+}
+
+fn search_duration(value: &str) -> Option<Duration> {
+    fn number(part: &str) -> Option<u64> {
+        part.bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| part.parse().ok())
+            .flatten()
+    }
+
+    let (minutes, seconds) = value.trim().rsplit_once(':')?;
+    let seconds = number(seconds)?;
+    if seconds >= 60 {
+        return None;
+    }
+    let minutes = match minutes.split_once(':') {
+        Some((hours, minutes)) => {
+            let minutes = number(minutes)?;
+            if minutes >= 60 {
+                return None;
+            }
+            number(hours)?.checked_mul(60)?.checked_add(minutes)?
+        }
+        None => number(minutes)?,
+    };
+    Some(Duration::from_secs(
+        minutes.checked_mul(60)?.checked_add(seconds)?,
+    ))
 }
 
 fn search_cover(url: &str) -> Option<String> {
@@ -742,6 +785,38 @@ fn entity(name: &str) -> Option<char> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_results_keep_metadata_separate_from_display_text() {
+        let entry: Entry = serde_json::from_str(
+            r#"{"type":"video","bvid":"BV1xx411c7mD","title":"<em>杜比</em>","author":"影迷","duration":"48:4","play":84000,"pubdate":1754006400}"#,
+        )
+        .unwrap();
+        let item = entry.into_item().unwrap();
+        let video = item.video.unwrap();
+        assert_eq!(item.title, "杜比");
+        assert_eq!(video.author.as_deref(), Some("影迷"));
+        assert_eq!(video.duration, Some(Duration::from_secs(2884)));
+        assert_eq!(video.views, Some(84000));
+        assert_eq!(video.published.unwrap().timestamp(), 1754006400);
+    }
+
+    #[test]
+    fn search_duration_accepts_long_minutes_and_rejects_invalid_parts() {
+        for (value, seconds) in [("04:20", 260), ("68:29", 4109), ("1:08:29", 4109)] {
+            assert_eq!(search_duration(value), Some(Duration::from_secs(seconds)));
+        }
+        for value in [
+            "",
+            "10",
+            "48:60",
+            "1:68:29",
+            "1:+3",
+            "18446744073709551615:01",
+        ] {
+            assert_eq!(search_duration(value), None);
+        }
+    }
 
     fn default_candidate(input: &str) -> Option<SearchDefault> {
         decode::<DefaultWord>(serde_json::from_str(input).unwrap())

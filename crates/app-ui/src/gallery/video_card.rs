@@ -45,11 +45,12 @@ impl VideoCreator {
 
 type PlayCard = dyn Fn(&ClickEvent, &mut Window, &mut App);
 
+#[derive(Clone)]
 pub(crate) struct VideoCardMenu {
     link: VideoLink,
     anchor: Option<CommentAnchor>,
     play: Option<Rc<PlayCard>>,
-    watch_later_item: Option<Box<dyn Fn() -> PopupMenuItem>>,
+    watch_later_item: Option<Rc<dyn Fn() -> PopupMenuItem>>,
     creator: Option<VideoCreator>,
     cover: Option<VideoCover>,
 }
@@ -97,7 +98,7 @@ impl VideoCardMenu {
     }
 
     pub(crate) fn watch_later_item(mut self, item: impl Fn() -> PopupMenuItem + 'static) -> Self {
-        self.watch_later_item = Some(Box::new(item));
+        self.watch_later_item = Some(Rc::new(item));
         self
     }
 
@@ -117,63 +118,64 @@ impl VideoCardMenu {
             return card.context_menu(extra).into_any_element();
         };
         let card = VideoCover::bind(card, video.cover.clone());
-        card.context_menu(move |menu, window, cx| {
-            let menu = if let Some(play) = &video.play {
-                let play = play.clone();
-                menu.item(
-                    PopupMenuItem::new("播放").on_click(move |event, window, cx| {
-                        play(event, window, cx);
-                    }),
-                )
-            } else {
-                menu.menu(
-                    "播放",
-                    Box::new(VideoCardAction::Play(video.link.clone(), video.anchor)),
-                )
-            };
-            let link = video.link.to_url().to_string();
-            let revision = AccountChanges::revision(cx, Purpose::Main);
-            let menu = if let Some(item) = &video.watch_later_item {
-                menu.item(item())
-            } else {
-                menu.menu(
-                    "加入稍后再看",
-                    Box::new(VideoCardAction::Write(
-                        VideoCardWrite::WatchLater(video.link.id.clone()),
-                        revision,
-                    )),
-                )
-            };
-            let menu = menu
-                .menu(
-                    "收藏",
-                    Box::new(VideoCardAction::Write(
-                        VideoCardWrite::Favorite(video.link.id.clone()),
-                        revision,
-                    )),
-                )
-                .item(
-                    PopupMenuItem::new("复制链接").on_click(move |_, window, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                        window.push_notification("已复制视频链接", cx);
-                    }),
-                )
-                .menu(
-                    "本地屏蔽 UP 主",
-                    Box::new(VideoCardAction::Block(
-                        video.link.id.clone(),
-                        video.creator.clone(),
-                    )),
-                );
-            let menu = if let Some(cover) = &video.cover {
-                menu.separator()
-                    .menu("查看封面", Box::new(CoverActivation::Open(cover.clone())))
-            } else {
-                menu
-            };
-            extra(menu, window, cx)
-        })
-        .into_any_element()
+        card.context_menu(move |menu, window, cx| extra(video.items(menu, cx), window, cx))
+            .into_any_element()
+    }
+
+    pub(crate) fn items(&self, menu: PopupMenu, cx: &App) -> PopupMenu {
+        let menu = if let Some(play) = &self.play {
+            let play = play.clone();
+            menu.item(
+                PopupMenuItem::new("播放").on_click(move |event, window, cx| {
+                    play(event, window, cx);
+                }),
+            )
+        } else {
+            menu.menu(
+                "播放",
+                Box::new(VideoCardAction::Play(self.link.clone(), self.anchor)),
+            )
+        };
+        let link = self.link.to_url().to_string();
+        let revision = AccountChanges::revision(cx, Purpose::Main);
+        let menu = if let Some(item) = &self.watch_later_item {
+            menu.item(item())
+        } else {
+            menu.menu(
+                "加入稍后再看",
+                Box::new(VideoCardAction::Write(
+                    VideoCardWrite::WatchLater(self.link.id.clone()),
+                    revision,
+                )),
+            )
+        };
+        let menu = menu
+            .menu(
+                "收藏",
+                Box::new(VideoCardAction::Write(
+                    VideoCardWrite::Favorite(self.link.id.clone()),
+                    revision,
+                )),
+            )
+            .item(
+                PopupMenuItem::new("复制链接").on_click(move |_, window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                    window.push_notification("已复制视频链接", cx);
+                }),
+            )
+            .menu(
+                "本地屏蔽 UP 主",
+                Box::new(VideoCardAction::Block(
+                    self.link.id.clone(),
+                    self.creator.clone(),
+                )),
+            );
+        if let Some(cover) = &self.cover {
+            menu.separator()
+                .menu("查看封面", Box::new(CoverActivation::Open(cover.clone())))
+        } else {
+            menu
+        }
     }
 }
 

@@ -1,8 +1,8 @@
 use std::cell::Cell;
 
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Pixels, Rems, RenderOnce, ScrollHandle, SharedString,
-    Window,
+    AnyElement, App, ClickEvent, ElementId, Pixels, Rems, RenderOnce, Rgba, ScrollHandle,
+    SharedString, Window,
     assets::IconName,
     base::{Tab, Tabs},
     component::{
@@ -18,7 +18,7 @@ use gpui_kit::{
 use super::Palette;
 
 const ROW_HEIGHT: Rems = rems(32. / 14.);
-const CONTROL_HEIGHT: Rems = rems(2.);
+pub(crate) const CONTROL_HEIGHT: Rems = rems(2.);
 const SCROLL_ARROW_WIDTH: Rems = rems(1.25);
 
 pub(crate) enum SubTabAlignment {
@@ -225,12 +225,22 @@ pub(crate) fn filter_select(
     palette: Palette,
     cx: &App,
 ) -> Button {
-    let active = selection.active();
+    filter_button(id, selection.active(), palette, cx)
+        .label(selection.label())
+        .dropdown_caret(true)
+}
+
+pub(crate) fn filter_button(
+    id: impl Into<ElementId>,
+    active: bool,
+    palette: Palette,
+    cx: &App,
+) -> Button {
     let accent = rgb(palette.accent);
     let fill = if active {
         accent.opacity(0.15)
     } else {
-        rgb(palette.hover).opacity(0.6)
+        filter_fill(palette)
     };
     let colors = if active {
         ButtonCustomVariant::new(cx)
@@ -240,11 +250,7 @@ pub(crate) fn filter_select(
     } else {
         ghost_colors(palette.muted, palette, cx)
     };
-    toolbar_button(id)
-        .custom(colors)
-        .bg(fill)
-        .label(selection.label())
-        .dropdown_caret(true)
+    toolbar_button(id).custom(colors).bg(fill)
 }
 
 pub(crate) fn sort_select(
@@ -272,7 +278,11 @@ fn toolbar_button(id: impl Into<ElementId>) -> Button {
     Button::new(id).small().h(CONTROL_HEIGHT).cursor_pointer()
 }
 
-fn ghost_colors(foreground: u32, palette: Palette, cx: &App) -> ButtonCustomVariant {
+pub(crate) fn filter_fill(palette: Palette) -> Rgba {
+    rgb(palette.hover).opacity(0.6)
+}
+
+pub(crate) fn ghost_colors(foreground: u32, palette: Palette, cx: &App) -> ButtonCustomVariant {
     ButtonCustomVariant::new(cx)
         .foreground(rgb(foreground).into())
         .hover_foreground(rgb(palette.ink).into())

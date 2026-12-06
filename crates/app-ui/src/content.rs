@@ -1,6 +1,5 @@
 use std::rc::{Rc, Weak};
 
-use app_core::list::ListAction;
 mod feed;
 mod grid;
 mod resize;
@@ -13,10 +12,7 @@ use resize::BrowsePane;
 
 use gpui_kit::{
     App, ClipboardItem, Context, Div, ScrollEvent, Window,
-    component::{
-        button::Button,
-        menu::{PopupMenu, PopupMenuItem},
-    },
+    component::menu::{PopupMenu, PopupMenuItem},
     div,
     prelude::*,
     px, rems, rgb,
@@ -78,22 +74,6 @@ pub(crate) fn copy_link_menu(
 pub(crate) enum PaginationTrigger {
     AtBottom,
     HalfViewportBeforeBottom,
-}
-
-pub(crate) fn list_playback_buttons<T: 'static>(
-    reverse: bool,
-    on_click: impl Fn(&mut T, ListAction, &mut Window, &mut Context<T>) + Copy + 'static,
-    cx: &Context<T>,
-) -> [Button; 3] {
-    [
-        (ListAction::All, "list-play-all", "播放全部"),
-        (ListAction::Continue, "list-continue", "继续播放"),
-        (ListAction::Reverse, "list-reverse", "倒序播放"),
-    ]
-    .map(|(action, id, label)| {
-        ui::button(id, label, reverse && action == ListAction::Reverse)
-            .on_click(cx.listener(move |view, _, window, cx| on_click(view, action, window, cx)))
-    })
 }
 
 impl MainView {

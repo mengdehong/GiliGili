@@ -21,8 +21,13 @@ use gpui_kit::{
 
 use super::{Palette, scroll_area};
 
-pub(crate) fn titlebar_search_input(state: &Entity<InputState>, scale: f32) -> Input {
-    Styled::h(Input::new(state), px(36. * scale))
+pub(crate) fn titlebar_search_input(
+    state: &Entity<InputState>,
+    scale: f32,
+    palette: Palette,
+) -> Input {
+    Styled::h(Input::new(state).small(), px(28. * scale))
+        .border_color(rgb(palette.input).opacity(0.55))
         .text_size(px(14. * scale))
         .line_height(px(20. * scale))
         .cleanable(true)

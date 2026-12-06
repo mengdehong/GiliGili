@@ -1,16 +1,15 @@
 use chrono::{Local, NaiveDate};
 
 use gpui_kit::{
-    App, Context, Entity, SharedString, Subscription, Window,
+    Anchor, App, Context, Entity, Subscription, Window,
     component::{
-        IndexPath,
+        Sizable,
+        calendar::Date,
         date_picker::{DatePicker, DatePickerEvent, DatePickerState},
-        searchable_list::SearchableListItem,
-        select::{Select, SelectEvent, SelectState},
+        menu::{DropdownMenu, PopupMenuItem},
     },
-    div,
     prelude::*,
-    rems,
+    px,
 };
 
 use app_core::search::UserSort as UserSortOrder;
@@ -19,7 +18,7 @@ use app_core::search::{
     VideoRegion,
 };
 
-use crate::ui::browse::FilterBar;
+use crate::ui::browse::{FilterBar, FilterSelection, filter_select, reset_filters};
 
 use super::SearchView;
 
@@ -37,23 +36,6 @@ enum Choice {
 }
 
 type Choices = &'static [(&'static str, Choice)];
-type Picker = SelectState<Vec<FilterOption>>;
-
-#[derive(Clone, Copy)]
-struct FilterOption(&'static str, Choice);
-
-impl SearchableListItem for FilterOption {
-    type Value = Choice;
-
-    fn title(&self) -> SharedString {
-        self.0.into()
-    }
-
-    fn value(&self) -> &Choice {
-        &self.1
-    }
-}
-
 use Choice::*;
 
 const FILTERS: &[(Category, &str, Choices)] = &[
@@ -169,78 +151,67 @@ const FILTERS: &[(Category, &str, Choices)] = &[
 ];
 
 pub(super) struct SearchFilters {
-    pickers: Vec<Entity<Picker>>,
+    selected: [Choice; FILTERS.len()],
     dates: Entity<DatePickerState>,
-    _subscriptions: Vec<Subscription>,
+    _dates_subscription: Subscription,
 }
 
 impl SearchFilters {
     pub(super) fn new(window: &mut Window, cx: &mut Context<SearchView>) -> Self {
-        let mut subscriptions = Vec::new();
-        let pickers = FILTERS
-            .iter()
-            .map(|(_, _, choices)| {
-                let picker = cx.new(|cx| {
-                    Picker::new(
-                        choices
-                            .iter()
-                            .map(|&(title, choice)| FilterOption(title, choice))
-                            .collect(),
-                        Some(IndexPath::default()),
-                        window,
-                        cx,
-                    )
-                });
-                subscriptions.push(cx.subscribe_in(
-                    &picker,
-                    window,
-                    |view, _, _: &SelectEvent<_>, _, cx| {
-                        view.reload_results(cx);
-                    },
-                ));
-                picker
-            })
-            .collect::<Vec<_>>();
-        let publication = FILTERS
-            .iter()
-            .zip(&pickers)
-            .find_map(|((_, _, choices), picker)| {
-                choices
-                    .iter()
-                    .any(|(_, choice)| *choice == DateRange)
-                    .then(|| picker.clone())
-            })
-            .expect("the publication filter contains a custom date range");
         let dates = cx.new(|cx| DatePickerState::range(window, cx));
-        subscriptions.push(cx.subscribe_in(
+        let dates_subscription = cx.subscribe_in(
             &dates,
             window,
-            move |view, _, DatePickerEvent::Change(date), window, cx| {
-                if date.start().is_none()
-                    && date.end().is_none()
-                    && publication.read(cx).selected_value() == Some(&DateRange)
-                {
-                    publication.update(cx, |picker, cx| {
-                        picker.set_selected_value(&Default, window, cx);
-                    });
+            |view, _, DatePickerEvent::Change(date), _, cx| {
+                if date.start().is_none() && date.end().is_none() {
+                    for choice in &mut view.filters.selected {
+                        if *choice == DateRange {
+                            *choice = Default;
+                        }
+                    }
                 }
                 view.reload_results(cx);
             },
-        ));
+        );
         Self {
-            pickers,
+            selected: [Default; FILTERS.len()],
             dates,
-            _subscriptions: subscriptions,
+            _dates_subscription: dates_subscription,
+        }
+    }
+
+    pub(super) fn available(category: Category) -> bool {
+        FILTERS.iter().any(|(group, _, _)| *group == category)
+    }
+
+    pub(super) fn active_count(&self, category: Category) -> usize {
+        FILTERS
+            .iter()
+            .zip(self.selected)
+            .filter(|((group, _, _), choice)| *group == category && *choice != Default)
+            .count()
+    }
+
+    fn reset(&mut self, category: Category, window: &mut Window, cx: &mut App) {
+        for ((group, _, choices), choice) in FILTERS.iter().zip(&mut self.selected) {
+            if *group == category {
+                *choice = Default;
+                if choices.iter().any(|(_, option)| *option == DateRange) {
+                    self.dates.update(cx, |dates, cx| {
+                        dates.set_date(Date::Range(None, None), window, cx);
+                    });
+                }
+            }
         }
     }
 
     pub(super) fn read(&self, category: Category, cx: &App) -> Result<Filters, &'static str> {
         let mut filters = Filters::default();
-        for (picker, (group, _, _)) in self.pickers.iter().zip(FILTERS) {
+        for ((group, _, _), choice) in FILTERS.iter().zip(self.selected) {
             if *group != category {
                 continue;
             }
-            match picker.read(cx).selected_value().copied().unwrap_or(Default) {
+            match choice {
                 Default => {}
                 Sort(order) => filters.order = Some(order),
                 Duration(duration) => filters.duration = Some(duration),
@@ -279,25 +250,67 @@ impl SearchFilters {
         PublishedRange::for_local_dates(start, end, &Local)
     }
 
-    pub(super) fn render(&self, category: Category, cx: &App) -> FilterBar {
+    pub(super) fn render(
+        &self,
+        category: Category,
+        palette: crate::ui::Palette,
+        cx: &Context<SearchView>,
+    ) -> FilterBar {
         let mut row = FilterBar::wrapping();
-        for (picker, (group, label, _)) in self.pickers.iter().zip(FILTERS) {
-            if *group == category {
-                row = row.filter(
-                    div()
-                        .w(rems(9.125))
-                        .max_w_full()
-                        .flex_none()
-                        .child(Select::new(picker).accessibility_label(*label)),
-                );
-                if picker.read(cx).selected_value() == Some(&DateRange) {
-                    row = row.filter(
-                        DatePicker::new(&self.dates)
-                            .placeholder("选择日期区间")
-                            .cleanable(true),
-                    );
-                }
+        for (index, &(group, label, choices)) in FILTERS.iter().enumerate() {
+            if group != category {
+                continue;
             }
+            let selected = self.selected[index];
+            let selection = FilterSelection::ValueOnly {
+                placeholder: choices[0].0,
+                selected: choices.iter().find_map(|&(title, choice)| {
+                    (choice != Default && choice == selected).then_some(title)
+                }),
+            };
+            let view = cx.weak_entity();
+            row = row.filter(
+                filter_select(("search-filter", index), selection, palette, cx)
+                    .accessibility_label(format!("{label} · {}", selection.label()))
+                    .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
+                        menu = menu.scrollable(true).max_h(px(288.));
+                        for &(title, choice) in choices {
+                            let view = view.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(title)
+                                    .checked(choice == selected)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = view.update(cx, |view, cx| {
+                                            if view.category == group
+                                                && view.filters.selected[index] != choice
+                                            {
+                                                view.filters.selected[index] = choice;
+                                                view.reload_results(cx);
+                                            }
+                                        });
+                                    }),
+                            );
+                        }
+                        menu
+                    }),
+            );
+            if selected == DateRange {
+                row = row.filter(
+                    DatePicker::new(&self.dates)
+                        .small()
+                        .placeholder("选择日期区间")
+                        .cleanable(true),
+                );
+            }
+        }
+        if self.active_count(category) > 0 {
+            row = row.actions([reset_filters("reset-search-filters", palette, cx)
+                .label("重置筛选")
+                .ml_auto()
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.filters.reset(category, window, cx);
+                    view.reload_results(cx);
+                }))]);
         }
         row
     }

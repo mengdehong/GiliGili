@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{rc::Rc, time::Duration};
 
 use app_core::{
     feed::{Card, CardTarget, RankCategory, Source},
@@ -7,25 +7,24 @@ use app_core::{
 };
 use chrono::{DateTime, Local};
 use gpui_kit::{
-    Anchor, AnyElement, App, ClipboardItem, Context, Div, FontWeight, Pixels, RenderOnce,
-    TextOverflow, TextStyle, Window,
+    Anchor, AnyElement, App, ClipboardItem, Context, Div, FontWeight, Pixels, RenderOnce, Window,
     assets::IconName,
     component::{
-        Disableable, Icon, Sizable, Size, WindowExt,
+        Disableable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
         skeleton::Skeleton,
     },
     div,
     prelude::*,
-    px, rgb, rgba,
+    px, rgb,
 };
 
 use crate::{
     InterfaceFonts, MainView,
     browse_nav::BrowseSubpage,
     content::{CardGrid, PaginationTrigger, browse_sections},
-    gallery::{VideoCardMenu, VideoCreator},
+    gallery::{VideoCardMenu, VideoCreator, VideoTile},
     navigation::{HomeTab, Subpage},
     preferences::feed::FeedPrefs,
     shortcuts::GridCommand,
@@ -448,7 +447,7 @@ impl MainView {
                             .children(section.points.iter().map(|point| {
                                 div().child(format!(
                                     "{}  {}",
-                                    duration_label(point.seconds),
+                                    ui::page::duration_label(Duration::from_secs(point.seconds)),
                                     point.text
                                 ))
                             }))
@@ -478,7 +477,7 @@ impl MainView {
         let any = visible_cards > 0;
         if any {
             let scale = self.settings.scale();
-            let card = FeedCardLayout::new(grid.width, scale, window);
+            let card = VideoTile::new(grid.width, scale, window);
             let columns = usize::from(grid.columns);
             let mut title_style = window.text_style();
             title_style.font_family = cx
@@ -486,7 +485,7 @@ impl MainView {
                 .resolve(&self.settings)
                 .to_owned()
                 .into();
-            title_style.font_weight = FeedCardLayout::TITLE_WEIGHT;
+            title_style.font_weight = VideoTile::TITLE_WEIGHT;
             let cards = |first, indices: Vec<usize>| {
                 let heights = indices.chunks(columns).map(|row| {
                     let wraps = row.iter().any(|&index| {
@@ -509,7 +508,7 @@ impl MainView {
                     window,
                     move |rows, window, cx| {
                         if let Some((row, frame)) = preview
-                            && !rows.cover_visible(row, card.cover)
+                            && !rows.cover_visible(row, card.cover_height)
                         {
                             let view = view.clone();
                             window.defer(cx, move |window, cx| {
@@ -689,13 +688,13 @@ impl MainView {
         feed: Feed,
         card: &Card,
         index: usize,
-        layout: FeedCardLayout,
+        layout: VideoTile,
         title_height: Pixels,
         palette: Palette,
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let FeedCardLayout { width, scale, .. } = layout;
+        let (width, scale) = (layout.width, layout.scale);
         let target = card.target.clone();
         let focus = self
             .home_feed()
@@ -817,22 +816,12 @@ impl MainView {
             }),
         );
         let open_cover = open.clone();
-        let cover = div()
-            .relative()
-            .w_full()
-            .h(layout.cover)
-            .rounded(px(4.))
-            .overflow_hidden()
-            .child(ui::feed_cover(card.cover.as_deref()))
-            .children(preview.map(|frame| div().absolute().inset_0().child(frame)))
-            .child(ui::CoverOutline(ui::COVER_RADIUS))
-            .children(card.duration.map(|time| {
-                div()
-                    .absolute()
-                    .bottom(px(6. * scale))
-                    .right(px(6. * scale))
-                    .child(cover_label(duration_label(time), scale))
-            }))
+        let cover = layout
+            .cover(
+                card.cover.as_deref(),
+                preview.map(IntoElement::into_any_element),
+                card.duration.map(Duration::from_secs),
+            )
             .children(cover_badge.map(|label| {
                 div()
                     .absolute()
@@ -866,7 +855,7 @@ impl MainView {
                         Button::new("play-card")
                             .ghost()
                             .p_0()
-                            .h(layout.cover)
+                            .h(layout.cover_height)
                             .w_full()
                             .track_focus(&focus.play)
                             .accessibility_label(format!("播放 {title}"))
@@ -881,33 +870,16 @@ impl MainView {
                     })),
             )
             .child(
-                div()
+                layout
+                    .title(title, title_height, palette)
                     .id("card-title")
-                    .mt(layout.title_margin)
-                    .w_full()
-                    .h(title_height)
-                    .overflow_hidden()
-                    .text_size(layout.title_size)
-                    .text_color(rgb(palette.ink))
-                    .font_weight(FeedCardLayout::TITLE_WEIGHT)
-                    .line_height(layout.title_line)
-                    .line_clamp(2)
-                    .text_overflow(TextOverflow::Truncate("...".into()))
                     .cursor_pointer()
                     .hover(move |title| title.text_color(rgb(palette.accent)))
-                    .on_click(move |event, window, cx| open(event, window, cx))
-                    .child(title),
+                    .on_click(move |event, window, cx| open(event, window, cx)),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .h(layout.metadata)
-                    .gap(px(6. * scale))
-                    .text_size(px(12. * scale))
-                    .line_height(px(18. * scale))
-                    .text_color(rgb(palette.muted))
+                layout
+                    .metadata(palette)
                     .child(div().flex_1().min_w_0().truncate().child(creator))
                     .children(
                         card.followed
@@ -919,28 +891,25 @@ impl MainView {
                             .flatten()
                             .map(|date| div().flex_none().child(date)),
                     )
-                    .children(card.views.map(|count| metric(IconName::Eye, count, scale)))
+                    .children(card.views.map(|count| layout.metric(IconName::Eye, count)))
                     .children(
                         card.danmaku
-                            .map(|count| metric(IconName::Captions, count, scale)),
+                            .map(|count| layout.metric(IconName::Captions, count)),
                     )
-                    .child(self.card_menu(feed, card, cx)),
+                    .child(
+                        layout
+                            .more_button("feed-card-more")
+                            .dropdown_menu_with_anchor(
+                                Anchor::TopRight,
+                                self.card_menu_items(feed, card, true, cx),
+                            ),
+                    ),
             );
         let element = element.when(selected, |element| {
             element.child(super::super::selection_outline(palette))
         });
         let menu = self.card_menu_items(feed, card, video.is_none(), cx);
         VideoCardMenu::bind_with_menu(element, video, menu)
-    }
-
-    fn card_menu(&self, feed: Feed, card: &Card, cx: &Context<Self>) -> impl IntoElement {
-        Button::new("feed-card-more")
-            .ghost()
-            .with_size(Size::Size(px(28. * self.settings.scale())))
-            .icon(IconName::Ellipsis)
-            .accessibility_label("更多卡片操作")
-            .tooltip("更多")
-            .dropdown_menu_with_anchor(Anchor::TopRight, self.card_menu_items(feed, card, true, cx))
     }
 
     fn card_menu_items(
@@ -1066,55 +1035,6 @@ fn card_link(target: &CardTarget) -> LinkTarget {
     }
 }
 
-#[derive(Clone, Copy)]
-struct FeedCardLayout {
-    width: f32,
-    scale: f32,
-    cover: Pixels,
-    title_margin: Pixels,
-    title_size: Pixels,
-    title_line: Pixels,
-    metadata: Pixels,
-}
-
-impl FeedCardLayout {
-    const TITLE_WEIGHT: FontWeight = FontWeight::SEMIBOLD;
-
-    fn new(width: f32, scale: f32, window: &Window) -> Self {
-        Self {
-            width,
-            scale,
-            cover: window.pixel_snap(px(width * 9. / 16.)),
-            title_margin: window.pixel_snap(px(6. * scale)),
-            title_size: px(15. * scale),
-            title_line: window.pixel_snap(px(22. * scale)),
-            metadata: window.pixel_snap(px(28. * scale)),
-        }
-    }
-
-    fn height_without_title(self) -> Pixels {
-        self.cover + self.title_margin + self.metadata
-    }
-
-    fn title_wraps(self, title: &str, style: &TextStyle, window: &Window) -> bool {
-        window
-            .text_system()
-            .shape_text(
-                title.into(),
-                self.title_size,
-                &[style.to_run(title.len())],
-                Some(px(self.width)),
-                Some(2),
-            )
-            .is_ok_and(|lines| {
-                lines.len() > 1
-                    || lines
-                        .first()
-                        .is_some_and(|line| line.size(self.title_line).height > self.title_line)
-            })
-    }
-}
-
 #[derive(Clone)]
 enum MenuAction {
     Copy(String),
@@ -1178,39 +1098,5 @@ impl RenderOnce for WatchLater {
             .right(px(6. * self.scale))
             .opacity(opacity.progress)
             .child(self.button)
-    }
-}
-
-fn cover_label(text: String, scale: f32) -> Div {
-    div()
-        .max_w_full()
-        .truncate()
-        .px(px(4. * scale))
-        .rounded(px(4.))
-        .text_size(px(11. * scale))
-        .line_height(px(14. * scale))
-        .bg(rgba(ui::theme::COVER_TIME))
-        .text_color(rgb(ui::theme::player::INK))
-        .child(text)
-}
-
-fn metric(icon: IconName, count: u64, scale: f32) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(4. * scale))
-        .child(Icon::new(icon).size(px(12. * scale)))
-        .child(ui::abbreviated_count(count))
-}
-
-fn duration_label(seconds: u64) -> String {
-    let hours = seconds / 3600;
-    let minutes = seconds / 60 % 60;
-    let seconds = seconds % 60;
-    if hours == 0 {
-        format!("{minutes:02}:{seconds:02}")
-    } else {
-        format!("{hours}:{minutes:02}:{seconds:02}")
     }
 }

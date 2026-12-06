@@ -1,35 +1,47 @@
+use std::rc::Rc;
+
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, IntoElement, SharedString,
-    Window,
+    Anchor, AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, IntoElement,
+    SharedString, Window,
     accesskit::Role,
     assets::IconName,
     component::{
-        Disableable, Selectable, Sizable, Size,
-        button::{Button, ButtonVariants},
+        Disableable, Icon, Sizable, Size,
+        button::{Button, ButtonVariants, DropdownButton},
         checkbox::Checkbox,
         input::Input,
+        menu::{DropdownMenu, PopupMenuItem},
     },
     div,
     prelude::*,
-    px, rgb,
+    px, rems, rgb,
 };
 
 use app_core::{
     history::SearchHint,
     links::LinkTarget,
-    search::{Category, SearchItem},
+    list::ListAction,
+    search::{Category, SearchItem, SearchVideo},
 };
 
 use crate::{
-    content::list_playback_buttons,
-    gallery::{VideoCardMenu, VideoCreator},
+    content::selection_outline,
+    gallery::{VideoCardMenu, VideoCreator, VideoTile},
     navigation::{chrome::ToolbarButton, links::NativePageLink},
-    ui,
+    ui::{
+        self,
+        browse::{
+            CONTROL_HEIGHT, SubTabAlignment, filter_button, filter_fill, ghost_colors, sub_tab,
+            sub_tab_bar,
+        },
+    },
 };
+use chrono::Local;
 use url::Url;
 
 use super::{
-    BrowseHints, ReadyResults, Results, ResultsState, SearchView, hints::BrowseHint, numeric_uid,
+    BrowseHints, ReadyResults, Results, ResultsState, SearchAccount, SearchView, SetFiltersOpen,
+    filters::SearchFilters, hints::BrowseHint, numeric_uid,
 };
 
 const EMPTY_RESULTS_HEIGHT: f32 = 192.;
@@ -37,12 +49,9 @@ const EMPTY_RESULTS_HEIGHT: f32 = 192.;
 impl Render for SearchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scale = f32::from(window.rem_size()) / 16.;
-        let width = self.content_width;
-        let inset = px(if width / scale < 560. {
-            12.
-        } else {
-            24. * scale
-        });
+        let inset = self.layout.inset;
+        let width = self.layout.width;
+        let content = || div().w(width).max_w_full().mx_auto();
         let uid = numeric_uid(self.input.read(cx).value().trim());
         let feedback = (uid.is_some() || self.notice.is_some()).then(|| {
             div()
@@ -53,10 +62,7 @@ impl Render for SearchView {
                 .px(inset)
                 .py_2()
                 .child(
-                    div()
-                        .w_full()
-                        .max_w(px(1280. * scale))
-                        .mx_auto()
+                    content()
                         .flex()
                         .flex_col()
                         .gap_2()
@@ -80,9 +86,9 @@ impl Render for SearchView {
         });
         let suggestions = &self.suggestions.words;
         let body = match &self.results {
-            Some(results) => self.results_panel(results, cx).into_any_element(),
+            Some(results) => self.results_panel(results, window, cx).into_any_element(),
             None => self
-                .home_panel((width - 2. * f32::from(inset)) / scale, cx)
+                .home_panel(f32::from(width) / scale, cx)
                 .into_any_element(),
         };
         div()
@@ -102,10 +108,7 @@ impl Render for SearchView {
                     .px(inset)
                     .py_2()
                     .child(
-                        div()
-                            .w_full()
-                            .max_w(px(1280. * scale))
-                            .mx_auto()
+                        content()
                             .flex()
                             .flex_col()
                             .gap_4()
@@ -125,10 +128,10 @@ impl Render for SearchView {
 
 impl SearchView {
     pub(crate) fn toolbar_input(&self, view: &Entity<Self>, scale: f32, window: &Window) -> Input {
-        ui::page::titlebar_search_input(&self.input, scale).prefix(
+        ui::page::titlebar_search_input(&self.input, scale, self.palette).prefix(
             Button::new("submit-search")
                 .ghost()
-                .with_size(Size::Size(px(24. * scale)))
+                .with_size(Size::Size(px(20. * scale)))
                 .icon(IconName::Search)
                 .accessibility_label("搜索")
                 .tooltip("搜索")
@@ -157,25 +160,20 @@ impl SearchView {
         ))
     }
 
-    pub(crate) fn toolbar_action(&self, view: &Entity<Self>, window: &Window) -> ToolbarButton {
-        let label = "筛选选项";
-        ToolbarButton::labeled(
-            Button::new("search-options")
-                .ghost()
-                .icon(IconName::Settings)
-                .accessibility_label(label)
-                .selected(self.options_open)
-                .aria_expanded(self.options_open)
-                .on_click(window.listener_for(view, |view, _, _, cx| {
+    pub(crate) fn toolbar_options(view: &Entity<Self>, cx: &App) -> PopupMenuItem {
+        let open = view.read(cx).options_open;
+        let view = view.downgrade();
+        PopupMenuItem::new("搜索设置")
+            .checked(open)
+            .on_click(move |_, _, cx| {
+                let _ = view.update(cx, |view, cx| {
                     view.options_open = !view.options_open;
                     if view.options_open {
                         view.scroll.set_offset(Default::default());
                     }
                     cx.notify();
-                })),
-            label,
-            112.,
-        )
+                });
+            })
     }
 
     fn home_panel(&self, width: f32, cx: &Context<Self>) -> Div {
@@ -326,21 +324,22 @@ impl SearchView {
             }))
     }
 
-    fn results_panel(&self, results: &Results, cx: &Context<Self>) -> Div {
-        let tabs = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .children(Category::ALL.into_iter().map(|category| {
-                ui::button(
+    fn results_panel(&self, results: &Results, window: &Window, cx: &Context<Self>) -> Div {
+        let tabs = sub_tab_bar(
+            "search-category-tabs",
+            Category::ALL.map(|category| {
+                sub_tab(
                     category.label(),
                     category.label(),
+                    None,
                     category == self.category,
+                    self.palette,
                 )
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.select_category(category, cx);
-                }))
-            }));
+                .on_click(cx.listener(move |view, _, _, cx| view.select_category(category, cx)))
+            }),
+            self.palette,
+            SubTabAlignment::Start,
+        );
         let loading = results.is_loading();
         let updating = matches!(
             results.state,
@@ -352,31 +351,31 @@ impl SearchView {
         );
         let previous = results.previous_page().is_some();
         let next = results.has_next();
+        let has_filters = SearchFilters::available(self.category);
         div()
+            .w_full()
             .flex()
             .flex_col()
             .gap_3()
             .child(
                 div()
+                    .w_full()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(format!("“{}”的搜索结果", results.key.keyword)),
-                    )
+                    .child(div().flex_1().min_w_0().child(tabs))
                     .when(updating, |row| {
                         row.child(self.note("正在更新…").flex_none())
+                    })
+                    .when(has_filters, |row| row.child(self.filter_control(cx)))
+                    .when(self.category == Category::All, |row| {
+                        row.child(self.playback_control(results, window, cx))
                     }),
             )
-            .child(tabs)
-            .child(self.filters.render(self.category, cx))
-            .child(self.results_body(results, cx))
+            .when(has_filters && self.layout.filters_open, |panel| {
+                panel.child(self.filters.render(self.category, self.palette, cx))
+            })
+            .child(self.results_body(results, window, cx))
             .when(previous || next, |panel| {
                 panel.child(
                     div()
@@ -421,12 +420,94 @@ impl SearchView {
             })
     }
 
-    fn results_body(&self, results: &Results, cx: &Context<Self>) -> Div {
+    fn filter_control(&self, cx: &Context<Self>) -> Button {
+        let count = self.filters.active_count(self.category);
+        let open = self.layout.filters_open;
+        let highlighted = !open && count > 0;
+        filter_button("search-filter-toggle", highlighted, self.palette, cx)
+            .flex_none()
+            .icon(IconName::SlidersHorizontal)
+            .when(highlighted, |button| {
+                button
+                    .label(format!("筛选 · {count}"))
+                    .accessibility_label(format!("筛选，{count} 项非默认条件"))
+            })
+            .when(!highlighted, |button| button.label("筛选"))
+            .tooltip(if open { "收起筛选" } else { "展开筛选" })
+            .aria_expanded(open)
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(SetFiltersOpen(!open))))
+    }
+
+    fn playback_control(&self, results: &Results, window: &Window, cx: &Context<Self>) -> Div {
+        let enabled = matches!(&results.state, ResultsState::Ready(ready)
+            if results.key.account == SearchAccount::current(cx)
+                && ready.visible_items(self.history.as_ref().ok()).any(|(_, item)| item.video.is_some()));
+        let view = cx.weak_entity();
+        let rem = window.rem_size();
+        let height = CONTROL_HEIGHT.to_pixels(rem);
+        let divider = rems(1.).to_pixels(rem);
+        let palette = self.palette;
+        let split = DropdownButton::new("search-playback")
+            .flex_none()
+            .with_size(Size::Size(height))
+            .custom(ghost_colors(palette.muted, palette, cx))
+            .disabled(!enabled)
+            .button(
+                Button::new("search-play-all")
+                    .h(height)
+                    .accessibility_label("播放全部")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_sm()
+                            .child(
+                                Icon::empty()
+                                    .path("iconoir/play-outline.svg")
+                                    .size(rems(1.)),
+                            )
+                            .child("播放全部"),
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| view.play_results(ListAction::All, cx))),
+            )
+            .menu_accessibility_label("更多播放方式")
+            .dropdown_menu(move |menu, _, _| {
+                [
+                    (ListAction::Reverse, "倒序播放"),
+                    (ListAction::Continue, "继续播放"),
+                ]
+                .into_iter()
+                .fold(menu, |menu, (action, label)| {
+                    let view = view.clone();
+                    menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |view, cx| view.play_results(action, cx));
+                    }))
+                })
+            });
+        div()
+            .relative()
+            .flex_none()
+            .rounded_md()
+            .bg(filter_fill(palette))
+            .child(split)
+            .child(
+                div()
+                    .absolute()
+                    .right(height)
+                    .top((height - divider) / 2.)
+                    .h(divider)
+                    .w(px(1.))
+                    .bg(rgb(palette.muted).opacity(0.23)),
+            )
+    }
+
+    fn results_body(&self, results: &Results, window: &Window, cx: &Context<Self>) -> Div {
         match &results.state {
             ResultsState::Loading {
                 snapshot: Some(ready),
                 ..
-            } => self.results_grid(ready, false, cx),
+            } => self.results_grid(ready, false, window, cx),
             ResultsState::Loading { delay, .. } => div()
                 .min_h(px(EMPTY_RESULTS_HEIGHT))
                 .flex()
@@ -441,11 +522,22 @@ impl SearchView {
             ResultsState::Failed(error) => {
                 self.results_error(results, &error.to_string(), error.can_retry(), cx)
             }
-            ResultsState::Ready(ready) => self.results_grid(ready, true, cx),
+            ResultsState::Ready(ready) => self.results_grid(
+                ready,
+                results.key.account == SearchAccount::current(cx),
+                window,
+                cx,
+            ),
         }
     }
 
-    fn results_grid(&self, ready: &ReadyResults, interactive: bool, cx: &Context<Self>) -> Div {
+    fn results_grid(
+        &self,
+        ready: &ReadyResults,
+        interactive: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let mut items = ready.visible_items(self.history.as_ref().ok()).peekable();
         ready
             .keyboard
@@ -454,56 +546,43 @@ impl SearchView {
         let active = ready.keyboard.borrow().active().copied();
         let keyboard = ready.keyboard.clone();
         let scroll = self.scroll.clone();
-        let columns = usize::from(self.grid.columns);
+        let grid = self.layout.grid;
+        let columns = usize::from(grid.columns);
         let previous_focus = std::mem::take(&mut *ready.card_focus.borrow_mut());
         if items.peek().is_none() {
             return ui::notice(self.palette, "暂无搜索结果", None);
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .when(
-                items
-                    .clone()
-                    .any(|(_, item)| matches!(item.target, LinkTarget::Video(_))),
-                |list| {
-                    list.child(
-                        div().flex().flex_wrap().gap_2().children(
-                            list_playback_buttons(
-                                false,
-                                |view: &mut SearchView, action, _, cx| {
-                                    view.play_results(action, cx)
-                                },
-                                cx,
-                            )
-                            .map(|button| button.disabled(!interactive)),
-                        ),
-                    )
-                },
-            )
-            .child(
-                self.grid
-                    .container()
-                    .gap_y(px(self.grid.gap))
-                    .on_children_prepainted(move |bounds, _, _| {
-                        keyboard
-                            .borrow_mut()
-                            .track_measured(columns, &scroll, &bounds);
-                    })
-                    .children(items.map(|(index, item)| {
-                        let focus = interactive.then(|| {
-                            let focus = previous_focus
-                                .iter()
-                                .find(|(row, _)| *row == index)
-                                .map(|(_, focus)| focus.clone())
-                                .unwrap_or_else(|| cx.focus_handle().tab_stop(true));
-                            ready.card_focus.borrow_mut().push((index, focus.clone()));
-                            focus
-                        });
-                        self.result_row(index, item, focus, active == Some(index), cx)
-                    })),
-            )
+        let tile = VideoTile::new(grid.width, f32::from(window.rem_size()) / 16., window);
+        grid.container()
+            .gap_y(px(24. * tile.scale))
+            .on_children_prepainted(move |bounds, _, _| {
+                keyboard
+                    .borrow_mut()
+                    .track_measured(columns, &scroll, &bounds);
+            })
+            .children(items.map(|(index, item)| {
+                let focus = interactive.then(|| {
+                    let focus = previous_focus
+                        .iter()
+                        .find(|(row, _)| *row == index)
+                        .map(|(_, focus)| focus.clone())
+                        .unwrap_or_else(|| cx.focus_handle().tab_stop(true));
+                    ready.card_focus.borrow_mut().push((index, focus.clone()));
+                    focus
+                });
+                match &item.video {
+                    Some(video) => self.video_result(
+                        index,
+                        item,
+                        video,
+                        tile,
+                        focus,
+                        active == Some(index),
+                        cx,
+                    ),
+                    None => self.result_row(index, item, focus, active == Some(index), cx),
+                }
+            }))
     }
 
     fn results_error(
@@ -540,6 +619,98 @@ impl SearchView {
         ui::notice(self.palette, "搜索未完成", Some(message)).child(actions)
     }
 
+    fn video_result(
+        &self,
+        index: usize,
+        item: &SearchItem,
+        video: &SearchVideo,
+        tile: VideoTile,
+        focus: Option<FocusHandle>,
+        selected: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = self.palette;
+        let target = item.target.clone();
+        let creator = VideoCreator::known(item.uid, video.author.as_deref().unwrap_or_default());
+        let menu =
+            focus.as_ref().and_then(|_| {
+                VideoCardMenu::from_link(&target, &item.title, item.cover.as_deref(), creator).map(
+                    |menu| {
+                        let target = target.clone();
+                        menu.on_play(cx.listener(move |view, _, _, cx| {
+                            view.open_result(index, &target, true, cx)
+                        }))
+                    },
+                )
+            });
+        let open = Rc::new(cx.listener(move |view, _: &gpui_kit::ClickEvent, _, cx| {
+            view.open_result(index, &target, false, cx);
+        }));
+        let cover = tile.cover(item.cover.as_deref(), None, video.duration);
+        let title = tile.title(item.title.clone(), tile.title_line * 2., palette);
+        let (cover, title) = if let Some(focus) = focus {
+            let open_cover = open.clone();
+            (
+                Button::new("search-video-cover")
+                    .ghost()
+                    .p_0()
+                    .h(tile.cover_height)
+                    .w_full()
+                    .track_focus(&focus)
+                    .accessibility_label(format!("打开 {}", item.title))
+                    .on_click(move |event, window, cx| open_cover(event, window, cx))
+                    .child(cover)
+                    .into_any_element(),
+                title
+                    .id("search-video-title")
+                    .cursor_pointer()
+                    .hover(move |title| title.text_color(rgb(palette.accent)))
+                    .on_click(move |event, window, cx| open(event, window, cx))
+                    .into_any_element(),
+            )
+        } else {
+            (cover.into_any_element(), title.into_any_element())
+        };
+        let dropdown = menu.clone();
+        let card = div()
+            .id(("search-video", index))
+            .relative()
+            .w_full()
+            .min_w_0()
+            .child(cover)
+            .child(title)
+            .child(
+                tile.metadata(palette)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(palette.ink))
+                            .children(video.author.clone()),
+                    )
+                    .children(video.views.map(|count| tile.metric(IconName::Eye, count)))
+                    .children(video.published.map(|date| {
+                        let date = date.with_timezone(&Local).format("%Y-%m");
+                        let label = if video.views.is_some() {
+                            format!("· {date}")
+                        } else {
+                            date.to_string()
+                        };
+                        div().flex_none().child(label)
+                    }))
+                    .children(dropdown.map(|menu| {
+                        tile.more_button("search-video-more")
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, cx| {
+                                menu.items(popup, cx)
+                            })
+                    })),
+            )
+            .when(selected, |card| card.child(selection_outline(palette)));
+        VideoCardMenu::bind(card, menu)
+    }
+
     fn result_row(
         &self,
         index: usize,
@@ -550,7 +721,7 @@ impl SearchView {
     ) -> AnyElement {
         let external = matches!(&item.target, LinkTarget::Page(url)
             if NativePageLink::from_url(url).is_none());
-        let width = self.grid.width;
+        let width = self.layout.grid.width;
         let stacked = width < 320.;
         let accent = self.palette.accent;
         let element = div()
@@ -602,32 +773,22 @@ impl SearchView {
         let Some(focus) = focus else {
             return element.into_any_element();
         };
-        let creator = VideoCreator::known(item.uid, item.author.as_deref().unwrap_or_default());
         let target = item.target.clone();
-        let video = VideoCardMenu::from_link(&target, &item.title, item.cover.as_deref(), creator)
-            .map(|video| {
-                let target = target.clone();
-                video.on_play(
-                    cx.listener(move |view, _, _, cx| view.open_result(index, &target, true, cx)),
-                )
-            });
-        VideoCardMenu::bind(
-            element
-                .id(("search-result", index))
-                .role(Role::Link)
-                .aria_label(item.title.clone())
-                .when(!item.subtitle.is_empty(), |row| {
-                    row.aria_description(item.subtitle.clone())
-                })
-                .track_focus(&focus)
-                .cursor_pointer()
-                .hover(move |row| row.border_color(rgb(accent)))
-                .focus(move |row| row.border_color(rgb(accent)))
-                .on_click(
-                    cx.listener(move |view, _, _, cx| view.open_result(index, &target, false, cx)),
-                ),
-            video,
-        )
+        element
+            .id(("search-result", index))
+            .role(Role::Link)
+            .aria_label(item.title.clone())
+            .when(!item.subtitle.is_empty(), |row| {
+                row.aria_description(item.subtitle.clone())
+            })
+            .track_focus(&focus)
+            .cursor_pointer()
+            .hover(move |row| row.border_color(rgb(accent)))
+            .focus(move |row| row.border_color(rgb(accent)))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.open_result(index, &target, false, cx);
+            }))
+            .into_any_element()
     }
 
     fn options_panel(&self, cx: &Context<Self>) -> Div {

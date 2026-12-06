@@ -444,6 +444,7 @@ pub struct Settings {
     pub(crate) browse_width: BrowseWidth,
     pub(crate) home_card_width: u16,
     pub(crate) list_card_width: u16,
+    pub(crate) search_filters_open: bool,
     pub(crate) home_refresh: bool,
     pub(crate) hide_top_on_scroll: bool,
     pub(crate) hide_bottom_on_scroll: bool,
@@ -477,6 +478,7 @@ impl Default for Settings {
             browse_width: BrowseWidth::default(),
             home_card_width: 232,
             list_card_width: 260,
+            search_filters_open: true,
             home_refresh: true,
             hide_top_on_scroll: false,
             hide_bottom_on_scroll: false,
@@ -597,6 +599,20 @@ mod tests {
             assert_eq!(settings.theme.mode(), AppearanceMode::Dark);
             assert_eq!(settings.theme.dark(), DarkTheme::Default);
         }
+    }
+
+    #[test]
+    fn settings_remember_search_filter_visibility() {
+        let defaults: Settings = serde_json::from_str("{}").unwrap();
+        assert!(defaults.search_filters_open);
+
+        let collapsed = Settings {
+            search_filters_open: false,
+            ..defaults
+        };
+        let saved = serde_json::to_vec(&collapsed).unwrap();
+        let restored: Settings = serde_json::from_slice(&saved).unwrap();
+        assert!(!restored.search_filters_open);
     }
 
     #[test]

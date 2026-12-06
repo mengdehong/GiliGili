@@ -151,6 +151,7 @@ icons! {
     "pencil" => "edit-pencil",
     "picture-in-picture" => "frame",
     "play" => "play-solid",
+    "play-outline" => "play",
     "plus" => "plus",
     "radio" => "tv",
     "redo" => "redo-action",

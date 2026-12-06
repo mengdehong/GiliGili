@@ -12,9 +12,10 @@ use std::{
 };
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, ScrollHandle, Subscription, Task,
-    Window,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Pixels, ScrollHandle,
+    Subscription, Task, Window,
     base::input::{InputEvent, InputState},
+    px,
 };
 
 use app_core::history::History as HistoryRepository;
@@ -23,13 +24,14 @@ use app_core::{
     accounts::Purpose,
     history::SearchHint,
     links::{CommentAnchor, LinkTarget, VideoLink},
-    search::{Category, SearchDefaultAction, SearchItem, SearchPage},
+    search::{Category, Filters, SearchDefaultAction, SearchItem, SearchPage},
 };
 
 use crate::{
     Incognito, LocalHistory,
     account_view::AccountChanges,
     content::{CardGrid, GridSelection, adjacent_category},
+    preferences::Settings,
     shortcuts::GridCommand,
     ui::Palette,
 };
@@ -56,6 +58,8 @@ pub(crate) enum OpenContent {
     CancelPendingLink,
 }
 
+pub(crate) struct SetFiltersOpen(pub(crate) bool);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SearchAccount {
     Recommendations(u64),
@@ -78,6 +82,7 @@ struct SearchKey {
     category: Category,
     page: NonZeroU32,
     account: SearchAccount,
+    filters: Result<Filters, &'static str>,
 }
 
 struct Results {
@@ -149,7 +154,7 @@ impl ReadyResults {
                 Episode {
                     link: link.clone(),
                     title: item.title.clone(),
-                    duration: None,
+                    duration: item.video.as_ref().and_then(|video| video.duration),
                 },
             ))
         })
@@ -164,7 +169,7 @@ fn video_preview(item: &SearchItem) -> Option<VideoCard> {
     crate::video_card_preview(
         link,
         &item.title,
-        item.author.as_deref().unwrap_or_default(),
+        item.video.as_ref()?.author.as_deref().unwrap_or_default(),
         item.uid,
         item.cover.as_deref(),
     )
@@ -205,6 +210,35 @@ impl History {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct SearchLayout {
+    inset: Pixels,
+    width: Pixels,
+    grid: CardGrid,
+    filters_open: bool,
+}
+
+impl SearchLayout {
+    const MAX_WIDTH: f32 = 1120.;
+    const NARROW_WIDTH: f32 = 490.;
+
+    fn new(viewport: f32, settings: &Settings) -> Self {
+        let scale = settings.scale();
+        let inset = if viewport < Self::NARROW_WIDTH * scale {
+            12.
+        } else {
+            21. * scale
+        };
+        let width = (viewport - 2. * inset).clamp(1., Self::MAX_WIDTH * scale);
+        Self {
+            inset: px(inset),
+            width: px(width),
+            grid: CardGrid::list(width, settings),
+            filters_open: settings.search_filters_open,
+        }
+    }
+}
+
 pub struct SearchView {
     input: Entity<InputState>,
     block_input: Entity<InputState>,
@@ -218,17 +252,17 @@ pub struct SearchView {
     notice: Option<String>,
     scroll: ScrollHandle,
     results_focus: FocusHandle,
-    content_width: f32,
     palette: Palette,
-    grid: CardGrid,
+    layout: SearchLayout,
     _input_events: Subscription,
     _browse_hints: Subscription,
 }
 
 impl EventEmitter<OpenContent> for SearchView {}
+impl EventEmitter<SetFiltersOpen> for SearchView {}
 
 impl SearchView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(window: &mut Window, settings: &Settings, cx: &mut Context<Self>) -> Self {
         let (input, browse_hints) = BrowseHints::input(PLACEHOLDER, window, cx);
         let block_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入 UID"));
         let input_events =
@@ -253,13 +287,8 @@ impl SearchView {
             notice: None,
             scroll: ScrollHandle::new(),
             results_focus: cx.focus_handle(),
-            content_width: f32::from(window.viewport_size().width),
             palette: Palette::LIGHT,
-            grid: CardGrid {
-                columns: 1,
-                gap: 0.,
-                width: f32::from(window.viewport_size().width),
-            },
+            layout: SearchLayout::new(f32::from(window.viewport_size().width), settings),
             _input_events: input_events,
             _browse_hints: browse_hints,
         }
@@ -269,13 +298,20 @@ impl SearchView {
         &mut self,
         width: f32,
         palette: Palette,
-        grid: CardGrid,
+        settings: &Settings,
         cx: &mut Context<Self>,
     ) {
-        if (self.content_width, self.palette, self.grid) != (width, palette, grid) {
-            self.content_width = width;
+        let layout = SearchLayout::new(width, settings);
+        if (self.palette, self.layout) != (palette, layout) {
             self.palette = palette;
-            self.grid = grid;
+            self.layout = layout;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_notice(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
+        if self.notice != notice {
+            self.notice = notice;
             cx.notify();
         }
     }
@@ -497,6 +533,7 @@ impl SearchView {
             category,
             page,
             account,
+            filters,
         };
         let previous = self.results.take();
         let snapshot = previous

@@ -1,6 +1,9 @@
-use std::num::{NonZeroU32, NonZeroU64};
+use std::{
+    num::{NonZeroU32, NonZeroU64},
+    time::Duration,
+};
 
-use chrono::{DateTime, Days, NaiveDate, TimeZone};
+use chrono::{DateTime, Days, NaiveDate, TimeZone, Utc};
 use http::HeaderValue;
 
 use crate::{
@@ -172,9 +175,16 @@ pub struct SearchItem {
     pub target: LinkTarget,
     pub title: String,
     pub subtitle: String,
-    pub author: Option<String>,
+    pub video: Option<SearchVideo>,
     pub cover: Option<String>,
     pub uid: Option<NonZeroU64>,
+}
+
+pub struct SearchVideo {
+    pub author: Option<String>,
+    pub duration: Option<Duration>,
+    pub views: Option<u64>,
+    pub published: Option<DateTime<Utc>>,
 }
 
 pub struct SearchPage {

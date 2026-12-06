@@ -833,8 +833,8 @@ impl MainView {
         }
         if let Some(search) = search {
             actions.extend(search.read(cx).toolbar_refresh(cx));
-            actions.push(search.read(cx).toolbar_action(search, window));
         }
+        let search_options = search.cloned();
         let owner = cx.weak_entity();
         let incognito = *cx.global::<Incognito>();
         actions.push(
@@ -858,6 +858,12 @@ impl MainView {
             .menu(move |menu, window, cx| {
                 let menu = match &home_menu {
                     Some(build) => build(menu, window, cx).separator(),
+                    None => menu,
+                };
+                let menu = match &search_options {
+                    Some(search) => menu
+                        .item(crate::search_view::SearchView::toolbar_options(search, cx))
+                        .separator(),
                     None => menu,
                 };
                 Self::incognito_menu(menu, &owner, cx)
@@ -901,7 +907,7 @@ impl MainView {
             .map(|search| search.read(cx).toolbar_input(search, scale, window))
             .or_else(|| {
                 topic_search.map(|input| {
-                    crate::ui::page::titlebar_search_input(input, scale)
+                    crate::ui::page::titlebar_search_input(input, scale, palette)
                         .prefix(
                             Icon::new(IconName::Hash)
                                 .size(px(16. * scale))

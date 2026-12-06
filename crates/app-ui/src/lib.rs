@@ -98,7 +98,7 @@ use pgc_reviews::PgcReviews;
 use preferences::AppearanceMode;
 pub use preferences::Settings;
 use preferences::media::MediaChange;
-use search_view::{OpenContent, SearchView};
+use search_view::{OpenContent, SearchView, SetFiltersOpen};
 use settings_view::{OpenSettings, Section as SettingsSection};
 use space_view::{SpaceEvent, SpaceView};
 use ui::Palette;
@@ -277,6 +277,7 @@ enum PageContent {
     Search {
         view: Entity<SearchView>,
         _events: Subscription,
+        _filter_events: Subscription,
     },
     Messages {
         view: Entity<MessagesView>,
@@ -898,7 +899,7 @@ impl MainView {
                 PageContent::Live(RefCell::new(live_browse::LiveBrowse::new(cx)))
             }
             Page::Section(Destination::Search) => {
-                let search = cx.new(|cx| SearchView::new(window, cx));
+                let search = cx.new(|cx| SearchView::new(window, settings, cx));
                 let events = cx.subscribe_in(
                     &search,
                     window,
@@ -943,9 +944,26 @@ impl MainView {
                         }
                     },
                 );
+                let filter_events = cx.subscribe_in(
+                    &search,
+                    window,
+                    |view, search, event: &SetFiltersOpen, window, cx| {
+                        if view.current_search() != Some(&search) {
+                            return;
+                        }
+                        let notice = view
+                            .try_edit_settings(window, cx, |settings| {
+                                settings.search_filters_open = event.0;
+                            })
+                            .err();
+                        search.update(cx, |search, cx| search.set_notice(notice, cx));
+                        cx.notify();
+                    },
+                );
                 PageContent::Search {
                     view: search,
                     _events: events,
+                    _filter_events: filter_events,
                 }
             }
             Page::Messages(_) => {
@@ -1941,17 +1959,9 @@ impl Render for MainView {
                 let PageContent::Search { view: search, .. } = &state.content else {
                     unreachable!()
                 };
-                let scale = self.settings.scale();
-                let inset = if width / scale < 560. {
-                    12.
-                } else {
-                    24. * scale
-                };
-                let grid = content::CardGrid::list(
-                    (width - 2. * inset).clamp(1., 1280. * scale),
-                    &self.settings,
-                );
-                search.update(cx, |search, cx| search.set_layout(width, palette, grid, cx));
+                search.update(cx, |search, cx| {
+                    search.set_layout(width, palette, &self.settings, cx)
+                });
                 search.clone().into_any_element()
             }
             Route::List(Page::Messages(_), state) => {
