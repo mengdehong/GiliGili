@@ -20,6 +20,8 @@ use crate::{APP_ID, APP_NAME};
 #[cfg(target_os = "linux")]
 pub use geometry::place_x11;
 use geometry::{Placement, Screen};
+#[cfg(windows)]
+pub use native_window::minimize_without_activation;
 #[cfg(target_os = "macos")]
 pub use native_window::{
     WindowTransition, activate_for_transition, hide_after_transition, restore_window_opacity,

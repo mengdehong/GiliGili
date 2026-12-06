@@ -245,9 +245,6 @@ impl DetailView {
         {
             return true;
         }
-        if event.is_held && shortcut == Shortcut::SeekForward {
-            return true;
-        }
         match shortcut {
             Shortcut::PlayPause => self.toggle(window, cx),
             Shortcut::Fullscreen if !self.media.audio_only => {
@@ -257,18 +254,21 @@ impl DetailView {
             Shortcut::VolumeUp => self.on_volume_action(VolumeAction::Step(STEP), window, cx),
             Shortcut::VolumeDown => self.on_volume_action(VolumeAction::Step(-STEP), window, cx),
             Shortcut::SeekBackward => self.seek(-self.settings.seek_seconds, cx),
-            Shortcut::SeekForward if matches!(self.playback, Playback::Active { .. }) => {
+            Shortcut::SeekForward
+                if event.is_held || matches!(self.playback, Playback::Active { .. }) =>
+            {
                 match &mut self.held_key {
-                    HeldKey::Released => {
+                    HeldKey::Released if !event.is_held => {
                         self.held_key = HeldKey::Forward {
                             key: release_key(&event.keystroke).to_owned(),
                             release: None,
                         };
                         self.begin_speed_hold(HoldTrigger::Keyboard, window, cx);
                     }
-                    HeldKey::Forward { release, .. } => {
+                    HeldKey::Forward { key, release } if key == release_key(&event.keystroke) => {
                         release.take();
                     }
+                    _ => {}
                 }
             }
             Shortcut::RateDown => self.step_rate(Direction::Backward, cx),
