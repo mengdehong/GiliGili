@@ -324,6 +324,7 @@ fn run(
             "demuxer-max-back-bytes",
             if live { "0" } else { backwards.as_str() },
         )?;
+        init.set_option("demuxer-donate-buffer", "no")?;
         init.set_option("cache-secs", f64::from(output.buffer.seconds))?;
         if let Some(referer) = &referer {
             init.set_property("referrer", referer.as_str())?;
