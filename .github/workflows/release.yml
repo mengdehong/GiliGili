@@ -308,4 +308,4 @@ jobs:
           printf -v GIT_SSH_COMMAND 'ssh -F /dev/null -i %q -o BatchMode=yes -o ConnectTimeout=15 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=%q' \
             "$ssh_dir/key" "$PWD/scripts/aur/known_hosts"
           export GIT_SSH_COMMAND
-          bash scripts/aur/publish.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$(git rev-parse HEAD)" "$RUNNER_TEMP/giligili-release"
+          bash scripts/aur/publish.sh "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$GITHUB_SHA" "$RUNNER_TEMP/giligili-release"
