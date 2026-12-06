@@ -1,7 +1,7 @@
 mod reactions;
 
 use gpui_kit::component::Disableable;
-use std::{num::NonZeroU64, time::Duration};
+use std::num::NonZeroU64;
 
 use app_core::{
     Application, RequestError,
@@ -11,21 +11,19 @@ use app_core::{
     video::{CoinAmount, Relation, VideoAccount, VideoStats, VideoTarget, Vote, VoteAction},
 };
 use gpui_kit::{
-    AnyElement, Context, Task, Window,
+    Context, Task, Window,
     component::{
-        ActiveTheme, Icon, WindowExt,
+        ActiveTheme, WindowExt,
         button::Button,
         notification::{Notification, NotificationDelivery},
     },
-    div,
     prelude::*,
-    px, rgb,
 };
 use http::HeaderValue;
 
 use crate::{account_view::AccountChanges, ui::Load};
 
-use super::{ActionSite, DetailView, Panel, PanelOrigin, fade_in};
+use super::{ActionSite, DetailView, Panel, PanelOrigin};
 pub(super) use reactions::Reaction;
 use reactions::{ReactionEffect, ReactionState, TripleFeedback};
 
@@ -85,9 +83,6 @@ pub(super) struct ActionState {
     owner_follow: OwnerFollow,
     relation_request: Option<Task<()>>,
     change_request: Option<PendingChange>,
-    confirmation: Option<ReactionConfirmation>,
-    confirmation_id: usize,
-    confirmation_timer: Option<Task<()>>,
     reactions: ReactionState,
 }
 
@@ -354,13 +349,7 @@ struct Receipt {
 enum Feedback {
     Coin(CoinAmount),
     Triple(TripleFeedback),
-    Reaction(String),
     Toast(String),
-}
-
-struct ReactionConfirmation {
-    id: usize,
-    message: Option<String>,
 }
 
 impl DetailView {
@@ -582,8 +571,6 @@ impl DetailView {
         }
         self.cancel_triple_hold(cx);
         self.tools.error = None;
-        self.tools.actions.confirmation = None;
-        self.tools.actions.confirmation_timer = None;
         let api = self.api.clone();
         let episode = self.bangumi_episode();
         let account_revision = AccountChanges::revision(cx, Purpose::Main);
@@ -638,9 +625,6 @@ impl DetailView {
                                     .actions
                                     .reactions
                                     .show(ReactionEffect::Coin(amount.count())),
-                                Feedback::Reaction(message) => {
-                                    view.confirm_reaction(Some(message), cx)
-                                }
                                 Feedback::Toast(message) => window.push_notification(message, cx),
                                 Feedback::Triple(feedback) => {
                                     window.push_notification(
@@ -892,61 +876,6 @@ impl DetailView {
             }
         }
         self.open_video_folders(origin, window, cx);
-    }
-
-    fn confirm_reaction(&mut self, message: Option<String>, cx: &mut Context<Self>) {
-        const HOLD: Duration = Duration::from_millis(1100);
-        let action = &mut self.tools.actions;
-        action.confirmation_id = action.confirmation_id.wrapping_add(1);
-        action.confirmation = Some(ReactionConfirmation {
-            id: action.confirmation_id,
-            message,
-        });
-        action.confirmation_timer = Some(cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(HOLD).await;
-            let _ = view.update(cx, |view, cx| {
-                view.tools.actions.confirmation = None;
-                view.tools.actions.confirmation_timer = None;
-                cx.notify();
-            });
-        }));
-    }
-
-    pub(in crate::detail) fn reaction_confirmation(
-        &self,
-        site: ActionSite,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let confirmation = self.tools.actions.confirmation.as_ref()?;
-        let duration = cx.theme().motion_tokens().duration_normal;
-        let badge = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3()
-            .py_1()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(self.palette.border))
-            .bg(rgb(self.palette.surface))
-            .text_color(rgb(self.palette.accent))
-            .text_sm()
-            .child(Icon::empty().path("iconoir/check-circle.svg").size(px(16.)))
-            .children(confirmation.message.clone());
-        let badge = badge.absolute();
-        let strip = crate::ui::player::VOD_STRIP;
-        let badge = if site == ActionSite::Fullscreen {
-            badge
-                .right_3()
-                .bottom(px(strip + crate::ui::player::CONTROL_SIZE + 8.))
-        } else {
-            badge.right_0().bottom_full().mb(px(strip + 8.))
-        };
-        Some(fade_in(
-            badge,
-            ("video-reaction-confirmation", confirmation.id),
-            duration,
-        ))
     }
 }
 

@@ -305,6 +305,11 @@ impl Progress {
     }
 }
 
+enum PlaybackLoad {
+    New(Start),
+    AccountSwitch(Start),
+}
+
 enum Playback {
     Idle,
     Resolving,
@@ -729,6 +734,7 @@ impl DetailView {
                                 bvid,
                                 cid,
                                 episode: None,
+                                episode_restriction: None,
                                 account: account.clone(),
                                 guest_1080,
                                 translation: None,
@@ -872,6 +878,17 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.load_media(bvid, cid, PlaybackLoad::New(start), window, cx);
+    }
+
+    fn load_media(
+        &mut self,
+        bvid: Bvid,
+        cid: NonZeroU64,
+        load: PlaybackLoad,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let prefetched = self.prefetched_catalog.take();
         let Load::Ready(video) = &self.detail else {
             return;
@@ -882,6 +899,10 @@ impl DetailView {
             .season
             .as_ref()
             .and_then(SeasonPlayback::playback_episode);
+        let episode_restriction = self
+            .season
+            .as_ref()
+            .and_then(|season| season.episode().restriction);
         let local = if self.cached.is_some() {
             let Some(entry) = self.cached_entry(cx).cloned() else {
                 self.playback =
@@ -893,11 +914,17 @@ impl DetailView {
         } else {
             None
         };
-        let retry = match self.playback {
-            Playback::Failed { retry, .. } => retry,
-            _ => None,
+        let switching = matches!(load, PlaybackLoad::AccountSwitch(_));
+        let (start, retry) = match load {
+            PlaybackLoad::AccountSwitch(start) => (start, Some(start)),
+            PlaybackLoad::New(start) => {
+                let retry = match self.playback {
+                    Playback::Failed { retry, .. } => retry,
+                    _ => None,
+                };
+                (retry.unwrap_or(start), retry)
+            }
         };
-        let start = retry.unwrap_or(start);
         let resume_online = retry.is_none()
             && cx.global::<Incognito>().is_enabled()
             && !video.detail.interactive
@@ -920,7 +947,8 @@ impl DetailView {
         self.cancel_player_input(cx);
         self.volume.reset_input();
         self.paused_while_hidden = false;
-        self.fullscreen.pending = self.surface == PlaybackSurface::Page
+        self.fullscreen.pending = !switching
+            && self.surface == PlaybackSurface::Page
             && self.options.enter_fullscreen
             && !self.media.audio_only;
         self.cancel_segment_preview();
@@ -939,6 +967,9 @@ impl DetailView {
         if retry.is_none() {
             self.media.clear_streams();
             self.private_playback = cx.global::<Incognito>().is_enabled();
+        }
+        if switching {
+            self.media.cancel_translation();
         }
         let translation = self.media.selected_translation();
         let trace = self.startup_trace.or_else(StartupTrace::begin);
@@ -988,9 +1019,12 @@ impl DetailView {
                                 bvid: request_bvid,
                                 cid: last_part.map_or(cid, |(cid, _)| cid),
                                 episode,
-                                account,
+                                episode_restriction,
                                 guest_1080: prefs.guest_1080,
-                                translation,
+                                translation: translation
+                                    .filter(|(uid, _)| *uid == account.uid)
+                                    .map(|(_, language)| language),
+                                account,
                             };
                             let catalog = resolve_catalog(prefetched, &request, trace, || {
                                 fetch_catalog(&request, &api, trace)
@@ -1012,6 +1046,7 @@ impl DetailView {
                             if resume_online {
                                 start.position = catalog.resume_position;
                             }
+                            start.position = catalog.access.start_position(start.position);
                         }
                         if let Some((cid, part)) = last_part
                             && let Load::Ready(video) = &mut view.detail
@@ -1040,6 +1075,9 @@ impl DetailView {
                     Err(error) => {
                         view.end_startup(StartupStage::PlaybackFailed);
                         view.clear_timeline(cx);
+                        if switching {
+                            view.media.clear_streams();
+                        }
                         view.playback = Playback::Failed { error, retry };
                     }
                 };
@@ -1456,7 +1494,8 @@ impl DetailView {
     }
 
     fn save_position(&mut self, position: Duration, cx: &mut Context<Self>) -> Option<String> {
-        if self.private_playback || cx.global::<Incognito>().is_enabled() {
+        if self.media.is_preview() || self.private_playback || cx.global::<Incognito>().is_enabled()
+        {
             return None;
         }
         if self.cached.is_some() {
@@ -1483,6 +1522,7 @@ impl DetailView {
             return;
         }
         let previewing = self.previewing_segment();
+        let trial = self.media.is_preview();
         let retry = update
             .status
             .as_ref()
@@ -1550,7 +1590,7 @@ impl DetailView {
                 }
                 position
             } else {
-                let position = (confirmed && !previewing)
+                let position = (confirmed && !previewing && !trial)
                     .then(|| checkpoint.update(status, &current))
                     .flatten();
                 *status = current;
@@ -1608,6 +1648,7 @@ impl DetailView {
                 && !branching
                 && !previewing
                 && (self.timer.update(cx, |timer, cx| timer.finish_waiting(cx))
+                    || trial
                     || !self.finish_episode(behavior, window, cx))
             {
                 self.exit_fullscreen_on_completion(window, cx);
@@ -2050,6 +2091,10 @@ impl Render for DetailView {
                 Some(message),
             )
             .into_any_element(),
+            Load::Failed(RequestError::PlaybackRestricted(restriction)) => {
+                ui::notice(self.palette, "无法播放", Some(restriction.explanation()))
+                    .into_any_element()
+            }
             Load::Failed(RequestError::SignIn(message)) => {
                 ui::notice(self.palette, "需要登录", Some(message))
                     .child(crate::account_view::login_button(
@@ -2062,9 +2107,9 @@ impl Render for DetailView {
             }
             Load::Ready(video) => {
                 let player = match &video.start {
-                    Err(reason) => {
-                        ui::notice(self.palette, "无法播放", Some(reason)).into_any_element()
-                    }
+                    Err(reason) => ui::notice(self.palette, "无法播放", Some(reason))
+                        .children(self.official_episode_button())
+                        .into_any_element(),
                     Ok(start) => self
                         .player(
                             Some(*start),
@@ -2656,21 +2701,29 @@ impl DetailView {
                         "无法播放此内容",
                         Some(message),
                     )
-                    .children(
-                        self.season
-                            .as_ref()
-                            .and_then(SeasonPlayback::playback_episode)
-                            .map(|episode| {
-                                let address = episode.referer();
-                                ui::button("check-playback-on-bilibili", "在 B 站查看", true)
-                                    .on_click(move |_, _, cx| {
-                                        crate::browser::open(&address, cx);
-                                    })
-                            }),
-                    )
+                    .children(self.official_episode_button())
                     .size_full(),
                 )
                 .into_any_element(),
+            Playback::Failed {
+                error: RequestError::PlaybackRestricted(restriction),
+                ..
+            } => {
+                let restriction = self.episode_restriction(*restriction);
+                stage
+                    .child(
+                        ui::status(
+                            Palette::DARK,
+                            ui::Notice::Error,
+                            "无法播放此内容",
+                            Some(restriction.explanation()),
+                        )
+                        .children(self.preview_account_action(restriction, cx))
+                        .children(self.official_episode_button())
+                        .size_full(),
+                    )
+                    .into_any_element()
+            }
             Playback::Failed {
                 error: RequestError::SignIn(message),
                 ..
@@ -2688,28 +2741,14 @@ impl DetailView {
                         cx,
                         Self::play,
                     ))
+                    .children(self.official_episode_button())
                     .size_full(),
                 )
                 .into_any_element(),
         };
-        let card = card.child(self.stage_menu(content, window, cx)).children(
-            self.preview_notice()
-                .filter(|_| !matches!(self.playback, Playback::Failed { .. }))
-                .map(|notice| {
-                    div()
-                        .absolute()
-                        .top_3()
-                        .left_3()
-                        .max_w_full()
-                        .rounded_md()
-                        .px_3()
-                        .py_2()
-                        .text_sm()
-                        .bg(gpui_kit::rgba(player_color::OVERLAY))
-                        .text_color(rgb(player_color::INK))
-                        .child(notice.to_owned())
-                }),
-        );
+        let card = card
+            .child(self.stage_menu(content, window, cx))
+            .children(self.preview_banner(cx));
         let card = card.children(shutdown::Timer::badge(&self.timer, cx).map(|badge| {
             div()
                 .absolute()

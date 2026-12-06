@@ -356,7 +356,7 @@ impl DetailView {
                 ),
             );
         }
-        overlay.children(self.reaction_confirmation(ActionSite::Fullscreen, cx))
+        overlay
     }
 
     fn interaction_buttons(&self, cx: &Context<Self>) -> Div {

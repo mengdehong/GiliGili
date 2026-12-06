@@ -23,7 +23,10 @@ use super::{
     links::{Bvid, VideoId, VideoLink},
     pgc::{PlaybackEpisode, SeasonLink, Seasons},
     segments::pgc_kind,
-    streams::{AudioQuality, AudioTranslation, TranslationCode, VideoQuality, WireTranslations},
+    streams::{
+        AudioQuality, AudioTranslation, PlaybackAccess, PlaybackRestriction, TranslationCode,
+        VideoQuality, WireTranslations,
+    },
 };
 use crate::bilibili::network::ResponseRead;
 
@@ -414,6 +417,29 @@ impl Api {
         voice_balance: bool,
         cookie: Option<&HeaderValue>,
     ) -> Result<Playback, RequestError> {
+        self.playback_response(id, quality, format, voice_balance, cookie)?
+            .into_data(api_error)
+    }
+
+    pub(super) fn request_online_playback(
+        &self,
+        id: PlaybackId<'_>,
+        quality: u32,
+        format: PlaybackFormat,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Playback, RequestError> {
+        self.playback_response(id, quality, format, false, cookie)?
+            .into_data(|code, message| online_error(id.episode, code, message))
+    }
+
+    fn playback_response(
+        &self,
+        id: PlaybackId<'_>,
+        quality: u32,
+        format: PlaybackFormat,
+        voice_balance: bool,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<AuthenticatedEnvelope<Playback>, RequestError> {
         let cid = id.cid.to_string();
         let quality = quality.to_string();
         let referer = playback_referer(id.bvid, id.episode);
@@ -448,7 +474,7 @@ impl Api {
                 }
             };
             query.push(("ep_id", ep_id.as_str()));
-            self.download_get(endpoint, &referer, &query, cookie)
+            self.authenticated_envelope(API, endpoint, &referer, &query, cookie)
         } else {
             if matches!(format, PlaybackFormat::Progressive) {
                 query.extend([("platform", "html5"), ("high_quality", "1")]);
@@ -465,9 +491,15 @@ impl Api {
                     .iter()
                     .map(|(key, value)| (*key, value.as_str()))
                     .collect();
-                return self.download_get("/x/player/wbi/playurl", &referer, &signed, cookie);
+                return self.authenticated_envelope(
+                    API,
+                    "/x/player/wbi/playurl",
+                    &referer,
+                    &signed,
+                    cookie,
+                );
             }
-            self.download_get("/x/player/playurl", &referer, &query, cookie)
+            self.authenticated_envelope(API, "/x/player/playurl", &referer, &query, cookie)
         }
     }
 
@@ -489,17 +521,21 @@ impl Api {
         query: &[(&str, &str)],
         cookie: Option<&HeaderValue>,
     ) -> Result<T, RequestError> {
-        let envelope: AuthenticatedEnvelope<T> = self
-            .authenticated_response(origin, endpoint, referer, query, cookie)?
+        self.authenticated_envelope(origin, endpoint, referer, query, cookie)?
+            .into_data(api_error)
+    }
+
+    fn authenticated_envelope<T: DeserializeOwned>(
+        &self,
+        origin: &str,
+        endpoint: &str,
+        referer: &str,
+        query: &[(&str, &str)],
+        cookie: Option<&HeaderValue>,
+    ) -> Result<AuthenticatedEnvelope<T>, RequestError> {
+        self.authenticated_response(origin, endpoint, referer, query, cookie)?
             .read_json()
-            .map_err(http_error)?;
-        if envelope.code != 0 {
-            return Err(api_error(envelope.code, envelope.message));
-        }
-        envelope
-            .result
-            .or(envelope.data)
-            .ok_or_else(|| RequestError::InvalidResponse("哔哩哔哩未返回所需的数据。".into()))
+            .map_err(http_error)
     }
 
     pub(super) fn authenticated_response(
@@ -534,6 +570,35 @@ struct AuthenticatedEnvelope<T> {
     message: Option<String>,
     data: Option<T>,
     result: Option<T>,
+}
+
+impl<T> AuthenticatedEnvelope<T> {
+    fn into_data(
+        self,
+        error: impl FnOnce(i32, Option<String>) -> RequestError,
+    ) -> Result<T, RequestError> {
+        if self.code != 0 {
+            return Err(error(self.code, self.message));
+        }
+        self.result
+            .or(self.data)
+            .ok_or_else(|| RequestError::InvalidResponse("哔哩哔哩未返回所需的数据。".into()))
+    }
+}
+
+const PGC_ACCESS_DENIED: i32 = -10403;
+
+fn online_error(
+    episode: Option<PlaybackEpisode>,
+    code: i32,
+    message: Option<String>,
+) -> RequestError {
+    let restriction = match (episode, code) {
+        (Some(PlaybackEpisode::Bangumi(_)), PGC_ACCESS_DENIED) => PlaybackRestriction::Unspecified,
+        (Some(_), 87008) => PlaybackRestriction::Purchase,
+        _ => return api_error(code, message),
+    };
+    RequestError::PlaybackRestricted(restriction)
 }
 
 fn collection_episodes(season: &Season) -> Vec<Episode> {
@@ -667,6 +732,8 @@ pub(super) struct Playback {
     is_preview: Option<Flag>,
     accept_description: Option<Vec<String>>,
     is_drm: Option<Flag>,
+    area_limit: Option<Flag>,
+    need_pay: Option<Flag>,
     error_code: Option<i32>,
     code: Option<i32>,
     message: Option<String>,
@@ -751,27 +818,110 @@ impl Playback {
     }
 
     pub(super) fn check_access(&mut self) -> Result<(), RequestError> {
-        if self.is_drm.take().is_some_and(Flag::enabled) {
-            return Err(RequestError::Unavailable("此视频使用 DRM 保护。".into()));
-        }
-        let error = self
-            .error_code
-            .into_iter()
-            .chain(self.code)
-            .find(|&code| code != 0);
-        if let Some(code) = error {
+        self.check_drm()?;
+        if let Some(code) = self.error_codes().next() {
             return Err(api_error(code, self.message.take()));
         }
         Ok(())
     }
 
-    pub(super) fn labels(&mut self) -> BTreeMap<u32, String> {
-        self.support_formats
-            .take()
+    pub(super) fn online_access(
+        &mut self,
+        episode: Option<PlaybackEpisode>,
+    ) -> Result<PlaybackAccess, RequestError> {
+        self.check_drm()?;
+        let preview = self.preview();
+        let limit = preview.then(|| self.preview_duration()).flatten();
+        let restriction = if episode.is_none() {
+            PlaybackRestriction::Unspecified
+        } else if enabled_flag(self.area_limit) {
+            PlaybackRestriction::Region
+        } else if enabled_flag(self.need_pay) {
+            PlaybackRestriction::Purchase
+        } else {
+            PlaybackRestriction::Unspecified
+        };
+        if let Some(code) = self.error_codes().next() {
+            if code == PGC_ACCESS_DENIED
+                && matches!(episode, Some(PlaybackEpisode::Bangumi(_)))
+                && self.error_codes().all(|code| code == PGC_ACCESS_DENIED)
+                && restriction == PlaybackRestriction::Unspecified
+                && enabled_flag(self.is_preview)
+                && matches!(self.is_drm, Some(Flag::Boolean(false) | Flag::Number(0)))
+                && let Some(limit) = limit
+                && self
+                    .timelength
+                    .is_some_and(|millis| limit < Duration::from_millis(millis))
+            {
+                self.dash = None;
+                self.durls = None;
+                return Ok(PlaybackAccess::Preview {
+                    restriction,
+                    limit: Some(limit),
+                });
+            }
+            return if code == PGC_ACCESS_DENIED && restriction != PlaybackRestriction::Unspecified {
+                Err(RequestError::PlaybackRestricted(restriction))
+            } else {
+                Err(online_error(episode, code, self.message.take()))
+            };
+        }
+        if restriction == PlaybackRestriction::Region
+            || restriction == PlaybackRestriction::Purchase && !preview
+        {
+            return Err(RequestError::PlaybackRestricted(restriction));
+        }
+        Ok(if preview {
+            PlaybackAccess::Preview { restriction, limit }
+        } else {
+            PlaybackAccess::Full
+        })
+    }
+
+    fn check_drm(&self) -> Result<(), RequestError> {
+        if self.is_drm.is_some_and(Flag::enabled) {
+            Err(RequestError::Unavailable("此视频使用 DRM 保护。".into()))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn error_codes(&self) -> impl Iterator<Item = i32> + use<> {
+        self.error_code
             .into_iter()
+            .chain(self.code)
+            .filter(|&code| code != 0)
+    }
+
+    fn preview_duration(&self) -> Option<Duration> {
+        self.quality.filter(|&quality| quality > 0)?;
+        let millis = self
+            .durl
+            .as_deref()?
+            .iter()
+            .try_fold(0_u64, |total, segment| {
+                let length = segment.length.filter(|&length| length > 0)?;
+                segment
+                    .url
+                    .iter()
+                    .chain(segment.backup_url.iter().flatten())
+                    .any(|url| public_https_url(url).is_some())
+                    .then_some(())?;
+                total.checked_add(length)
+            })?;
+        NonZeroU64::new(millis).map(|millis| Duration::from_millis(millis.get()))
+    }
+
+    pub(super) fn labels(&self) -> BTreeMap<u32, String> {
+        self.support_formats
+            .iter()
             .flatten()
-            .filter_map(|format| Some((format.quality, format.new_description?)))
+            .filter_map(|format| Some((format.quality, format.new_description.clone()?)))
             .collect()
+    }
+
+    pub(super) fn formats(&self) -> impl Iterator<Item = WireQuality> + '_ {
+        self.support_formats.iter().flatten().cloned()
     }
 
     pub(super) fn progressive(&mut self) -> impl Iterator<Item = ProgressiveQuality> {
@@ -902,6 +1052,10 @@ pub(super) struct Representation {
 }
 
 impl Representation {
+    pub(super) fn bitrate_bps(&self) -> Option<NonZeroU64> {
+        self.bandwidth.and_then(NonZeroU64::new)
+    }
+
     pub(super) fn urls(&mut self) -> Vec<String> {
         stream_urls(
             self.base_url
@@ -962,10 +1116,32 @@ fn dash_qualities(
         .collect()
 }
 
-#[derive(Deserialize)]
-struct WireQuality {
-    quality: u32,
-    new_description: Option<String>,
+fn enabled_flag(flag: Option<Flag>) -> bool {
+    matches!(flag, Some(Flag::Boolean(true) | Flag::Number(1)))
+}
+
+#[derive(Clone, Deserialize)]
+pub(super) struct WireQuality {
+    pub(super) quality: u32,
+    pub(super) new_description: Option<String>,
+    need_vip: Option<Flag>,
+    need_login: Option<Flag>,
+}
+
+impl WireQuality {
+    pub(super) fn merge(&mut self, other: Self) {
+        self.new_description = self.new_description.take().or(other.new_description);
+        self.need_vip = self.need_vip.or(other.need_vip);
+        self.need_login = self.need_login.or(other.need_login);
+    }
+
+    pub(super) fn need_vip(&self) -> Option<bool> {
+        self.need_vip.map(|flag| enabled_flag(Some(flag)))
+    }
+
+    pub(super) fn need_login(&self) -> bool {
+        enabled_flag(self.need_login)
+    }
 }
 
 #[derive(Deserialize)]

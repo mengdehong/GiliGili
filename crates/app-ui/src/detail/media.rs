@@ -1,5 +1,8 @@
+mod entitlement;
 mod quality_select;
 mod translation;
+
+use quality_select::QualityAction;
 
 use std::{
     num::NonZeroU64,
@@ -10,8 +13,8 @@ use app_core::{
     RequestError,
     pgc::PlaybackEpisode,
     streams::{
-        AudioTranslation, Rebuffering, RebufferingPhase, Selection, StreamCatalog, VideoQuality,
-        VideoQualityPreference, VideoTrack,
+        AudioQualityPreference, AudioTranslation, PlaybackAccess, QualityAvailability, Rebuffering,
+        RebufferingPhase, Selection, StreamCatalog, VideoQuality, VideoQualityPreference,
     },
 };
 use gpui_kit::{
@@ -19,7 +22,7 @@ use gpui_kit::{
     assets::IconName,
     base::{Tab, Tabs},
     component::{
-        ActiveTheme, Icon, Sizable,
+        ActiveTheme, Disableable, Icon, Sizable,
         button::{Button, ButtonVariants},
     },
     div,
@@ -58,6 +61,7 @@ pub(super) struct MediaState {
     cdn: CdnChoice,
     cdn_probe: CdnProbe,
     translation: translation::TranslationState,
+    accounts: Option<entitlement::PlaybackAccounts>,
 }
 
 struct SelectedStreams {
@@ -65,6 +69,7 @@ struct SelectedStreams {
     selection: Selection,
     profile: StreamPrefs,
     automatic: Option<AutomaticQuality>,
+    audio_preference: AudioQualityPreference,
 }
 
 #[derive(Default)]
@@ -74,14 +79,6 @@ struct AutomaticQuality {
 }
 
 impl SelectedStreams {
-    fn video_qualities(&self) -> impl Iterator<Item = &VideoTrack> {
-        let mut seen = std::collections::HashSet::new();
-        self.catalog
-            .video
-            .iter()
-            .filter(move |track| seen.insert(track.quality))
-    }
-
     fn fixed_quality(&self) -> Option<u32> {
         self.automatic
             .is_none()
@@ -90,31 +87,24 @@ impl SelectedStreams {
 
     fn selection_in(&self, catalog: &StreamCatalog, profile: &StreamPrefs) -> Selection {
         let video = &self.catalog.video[self.selection.video];
-        let audio = self
-            .selection
-            .audio
-            .map(|index| self.catalog.audio[index].quality);
+        let account_changed = self.catalog.account_uid != catalog.account_uid;
         let preferred = VideoQuality::from_code(video.quality)
             .map_or(profile.video_quality, VideoQualityPreference::Fixed);
-        let defaults = catalog.default_selection(preferred, profile.audio, &profile.codecs);
+        let defaults = catalog.default_selection(preferred, self.audio_preference, &profile.codecs);
+        let video = if account_changed && self.automatic.is_some() {
+            catalog.highest_video(&profile.codecs)
+        } else {
+            catalog.video_for_quality(video.quality, video.codec, &profile.codecs)
+        };
         Selection {
-            video: catalog
-                .video_for_quality(video.quality, video.codec, &profile.codecs)
-                .unwrap_or(defaults.video),
-            audio: audio
-                .and_then(|quality| {
-                    catalog
-                        .audio
-                        .iter()
-                        .position(|track| track.quality == quality)
-                })
-                .or(defaults.audio),
+            video: video.unwrap_or(defaults.video),
+            ..defaults
         }
     }
 }
 
-fn video_quality_label(track: &VideoTrack) -> &str {
-    match VideoQuality::from_code(track.quality) {
+fn video_quality_label(quality: u32, label: &str) -> &str {
+    match VideoQuality::from_code(quality) {
         Some(VideoQuality::P8k) => "8K",
         Some(VideoQuality::Hdr) => "HDR",
         Some(VideoQuality::P4k) => "4K",
@@ -126,7 +116,7 @@ fn video_quality_label(track: &VideoTrack) -> &str {
         Some(VideoQuality::P480) => "480P",
         Some(VideoQuality::P360) => "360P",
         Some(VideoQuality::P240) => "240P",
-        _ => &track.label,
+        _ => label,
     }
 }
 
@@ -155,11 +145,15 @@ impl MediaState {
                     profile.video_quality == VideoQualityPreference::Automatic,
                     |streams| streams.automatic.is_some(),
                 );
+                let audio_preference = self
+                    .streams
+                    .as_ref()
+                    .map_or(profile.audio, |streams| streams.audio_preference);
                 let selection = self.streams.as_ref().map_or_else(
                     || {
                         catalog.default_selection(
                             profile.video_quality,
-                            profile.audio,
+                            audio_preference,
                             &profile.codecs,
                         )
                     },
@@ -170,6 +164,7 @@ impl MediaState {
                     selection,
                     profile,
                     automatic: automatic.then(AutomaticQuality::default),
+                    audio_preference,
                 });
                 Source::Online(self.online_source(prefs).expect("streams were selected"))
             }
@@ -177,14 +172,23 @@ impl MediaState {
     }
 
     pub(super) fn is_preview(&self) -> bool {
-        self.streams
-            .as_ref()
-            .is_some_and(|streams| streams.catalog.preview)
+        matches!(self.access(), PlaybackAccess::Preview { .. })
     }
 
-    pub(super) fn selected_translation(&self) -> Option<AudioTranslation> {
-        let translation = &self.streams.as_ref()?.catalog.translation;
-        (*translation != AudioTranslation::Off).then(|| translation.clone())
+    fn access(&self) -> PlaybackAccess {
+        self.streams
+            .as_ref()
+            .map_or(PlaybackAccess::Full, |streams| streams.catalog.access)
+    }
+
+    pub(super) fn cancel_translation(&mut self) {
+        self.translation = translation::TranslationState::default();
+    }
+
+    pub(super) fn selected_translation(&self) -> Option<(Option<NonZeroU64>, AudioTranslation)> {
+        let catalog = &self.streams.as_ref()?.catalog;
+        (catalog.translation != AudioTranslation::Off)
+            .then(|| (catalog.account_uid, catalog.translation.clone()))
     }
 
     fn online_source(&self, prefs: &MediaPrefs) -> Option<media_core::source::Media> {
@@ -424,8 +428,14 @@ impl DetailView {
         self.restart_selection(window, cx);
     }
 
+    fn active_streams(&self) -> Option<&SelectedStreams> {
+        matches!(self.playback, Playback::Active { .. })
+            .then_some(self.media.streams.as_ref())
+            .flatten()
+    }
+
     pub(crate) fn keyboard_quality_choices(&self) -> Vec<(Option<u32>, String)> {
-        let Some(streams) = &self.media.streams else {
+        let Some(streams) = self.active_streams() else {
             return Vec::new();
         };
         if self.media.audio_only {
@@ -434,14 +444,22 @@ impl DetailView {
         std::iter::once((None, "自动".into()))
             .chain(
                 streams
+                    .catalog
                     .video_qualities()
-                    .map(|track| (Some(track.quality), video_quality_label(track).to_owned())),
+                    .into_iter()
+                    .filter(|option| option.availability == QualityAvailability::Playable)
+                    .map(|option| {
+                        (
+                            Some(option.quality),
+                            video_quality_label(option.quality, option.label).to_owned(),
+                        )
+                    }),
             )
             .collect()
     }
 
     pub(in crate::detail) fn keyboard_quality_available(&self, window: &Window) -> bool {
-        self.media.streams.is_some()
+        self.active_streams().is_some()
             && !self.media.audio_only
             && !self.player_window.in_pip()
             && !self.controls_locked(window)
@@ -459,10 +477,9 @@ impl DetailView {
             return;
         };
         let current = streams.fixed_quality();
-        let index = self
-            .keyboard_quality_choices()
+        let index = quality_select::video_choices(streams, self, cx)
             .iter()
-            .position(|(choice, _)| *choice == current)
+            .position(|choice| choice.action == QualityAction::Video(current))
             .unwrap_or(0);
         let origin = self.keyboard_control_origin(window, cx);
         self.open_keyboard_picker(ControlPanel::Quality, index, origin, window, cx);
@@ -474,20 +491,63 @@ impl DetailView {
         picker: &super::chrome::KeyboardPicker,
         cx: &Context<Self>,
     ) -> Div {
-        let current = streams.fixed_quality();
-        let choices = self.keyboard_quality_choices();
+        let current = QualityAction::Video(streams.fixed_quality());
+        let choices = quality_select::video_choices(streams, self, cx);
         picker.rows(
-            choices.iter().enumerate().map(|(index, (choice, label))| {
-                picker.choice(
-                    index,
-                    *choice == current,
-                    div().truncate().child(label.clone()),
-                    self,
-                    cx,
-                )
+            choices.into_iter().enumerate().map(|(index, choice)| {
+                picker
+                    .choice(
+                        index,
+                        choice.action == current,
+                        div().truncate().child(choice.label),
+                        self,
+                        cx,
+                    )
+                    .disabled(choice.unavailable)
             }),
             self.content_height,
         )
+    }
+
+    pub(in crate::detail) fn keyboard_quality_count(&self, cx: &Context<Self>) -> usize {
+        self.active_streams().map_or(0, |streams| {
+            quality_select::video_choices(streams, self, cx).len()
+        })
+    }
+
+    pub(in crate::detail) fn confirm_quality_row(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let choice = self.active_streams().and_then(|streams| {
+            quality_select::video_choices(streams, self, cx)
+                .into_iter()
+                .nth(index)
+        });
+        if let Some(choice) = choice.filter(|choice| !choice.unavailable) {
+            self.apply_quality_action(choice.action, window, cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn apply_quality_action(
+        &mut self,
+        action: QualityAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_streams().is_none() {
+            return;
+        }
+        match action {
+            QualityAction::Video(quality) => self.apply_quality_choice(quality, window, cx),
+            QualityAction::Audio(preference) => self.select_audio_quality(preference, window, cx),
+            QualityAction::Account(uid) => self.switch_playback_account(uid, window, cx),
+        }
     }
 
     pub(crate) fn select_keyboard_quality(
@@ -497,7 +557,7 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) {
         self.close_control_panel();
-        self.apply_quality_choice(quality, window, cx);
+        self.apply_quality_action(QualityAction::Video(quality), window, cx);
         cx.notify();
     }
 
@@ -556,6 +616,30 @@ impl DetailView {
         };
         self.set_streams(selection, window, cx);
         self.watch_automatic_quality(window, cx);
+        cx.notify();
+    }
+
+    fn select_audio_quality(
+        &mut self,
+        preference: AudioQualityPreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(streams) = &mut self.media.streams else {
+            return;
+        };
+        let audio = streams.catalog.audio_selection(preference);
+        if let AudioQualityPreference::Fixed(code) = preference
+            && !audio.is_some_and(|index| streams.catalog.audio[index].quality == code)
+        {
+            return;
+        }
+        streams.audio_preference = preference;
+        let selection = Selection {
+            audio,
+            ..streams.selection
+        };
+        self.set_streams(selection, window, cx);
         cx.notify();
     }
 
@@ -688,32 +772,39 @@ impl DetailView {
     }
 
     pub(super) fn stream_menu(&self, width: f32, cx: &Context<Self>) -> Option<impl IntoElement> {
-        let streams = self.media.streams.as_ref();
+        let streams = self.active_streams();
         let local_video = !self.media.audio_only
             && (self.cached.is_some() || matches!(self.source, DetailSource::File(_)));
-        let (kind, label) = if self.media.audio_only {
+        let (kind, label, short_label) = if self.media.audio_only {
             let streams = streams?;
+            let audio = streams
+                .selection
+                .audio
+                .map(|index| &streams.catalog.audio[index]);
             (
                 "音质",
-                streams
-                    .selection
-                    .audio
-                    .map(|index| streams.catalog.audio[index].label.as_str()),
+                audio.map(|track| track.label.as_str()),
+                audio.map(quality_select::audio_short_label),
             )
         } else if let Some(streams) = streams {
+            let track = &streams.catalog.video[streams.selection.video];
             (
                 "画质",
-                Some(video_quality_label(
-                    &streams.catalog.video[streams.selection.video],
-                )),
+                Some(video_quality_label(track.quality, &track.label)),
+                None,
             )
         } else if local_video {
-            ("画质", None)
+            ("画质", None, None)
         } else {
             return None;
         };
-        let automatic =
-            !self.media.audio_only && streams.is_some_and(|streams| streams.automatic.is_some());
+        let automatic = streams.is_some_and(|streams| {
+            if self.media.audio_only {
+                streams.audio_preference == AudioQualityPreference::Automatic
+            } else {
+                streams.automatic.is_some()
+            }
+        });
         let caption = label.map_or_else(
             || kind.to_owned(),
             |label| {
@@ -723,19 +814,21 @@ impl DetailView {
                 )
             },
         );
-        let trigger =
-            ui::player::text_button("track-settings", label.unwrap_or(kind).to_owned(), cx)
-                .px_2()
-                .max_w(px(92.))
-                .accessibility_label(caption.clone())
-                .when(self.control_menu.active().is_none(), |button| {
-                    if let Some(key) = self.shortcut_label(crate::shortcuts::Shortcut::Quality, cx)
-                    {
-                        button.tooltip(format!("{caption}  [{key}]"))
-                    } else {
-                        button.tooltip(caption)
-                    }
-                });
+        let trigger = ui::player::text_button(
+            "track-settings",
+            short_label.or(label).unwrap_or(kind).to_owned(),
+            cx,
+        )
+        .px_2()
+        .max_w(px(92.))
+        .accessibility_label(caption.clone())
+        .when(self.control_menu.active().is_none(), |button| {
+            if let Some(key) = self.shortcut_label(crate::shortcuts::Shortcut::Quality, cx) {
+                button.tooltip(format!("{caption}  [{key}]"))
+            } else {
+                button.tooltip(caption)
+            }
+        });
         let content = match self.control_menu.active() {
             Some(ControlPanel::Cdn) => streams.map(|streams| self.cdn_options(streams, cx)),
             Some(ControlPanel::Quality) => Some(streams.map_or_else(
@@ -800,7 +893,9 @@ impl DetailView {
             .when(!self.media.audio_only, |panel| {
                 panel
                     .child(heading("画质"))
-                    .child(quality_select::QualitySelect::new(streams, palette, cx))
+                    .child(quality_select::QualitySelect::video(
+                        streams, self, palette, cx,
+                    ))
             })
             .child(
                 div()
@@ -811,26 +906,19 @@ impl DetailView {
                     .when(!self.media.audio_only, |row| {
                         row.border_t_1().border_color(rgb(palette.border))
                     })
+                    .child(heading("音质"))
                     .map(|row| {
-                        if !streams.catalog.audio.is_empty()
+                        if let Some(index) = selection.audio
                             && (self.media.audio_only || current.separate_audio)
                         {
-                            let has_bitrate = streams
-                                .catalog
-                                .audio
-                                .iter()
-                                .any(|track| track.label.ends_with(" kbps"));
-                            row.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(heading("音质"))
-                                    .when(has_bitrate, |header| header.child(heading("kbps"))),
-                            )
-                            .child(self.audio_quality_control(streams, cx))
+                            row.child(quality_select::QualitySelect::audio(
+                                streams,
+                                &streams.catalog.audio[index],
+                                palette,
+                                cx,
+                            ))
                         } else {
-                            row.child(heading("音质")).child(
+                            row.child(
                                 stream_track(div(), palette).child(
                                     div()
                                         .flex()
@@ -894,41 +982,6 @@ impl DetailView {
                         ),
                 )
             })
-    }
-
-    fn audio_quality_control(&self, streams: &SelectedStreams, cx: &Context<Self>) -> Tabs {
-        self.quality_segments("stream-audio").children(
-            streams
-                .catalog
-                .audio
-                .iter()
-                .enumerate()
-                .map(|(index, track)| {
-                    let label = track.label.strip_suffix(" kbps").unwrap_or(&track.label);
-                    self.quality_segment(
-                        ("audio-quality", index),
-                        label,
-                        streams.selection.audio == Some(index),
-                        cx,
-                    )
-                    .accessibility_label(track.label.clone())
-                    .on_click(cx.listener(move |view, _, window, cx| {
-                        if let Some(streams) = &view.media.streams
-                            && index < streams.catalog.audio.len()
-                        {
-                            view.set_streams(
-                                Selection {
-                                    audio: Some(index),
-                                    ..streams.selection
-                                },
-                                window,
-                                cx,
-                            );
-                        }
-                        cx.notify();
-                    }))
-                }),
-        )
     }
 
     fn quality_segments(&self, id: &'static str) -> Tabs {

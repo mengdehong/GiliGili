@@ -242,7 +242,7 @@ fn log_summary_error(uid: NonZeroU64, error: &RequestError) {
     let reason = match error {
         RequestError::Retryable(_) => "请求失败",
         RequestError::InvalidResponse(_) => "响应格式错误",
-        RequestError::Unavailable(_) => "资料不可用",
+        RequestError::Unavailable(_) | RequestError::PlaybackRestricted(_) => "资料不可用",
         RequestError::SignIn(_) => "需要登录",
     };
     eprintln!("无法读取已保存账号的资料（UID {uid}）：{reason}");

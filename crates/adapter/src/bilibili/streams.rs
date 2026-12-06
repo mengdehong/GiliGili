@@ -16,8 +16,8 @@ use serde::Deserialize;
 use super::{
     Api, LIVE_API, LIVE_SITE, RequestError,
     download::{
-        Playback, PlaybackFormat, PlaybackId, audio_label, playback_referer, public_https_url,
-        video_label,
+        Playback, PlaybackFormat, PlaybackId, WireQuality, audio_label, playback_referer,
+        public_https_url, video_label,
     },
     http_error, image_url,
     links::Bvid,
@@ -54,14 +54,13 @@ impl StreamsPort for Api {
         }
         .code();
         let max_quality = if guest_ugc { guest_target } else { u32::MAX };
-        let mut playback = self.request_playback(
+        let mut playback = self.request_online_playback(
             id,
             VideoQuality::HdrVivid.code(),
             PlaybackFormat::Dash { try_look },
-            false,
             cookie,
         )?;
-        playback.check_access()?;
+        let access = playback.online_access(episode)?;
         let current_translation = AudioTranslation::from_code(playback.cur_language.take());
         if translation.is_some_and(|expected| *expected != current_translation) {
             return Err(RequestError::Unavailable(
@@ -76,16 +75,21 @@ impl StreamsPort for Api {
                 .take()
                 .map_or_else(Vec::new, WireTranslations::languages),
             translation: current_translation,
-            preview: playback.preview(),
+            access,
+            advertised_formats: Vec::new(),
+            account_uid: None,
             resume_position: authenticated
                 .then(|| playback.resume_position(cid))
                 .flatten(),
             pgc_segments: Vec::new(),
             referer: playback_referer(bvid, episode),
         };
+        let mut formats = BTreeMap::new();
+        merge_formats(&mut formats, &playback);
         add_playback(&mut catalog, playback, max_quality);
         if catalog.video.is_empty()
             || guest_ugc
+                && catalog.access == PlaybackAccess::Full
                 && !catalog
                     .video
                     .iter()
@@ -97,9 +101,9 @@ impl StreamsPort for Api {
                 VideoQuality::HdrVivid.code()
             };
             let progressive = self
-                .request_playback(id, quality, PlaybackFormat::Progressive, false, cookie)
+                .request_online_playback(id, quality, PlaybackFormat::Progressive, cookie)
                 .and_then(|mut playback| {
-                    playback.check_access()?;
+                    let access = playback.online_access(episode)?;
                     if AudioTranslation::from_code(playback.cur_language.take())
                         != catalog.translation
                     {
@@ -107,11 +111,18 @@ impl StreamsPort for Api {
                             "哔哩哔哩未返回当前语言的流。".into(),
                         ));
                     }
-                    Ok(playback)
+                    Ok((playback, access))
                 });
             match progressive {
-                Ok(mut playback) => {
-                    catalog.preview |= playback.preview();
+                Ok((mut playback, access))
+                    if catalog.video.is_empty() || catalog.access == access =>
+                {
+                    if catalog.video.is_empty() && access != catalog.access {
+                        catalog.access = access;
+                        catalog.audio.clear();
+                        catalog.pgc_segments.clear();
+                        catalog.resume_position = None;
+                    }
                     if authenticated && catalog.resume_position.is_none() {
                         catalog.resume_position = playback.resume_position(cid);
                     }
@@ -121,8 +132,10 @@ impl StreamsPort for Api {
                             .take()
                             .map_or_else(Vec::new, WireTranslations::languages);
                     }
+                    merge_formats(&mut formats, &playback);
                     add_playback(&mut catalog, playback, max_quality);
                 }
+                Ok(_) => {}
                 Err(error) if catalog.video.is_empty() => return Err(error),
                 Err(_) => {}
             }
@@ -132,6 +145,10 @@ impl StreamsPort for Api {
                 "哔哩哔哩未提供可播放的视频流。".into(),
             ));
         }
+        catalog.advertised_formats = formats
+            .into_values()
+            .map(|format| video_format(format, episode.is_none(), authenticated))
+            .collect();
         catalog
             .video
             .sort_by_key(|track| std::cmp::Reverse(track.quality));
@@ -320,6 +337,49 @@ impl WireTranslations {
     }
 }
 
+fn merge_formats(formats: &mut BTreeMap<u32, WireQuality>, playback: &Playback) {
+    for format in playback.formats().filter(|format| format.quality > 0) {
+        match formats.entry(format.quality) {
+            std::collections::btree_map::Entry::Occupied(mut slot) => slot.get_mut().merge(format),
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(format);
+            }
+        }
+    }
+}
+
+fn video_format(format: WireQuality, ugc: bool, authenticated: bool) -> VideoFormat {
+    let quality = format.quality;
+    let availability = match format.need_vip() {
+        Some(true) => QualityAvailability::Membership,
+        _ if !authenticated && format.need_login() => QualityAvailability::SignIn,
+        None if ugc
+            && matches!(
+                VideoQuality::from_code(quality),
+                Some(
+                    VideoQuality::P1080High
+                        | VideoQuality::P1080p60
+                        | VideoQuality::P4k
+                        | VideoQuality::P8k
+                        | VideoQuality::Hdr
+                        | VideoQuality::DolbyVision
+                )
+            ) =>
+        {
+            QualityAvailability::Membership
+        }
+        _ => QualityAvailability::Unavailable,
+    };
+    VideoFormat {
+        quality,
+        label: format
+            .new_description
+            .filter(|label| !label.trim().is_empty())
+            .unwrap_or_else(|| video_label(&BTreeMap::new(), quality)),
+        availability,
+    }
+}
+
 fn add_playback(catalog: &mut StreamCatalog, mut playback: Playback, max_video_quality: u32) {
     for segment in playback.pgc_segments() {
         if !catalog.pgc_segments.contains(&segment) {
@@ -363,6 +423,7 @@ fn add_playback(catalog: &mut StreamCatalog, mut playback: Playback, max_video_q
                     None => catalog.audio.push(AudioTrack {
                         quality,
                         label: audio_label(quality),
+                        bitrate_bps: representation.bitrate_bps(),
                         urls,
                     }),
                 }
@@ -546,6 +607,128 @@ mod tests {
     use super::*;
 
     #[test]
+    fn authorized_legacy_pgc_preview_is_playable() {
+        let mut playback: Playback = serde_json::from_value(serde_json::json!({
+            "is_preview": 1,
+            "is_drm": false,
+            "error_code": -10403,
+            "status": 13,
+            "timelength": 1425214,
+            "quality": 64,
+            "durl": [{"order": 1, "length": 180179, "url": "https://cdn.example/trial.mp4"}]
+        }))
+        .unwrap();
+
+        let episode = Some(PlaybackEpisode::Bangumi(NonZeroU64::MIN));
+        assert_eq!(
+            playback
+                .online_access(episode)
+                .expect("authorized PGC trial"),
+            PlaybackAccess::Preview {
+                restriction: PlaybackRestriction::Unspecified,
+                limit: Some(Duration::from_millis(180179)),
+            }
+        );
+        let mut catalog = StreamCatalog {
+            video: Vec::new(),
+            audio: Vec::new(),
+            translations: Vec::new(),
+            translation: AudioTranslation::Off,
+            access: PlaybackAccess::Full,
+            advertised_formats: Vec::new(),
+            account_uid: None,
+            pgc_segments: Vec::new(),
+            resume_position: None,
+            referer: episode.unwrap().referer(),
+        };
+        add_playback(&mut catalog, playback, u32::MAX);
+        let media = catalog.media(
+            Selection {
+                video: 0,
+                audio: None,
+            },
+            None,
+            false,
+        );
+        assert_eq!(media.candidates[0].url, "https://cdn.example/trial.mp4");
+    }
+
+    #[test]
+    fn a_denied_pgc_response_only_plays_its_explicit_valid_unprotected_preview() {
+        let episode = Some(PlaybackEpisode::Bangumi(NonZeroU64::MIN));
+        let response = serde_json::json!({
+            "is_preview": 1,
+            "is_drm": false,
+            "error_code": -10403,
+            "timelength": 1425214,
+            "quality": 64,
+            "durl": [{"length": 180179, "url": "https://cdn.example/trial.mp4"}]
+        });
+        let mut playback: Playback = serde_json::from_value(response.clone()).unwrap();
+        assert!(playback.check_access().is_err());
+        assert!(playback.online_access(None).is_err());
+        assert!(
+            playback
+                .online_access(Some(PlaybackEpisode::Course {
+                    id: NonZeroU64::MIN,
+                    aid: NonZeroU64::MIN,
+                }))
+                .is_err()
+        );
+
+        for (field, value) in [
+            ("is_preview", serde_json::json!(0)),
+            ("is_drm", serde_json::json!(true)),
+            ("is_drm", serde_json::Value::Null),
+            ("need_pay", serde_json::json!(true)),
+            ("area_limit", serde_json::json!(1)),
+            ("timelength", serde_json::json!(180179)),
+            ("timelength", serde_json::Value::Null),
+            ("error_code", serde_json::json!(-403)),
+            ("code", serde_json::json!(-403)),
+            (
+                "durl",
+                serde_json::json!([{"length": 180179, "url": "file:///trial.mp4"}]),
+            ),
+            (
+                "durl",
+                serde_json::json!([{"url": "https://cdn.example/trial.mp4"}]),
+            ),
+        ] {
+            let mut invalid = response.clone();
+            invalid[field] = value;
+            let mut playback: Playback = serde_json::from_value(invalid).unwrap();
+            assert!(playback.online_access(episode).is_err(), "{field}");
+        }
+    }
+
+    #[test]
+    fn only_advertised_ugc_vip_tiers_use_legacy_membership_rules() {
+        let response: Playback = serde_json::from_value(serde_json::json!({
+            "support_formats": [
+                {"quality": 120}, {"quality": 116, "need_vip": false},
+                {"quality": 80, "need_login": 1}, {"quality": 64, "need_vip": 1}
+            ]
+        }))
+        .unwrap();
+        let availability = |ugc, authenticated| {
+            response
+                .formats()
+                .map(|format| video_format(format, ugc, authenticated).availability)
+                .collect::<Vec<_>>()
+        };
+        use QualityAvailability::*;
+        assert_eq!(
+            availability(true, false),
+            [Membership, Unavailable, SignIn, Membership]
+        );
+        assert_eq!(
+            availability(false, true),
+            [Unavailable, Unavailable, Unavailable, Membership]
+        );
+    }
+
+    #[test]
     fn live_probes_keep_the_first_signed_url_for_each_host() {
         let referer = "https://live.bilibili.com/42";
         let playback: LivePlayback = serde_json::from_value(serde_json::json!({
@@ -590,21 +773,41 @@ mod tests {
             audio: Vec::new(),
             translations: Vec::new(),
             translation: AudioTranslation::Off,
-            preview: false,
+            access: PlaybackAccess::Full,
+            advertised_formats: Vec::new(),
+            account_uid: None,
             pgc_segments: Vec::new(),
             referer: "https://www.bilibili.com/".to_owned(),
         };
         let playback = serde_json::from_value(serde_json::json!({
             "dash": {
                 "video": [{"id": 80, "codecid": 7, "baseUrl": video, "backupUrl": [mirror]}],
-                "audio": [{"id": 30232, "baseUrl": audio, "backupUrl": [mirror_audio]}]
+                "audio": [
+                    {"id": 30232, "bandwidth": 131_072, "baseUrl": audio, "backupUrl": [mirror_audio]},
+                    {"id": 30216, "bandwidth": 0, "baseUrl": "https://audio.example/low"}
+                ],
+                "dolby": {"audio": [{"id": 30250, "baseUrl": "https://audio.example/dolby"}]},
+                "flac": {"audio": {"id": 30251, "bandwidth": 984_000, "baseUrl": "https://audio.example/flac"}}
             }
         }))
         .unwrap();
         add_playback(&mut catalog, playback, VideoQuality::P1080.code());
+        assert_eq!(
+            catalog
+                .audio
+                .iter()
+                .map(|track| (track.quality, track.bitrate_bps.map(NonZeroU64::get)))
+                .collect::<Vec<_>>(),
+            [
+                (AudioQuality::Kbps132.code(), Some(131_072)),
+                (AudioQuality::Kbps64.code(), None),
+                (AudioQuality::Dolby.code(), None),
+                (AudioQuality::HiRes.code(), Some(984_000)),
+            ]
+        );
         let selected = catalog.default_selection(
             VideoQualityPreference::Fixed(VideoQuality::P1080),
-            AudioQuality::Kbps132,
+            AudioQualityPreference::Fixed(AudioQuality::Kbps132.code()),
             &[],
         );
 

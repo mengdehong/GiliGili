@@ -1,4 +1,6 @@
-use app_core::streams::{AudioQuality, LiveQuality, VideoQuality, VideoQualityPreference};
+use app_core::streams::{
+    AudioQuality, AudioQualityPreference, LiveQuality, VideoQuality, VideoQualityPreference,
+};
 use gpui_kit::{
     AnyElement, Context, Div, Entity, Stateful,
     assets::IconName,
@@ -405,9 +407,13 @@ fn profile_rows(
             choice(
                 ("audio-quality", preset_id),
                 AUDIO_QUALITY,
-                AudioQuality::ALL
-                    .iter()
-                    .map(|&value| (value, audio_label(value))),
+                std::iter::once(AudioQualityPreference::Automatic)
+                    .chain(
+                        AudioQuality::ALL
+                            .iter()
+                            .map(|quality| AudioQualityPreference::Fixed(quality.code())),
+                    )
+                    .map(|value| (value, audio_label(value))),
                 (profile.audio, audio_label(profile.audio)),
                 move |view, value, window, cx| {
                     view.edit_settings(window, cx, |settings| {
@@ -501,11 +507,15 @@ fn profile_rows(
     ]
 }
 
-fn audio_label(quality: AudioQuality) -> String {
-    match quality {
-        AudioQuality::Dolby | AudioQuality::Dolby30255 => {
-            format!("{} ({})", quality.label(), quality.code())
+fn audio_label(preference: AudioQualityPreference) -> String {
+    let AudioQualityPreference::Fixed(code) = preference else {
+        return "自动".to_owned();
+    };
+    match AudioQuality::from_code(code) {
+        Some(quality @ (AudioQuality::Dolby | AudioQuality::Dolby30255)) => {
+            format!("{} ({code})", quality.label())
         }
-        _ => quality.label().to_owned(),
+        Some(quality) => quality.label().to_owned(),
+        None => code.to_string(),
     }
 }

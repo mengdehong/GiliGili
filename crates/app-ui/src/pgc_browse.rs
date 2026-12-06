@@ -277,7 +277,11 @@ impl PgcCardStyle {
 
     fn badge(self, label: &str, palette: Palette) -> Div {
         let vip = label.contains("会员");
-        let label = if vip { "大会员" } else { label };
+        let label = if label == "会员" {
+            "大会员"
+        } else {
+            label
+        };
         if vip {
             ui::badge(palette, label.to_owned(), Some(palette.warning), false)
         } else {

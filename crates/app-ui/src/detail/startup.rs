@@ -92,6 +92,7 @@ mod tests {
             bvid: Bvid::parse("BV1xx411c7mD").unwrap(),
             cid: NonZeroU64::MIN,
             episode: None,
+            episode_restriction: None,
             account: PlaybackAccount {
                 uid: Some(NonZeroU64::MIN),
                 authenticated: true,

@@ -1,6 +1,8 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
-use app_core::streams::{AudioQuality, Codec, LiveQuality, VideoQualityPreference};
+use app_core::streams::{
+    AudioQuality, AudioQualityPreference, Codec, LiveQuality, VideoQualityPreference,
+};
 use media_core::playlist::EndBehavior;
 
 use media_core::playback::{
@@ -65,20 +67,62 @@ fn metered_connection() -> bool {
     false
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct StreamPrefs {
-    #[serde(default)]
     pub video_quality: VideoQualityPreference,
-    pub audio: AudioQuality,
+    pub audio: AudioQualityPreference,
     pub codecs: Vec<Codec>,
     pub live: LiveQuality,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedAudioPreference {
+    Current(AudioQualityPreference),
+    Legacy(AudioQuality),
+}
+
+#[derive(Deserialize)]
+struct SavedStreamPrefs {
+    video_quality: Option<VideoQualityPreference>,
+    audio: Option<SavedAudioPreference>,
+    codecs: Option<Vec<Codec>>,
+    live: Option<LiveQuality>,
+}
+
+impl SavedStreamPrefs {
+    fn restore(self, defaults: StreamPrefs, old_default: AudioQuality) -> StreamPrefs {
+        let audio = match self.audio {
+            Some(SavedAudioPreference::Current(preference)) => preference,
+            Some(SavedAudioPreference::Legacy(quality)) if quality != old_default => {
+                AudioQualityPreference::Fixed(quality.code())
+            }
+            _ => defaults.audio,
+        };
+        StreamPrefs {
+            video_quality: self.video_quality.unwrap_or(defaults.video_quality),
+            audio,
+            codecs: self.codecs.unwrap_or(defaults.codecs),
+            live: self.live.unwrap_or(defaults.live),
+        }
+    }
+
+    fn regular<'de, D: Deserializer<'de>>(deserializer: D) -> Result<StreamPrefs, D::Error> {
+        Self::deserialize(deserializer)
+            .map(|saved| saved.restore(StreamPrefs::default(), AudioQuality::Kbps192))
+    }
+
+    fn cellular<'de, D: Deserializer<'de>>(deserializer: D) -> Result<StreamPrefs, D::Error> {
+        Self::deserialize(deserializer)
+            .map(|saved| saved.restore(StreamPrefs::cellular(), AudioQuality::Kbps64))
+    }
 }
 
 impl Default for StreamPrefs {
     fn default() -> Self {
         Self {
             video_quality: VideoQualityPreference::Automatic,
-            audio: AudioQuality::Kbps192,
+            audio: AudioQualityPreference::Automatic,
             codecs: Codec::ALL.to_vec(),
             live: LiveQuality::Original,
         }
@@ -86,6 +130,14 @@ impl Default for StreamPrefs {
 }
 
 impl StreamPrefs {
+    fn cellular() -> Self {
+        Self {
+            audio: AudioQualityPreference::Fixed(AudioQuality::Kbps64.code()),
+            live: LiveQuality::Fluent,
+            ..Self::default()
+        }
+    }
+
     fn normalize(&mut self) {
         for &codec in Codec::ALL {
             if !self.codecs.contains(&codec) {
@@ -106,7 +158,9 @@ impl StreamPrefs {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct MediaPrefs {
+    #[serde(deserialize_with = "SavedStreamPrefs::regular")]
     pub regular: StreamPrefs,
+    #[serde(deserialize_with = "SavedStreamPrefs::cellular")]
     pub cellular: StreamPrefs,
     pub network: NetworkProfile,
     pub guest_1080: bool,
@@ -210,11 +264,7 @@ impl Default for MediaPrefs {
     fn default() -> Self {
         Self {
             regular: StreamPrefs::default(),
-            cellular: StreamPrefs {
-                audio: AudioQuality::Kbps64,
-                live: LiveQuality::Fluent,
-                ..StreamPrefs::default()
-            },
+            cellular: StreamPrefs::cellular(),
             network: NetworkProfile::Automatic,
             guest_1080: true,
             hardware: HardwareDecode::Auto,
@@ -357,7 +407,43 @@ impl SuperChatDisplay {
 
 #[cfg(test)]
 mod tests {
-    use super::{CdnKind, MediaChange, MediaPrefs, MiniPlayerWidth};
+    use super::{
+        AudioQuality, AudioQualityPreference, CdnKind, MediaChange, MediaPrefs, MiniPlayerWidth,
+    };
+
+    #[test]
+    fn audio_preferences_migrate_legacy_presets_and_round_trip_explicit_quality() {
+        use AudioQualityPreference::{Automatic, Fixed};
+
+        let mut prefs: MediaPrefs =
+            serde_json::from_str(r#"{"regular":{},"cellular":{}}"#).unwrap();
+        assert_eq!(prefs.regular.audio, Automatic);
+        assert_eq!(prefs.cellular.audio, Fixed(AudioQuality::Kbps64.code()));
+
+        let restored: MediaPrefs = serde_json::from_str(
+            r#"{"regular":{"audio":"Kbps192"},"cellular":{"audio":"Kbps192"}}"#,
+        )
+        .unwrap();
+        assert_eq!(restored.regular.audio, Automatic);
+        assert_eq!(restored.cellular.audio, Fixed(AudioQuality::Kbps192.code()));
+
+        let restored: MediaPrefs = serde_json::from_str(
+            r#"{"regular":{"audio":"Kbps132"},"cellular":{"audio":"Kbps64"}}"#,
+        )
+        .unwrap();
+        assert_eq!(restored.regular.audio, Fixed(AudioQuality::Kbps132.code()));
+        assert_eq!(restored.cellular.audio, Fixed(AudioQuality::Kbps64.code()));
+
+        prefs.regular.audio = Fixed(AudioQuality::Kbps192.code());
+        let saved = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(
+            saved["regular"]["audio"],
+            serde_json::json!({"fixed": 30280})
+        );
+        let restored: MediaPrefs = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.regular.audio, prefs.regular.audio);
+        assert_eq!(restored.cellular.audio, prefs.cellular.audio);
+    }
 
     #[test]
     fn mini_player_width_defaults_to_responsive_and_round_trips_the_preferred_width() {

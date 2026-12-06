@@ -386,6 +386,9 @@ impl DetailView {
         if panel == ControlPanel::Cdn {
             self.start_cdn_probe(cx);
         }
+        if panel == ControlPanel::Quality {
+            self.refresh_playback_memberships(cx);
+        }
         if panel == ControlPanel::Timer {
             self.timer.update(cx, |timer, cx| {
                 timer.set_layout(self.palette.player(), false, cx)
@@ -443,7 +446,7 @@ impl DetailView {
             return;
         };
         let len = match panel {
-            ControlPanel::Quality => self.keyboard_quality_choices().len(),
+            ControlPanel::Quality => self.keyboard_quality_count(cx),
             ControlPanel::Speed => self.options.rates.len(),
             ControlPanel::DanmakuStyle => self.danmaku_style_choices().count(),
             _ => return,
@@ -482,8 +485,8 @@ impl DetailView {
         let origin = picker.origin.clone();
         match self.control_menu.active() {
             Some(ControlPanel::Quality) => {
-                if let Some((quality, _)) = self.keyboard_quality_choices().get(index) {
-                    self.select_keyboard_quality(*quality, window, cx);
+                if !self.confirm_quality_row(index, window, cx) {
+                    return;
                 }
             }
             Some(ControlPanel::Speed) => {

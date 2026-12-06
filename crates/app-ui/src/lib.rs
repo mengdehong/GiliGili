@@ -1368,6 +1368,7 @@ impl MainView {
     ) {
         self.stop_background_playback(Some(window), cx);
         detail.update(cx, |detail, cx| {
+            detail.set_accounts(self.account_view.clone(), cx);
             detail.set_related_filters(&self.settings.feed.filters);
             detail.set_media_preferences(self.settings.media.clone(), window, cx);
             detail.set_segment_preferences(&self.settings.segments, cx);

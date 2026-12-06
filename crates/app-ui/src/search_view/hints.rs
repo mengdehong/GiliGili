@@ -242,7 +242,8 @@ impl BrowseHints {
                             let kind = match error {
                                 RequestError::Retryable(_) => "Retryable",
                                 RequestError::InvalidResponse(_) => "InvalidResponse",
-                                RequestError::Unavailable(_) => "Unavailable",
+                                RequestError::Unavailable(_)
+                                | RequestError::PlaybackRestricted(_) => "Unavailable",
                                 RequestError::SignIn(_) => "SignIn",
                             };
                             local.record_error(operation, kind);

@@ -6,6 +6,7 @@ use url::Url;
 use crate::{
     RequestError, SITE, VideoDetail, VideoPart,
     links::{Bvid, VideoId, VideoLink, is_main_host, number, page_path},
+    streams::PlaybackRestriction,
     video::{Relation, TripleOutcome, VideoAccount},
 };
 
@@ -136,6 +137,7 @@ pub struct SeasonEpisode {
     pub title: String,
     pub cover: Option<String>,
     pub badge: Option<String>,
+    pub restriction: Option<PlaybackRestriction>,
     pub preview: Option<String>,
     pub aid: Option<NonZeroU64>,
     pub bvid: Option<Bvid>,

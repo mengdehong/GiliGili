@@ -21,6 +21,14 @@ impl VideoQualityPreference {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioQualityPreference {
+    #[default]
+    Automatic,
+    Fixed(u32),
+}
+
 const SUSTAINED_STALL: Duration = Duration::from_secs(3);
 const REPEATED_STALL_WINDOW: Duration = Duration::from_secs(30);
 const REPEATED_STALL: Duration = Duration::from_secs(1);

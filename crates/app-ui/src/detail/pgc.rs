@@ -686,17 +686,6 @@ impl DetailView {
                 .into_any_element(),
         )
     }
-
-    pub(super) fn preview_notice(&self) -> Option<&str> {
-        self.season
-            .as_ref()
-            .and_then(|season| season.episode().preview.as_deref())
-            .or_else(|| {
-                self.media
-                    .is_preview()
-                    .then_some("该视频为专属视频，仅提供试看。")
-            })
-    }
 }
 
 #[cfg(test)]
@@ -734,6 +723,7 @@ mod tests {
                         title: "Episode".into(),
                         cover: None,
                         badge: None,
+                        restriction: None,
                         preview: None,
                         aid: None,
                         bvid: Some(Bvid::from_aid(NonZeroU64::MIN).unwrap()),

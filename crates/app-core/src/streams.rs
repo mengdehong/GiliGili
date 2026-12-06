@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 pub use live::{LiveArea, LiveRoom, LiveRoomInfo, LiveStream};
-pub use quality::{Rebuffering, RebufferingPhase, VideoQualityPreference};
+pub use quality::{AudioQualityPreference, Rebuffering, RebufferingPhase, VideoQualityPreference};
 
 use crate::{
     RequestError, accounts::PlaybackAccount, links::Bvid, pgc::PlaybackEpisode,
@@ -97,12 +97,99 @@ qualities!(LiveQuality, Original, {
     Fluent = 80 => "流畅",
 });
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlaybackRestriction {
+    Membership,
+    EarlyAccess,
+    Purchase,
+    Region,
+    Unspecified,
+}
+
+impl PlaybackRestriction {
+    pub fn explanation(self) -> &'static str {
+        match self {
+            Self::Membership => "此分集需要大会员。",
+            Self::EarlyAccess => "此分集为大会员抢先看。",
+            Self::Purchase => "此分集需要单独购买。",
+            Self::Region => "此分集在当前地区不可播放。",
+            Self::Unspecified => "哔哩哔哩限制了此内容的播放。",
+        }
+    }
+
+    pub fn specific_or(self, fallback: Option<Self>) -> Self {
+        match self {
+            Self::Unspecified => fallback.unwrap_or(self),
+            _ => self,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum PlaybackAccess {
+    #[default]
+    Full,
+    Preview {
+        restriction: PlaybackRestriction,
+        limit: Option<Duration>,
+    },
+}
+
+impl PlaybackAccess {
+    fn for_episode(self, known: Option<PlaybackRestriction>) -> Result<Self, RequestError> {
+        let Self::Preview { restriction, limit } = self else {
+            return Ok(self);
+        };
+        if restriction == PlaybackRestriction::Region || known == Some(PlaybackRestriction::Region)
+        {
+            return Err(RequestError::PlaybackRestricted(
+                PlaybackRestriction::Region,
+            ));
+        }
+        Ok(Self::Preview {
+            restriction: restriction.specific_or(known),
+            limit,
+        })
+    }
+
+    pub fn start_position(self, position: Option<Duration>) -> Option<Duration> {
+        match self {
+            Self::Preview {
+                limit: Some(limit), ..
+            } => position.filter(|&position| position < limit),
+            _ => position,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QualityAvailability {
+    Playable,
+    Membership,
+    SignIn,
+    Unavailable,
+}
+
+pub struct VideoFormat {
+    pub quality: u32,
+    pub label: String,
+    pub availability: QualityAvailability,
+}
+
+pub struct QualityOption<'a> {
+    pub quality: u32,
+    pub label: &'a str,
+    pub availability: QualityAvailability,
+}
+
 pub struct StreamCatalog {
     pub video: Vec<VideoTrack>,
     pub audio: Vec<AudioTrack>,
     pub translations: Vec<TranslationLanguage>,
     pub translation: AudioTranslation,
-    pub preview: bool,
+    pub access: PlaybackAccess,
+    pub advertised_formats: Vec<VideoFormat>,
+    pub account_uid: Option<NonZeroU64>,
     pub pgc_segments: Vec<PgcSegment>,
     pub resume_position: Option<std::time::Duration>,
     pub referer: String,
@@ -156,6 +243,7 @@ pub struct CatalogRequest {
     pub bvid: Bvid,
     pub cid: NonZeroU64,
     pub episode: Option<PlaybackEpisode>,
+    pub episode_restriction: Option<PlaybackRestriction>,
     pub account: PlaybackAccount,
     pub guest_1080: bool,
     pub translation: Option<AudioTranslation>,
@@ -163,7 +251,7 @@ pub struct CatalogRequest {
 
 impl CatalogRequest {
     pub fn fetch(&self, streams: &dyn StreamsPort) -> Result<StreamCatalog, RequestError> {
-        streams.stream_catalog(
+        let mut catalog = streams.stream_catalog(
             &self.bvid,
             self.cid,
             self.episode,
@@ -173,7 +261,10 @@ impl CatalogRequest {
                 cookie: self.account.cookie.as_ref(),
                 translation: self.translation.as_ref(),
             },
-        )
+        )?;
+        catalog.access = catalog.access.for_episode(self.episode_restriction)?;
+        catalog.account_uid = self.account.uid;
+        Ok(catalog)
     }
 }
 
@@ -188,6 +279,7 @@ pub struct VideoTrack {
 pub struct AudioTrack {
     pub quality: u32,
     pub label: String,
+    pub bitrate_bps: Option<NonZeroU64>,
     pub urls: Vec<String>,
 }
 
@@ -210,10 +302,36 @@ pub struct CdnEndpoint {
 }
 
 impl StreamCatalog {
+    pub fn video_qualities(&self) -> Vec<QualityOption<'_>> {
+        let mut seen = HashSet::new();
+        let mut options: Vec<_> = self
+            .video
+            .iter()
+            .filter(|track| seen.insert(track.quality))
+            .map(|track| QualityOption {
+                quality: track.quality,
+                label: &track.label,
+                availability: QualityAvailability::Playable,
+            })
+            .collect();
+        options.extend(
+            self.advertised_formats
+                .iter()
+                .filter(|format| seen.insert(format.quality))
+                .map(|format| QualityOption {
+                    quality: format.quality,
+                    label: &format.label,
+                    availability: format.availability,
+                }),
+        );
+        options.sort_by_key(|option| std::cmp::Reverse(option.quality));
+        options
+    }
+
     pub fn default_selection(
         &self,
         video: VideoQualityPreference,
-        audio: AudioQuality,
+        audio: AudioQualityPreference,
         codecs: &[Codec],
     ) -> Selection {
         let video = match video {
@@ -231,16 +349,31 @@ impl StreamCatalog {
                 .map(|(index, _)| index),
         }
         .unwrap_or(0);
-        let audio = self
-            .audio
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, track)| {
-                let rank = audio_rank(track.quality);
-                (rank == 0, quality_distance(rank, audio_rank(audio.code())))
-            })
-            .map(|(index, _)| index);
-        Selection { video, audio }
+        Selection {
+            video,
+            audio: self.audio_selection(audio),
+        }
+    }
+
+    pub fn audio_selection(&self, preference: AudioQualityPreference) -> Option<usize> {
+        let tracks = self.audio.iter().enumerate();
+        if let AudioQualityPreference::Fixed(quality) = preference {
+            if let Some(index) = self.audio.iter().position(|track| track.quality == quality) {
+                return Some(index);
+            }
+            let preferred = audio_rank(quality);
+            if preferred != 0 {
+                return tracks
+                    .min_by_key(|(_, track)| {
+                        let rank = audio_rank(track.quality);
+                        (rank == 0, quality_distance(rank, preferred))
+                    })
+                    .map(|(index, _)| index);
+            }
+        }
+        tracks
+            .min_by_key(|(_, track)| std::cmp::Reverse(audio_rank(track.quality)))
+            .map(|(index, _)| index)
     }
 
     pub fn highest_video(&self, codecs: &[Codec]) -> Option<usize> {
@@ -478,6 +611,150 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_authorized_track_overrides_the_same_advertised_format() {
+        let mut catalog = StreamCatalog {
+            video: vec![],
+            audio: vec![],
+            translations: vec![],
+            translation: AudioTranslation::Off,
+            access: PlaybackAccess::Full,
+            advertised_formats: vec![
+                VideoFormat {
+                    quality: 120,
+                    label: "4K".into(),
+                    availability: QualityAvailability::Membership,
+                },
+                VideoFormat {
+                    quality: 116,
+                    label: "1080P 60".into(),
+                    availability: QualityAvailability::Membership,
+                },
+            ],
+            account_uid: None,
+            pgc_segments: vec![],
+            resume_position: None,
+            referer: String::new(),
+        };
+        catalog.add_video(
+            120,
+            "4K".into(),
+            Some(Codec::Hevc),
+            VideoSource {
+                segments: vec![vec!["https://cdn.example/4k".into()]],
+                separate_audio: false,
+            },
+        );
+        let options = catalog.video_qualities();
+        assert_eq!(
+            options
+                .iter()
+                .map(|option| (option.quality, option.availability))
+                .collect::<Vec<_>>(),
+            [
+                (120, QualityAvailability::Playable),
+                (116, QualityAvailability::Membership)
+            ]
+        );
+        assert!(catalog.video_for_quality(116, None, &[]).is_none());
+    }
+
+    #[test]
+    fn a_preview_does_not_resume_at_or_beyond_its_cutoff() {
+        let position = |seconds| Some(Duration::from_secs(seconds));
+        let access = PlaybackAccess::Preview {
+            restriction: PlaybackRestriction::Membership,
+            limit: position(180),
+        };
+        assert_eq!(access.start_position(position(179)), position(179));
+        assert_eq!(access.start_position(position(180)), None);
+        assert_eq!(access.start_position(position(300)), None);
+        assert_eq!(
+            PlaybackAccess::Full.start_position(position(300)),
+            position(300)
+        );
+    }
+
+    #[test]
+    fn a_reported_region_block_rejects_an_ambiguous_episode_preview() {
+        let preview = PlaybackAccess::Preview {
+            restriction: PlaybackRestriction::Unspecified,
+            limit: Some(Duration::from_secs(180)),
+        };
+        assert!(matches!(
+            preview.for_episode(Some(PlaybackRestriction::Region)),
+            Err(RequestError::PlaybackRestricted(
+                PlaybackRestriction::Region
+            ))
+        ));
+        assert!(matches!(
+            preview.for_episode(Some(PlaybackRestriction::EarlyAccess)),
+            Ok(PlaybackAccess::Preview {
+                restriction: PlaybackRestriction::EarlyAccess,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn default_audio_chooses_the_best_available_track() {
+        let mut catalog = StreamCatalog {
+            video: vec![],
+            audio: [
+                AudioQuality::Kbps192.code(),
+                AudioQuality::Dolby.code(),
+                AudioQuality::Kbps64.code(),
+                AudioQuality::HiRes.code(),
+                u32::MAX,
+            ]
+            .into_iter()
+            .map(|quality| AudioTrack {
+                quality,
+                label: String::new(),
+                bitrate_bps: None,
+                urls: vec![],
+            })
+            .collect(),
+            translations: vec![],
+            translation: AudioTranslation::Off,
+            access: PlaybackAccess::Full,
+            advertised_formats: vec![],
+            account_uid: None,
+            pgc_segments: vec![],
+            resume_position: None,
+            referer: String::new(),
+        };
+        let selected = |catalog: &StreamCatalog| {
+            let index = catalog
+                .default_selection(
+                    VideoQualityPreference::Automatic,
+                    AudioQualityPreference::default(),
+                    &[],
+                )
+                .audio?;
+            Some(catalog.audio[index].quality)
+        };
+        assert_eq!(selected(&catalog), Some(AudioQuality::HiRes.code()));
+        assert_eq!(
+            catalog.audio_selection(AudioQualityPreference::Fixed(AudioQuality::Kbps64.code())),
+            Some(2),
+        );
+        assert_eq!(
+            catalog.audio_selection(AudioQualityPreference::Fixed(u32::MAX)),
+            Some(4),
+        );
+        catalog
+            .audio
+            .retain(|track| track.quality != AudioQuality::HiRes.code());
+        assert_eq!(selected(&catalog), Some(AudioQuality::Dolby.code()));
+        catalog
+            .audio
+            .retain(|track| track.quality == AudioQuality::Kbps64.code());
+        assert_eq!(selected(&catalog), Some(AudioQuality::Kbps64.code()));
+        catalog.audio.clear();
+        assert_eq!(selected(&catalog), None);
+    }
+
+    #[test]
     fn automatic_starts_highest_and_steps_down_distinct_qualities() {
         let catalog = StreamCatalog {
             video: [
@@ -502,7 +779,9 @@ mod tests {
             audio: vec![],
             translations: vec![],
             translation: AudioTranslation::Off,
-            preview: false,
+            access: PlaybackAccess::Full,
+            advertised_formats: vec![],
+            account_uid: None,
             pgc_segments: vec![],
             resume_position: None,
             referer: String::new(),
@@ -510,7 +789,7 @@ mod tests {
         let codecs = &[Codec::Hevc, Codec::Av1, Codec::Avc];
         let initial = catalog.default_selection(
             VideoQualityPreference::Automatic,
-            AudioQuality::default(),
+            AudioQualityPreference::default(),
             codecs,
         );
         assert_eq!(initial.video, 3);
@@ -540,7 +819,7 @@ mod tests {
             catalog
                 .default_selection(
                     VideoQualityPreference::Fixed(VideoQuality::P1080p60),
-                    AudioQuality::default(),
+                    AudioQualityPreference::default(),
                     codecs,
                 )
                 .video,
@@ -550,7 +829,7 @@ mod tests {
             catalog
                 .default_selection(
                     VideoQualityPreference::Fixed(VideoQuality::P720p60),
-                    AudioQuality::default(),
+                    AudioQualityPreference::default(),
                     codecs,
                 )
                 .video,

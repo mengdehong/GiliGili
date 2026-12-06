@@ -112,6 +112,7 @@ pub enum RequestError {
     InvalidResponse(String),
     Unavailable(String),
     SignIn(String),
+    PlaybackRestricted(crate::streams::PlaybackRestriction),
 }
 
 impl RequestError {
@@ -131,6 +132,7 @@ impl fmt::Display for RequestError {
             | Self::InvalidResponse(message)
             | Self::Unavailable(message)
             | Self::SignIn(message) => f.write_str(message),
+            Self::PlaybackRestricted(restriction) => f.write_str(restriction.explanation()),
         }
     }
 }

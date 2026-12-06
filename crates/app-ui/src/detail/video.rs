@@ -552,7 +552,8 @@ impl DetailView {
                             let reason = match error {
                                 RequestError::Retryable(_) => "请求失败",
                                 RequestError::InvalidResponse(_) => "响应格式有误",
-                                RequestError::Unavailable(_) => "服务不可用",
+                                RequestError::Unavailable(_)
+                                | RequestError::PlaybackRestricted(_) => "服务不可用",
                                 RequestError::SignIn(_) => "需要登录",
                             };
                             eprintln!("读取 {bvid}（CID {cid}）的在看人数失败。{reason}。");

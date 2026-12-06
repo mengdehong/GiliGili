@@ -1,4 +1,4 @@
-use app_core::streams::{AudioTranslation, StreamOptions};
+use app_core::streams::{AudioTranslation, CatalogRequest};
 use gpui_kit::component::button::Button;
 use gpui_kit::{Context, Div, Task, Window, div, prelude::*, rgb};
 
@@ -119,6 +119,10 @@ impl DetailView {
             .season
             .as_ref()
             .and_then(|season| season.playback_episode());
+        let episode_restriction = self
+            .season
+            .as_ref()
+            .and_then(|season| season.episode().restriction);
         let guest_1080 = self.media_prefs.guest_1080;
         let api = self.api.clone();
         self.media.translation.request = Some(cx.spawn_in(window, async move |view, cx| {
@@ -126,17 +130,16 @@ impl DetailView {
                 .background_executor()
                 .spawn(async move {
                     let account = api.playback_account()?;
-                    api.streams().stream_catalog(
-                        &bvid,
+                    CatalogRequest {
+                        bvid,
                         cid,
                         episode,
-                        StreamOptions {
-                            guest_1080,
-                            authenticated: account.authenticated,
-                            cookie: account.cookie.as_ref(),
-                            translation: Some(&translation),
-                        },
-                    )
+                        episode_restriction,
+                        account,
+                        guest_1080,
+                        translation: Some(translation),
+                    }
+                    .fetch(api.streams())
                 })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {

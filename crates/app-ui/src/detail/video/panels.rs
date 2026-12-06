@@ -274,11 +274,7 @@ impl DetailView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                buttons
-                    .relative()
-                    .children(self.reaction_confirmation(site, cx)),
-            )
+            .child(buttons.relative())
             .children(self.video_feedback())
             .children(self.video_panel(site, cx))
             .on_children_prepainted(move |bounds, window, _| {

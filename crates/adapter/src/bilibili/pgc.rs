@@ -1,7 +1,10 @@
 use std::{collections::HashSet, num::NonZeroU64};
 
 pub(super) use app_core::pgc::*;
-use app_core::video::{Relation, TripleOutcome, VideoAccount, Vote};
+use app_core::{
+    streams::PlaybackRestriction,
+    video::{Relation, TripleOutcome, VideoAccount, Vote},
+};
 use http::{HeaderValue, header};
 use serde::Deserialize;
 
@@ -55,6 +58,7 @@ struct WireSeason {
     new_ep: Option<NewEpisode>,
     publish: Option<Publish>,
     release_info: Option<String>,
+    user_status: Option<WireAreaAccess>,
     seasons: Option<Vec<WireSeasonChoice>>,
     episodes: Option<Vec<WireEpisode>>,
     section: Option<Vec<WireSection>>,
@@ -111,6 +115,38 @@ struct WireEpisode {
     #[serde(alias = "label")]
     badge: Option<String>,
     preview_toast: Option<String>,
+    rights: Option<WireAreaAccess>,
+}
+
+#[derive(Deserialize)]
+struct WireAreaAccess {
+    area_limit: Option<serde_json::Value>,
+}
+
+impl WireAreaAccess {
+    fn is_limited(&self) -> bool {
+        self.area_limit
+            .as_ref()
+            .is_some_and(|flag| flag.as_bool() == Some(true) || flag.as_u64() == Some(1))
+    }
+}
+
+fn episode_restriction(badge: Option<&str>, area_limited: bool) -> Option<PlaybackRestriction> {
+    if area_limited {
+        return Some(PlaybackRestriction::Region);
+    }
+    match badge.map(str::trim)? {
+        "抢先" | "抢先看" | "会员抢先" | "会员抢先看" | "大会员抢先" | "大会员抢先看" => {
+            Some(PlaybackRestriction::EarlyAccess)
+        }
+        "会员" | "大会员" | "会员专享" | "大会员专享" => {
+            Some(PlaybackRestriction::Membership)
+        }
+        "付费" | "单集付费" | "付费观看" | "单独购买" => {
+            Some(PlaybackRestriction::Purchase)
+        }
+        _ => None,
+    }
 }
 
 impl WireSeason {
@@ -131,6 +167,10 @@ impl WireSeason {
         } else {
             "正片"
         };
+        let area_limited = self
+            .user_status
+            .as_ref()
+            .is_some_and(WireAreaAccess::is_limited);
         let groups = std::iter::once(WireSection {
             title: Some(primary.to_owned()),
             episodes: self.episodes,
@@ -142,7 +182,7 @@ impl WireSeason {
                 let episodes: Vec<_> = section
                     .episodes?
                     .into_iter()
-                    .filter_map(|episode| episode.into_episode(kind))
+                    .filter_map(|episode| episode.into_episode(kind, area_limited))
                     .filter(|episode| seen.insert(episode.id))
                     .collect();
                 (!episodes.is_empty()).then(|| EpisodeSection {
@@ -224,7 +264,7 @@ impl WireSeason {
 }
 
 impl WireEpisode {
-    fn into_episode(self, kind: SeasonKind) -> Option<SeasonEpisode> {
+    fn into_episode(self, kind: SeasonKind, area_limited: bool) -> Option<SeasonEpisode> {
         if self.is_view_hide.is_some_and(Flag::enabled) {
             return None;
         }
@@ -246,6 +286,10 @@ impl WireEpisode {
                 .or_else(|| nonempty(self.title))
                 .unwrap_or_else(|| format!("分集 {id}")),
             cover: normalized_cover(self.cover),
+            restriction: episode_restriction(
+                self.badge.as_deref(),
+                area_limited || self.rights.as_ref().is_some_and(WireAreaAccess::is_limited),
+            ),
             badge: nonempty(self.badge),
             preview: nonempty(self.preview_toast),
             aid,
@@ -436,4 +480,34 @@ struct WireStats {
 struct WireSeasonChoice {
     season_id: NonZeroU64,
     season_title: String,
+}
+
+#[cfg(test)]
+mod entitlement_tests {
+    use super::*;
+
+    #[test]
+    fn area_limit_accepts_boolean_flags_not_rights_masks() {
+        let restricted = |area_limit| {
+            serde_json::from_value::<WireAreaAccess>(serde_json::json!({"area_limit": area_limit}))
+                .unwrap()
+                .is_limited()
+        };
+        assert!(!restricted(328));
+        assert!(!restricted(0));
+        assert!(restricted(1));
+        assert_eq!(
+            episode_restriction(Some("大会员抢先看"), false),
+            Some(PlaybackRestriction::EarlyAccess)
+        );
+        assert_eq!(
+            episode_restriction(Some("单集付费"), false),
+            Some(PlaybackRestriction::Purchase)
+        );
+        assert_eq!(
+            episode_restriction(Some("会员"), true),
+            Some(PlaybackRestriction::Region)
+        );
+        assert_eq!(episode_restriction(Some("会员画质"), false), None);
+    }
 }

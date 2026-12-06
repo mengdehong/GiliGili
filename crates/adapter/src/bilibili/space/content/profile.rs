@@ -24,7 +24,7 @@ impl SpaceClient {
             let reason = match error {
                 RequestError::Retryable(_) => "请求失败",
                 RequestError::InvalidResponse(_) => "响应格式错误",
-                RequestError::Unavailable(_) => "横幅不可用",
+                RequestError::Unavailable(_) | RequestError::PlaybackRestricted(_) => "横幅不可用",
                 RequestError::SignIn(_) => "需要登录",
             };
             eprintln!("无法读取用户空间横幅（UID {uid}）：{reason}");
