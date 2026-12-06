@@ -2166,7 +2166,7 @@ impl Render for DetailView {
             MediaLayout::Video.columns(self.content_width, scale, self.sidebar_width)
         };
         let player_height = if theater {
-            (self.content_height - self.controls_height(player_width)).max(1.)
+            (self.content_height - player::VOD_STRIP).max(1.)
         } else if self.media.audio_only {
             player::AUDIO_HEIGHT
         } else {

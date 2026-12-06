@@ -215,7 +215,7 @@ impl DetailView {
             .accessibility_label("播放进度")
             .track_focus(&self.progress_focus.clone().tab_stop(!disabled || focused))
             .disabled(disabled)
-            .h(px(24.))
+            .h(px(crate::ui::player::vod::TIMELINE_HEIGHT))
             .w_full()
             .child(
                 SliderTrack::new(&self.slider)

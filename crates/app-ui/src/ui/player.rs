@@ -26,10 +26,40 @@ use super::{Palette, theme::player as color};
 pub(crate) const ASPECT_RATIO: f32 = 16. / 9.;
 pub(crate) const AUDIO_HEIGHT: f32 = 154.;
 pub(crate) const CONTROL_SIZE: f32 = 32.;
-pub(crate) const VOD_STRIP: f32 = 68.;
+pub(crate) const VOD_STRIP: f32 = vod::TIMELINE_HEIGHT + vod::CONTROL_SIZE + 6.;
 pub(crate) const LIVE_STRIP: f32 = 48.;
 pub(crate) const EXIT_FULLSCREEN_TOOLTIP: &str = "退出全屏  [Esc]";
 const FRAME_RADIUS: f32 = 6.;
+
+pub(crate) mod vod {
+    use gpui_kit::{App, ElementId, SharedString, component::button::Button, prelude::*, px};
+
+    use super::{control, control_glyph};
+
+    pub(crate) const CONTROL_SIZE: f32 = 28.;
+    pub(crate) const TIMELINE_HEIGHT: f32 = 24.;
+
+    pub(crate) fn text_button(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        cx: &App,
+    ) -> Button {
+        control(id, CONTROL_SIZE, cx).label(label)
+    }
+
+    pub(crate) fn icon_control(
+        id: impl Into<ElementId>,
+        icon: &'static str,
+        label: impl Into<SharedString>,
+        cx: &App,
+    ) -> Button {
+        control(id, CONTROL_SIZE, cx)
+            .w(px(CONTROL_SIZE))
+            .px_0()
+            .child(control_glyph(icon))
+            .accessibility_label(label)
+    }
+}
 
 pub(crate) fn control_delay(long: bool) -> Duration {
     Duration::from_secs(if long { 30 } else { 2 })
@@ -245,7 +275,7 @@ pub(crate) fn text_button(
     label: impl Into<SharedString>,
     cx: &App,
 ) -> Button {
-    control(id, cx).label(label)
+    control(id, CONTROL_SIZE, cx).label(label)
 }
 
 pub(crate) fn icon_button(
@@ -264,18 +294,20 @@ pub(crate) fn icon_control(
     label: impl Into<SharedString>,
     cx: &App,
 ) -> Button {
-    control(id, cx)
+    control(id, CONTROL_SIZE, cx)
         .w(px(CONTROL_SIZE))
         .px_0()
-        .icon(
-            Icon::empty()
-                .path(format!("iconoir/{icon}.svg"))
-                .size(px(16.)),
-        )
+        .icon(control_glyph(icon))
         .accessibility_label(label)
 }
 
-fn control(id: impl Into<ElementId>, cx: &App) -> Button {
+fn control_glyph(icon: &'static str) -> Icon {
+    Icon::empty()
+        .path(format!("iconoir/{icon}.svg"))
+        .size(px(16.))
+}
+
+fn control(id: impl Into<ElementId>, size: f32, cx: &App) -> Button {
     Button::new(id)
         .custom(
             ButtonCustomVariant::new(cx)
@@ -283,8 +315,8 @@ fn control(id: impl Into<ElementId>, cx: &App) -> Button {
                 .hover(rgb(color::HOVER).into())
                 .active(rgb(color::PRESSED).into()),
         )
-        .with_size(Size::Size(px(CONTROL_SIZE)))
-        .h(px(CONTROL_SIZE))
+        .with_size(Size::Size(px(size)))
+        .h(px(size))
         .flex_none()
         .text_size(px(13.))
         .line_height(px(18.))

@@ -786,33 +786,38 @@ impl DetailView {
         ui::cdn::playing_cdn(status, false)
     }
 
-    pub(super) fn stream_menu(&self, width: f32, cx: &Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn stream_kind(&self) -> Option<&'static str> {
+        let streams = self.active_streams().is_some();
+        if self.media.audio_only {
+            return streams.then_some("音质");
+        }
+        (streams || self.cached.is_some() || matches!(self.source, DetailSource::File(_)))
+            .then_some("画质")
+    }
+
+    pub(super) fn stream_menu(
+        &self,
+        width: f32,
+        max_label_width: f32,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let kind = self.stream_kind()?;
         let streams = self.active_streams();
-        let local_video = !self.media.audio_only
-            && (self.cached.is_some() || matches!(self.source, DetailSource::File(_)));
-        let (kind, label, short_label) = if self.media.audio_only {
-            let streams = streams?;
-            let audio = streams
-                .selection
-                .audio
-                .map(|index| &streams.catalog.audio[index]);
-            (
-                "音质",
-                audio.map(|track| track.label.as_str()),
-                audio.map(quality_select::audio_short_label),
-            )
-        } else if let Some(streams) = streams {
-            let track = &streams.catalog.video[streams.selection.video];
-            (
-                "画质",
-                Some(video_quality_label(track.quality, &track.label)),
-                None,
-            )
-        } else if local_video {
-            ("画质", None, None)
-        } else {
-            return None;
-        };
+        let (label, short_label) = streams.map_or((None, None), |streams| {
+            if self.media.audio_only {
+                let audio = streams
+                    .selection
+                    .audio
+                    .map(|index| &streams.catalog.audio[index]);
+                (
+                    audio.map(|track| track.label.as_str()),
+                    audio.map(quality_select::audio_short_label),
+                )
+            } else {
+                let track = &streams.catalog.video[streams.selection.video];
+                (Some(video_quality_label(track.quality, &track.label)), None)
+            }
+        });
         let automatic = streams.is_some_and(|streams| {
             if self.media.audio_only {
                 streams.audio_preference == AudioQualityPreference::Automatic
@@ -829,13 +834,13 @@ impl DetailView {
                 )
             },
         );
-        let trigger = ui::player::text_button(
+        let trigger = ui::player::vod::text_button(
             "track-settings",
             short_label.or(label).unwrap_or(kind).to_owned(),
             cx,
         )
         .px_2()
-        .max_w(px(92.))
+        .max_w(px(max_label_width))
         .accessibility_label(caption.clone())
         .when(self.control_menu.active().is_none(), |button| {
             if let Some(key) = self.shortcut_label(crate::shortcuts::Shortcut::Quality, cx) {
@@ -844,7 +849,20 @@ impl DetailView {
                 button.tooltip(caption)
             }
         });
-        let content = match self.control_menu.active() {
+        let scale = cx.global::<CurrentSettings>().0.scale().max(1.);
+        Some(self.control_popover(
+            "player-quality",
+            ControlPanel::Quality,
+            trigger,
+            width.min(168. * scale),
+            self.stream_options(cx),
+            cx,
+        ))
+    }
+
+    pub(super) fn stream_options(&self, cx: &Context<Self>) -> Option<Div> {
+        let streams = self.active_streams();
+        match self.control_menu.active() {
             Some(ControlPanel::Cdn) => streams.map(|streams| self.cdn_options(streams, cx)),
             Some(ControlPanel::Quality) => Some(streams.map_or_else(
                 || self.super_resolution_options(cx),
@@ -854,17 +872,7 @@ impl DetailView {
                 },
             )),
             _ => None,
-        };
-        let scale = cx.global::<CurrentSettings>().0.scale().max(1.);
-        Some(self.control_popover(
-            "player-quality",
-            ControlPanel::Quality,
-            false,
-            trigger,
-            width.min(168. * scale),
-            content,
-            cx,
-        ))
+        }
     }
 
     pub(super) fn audio_mode_button(&self, cx: &Context<Self>) -> Option<Button> {

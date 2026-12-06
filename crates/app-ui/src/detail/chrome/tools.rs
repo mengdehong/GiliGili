@@ -24,7 +24,7 @@ use crate::{
 };
 
 use super::super::{FullscreenMode, Load, Playback, seek};
-use super::{ControlPanel, DetailView};
+use super::{ControlLayout, ControlPanel, DetailView};
 
 impl DetailView {
     pub(in crate::detail) fn stage_menu(
@@ -83,34 +83,59 @@ impl DetailView {
         &self,
         status: Option<&Status>,
         fullscreen: bool,
-        theater_available: bool,
         width: f32,
-        cx: &Context<Self>,
+        layout: ControlLayout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let theater_available = self.theater_available(window);
+        let compact = layout == ControlLayout::Compact;
         let tools_width = 252. * cx.global::<CurrentSettings>().0.scale().max(1.);
-        let (panel_width, content) = match self.control_menu.active() {
-            Some(ControlPanel::Tools) => (
+        let active = self.control_menu.active();
+        let tools = |width, content| (ControlPanel::Tools, width, content);
+        let (trigger, panel_width, content) = match active {
+            Some(ControlPanel::Tools) => tools(
                 tools_width,
-                Some(self.session_tools(status, fullscreen, cx)),
+                Some(self.session_tools(status, fullscreen, theater_available, compact, cx)),
             ),
-            Some(ControlPanel::OtherTools) => (
+            Some(ControlPanel::OtherTools) => tools(
                 260.,
                 Some(self.other_tools(status, fullscreen, theater_available, cx)),
             ),
-            Some(ControlPanel::Timer) => (300., Some(div().child(self.timer.clone()))),
-            Some(ControlPanel::Audio) => (295., Some(self.audio_options(cx))),
-            Some(ControlPanel::Translation) => (295., Some(self.translation_options(cx))),
-            Some(ControlPanel::Info) => (statistics::WIDTH, Some(self.info_panel(cx))),
-            Some(ControlPanel::Seek) => (280., Some(self.seek_editor(cx))),
-            Some(ControlPanel::Segments) => (540., self.segment_panel(cx)),
-            Some(ControlPanel::DanmakuList) => (420., self.danmaku_list(None, cx)),
-            _ => (tools_width, None),
+            Some(ControlPanel::Timer) => tools(300., Some(div().child(self.timer.clone()))),
+            Some(ControlPanel::Audio) => tools(295., Some(self.audio_options(cx))),
+            Some(ControlPanel::Translation) => tools(295., Some(self.translation_options(cx))),
+            Some(ControlPanel::Info) => tools(statistics::WIDTH, Some(self.info_panel(cx))),
+            Some(ControlPanel::Seek) => tools(280., Some(self.seek_editor(cx))),
+            Some(ControlPanel::Segments) => tools(540., self.segment_panel(cx)),
+            Some(ControlPanel::DanmakuList) => tools(420., self.danmaku_list(None, cx)),
+            Some(ControlPanel::Quality | ControlPanel::Cdn) if compact => {
+                (ControlPanel::Quality, tools_width, self.stream_options(cx))
+            }
+            Some(ControlPanel::Speed) if compact => (
+                ControlPanel::Speed,
+                tools_width,
+                Some(self.speed_options(cx)),
+            ),
+            Some(ControlPanel::Subtitles) if compact => (
+                ControlPanel::Subtitles,
+                298.,
+                Some(self.subtitle_options(cx)),
+            ),
+            Some(ControlPanel::DanmakuSettings) if compact => (
+                ControlPanel::DanmakuSettings,
+                316.,
+                Some(self.render_danmaku_settings(fullscreen, window, cx)),
+            ),
+            _ => tools(tools_width, None),
         };
         let content = content.map(|body| {
-            if matches!(
-                self.control_menu.active(),
-                Some(ControlPanel::Tools | ControlPanel::Info)
-            ) {
+            if self.keyboard_picker.is_some()
+                || matches!(
+                    active,
+                    Some(ControlPanel::Tools | ControlPanel::Info | ControlPanel::Cdn)
+                )
+            {
                 return body;
             }
             div()
@@ -129,11 +154,16 @@ impl DetailView {
                 ))
                 .child(body)
         });
+        let gear = self
+            .control_icon("playback-settings", "settings", "本场播放工具", None, cx)
+            .when_some(
+                self.danmaku_compose_trigger().filter(|_| compact),
+                |gear, focus| gear.track_focus(focus),
+            );
         self.control_popover(
             "player-controls-menu",
-            ControlPanel::Tools,
-            false,
-            self.control_icon("playback-settings", "settings", "本场播放工具", None, cx),
+            trigger,
+            gear,
             width.min(panel_width),
             content,
             cx,
@@ -223,7 +253,14 @@ impl DetailView {
         Some(format!("{} · CID {cid}", video.detail.bvid))
     }
 
-    fn session_tools(&self, status: Option<&Status>, fullscreen: bool, cx: &Context<Self>) -> Div {
+    fn session_tools(
+        &self,
+        status: Option<&Status>,
+        fullscreen: bool,
+        theater_available: bool,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let row = |button, icon, shortcut| self.menu_row(button, icon, shortcut, cx);
         let button = |id, label| ui::button(id, label, false);
         let video = !self.media.audio_only;
@@ -244,6 +281,14 @@ impl DetailView {
             .flex()
             .flex_col()
             .gap_1()
+            .when(compact, |panel| {
+                panel.child(self.overflow_tools(
+                    status.is_some(),
+                    fullscreen,
+                    theater_available,
+                    cx,
+                ))
+            })
             .children(self.segment_notice(cx).and_then(|notice| {
                 self.segments_button(cx)
                     .map(|button| row(button.tooltip(notice.message()), "list-video", None))
@@ -342,6 +387,120 @@ impl DetailView {
                     .border_color(rgb(self.palette.player().border))
                     .child(footer),
             )
+    }
+
+    fn overflow_tools(
+        &self,
+        playing: bool,
+        fullscreen: bool,
+        theater_available: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let submenu = |id, label, icon, shortcut, panel| {
+            self.menu_row(
+                ui::button(id, label, false).on_click(cx.listener(move |view, _, window, cx| {
+                    view.open_control_panel(panel, window, cx);
+                })),
+                icon,
+                shortcut,
+                cx,
+            )
+            .child(
+                Icon::empty()
+                    .path("iconoir/chevron-right.svg")
+                    .size(px(14.)),
+            )
+        };
+        let video = !self.media.audio_only;
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pb_1()
+            .border_b_1()
+            .border_color(rgb(self.palette.player().border))
+            .children(self.stream_kind().map(|label| {
+                submenu(
+                    "overflow-quality",
+                    label,
+                    "image",
+                    Some(Shortcut::Quality),
+                    ControlPanel::Quality,
+                )
+            }))
+            .child(submenu(
+                "overflow-speed",
+                "播放倍速",
+                "flash",
+                None,
+                ControlPanel::Speed,
+            ))
+            .when(video, |menu| {
+                menu.child(submenu(
+                    "overflow-subtitles",
+                    "字幕 (CC)",
+                    "closed-captions-tag",
+                    None,
+                    ControlPanel::Subtitles,
+                ))
+            })
+            .when(self.has_danmaku_toolbar(), |menu| {
+                menu.child(submenu(
+                    "overflow-danmaku-settings",
+                    "弹幕设置",
+                    "sliders-horizontal",
+                    None,
+                    ControlPanel::DanmakuSettings,
+                ))
+                .child(
+                    self.menu_row(
+                        ui::button("overflow-compose-danmaku", "输入弹幕", false)
+                            .disabled(self.danmaku_compose_trigger().is_none())
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.focus_danmaku_input(window, cx);
+                            })),
+                        "pencil",
+                        Some(Shortcut::ComposeDanmaku),
+                        cx,
+                    ),
+                )
+            })
+            .when(video && !fullscreen, |menu| {
+                menu.child(
+                    self.menu_row(
+                        ui::button("overflow-pip", "小窗", false)
+                            .disabled(!playing)
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.close_control_panel();
+                                view.enter_pip(window, cx);
+                                cx.notify();
+                            })),
+                        "window-restore",
+                        Some(Shortcut::Pip),
+                        cx,
+                    ),
+                )
+            })
+            .when(theater_available, |menu| {
+                let label = if self.theater {
+                    "退出影院模式"
+                } else {
+                    "影院模式"
+                };
+                menu.child(
+                    self.menu_row(
+                        ui::button("overflow-theater", label, false)
+                            .selected(self.theater)
+                            .toggled(self.theater)
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.toggle_theater(window, cx);
+                            })),
+                        "media-video",
+                        Some(Shortcut::Theater),
+                        cx,
+                    ),
+                )
+            })
     }
 
     fn other_tools(

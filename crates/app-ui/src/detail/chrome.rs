@@ -3,14 +3,14 @@ use gpui_kit::{
     Window,
     base::{ElementExt, actions::Cancel},
     component::{
-        ActiveTheme, Disableable, Icon, Selectable,
+        Disableable, Icon, Selectable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         kbd::Kbd,
         popover::Popover,
     },
     div, linear_color_stop, linear_gradient, point,
     prelude::*,
-    px, relative, rgb,
+    px, relative, rgb, white,
 };
 use media_core::playback::{Phase, Status};
 
@@ -21,8 +21,10 @@ use crate::{
         player::{
             self,
             menu::{self, HoverScope, HoverTarget, MenuActivation, MenuEvent, MenuPanel},
+            vod,
             volume::{MENU_WIDTH, VolumeMenu},
         },
+        tabular_numbers,
         theme::player as player_color,
     },
 };
@@ -34,11 +36,32 @@ mod tools;
 
 pub(super) use speed::SpeedWheel;
 
+const CONTENT_INSET: Pixels = px(12.);
+const CONTROL_ROW_INSET: Pixels = px(4.);
 const DANMAKU_POPOVER_WIDTH: Pixels = px(316.);
 const DANMAKU_POPOVER_INSET: Pixels = px(12.);
 const DANMAKU_POPOVER_GAP: Pixels = px(8.);
 const DANMAKU_POPOVER_PADDING: Pixels = px(10.);
-const INFO_POPOVER_OFFSET: Pixels = px(26.);
+const INFO_POPOVER_OFFSET: Pixels = px(vod::TIMELINE_HEIGHT + 2.);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::detail) enum ControlLayout {
+    Wide,
+    Medium,
+    Compact,
+}
+
+impl ControlLayout {
+    fn at_width(width: f32) -> Self {
+        if width >= 780. {
+            Self::Wide
+        } else if width >= 520. {
+            Self::Medium
+        } else {
+            Self::Compact
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ControlPanel {
@@ -189,18 +212,6 @@ impl DetailView {
         !self.media.audio_only && self.source.video_link().is_some()
     }
 
-    fn stacks_controls(&self, width: f32) -> bool {
-        self.has_danmaku_toolbar() && width < 715.
-    }
-
-    pub(super) fn controls_height(&self, width: f32) -> f32 {
-        if self.stacks_controls(width) {
-            player::VOD_STRIP + player::CONTROL_SIZE + 4.
-        } else {
-            player::VOD_STRIP
-        }
-    }
-
     pub(super) fn controls(
         &self,
         active: Option<(&Status, &Progress)>,
@@ -221,22 +232,16 @@ impl DetailView {
         let video = !self.media.audio_only;
         let theater_available = self.theater_available(window);
         let popup_width = (width - 40.).max(1.);
-        let stacked = self.stacks_controls(width);
+        let layout = ControlLayout::at_width(width);
+        let compact = layout == ControlLayout::Compact;
         let danmaku_open = self.control_menu.active() == Some(ControlPanel::DanmakuSettings);
-        let strip_bounds = self
-            .has_danmaku_toolbar()
+        let strip_bounds = (self.has_danmaku_toolbar() && !compact)
             .then(|| window.use_keyed_state(("danmaku-strip", cx.entity_id()), cx, |_, _| None));
-        let danmaku = strip_bounds.as_ref().map(|bounds| {
-            let bounds = *bounds.read(cx);
-            self.danmaku_toolbar(popup_width, stacked, fullscreen, bounds, window, cx)
-        });
-        let (middle, lower) = if stacked {
-            (None, danmaku)
-        } else {
-            (danmaku, None)
-        };
-        player::strip(self.controls_height(width), fullscreen)
-            .px(px(12.))
+        let bounds = strip_bounds.as_ref().and_then(|bounds| *bounds.read(cx));
+        let danmaku = self
+            .has_danmaku_toolbar()
+            .then(|| self.danmaku_toolbar(popup_width, layout, fullscreen, bounds, window, cx));
+        player::strip(player::VOD_STRIP, fullscreen)
             .when_some(strip_bounds, |strip, measured| {
                 strip.on_prepaint(move |bounds, window, cx| {
                     let changed =
@@ -246,12 +251,21 @@ impl DetailView {
                     }
                 })
             })
-            .when(stacked, |strip| strip.pb_1())
-            .child(self.timeline(status, window, cx))
+            .child(
+                div()
+                    .px(CONTENT_INSET)
+                    .child(self.timeline(status, window, cx)),
+            )
             .child(
                 player::control_row()
+                    .h(px(vod::CONTROL_SIZE))
+                    .flex_none()
+                    .px(CONTROL_ROW_INSET)
+                    .when(layout == ControlLayout::Medium, |row| row.gap_1())
                     .child(
                         player::control_group()
+                            .flex_shrink_1()
+                            .min_w_0()
                             .child(
                                 self.control_icon(
                                     "toggle",
@@ -267,38 +281,69 @@ impl DetailView {
                             )
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
                                     .text_size(px(11.))
-                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .font_features(tabular_numbers())
                                     .line_height(px(16.))
                                     .whitespace_nowrap()
-                                    .child(format!(
-                                        "{} / {}",
-                                        display_time(position, status.duration),
-                                        display_time(status.duration, status.duration)
-                                    )),
+                                    .child(
+                                        div()
+                                            .text_color(white().opacity(0.92))
+                                            .child(display_time(position, status.duration)),
+                                    )
+                                    .when(!compact, |time| {
+                                        time.child(
+                                            div().text_color(white().opacity(0.30)).child("/"),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(white().opacity(0.55))
+                                                .child(display_time(
+                                                    status.duration,
+                                                    status.duration,
+                                                )),
+                                        )
+                                    }),
                             ),
                     )
-                    .children(middle.map(|toolbar| toolbar.flex_1()))
+                    .children(danmaku)
                     .child(
                         player::control_group()
-                            .children(self.stream_menu(popup_width, cx))
-                            .child(self.speed_menu(popup_width, cx))
-                            .when(video, |row| row.child(self.subtitle_menu(popup_width, cx)))
-                            .child(
-                                div()
-                                    .w(px(1.))
-                                    .h(px(16.))
-                                    .bg(rgb(self.palette.player().border)),
-                            )
+                            .when(layout == ControlLayout::Medium, |row| row.gap(px(2.)))
+                            .when(!compact, |row| {
+                                let quality_width = if layout == ControlLayout::Medium {
+                                    64.
+                                } else {
+                                    92.
+                                };
+                                row.children(self.stream_menu(popup_width, quality_width, cx))
+                                    .child(self.speed_menu(popup_width, cx))
+                                    .when(video, |row| {
+                                        row.child(self.subtitle_menu(popup_width, cx))
+                                    })
+                                    .child(
+                                        div()
+                                            .w(px(1.))
+                                            .h(px(14.))
+                                            .mx(px(3.))
+                                            .bg(white().opacity(0.12)),
+                                    )
+                            })
                             .child(self.volume_menu(popup_width, cx))
                             .child(self.tools_menu(
                                 active.map(|(status, _)| status),
                                 fullscreen,
-                                theater_available,
                                 popup_width,
+                                layout,
+                                window,
                                 cx,
                             ))
-                            .when(video && !fullscreen, |row| {
+                            .when(!compact && video && !fullscreen, |row| {
                                 row.child(
                                     self.control_icon(
                                         "enter-pip",
@@ -317,7 +362,7 @@ impl DetailView {
                                     )),
                                 )
                             })
-                            .when(theater_available, |row| {
+                            .when(!compact && theater_available, |row| {
                                 let label = if self.theater {
                                     "退出影院模式"
                                 } else {
@@ -343,7 +388,6 @@ impl DetailView {
                             }),
                     ),
             )
-            .children(lower.map(|toolbar| toolbar.w_full().mx_auto()))
     }
 
     pub(super) fn toggle_stats(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -556,7 +600,7 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> Button {
         let label = label.into();
-        player::icon_control(id, icon, label.clone(), cx).when(
+        vod::icon_control(id, icon, label.clone(), cx).when(
             self.control_menu.active().is_none(),
             |button| {
                 if let Some(key) = shortcut.and_then(|shortcut| self.shortcut_label(shortcut, cx)) {
@@ -583,7 +627,6 @@ impl DetailView {
         &self,
         id: &'static str,
         panel: ControlPanel,
-        lower_row: bool,
         trigger: Button,
         width: f32,
         content: Option<Div>,
@@ -595,9 +638,6 @@ impl DetailView {
             .control_popup(id, panel, trigger, cx)
             .when(panel == ControlPanel::DanmakuStyle, |popover| {
                 popover.anchor(Anchor::BottomLeft)
-            })
-            .when(lower_row, |popover| {
-                popover.offset(px(player::CONTROL_SIZE + 10.))
             })
             .when(
                 panel == ControlPanel::Tools
@@ -719,7 +759,6 @@ impl DetailView {
         self.control_popover(
             "player-volume",
             ControlPanel::Volume,
-            false,
             trigger,
             width.min(MENU_WIDTH),
             content,
@@ -752,5 +791,18 @@ fn display_time(seconds: f64, duration: f64) -> String {
         )
     } else {
         format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ControlLayout;
+
+    #[test]
+    fn control_layout_switches_at_the_player_width_breakpoints() {
+        assert_eq!(ControlLayout::at_width(519.9), ControlLayout::Compact);
+        assert_eq!(ControlLayout::at_width(520.), ControlLayout::Medium);
+        assert_eq!(ControlLayout::at_width(779.9), ControlLayout::Medium);
+        assert_eq!(ControlLayout::at_width(780.), ControlLayout::Wide);
     }
 }

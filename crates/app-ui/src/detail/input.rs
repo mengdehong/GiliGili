@@ -293,7 +293,6 @@ impl DetailView {
             }
             Shortcut::Lock if fullscreen => self.toggle_control_lock(window, cx),
             Shortcut::ComposeDanmaku if !self.media.audio_only && self.cached.is_none() => {
-                self.show_controls(window, cx);
                 self.focus_danmaku_input(window, cx);
             }
             Shortcut::SkipSegment if !self.media.audio_only => {
@@ -738,8 +737,14 @@ impl DetailView {
     pub(crate) fn dismiss_player(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if matches!(self.screenshot, Screenshot::Preview(_)) {
             self.clear_screenshot(cx);
+        } else if self.control_menu.active() == Some(super::chrome::ControlPanel::DanmakuStyle) {
+            self.focus_danmaku_input(window, cx);
+            return true;
         } else if self.control_menu.active().is_some() {
             self.close_control_panel();
+        } else if self.dismiss_danmaku_input(window, cx) {
+            self.show_controls(window, cx);
+            return true;
         } else if self.tools.panel_open() {
             self.dismiss_video_panel(window, cx);
             self.show_controls(window, cx);

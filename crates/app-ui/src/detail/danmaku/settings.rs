@@ -17,7 +17,7 @@ use crate::{
 use super::{QuickSettings, panel::panel_button};
 
 impl DetailView {
-    pub(super) fn render_danmaku_settings(
+    pub(in crate::detail) fn render_danmaku_settings(
         &self,
         fullscreen: bool,
         window: &mut Window,

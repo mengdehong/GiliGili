@@ -17,14 +17,23 @@ use gpui_kit::{
     px, rgb, uniform_list, white,
 };
 
-use super::{DanmakuPreferences, Fetch, Id, SEGMENT_SECONDS, SegmentRequest};
+use super::{
+    DanmakuPreferences, Fetch, Id, SEGMENT_SECONDS, SegmentRequest,
+    compose::{FLOATING_GAP, FLOATING_HEIGHT},
+};
 use crate::{
     detail::{
-        DetailView, Phase, Playback, Progress, chrome::ControlPanel, episodes::SidebarTab,
+        DetailView, Phase, Playback, Progress,
+        chrome::{ControlLayout, ControlPanel},
+        episodes::SidebarTab,
         timestamp,
     },
     shortcuts::{Shortcut, SidebarCommand},
-    ui::{Load, player, theme::player as color},
+    ui::{
+        Load,
+        player::{self, vod},
+        theme::player as color,
+    },
 };
 
 const REPORT_REASONS: [(i32, &str); 13] = [
@@ -45,8 +54,9 @@ const REPORT_REASONS: [(i32, &str); 13] = [
 
 pub(super) const HOVER_HEIGHT: Pixels = px(30.);
 const HOVER_BUTTON_HEIGHT: Pixels = px(24.);
-pub(super) const TOOLBAR_RADIUS: Pixels = px(6.);
-pub(super) const INACTIVE_OPACITY: f32 = 0.74;
+const TOOLBAR_RADIUS: Pixels = px(6.);
+const TOGGLE_FILL_INSET: Pixels = px(2.);
+const INACTIVE_OPACITY: f32 = 0.74;
 
 #[derive(Clone, Copy)]
 enum BlockContent {
@@ -113,7 +123,7 @@ impl DetailView {
     pub(in crate::detail) fn danmaku_toolbar(
         &self,
         width: f32,
-        stacked: bool,
+        layout: ControlLayout,
         fullscreen: bool,
         strip: Option<Bounds<Pixels>>,
         window: &mut Window,
@@ -123,31 +133,25 @@ impl DetailView {
         let ink = rgb(color::INK);
         let accent = rgb(self.palette.player().accent);
         let toggle_style = if enabled {
-            ButtonCustomVariant::new(cx)
-                .foreground(accent.into())
-                .active(accent.opacity(0.14).into())
+            ButtonCustomVariant::new(cx).foreground(accent.into())
         } else {
             ButtonCustomVariant::new(cx)
                 .foreground(ink.opacity(0.52).into())
                 .hover(ink.opacity(0.08).into())
                 .active(ink.opacity(0.12).into())
         };
-        let settings = strip
-            .filter(|_| self.control_menu.active() == Some(ControlPanel::DanmakuSettings))
-            .map(|strip| (strip, self.render_danmaku_settings(fullscreen, window, cx)));
-        let settings_focus = window
-            .use_keyed_state(("danmaku-settings-trigger", cx.entity_id()), cx, |_, cx| {
-                cx.focus_handle()
+        let toggle = div()
+            .relative()
+            .flex_none()
+            .when(enabled, |slot| {
+                slot.child(
+                    div()
+                        .absolute()
+                        .inset(TOGGLE_FILL_INSET)
+                        .rounded(TOOLBAR_RADIUS - TOGGLE_FILL_INSET)
+                        .bg(accent.opacity(0.14)),
+                )
             })
-            .read(cx)
-            .clone();
-        div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap_1()
-            .min_w_0()
-            .max_w(px(440.))
             .child(
                 self.control_icon(
                     "danmaku-toggle",
@@ -160,13 +164,49 @@ impl DetailView {
                     Some(Shortcut::Danmaku),
                     cx,
                 )
-                .size(px(28.))
                 .rounded(TOOLBAR_RADIUS)
                 .custom(toggle_style)
                 .selected(enabled)
                 .toggled(enabled)
                 .on_click(cx.listener(|view, _, _, cx| view.toggle_danmaku(cx))),
+            );
+        if layout == ControlLayout::Compact {
+            return div()
+                .flex_none()
+                .child(self.floating_danmaku_editor(toggle, width, window, cx));
+        }
+        let settings = strip
+            .filter(|_| self.control_menu.active() == Some(ControlPanel::DanmakuSettings))
+            .map(|strip| (strip, self.render_danmaku_settings(fullscreen, window, cx)));
+        let settings_focus = window
+            .use_keyed_state(("danmaku-settings-trigger", cx.entity_id()), cx, |_, cx| {
+                cx.focus_handle()
+            })
+            .read(cx)
+            .clone();
+        let editor = match layout {
+            ControlLayout::Wide => self
+                .danmaku_editor(width, window, cx)
+                .map(IntoElement::into_any_element),
+            ControlLayout::Medium => self.danmaku_compose_button(cx).map(|trigger| {
+                self.floating_danmaku_editor(trigger, width, window, cx)
+                    .into_any_element()
+            }),
+            ControlLayout::Compact => None,
+        };
+        div()
+            .flex()
+            .items_center()
+            .h(px(vod::CONTROL_SIZE))
+            .flex_none()
+            .min_w_0()
+            .when(
+                layout == ControlLayout::Wide && editor.is_some(),
+                |toolbar| toolbar.flex_1().max_w(px(440.)),
             )
+            .rounded(TOOLBAR_RADIUS)
+            .bg(white().opacity(0.05))
+            .child(toggle)
             .child(
                 self.danmaku_settings_popover(
                     self.control_icon(
@@ -189,7 +229,16 @@ impl DetailView {
                     cx,
                 ),
             )
-            .children(self.inline_danmaku(width, stacked, window, cx))
+            .when(editor.is_some(), |toolbar| {
+                toolbar.child(
+                    div()
+                        .w(px(1.))
+                        .h(px(14.))
+                        .flex_none()
+                        .bg(white().opacity(0.08)),
+                )
+            })
+            .children(editor)
     }
 
     pub(in crate::detail) fn danmaku_list_button(&self, cx: &Context<Self>) -> Button {
@@ -319,7 +368,7 @@ impl DetailView {
         Some(
             div()
                 .absolute()
-                .bottom(px(player::VOD_STRIP + player::CONTROL_SIZE + 12.))
+                .bottom(px(player::VOD_STRIP) + FLOATING_HEIGHT + FLOATING_GAP * 2.)
                 .left_2()
                 .max_w_full()
                 .flex()
