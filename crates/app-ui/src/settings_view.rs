@@ -97,6 +97,8 @@ enum Card {
     PlaybackSpeed,
     PlaybackQuality,
     Subtitles,
+    DanmakuDefaults,
+    DanmakuFilters,
     DanmakuDisplay,
     DanmakuRules,
     PlaybackAdvanced,
@@ -134,7 +136,10 @@ impl Card {
             | Self::PlaybackQuality
             | Self::PlaybackAdvanced => Section::Playback,
             Self::Subtitles => Section::Subtitles,
-            Self::DanmakuDisplay | Self::DanmakuRules => Section::Danmaku,
+            Self::DanmakuDefaults
+            | Self::DanmakuFilters
+            | Self::DanmakuDisplay
+            | Self::DanmakuRules => Section::Danmaku,
             Self::Recommendations | Self::FeedPolicy | Self::FeedFilters => Section::Feed,
             Self::Interactions | Self::Comments | Self::Dynamics => Section::Community,
             Self::Window | Self::Links | Self::Updates | Self::Diagnostics => Section::Desktop,
@@ -157,6 +162,8 @@ impl Card {
             Self::PlaybackFullscreen => "全屏",
             Self::PlaybackSpeed => "倍速与跳过",
             Self::Subtitles => "字幕策略与样式",
+            Self::DanmakuDefaults => "点播默认显示",
+            Self::DanmakuFilters => "点播默认过滤与避让",
             Self::DanmakuDisplay => "弹幕渲染",
             Self::DanmakuRules => "弹幕屏蔽规则",
             Self::PlaybackQuality => "画质与音质",
@@ -188,6 +195,8 @@ impl Card {
             } else {
                 "作用于推荐、热门与分区"
             }),
+            Self::DanmakuDefaults => Some("播放器弹幕设置面板中的调整只影响当前分 P。"),
+            Self::DanmakuFilters => Some("避开人物仅在支持的视频中生效"),
             Self::PlaybackQuality | Self::PlaybackAdvanced => Some("修改后下次播放生效"),
             Self::Transport | Self::ProxyAndRetry => Some(RESTART),
             #[cfg(not(target_os = "macos"))]
@@ -1024,7 +1033,7 @@ impl MainView {
             PlayerRows::default()
         };
         let danmaku = if filtering || selected == Section::Danmaku {
-            self.danmaku_rows(cx)
+            self.danmaku_rows(palette, cx)
         } else {
             Vec::new()
         };

@@ -9,21 +9,12 @@ use gpui_kit::{
 
 use crate::{
     detail::DetailView,
-    preferences::danmaku::{BlockType, Numeric, NumericSetting, Prefs},
+    preferences::danmaku::{AREA_PRESETS, BLOCK_TYPES, Numeric, NumericSetting, Prefs},
     settings_view::{Section, more_settings},
     ui,
 };
 
 use super::{QuickSettings, panel::panel_button};
-
-const BLOCK_TYPES: [(BlockType, &str); 5] = [
-    (BlockType::Scroll, "滚动"),
-    (BlockType::Top, "顶部"),
-    (BlockType::Bottom, "底部"),
-    (BlockType::Colored, "彩色"),
-    (BlockType::Advanced, "高级"),
-];
-const AREAS: [u16; 4] = [25, 50, 75, 100];
 
 impl DetailView {
     pub(super) fn render_danmaku_settings(
@@ -221,7 +212,7 @@ impl DetailView {
                     .flex()
                     .flex_col()
                     .child(label)
-                    .children((!AREAS.contains(&value)).then(|| {
+                    .children((!AREA_PRESETS.contains(&value)).then(|| {
                         div()
                             .text_size(px(11.))
                             .text_color(rgb(palette.muted))
@@ -237,7 +228,7 @@ impl DetailView {
                     .p(px(2.))
                     .rounded_md()
                     .bg(rgb(palette.surface))
-                    .children(AREAS.map(|area| {
+                    .children(AREA_PRESETS.map(|area| {
                         let display = format(area);
                         let accessibility_label = format!("{label} {display}");
                         ui::chip(
@@ -298,11 +289,7 @@ impl DetailView {
                         "降低",
                         value.saturating_sub(step).max(minimum),
                     ))
-                    .child(div().w(px(36.)).text_center().child(if value == 0 {
-                        "关闭".to_owned()
-                    } else {
-                        format(value)
-                    }))
+                    .child(div().w(px(36.)).text_center().child(format(value)))
                     .child(stepper(
                         "danmaku-cloud-up",
                         "+",

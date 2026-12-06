@@ -12,6 +12,15 @@ pub enum BlockType {
     Advanced,
 }
 
+pub(crate) const BLOCK_TYPES: [(BlockType, &str); 5] = [
+    (BlockType::Scroll, "滚动"),
+    (BlockType::Top, "顶部"),
+    (BlockType::Bottom, "底部"),
+    (BlockType::Colored, "彩色"),
+    (BlockType::Advanced, "高级"),
+];
+pub(crate) const AREA_PRESETS: [u16; 4] = [25, 50, 75, 100];
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleKind {
@@ -151,7 +160,7 @@ define_numeric_settings! {
     Area => area, "显示区域", 10..=100, 10, percentage;
     ScrollDuration => scroll_duration, "滚动弹幕时长", 10..=200, 5, seconds;
     FixedDuration => fixed_duration, "静态弹幕时长", 10..=200, 5, seconds;
-    Cloud => cloud_level, "智能云屏蔽", 0..=11, 1, |v| format!("{v} 级");
+    Cloud => cloud_level, "智能云屏蔽", 0..=11, 1, cloud_level;
 }
 
 fn pixels(value: u16) -> String {
@@ -164,6 +173,14 @@ fn percentage(value: u16) -> String {
 
 fn seconds(value: u16) -> String {
     format!("{:.1} 秒", f32::from(value) / 10.)
+}
+
+fn cloud_level(value: u16) -> String {
+    if value == 0 {
+        "关闭".into()
+    } else {
+        format!("{value} 级")
+    }
 }
 
 #[cfg(test)]
