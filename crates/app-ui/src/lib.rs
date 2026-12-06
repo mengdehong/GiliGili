@@ -45,7 +45,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gpui_kit::{
@@ -332,6 +332,14 @@ struct WindowStartup {
     route: StartupRoute,
 }
 
+const DETAIL_BUFFER_GRACE: Duration = Duration::from_secs(25);
+
+struct BufferedDetail {
+    view: WeakEntity<DetailView>,
+    expires_at: Instant,
+    _expiry: Task<()>,
+}
+
 struct MainView {
     focus: FocusHandle,
     grid_focus: FocusHandle,
@@ -344,7 +352,7 @@ struct MainView {
     dynamics_feed: Option<Route>,
     history_swipe: HistorySwipe,
     swipe_cue: Entity<SwipeCue>,
-    buffered_detail: Option<WeakEntity<DetailView>>,
+    buffered_detail: Option<BufferedDetail>,
     background_playback: Option<BackgroundPlayback>,
     last_home_tab: HomeTab,
     home_feeds: HomeFeeds,
@@ -1244,7 +1252,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.leave_current(window, cx);
+        self.leave_current_for_playback(window, cx);
         let detail = cx.new(|cx| {
             let mut detail = DetailView::new(
                 link,
@@ -1275,7 +1283,7 @@ impl MainView {
             cx.notify();
             return;
         };
-        self.leave_current(window, cx);
+        self.leave_current_for_playback(window, cx);
         let detail = cx.new(|cx| {
             let mut detail = DetailView::season(playback, start, self.timer.clone(), window, cx);
             detail.set_danmaku_preferences(self.settings.danmaku.clone(), None, cx);
@@ -1289,8 +1297,7 @@ impl MainView {
     }
 
     fn open_live(&mut self, room: NonZeroU64, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_current(window, cx);
-        self.stop_background_playback(Some(window), cx);
+        self.leave_current_for_playback(window, cx);
         let live = cx.new(|cx| {
             LiveView::new(
                 room,
@@ -1324,7 +1331,7 @@ impl MainView {
             window.push_notification(format!("无法打开本地视频：{error}"), cx);
             return;
         }
-        self.leave_current(window, cx);
+        self.leave_current_for_playback(window, cx);
         let detail = cx.new(|cx| DetailView::local(path, self.timer.clone(), window, cx));
         self.push_detail(detail, window, cx);
     }
@@ -1351,7 +1358,7 @@ impl MainView {
         else {
             return;
         };
-        self.leave_current(window, cx);
+        self.leave_current_for_playback(window, cx);
         let detail = cx.new(|cx| {
             let mut detail = DetailView::offline(playlist, self.timer.clone(), window, cx);
             detail.set_danmaku_preferences(self.settings.danmaku.clone(), None, cx);
@@ -1366,7 +1373,6 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.stop_background_playback(Some(window), cx);
         detail.update(cx, |detail, cx| {
             detail.set_accounts(self.account_view.clone(), cx);
             detail.set_related_filters(&self.settings.feed.filters);
@@ -1480,11 +1486,18 @@ impl MainView {
                 season_event,
             ]),
         });
+        self.enter_playback_history(window, cx);
         cx.notify();
     }
 
     fn leave_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_current_for(Departure::Other, window, cx);
+    }
+
+    fn leave_current_for_playback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.release_buffered_detail(Some(window), cx);
+        self.leave_current_for(Departure::Playback, window, cx);
+        self.stop_background_playback(Some(window), cx);
     }
 
     fn leave_current_for(
@@ -1517,8 +1530,7 @@ impl MainView {
                     detail::Deactivation::Continued(presentation) => Some(presentation),
                     detail::Deactivation::Buffered => {
                         let buffered = view.downgrade();
-                        self.release_buffered_detail(Some(window), cx);
-                        self.buffered_detail = Some(buffered);
+                        self.buffer_detail(buffered, window, cx);
                         None
                     }
                     detail::Deactivation::Stopped => None,
@@ -1567,9 +1579,54 @@ impl MainView {
         }
     }
 
+    fn buffer_detail(
+        &mut self,
+        view: WeakEntity<DetailView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.release_buffered_detail(Some(window), cx);
+        let expires_at = Instant::now() + DETAIL_BUFFER_GRACE;
+        let expiry = cx.spawn_in(window, async move |owner, cx| {
+            cx.background_executor()
+                .timer(expires_at.saturating_duration_since(Instant::now()))
+                .await;
+            let _ = playback::update_in_owner_window(&owner, cx, |owner, window, cx| {
+                if owner
+                    .buffered_detail
+                    .as_ref()
+                    .is_some_and(|buffered| buffered.expires_at == expires_at)
+                {
+                    owner.release_buffered_detail(Some(window), cx);
+                }
+            });
+        });
+        self.buffered_detail = Some(BufferedDetail {
+            view,
+            expires_at,
+            _expiry: expiry,
+        });
+    }
+
     fn release_buffered_detail(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        if let Some(view) = self.buffered_detail.take().and_then(|view| view.upgrade()) {
+        if let Some(buffered) = self.buffered_detail.take()
+            && let Some(view) = buffered.view.upgrade()
+        {
             view.update(cx, |view, cx| view.release_buffer(window, cx));
+        }
+    }
+
+    fn enter_playback_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(buffered) = self.buffered_detail.as_ref()
+            && matches!(self.history.current(), Route::Detail { view, .. } if *view == buffered.view)
+            && Instant::now() < buffered.expires_at
+        {
+            self.buffered_detail.take();
+        } else {
+            self.release_buffered_detail(Some(window), cx);
+        }
+        if self.history.home_depth().is_some_and(|depth| depth >= 2) {
+            ui::release_home_covers(window, cx);
         }
     }
 
@@ -1726,16 +1783,9 @@ impl MainView {
         let Some(target) = self.history.route_at_offset(direction) else {
             return;
         };
-        if let Route::Detail { view, .. } = target
-            && self
-                .buffered_detail
-                .as_ref()
-                .is_some_and(|buffered| view == buffered)
-        {
-            self.buffered_detail = None;
-        }
         let departure = match target {
             Route::List(page, _) => Departure::to_page(*page, self.settings.media.home_mini_player),
+            Route::Detail { .. } | Route::Live { .. } => Departure::Playback,
             _ => Departure::Other,
         };
         self.leave_current_for(departure, window, cx);
@@ -1778,6 +1828,12 @@ impl MainView {
     }
 
     fn show_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            self.history.current(),
+            Route::Detail { .. } | Route::Live { .. }
+        ) {
+            self.enter_playback_history(window, cx);
+        }
         let subpage = self.history.subpage();
         if let Some(tab @ (Subpage::Browse(_) | Subpage::Dynamics(_))) = &subpage {
             self.restore_subpage(tab.clone(), window, cx);
@@ -1900,7 +1956,19 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        ui::begin_feed_cover_frame(window, cx);
+        let feed_cover_frame = match self.history.current() {
+            Route::List(Page::Home(_), _) => ui::FeedCoverFrame::Home,
+            Route::Detail { .. } | Route::Live { .. }
+                if matches!(
+                    self.history.route_at_offset(-1),
+                    Some(Route::List(Page::Home(_), _))
+                ) =>
+            {
+                ui::FeedCoverFrame::AdjacentToHome
+            }
+            _ => ui::FeedCoverFrame::Other,
+        };
+        ui::begin_feed_cover_frame(window, feed_cover_frame, cx);
         let viewport = f32::from(window.viewport_size().width);
         let (player_fullscreen, theater) = match self.history.current() {
             Route::Detail { view, .. } => {

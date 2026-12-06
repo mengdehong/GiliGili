@@ -16,6 +16,7 @@ use resize::{INSET, Resize, Size};
 pub(crate) enum Departure {
     Other,
     HomeMiniPlayer,
+    Playback,
 }
 
 impl Departure {
@@ -28,7 +29,9 @@ impl Departure {
     }
 
     pub(crate) fn presentation(self, external: bool, can_embed: bool) -> Option<Presentation> {
-        if external {
+        if self == Self::Playback {
+            None
+        } else if external {
             Some(Presentation::External)
         } else if self == Self::HomeMiniPlayer && can_embed {
             Some(Presentation::Embedded)
@@ -298,6 +301,11 @@ mod tests {
             Departure::to_page(home, true).presentation(false, false),
             None
         );
+    }
+
+    #[test]
+    fn opening_another_player_does_not_keep_the_previous_presentation() {
+        assert_eq!(Departure::Playback.presentation(true, true), None);
     }
 
     #[test]

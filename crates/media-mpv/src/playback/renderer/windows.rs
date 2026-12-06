@@ -131,6 +131,10 @@ impl<'mpv> D3d11Renderer<'mpv> {
         self.super_resolution.effective()
     }
 
+    pub(super) fn redraw(&mut self) {
+        self.redraw = true;
+    }
+
     pub(super) fn frame(
         &mut self,
         size: [u32; 2],

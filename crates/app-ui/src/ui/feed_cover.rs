@@ -62,13 +62,51 @@ struct LoadingCover {
     views: HashSet<EntityId>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum FeedCoverFrame {
+    Home,
+    AdjacentToHome,
+    #[default]
+    Other,
+}
+
+#[derive(Default)]
+struct CoverWindow {
+    frame: FeedCoverFrame,
+    home: HashSet<CoverKey>,
+    active: HashSet<CoverKey>,
+}
+
+impl CoverWindow {
+    fn begin_frame(&mut self, frame: FeedCoverFrame) {
+        if frame != FeedCoverFrame::AdjacentToHome || self.frame == FeedCoverFrame::Other {
+            self.active.clear();
+        }
+        self.frame = frame;
+    }
+
+    fn use_cover(&mut self, key: CoverKey) {
+        if self.frame == FeedCoverFrame::Home {
+            self.home.insert(key.clone());
+        }
+        self.active.insert(key);
+    }
+}
+
+#[derive(Default)]
+struct ReleasedCovers {
+    shared: Vec<Arc<RenderImage>>,
+    unshared: Vec<Arc<RenderImage>>,
+    waiters: HashSet<EntityId>,
+}
+
 #[derive(Default)]
 struct FeedCovers {
     loading: HashMap<CoverKey, LoadingCover>,
     decoded: HashMap<CoverKey, DecodedCover>,
     failed: VecDeque<(CoverKey, Instant)>,
     waiting_for_capacity: HashSet<EntityId>,
-    active: HashMap<WindowId, HashSet<CoverKey>>,
+    windows: HashMap<WindowId, CoverWindow>,
     bytes: usize,
 }
 
@@ -89,26 +127,27 @@ impl FeedCovers {
             })
     }
 
-    fn image(key: CoverKey, window: &Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    fn ensure(cx: &mut App) {
         if !cx.has_global::<Self>() {
             cx.set_global(Self::default());
             cx.on_window_closed(|cx, window| {
-                cx.global_mut::<Self>().active.remove(&window);
+                cx.global_mut::<Self>().windows.remove(&window);
                 Self::trim(cx);
             })
             .detach();
         }
+    }
 
+    fn image(key: CoverKey, window: &Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+        Self::ensure(cx);
+        let window_id = window.window_handle().window_id();
         let now = Instant::now();
         let covers = cx.global_mut::<Self>();
         let cached = covers.cached(&key.url, now);
-        let active = covers
-            .active
-            .entry(window.window_handle().window_id())
-            .or_default();
+        let used = covers.windows.entry(window_id).or_default();
         let fallback = if let Some((displayed, image)) = cached {
             let sufficient = displayed.tier >= key.tier;
-            active.insert(displayed);
+            used.use_cover(displayed);
             if sufficient {
                 return Some(image);
             }
@@ -116,7 +155,6 @@ impl FeedCovers {
         } else {
             None
         };
-        active.insert(key.clone());
         while covers
             .failed
             .front()
@@ -130,6 +168,7 @@ impl FeedCovers {
 
         let view = window.current_view();
         if let Some(loading) = covers.loading.get_mut(&key) {
+            used.use_cover(key);
             loading.views.insert(view);
             return fallback;
         }
@@ -137,6 +176,7 @@ impl FeedCovers {
             covers.waiting_for_capacity.insert(view);
             return fallback;
         }
+        used.use_cover(key.clone());
         let app = crate::application(cx);
         let source = key.clone();
         let load = cx.background_spawn(async move {
@@ -180,6 +220,7 @@ impl FeedCovers {
                 .decoded
                 .insert(key, DecodedCover { image, bytes, used });
         } else {
+            covers.forget_home_cover(&key);
             if covers.failed.len() == MAX_FAILURES {
                 covers.failed.pop_front();
             }
@@ -211,23 +252,87 @@ impl FeedCovers {
         let (key, _) = self
             .decoded
             .iter()
-            .filter(|(key, _)| !self.active.values().any(|active| active.contains(key)))
+            .filter(|(key, _)| {
+                !self
+                    .windows
+                    .values()
+                    .any(|window| window.active.contains(key))
+            })
             .min_by_key(|(_, cover)| cover.used)?;
-        let cover = self.decoded.remove(&key.clone())?;
+        let key = key.clone();
+        self.forget_home_cover(&key);
+        self.remove_decoded(&key)
+    }
+
+    fn release_home(&mut self, id: WindowId) -> ReleasedCovers {
+        let mut released = ReleasedCovers::default();
+        let Some(used) = self.windows.get_mut(&id) else {
+            return released;
+        };
+        let keys = mem::take(&mut used.home);
+        used.active.retain(|key| !keys.contains(key));
+        let loading_count = self.loading.len();
+        for key in keys {
+            if self
+                .windows
+                .values()
+                .any(|window| window.active.contains(&key) || window.home.contains(&key))
+            {
+                released
+                    .shared
+                    .extend(self.decoded.get(&key).map(|cover| cover.image.clone()));
+            } else {
+                self.loading.remove(&key);
+                released.unshared.extend(self.remove_decoded(&key));
+            }
+        }
+        if loading_count != self.loading.len() {
+            released.waiters = mem::take(&mut self.waiting_for_capacity);
+        }
+        released
+    }
+
+    fn forget_home_cover(&mut self, key: &CoverKey) {
+        for window in self.windows.values_mut() {
+            window.home.remove(key);
+        }
+    }
+
+    fn remove_decoded(&mut self, key: &CoverKey) -> Option<Arc<RenderImage>> {
+        let cover = self.decoded.remove(key)?;
         self.bytes -= cover.bytes;
         Some(cover.image)
     }
 }
 
-pub(crate) fn begin_feed_cover_frame(window: &Window, cx: &mut App) {
-    if cx.has_global::<FeedCovers>() {
-        let covers = cx.global_mut::<FeedCovers>();
-        if let Some(active) = covers.active.get_mut(&window.window_handle().window_id()) {
-            active.clear();
-            if covers.bytes > CACHE_BYTES {
-                cx.defer(FeedCovers::trim);
-            }
-        }
+pub(crate) fn begin_feed_cover_frame(window: &Window, frame: FeedCoverFrame, cx: &mut App) {
+    FeedCovers::ensure(cx);
+    let covers = cx.global_mut::<FeedCovers>();
+    let used = covers
+        .windows
+        .entry(window.window_handle().window_id())
+        .or_default();
+    used.begin_frame(frame);
+    if covers.bytes > CACHE_BYTES {
+        cx.defer(FeedCovers::trim);
+    }
+}
+
+pub(crate) fn release_home_covers(window: &mut Window, cx: &mut App) {
+    if !cx.has_global::<FeedCovers>() {
+        return;
+    }
+    let released = cx
+        .global_mut::<FeedCovers>()
+        .release_home(window.window_handle().window_id());
+    for image in released.shared {
+        let _ = window.drop_image(image);
+    }
+    for image in released.unshared {
+        cx.drop_image(image, Some(window));
+    }
+    for view in released.waiters {
+        cx.notify(view);
     }
 }
 
@@ -295,6 +400,117 @@ mod tests {
             let size = CoverTier::for_scale_factor(scale).size();
             assert_eq!((size.width.get(), size.height.get()), expected);
         }
+    }
+
+    #[test]
+    fn one_playback_step_keeps_the_last_home_frame_covers_active() {
+        let mut window = CoverWindow::default();
+        window.begin_frame(FeedCoverFrame::Home);
+        let cover = CoverKey {
+            url: Arc::from("home"),
+            tier: CoverTier::High,
+        };
+        window.use_cover(cover.clone());
+
+        window.begin_frame(FeedCoverFrame::AdjacentToHome);
+        window.begin_frame(FeedCoverFrame::AdjacentToHome);
+        assert!(window.active.contains(&cover));
+
+        window.begin_frame(FeedCoverFrame::Other);
+        assert!(!window.active.contains(&cover));
+        assert!(window.home.contains(&cover));
+    }
+
+    #[test]
+    fn releasing_home_covers_preserves_images_in_use_in_another_window() {
+        let mut covers = FeedCovers::default();
+        let home = WindowId::from(1);
+        let search = WindowId::from(2);
+        let other_home = WindowId::from(3);
+        let key = |url| CoverKey {
+            url: Arc::from(url),
+            tier: CoverTier::Standard,
+        };
+        let own = key("own");
+        let visible = key("visible");
+        let retained = key("retained");
+        for key in [&own, &visible, &retained] {
+            covers.decoded.insert(
+                key.clone(),
+                DecodedCover {
+                    image: render_cover(DynamicImage::new_rgba8(1, 1)),
+                    bytes: 4,
+                    used: Instant::now(),
+                },
+            );
+            covers.bytes += 4;
+        }
+        covers.windows.insert(
+            home,
+            CoverWindow {
+                frame: FeedCoverFrame::Other,
+                home: HashSet::from([own.clone(), visible.clone(), retained.clone()]),
+                active: HashSet::new(),
+            },
+        );
+        covers
+            .windows
+            .entry(search)
+            .or_default()
+            .active
+            .insert(visible.clone());
+        covers
+            .windows
+            .entry(other_home)
+            .or_default()
+            .home
+            .insert(retained.clone());
+
+        let released = covers.release_home(home);
+
+        assert_eq!(released.unshared.len(), 1);
+        assert_eq!(released.shared.len(), 2);
+        assert_eq!(covers.bytes, 8);
+        assert!(!covers.decoded.contains_key(&own));
+        assert!(covers.decoded.contains_key(&visible));
+        assert!(covers.decoded.contains_key(&retained));
+        assert!(covers.release_home(home).shared.is_empty());
+    }
+
+    #[test]
+    fn releasing_home_covers_cancels_unshared_in_flight_decodes() {
+        let mut covers = FeedCovers::default();
+        let home = WindowId::from(1);
+        let other = WindowId::from(2);
+        let owned = CoverKey {
+            url: Arc::from("owned"),
+            tier: CoverTier::High,
+        };
+        let shared = CoverKey {
+            url: Arc::from("shared"),
+            tier: CoverTier::High,
+        };
+        for key in [owned.clone(), shared.clone()] {
+            covers.loading.insert(
+                key.clone(),
+                LoadingCover {
+                    _task: Task::ready(()),
+                    views: HashSet::new(),
+                },
+            );
+            covers.windows.entry(home).or_default().home.insert(key);
+        }
+        covers
+            .windows
+            .entry(other)
+            .or_default()
+            .active
+            .insert(shared.clone());
+
+        covers.release_home(home);
+
+        assert!(!covers.loading.contains_key(&owned));
+        assert!(covers.loading.contains_key(&shared));
     }
 
     #[test]

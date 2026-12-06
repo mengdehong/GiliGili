@@ -127,6 +127,14 @@ impl<'mpv> Renderer<'mpv> {
         SuperResolution::Off
     }
 
+    pub(super) fn redraw(&mut self) {
+        match &mut self.output {
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            Output::Gpu(renderer) => renderer.redraw(),
+            Output::Software(renderer) => renderer.redraw(),
+        }
+    }
+
     pub fn frame(
         &mut self,
         display_size: Option<[u32; 2]>,

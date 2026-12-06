@@ -165,6 +165,10 @@ impl<'mpv> CglRenderer<'mpv> {
             .is_some_and(|shared| shared.feedback.failure().is_some())
     }
 
+    pub(super) fn redraw(&mut self) {
+        self.redraw = true;
+    }
+
     pub(super) fn frame(
         &mut self,
         mut size: [u32; 2],

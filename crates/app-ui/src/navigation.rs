@@ -338,6 +338,13 @@ impl History {
         self.retained_page(Page::Home(tab))
     }
 
+    pub(crate) fn home_depth(&self) -> Option<usize> {
+        self.routes[..=self.current]
+            .iter()
+            .rev()
+            .position(|visit| matches!(visit.route, Route::List(Page::Home(_), _)))
+    }
+
     pub(crate) fn retained_page(&self, page: Page) -> Option<&Rc<crate::PageState>> {
         self.retained_pages.get(&page)
     }
@@ -425,6 +432,45 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn home_cover_depth_follows_the_current_branch_without_replacing_home_state() {
+        let home = || {
+            PageState::list(
+                Page::Home(HomeTab::Recommend),
+                ScrollHandle::new(),
+                PageContent::Plain,
+            )
+        };
+        let search = || {
+            PageState::list(
+                Page::Section(Destination::Search),
+                ScrollHandle::new(),
+                PageContent::Plain,
+            )
+        };
+        let mut history = History::new(search());
+        assert_eq!(history.home_depth(), None);
+        history.push(home());
+        let state = history.home_page(HomeTab::Recommend).unwrap().clone();
+        assert_eq!(history.home_depth(), Some(0));
+
+        history.push(search());
+        assert_eq!(history.home_depth(), Some(1));
+        history.push(search());
+        assert_eq!(history.home_depth(), Some(2));
+        assert!(history.travel(-1));
+        assert_eq!(history.home_depth(), Some(1));
+        assert!(history.travel(-1));
+        assert_eq!(history.home_depth(), Some(0));
+
+        history.push(search());
+        assert!(history.route_at_offset(1).is_none());
+        assert!(Rc::ptr_eq(
+            &state,
+            history.home_page(HomeTab::Recommend).unwrap()
+        ));
+    }
 
     #[test]
     fn reopening_live_preserves_the_selected_tab_after_replacing_its_visit() {

@@ -73,6 +73,16 @@ struct FirstPaint {
 }
 
 impl VideoFrame {
+    pub(crate) fn clear(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let painting = self.first_paint.take().is_some();
+        if let Some(old) = self.current.take() {
+            cx.drop_image(old.image, window);
+            cx.notify();
+        } else if painting {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn replace(
         &mut self,
         frame: Option<Frame>,

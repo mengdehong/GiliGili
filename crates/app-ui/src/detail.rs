@@ -1210,9 +1210,12 @@ impl DetailView {
                                 view.receive(update, window, cx);
                             });
                             if received.is_err() {
-                                break;
+                                return;
                             }
                         }
+                        let _ = update_in_owner_window(&view, cx, |view, window, cx| {
+                            view.release_buffer(Some(window), cx);
+                        });
                     }),
                 }
             }
@@ -1297,12 +1300,22 @@ impl DetailView {
         self.related_filters = filters.clone();
     }
 
+    pub(crate) fn has_buffered_player(&self) -> bool {
+        matches!(self.return_playback, Some(ReturnPlayback::Buffered(_)))
+            && matches!(&self.playback, Playback::Active { player, .. } if player.is_running())
+    }
+
     pub fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_buffered_player() {
+            self.release_buffer(Some(window), cx);
+        }
         self.surface = PlaybackSurface::Page;
         self.refresh_settings(cx);
         self.refresh_options(cx);
-        self.refresh_video_relation(cx);
-        self.refresh_season_follow(false, cx);
+        if !matches!(self.return_playback, Some(ReturnPlayback::Buffered(_))) {
+            self.refresh_video_relation(cx);
+            self.refresh_season_follow(false, cx);
+        }
         if let Some(comments) = &self.comments {
             comments.update(cx, |comments, cx| comments.activate(cx));
         }
@@ -1412,7 +1425,8 @@ impl DetailView {
             Playback::Idle if self.play_on_load => Some(RestartPlayback::default()),
             _ => None,
         };
-        if self.cached.is_none()
+        if departure != Departure::Playback
+            && self.cached.is_none()
             && !self.previewing_segment()
             && let Some(restart) = restart
             && let Playback::Active {
@@ -1423,6 +1437,7 @@ impl DetailView {
                 ..
             } = &mut self.playback
             && status.phase != Phase::Loading
+            && player.is_running()
         {
             let position = checkpoint.position;
             player.send(Command::Suspend);
@@ -1485,13 +1500,10 @@ impl DetailView {
         self.end_startup(StartupStage::PlaybackCancelled);
         self.media.clear_streams();
         self.media.reset_picture();
-        self.frame.update(cx, |frame, _| {
+        self.frame.update(cx, |frame, cx| {
             frame.end_first_paint(StartupStage::PlaybackCancelled);
+            frame.clear(window, cx);
         });
-        if let Some(window) = window {
-            self.frame
-                .update(cx, |frame, cx| frame.replace(None, window, cx));
-        }
         if let Some(position) = position
             && let Some(error) = self.save_position(position, cx)
         {

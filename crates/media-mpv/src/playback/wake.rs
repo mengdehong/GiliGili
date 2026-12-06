@@ -17,6 +17,7 @@ use media_core::playback::Command;
 pub(super) struct Wake {
     worker: Thread,
     events: AtomicBool,
+    #[cfg(target_os = "macos")]
     render: AtomicBool,
 }
 
@@ -25,6 +26,7 @@ impl Wake {
         Arc::new(Self {
             worker: thread::current(),
             events: AtomicBool::default(),
+            #[cfg(target_os = "macos")]
             render: AtomicBool::default(),
         })
     }
@@ -37,10 +39,12 @@ impl Wake {
         self.events.swap(false, Ordering::AcqRel)
     }
 
+    #[cfg(target_os = "macos")]
     pub(super) fn request_render(&self) {
         self.notify(&self.render);
     }
 
+    #[cfg(target_os = "macos")]
     pub(super) fn take_render(&self) -> bool {
         self.render.swap(false, Ordering::AcqRel)
     }
@@ -48,7 +52,7 @@ impl Wake {
     pub(super) fn wait(
         &self,
         commands: &mpsc::Receiver<Command>,
-        deadline: Instant,
+        deadline: Option<Instant>,
         needs_maintenance: impl Fn() -> bool,
     ) -> Result<Option<Command>, mpsc::RecvError> {
         loop {
@@ -57,17 +61,25 @@ impl Wake {
                 Err(mpsc::TryRecvError::Disconnected) => return Err(mpsc::RecvError),
                 Err(mpsc::TryRecvError::Empty) => {}
             }
-            if self.events.load(Ordering::Acquire)
-                || self.render.load(Ordering::Acquire)
-                || needs_maintenance()
+            if needs_maintenance()
+                || (deadline.is_none() || cfg!(target_os = "macos"))
+                    && self.events.load(Ordering::Acquire)
             {
                 return Ok(None);
             }
-            let delay = deadline.saturating_duration_since(Instant::now());
-            if delay.is_zero() {
+            #[cfg(target_os = "macos")]
+            if deadline.is_some() && self.render.load(Ordering::Acquire) {
                 return Ok(None);
             }
-            thread::park_timeout(delay);
+            if let Some(deadline) = deadline {
+                let delay = deadline.saturating_duration_since(Instant::now());
+                if delay.is_zero() {
+                    return Ok(None);
+                }
+                thread::park_timeout(delay);
+            } else {
+                thread::park();
+            }
         }
     }
 
@@ -81,6 +93,7 @@ impl Wake {
         Arc::as_ptr(self).cast_mut().cast()
     }
 
+    #[cfg(target_os = "macos")]
     pub(super) unsafe extern "C" fn on_render(context: *mut c_void) {
         let wake = unsafe { &*context.cast::<Self>() };
         wake.request_render();

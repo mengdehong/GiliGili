@@ -42,6 +42,10 @@ pub trait Backend: Send + Sync {
 }
 
 pub trait Player {
+    fn is_running(&self) -> bool {
+        true
+    }
+
     fn audio_gate(&self) -> AudioGate;
     fn send(&self, command: Command);
     fn resize(&self, width: f32, height: f32, scale: f32);
@@ -99,12 +103,20 @@ struct PendingUpdate {
     attempt: Option<Instant>,
 }
 
+enum Startup {
+    Waiting,
+    Watching(Timer),
+    Finished,
+}
+
 pub struct Updates {
     changed: Option<async_channel::Receiver<()>>,
     latest: Arc<Mutex<PendingUpdate>>,
-    startup: Option<Timer>,
+    startup: Startup,
+    wake_on_close: Option<Thread>,
 }
 
+#[derive(Clone)]
 pub struct Reporter {
     changed: async_channel::Sender<()>,
     latest: Arc<Mutex<PendingUpdate>>,
@@ -122,25 +134,37 @@ impl Updates {
             Self {
                 changed: Some(changed),
                 latest,
-                startup: Some(Timer::after(START_WATCHDOG)),
+                startup: Startup::Waiting,
+                wake_on_close: None,
             },
             reporter,
         )
+    }
+
+    pub fn wake_worker_on_close(&mut self, worker: Thread) {
+        self.wake_on_close = Some(worker);
+    }
+
+    fn close(&mut self) {
+        self.changed = None;
+        if let Some(worker) = self.wake_on_close.take() {
+            worker.unpark();
+        }
     }
 
     pub async fn next(&mut self) -> Option<Update> {
         loop {
             let changed = self.changed.as_ref()?.recv();
             let received = match &mut self.startup {
-                Some(deadline) => match select(pin!(changed), deadline).await {
+                Startup::Watching(deadline) => match select(pin!(changed), deadline).await {
                     Either::Left((result, _)) => Some(result),
                     Either::Right(_) => None,
                 },
-                None => Some(changed.await),
+                Startup::Waiting | Startup::Finished => Some(changed.await),
             };
             let Some(received) = received else {
-                self.changed = None;
-                self.startup = None;
+                self.close();
+                self.startup = Startup::Finished;
                 return Some(Update {
                     status: Some(Status {
                         phase: Phase::Failed(stream::StreamError::Timeout.to_string()),
@@ -155,9 +179,14 @@ impl Updates {
             if let Some(status) = &update.status
                 && status.phase != Phase::Loading
             {
-                self.startup = None;
-            } else if let (Some(deadline), Some(attempt)) = (&mut self.startup, attempt) {
-                deadline.set_at(attempt + START_WATCHDOG);
+                self.startup = Startup::Finished;
+            } else if let Some(attempt) = attempt {
+                let expires = attempt + START_WATCHDOG;
+                match &mut self.startup {
+                    Startup::Waiting => self.startup = Startup::Watching(Timer::at(expires)),
+                    Startup::Watching(deadline) => deadline.set_at(expires),
+                    Startup::Finished => {}
+                }
             }
             if update.status.is_some() || update.frame.is_some() {
                 return Some(update);
@@ -166,13 +195,36 @@ impl Updates {
     }
 }
 
+impl Drop for Updates {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 impl Reporter {
     pub fn is_closed(&self) -> bool {
         self.changed.is_closed()
     }
 
+    pub fn close(&self) {
+        self.changed.close();
+    }
+
+    pub fn discard(&self) {
+        let pending = {
+            let mut latest = self.latest.lock().unwrap();
+            self.close();
+            std::mem::take(&mut *latest)
+        };
+        drop(pending);
+    }
+
     pub fn begin_attempt(&self) {
-        self.latest.lock().unwrap().attempt = Some(Instant::now());
+        let mut latest = self.latest.lock().unwrap();
+        if self.is_closed() {
+            return;
+        }
+        latest.attempt = Some(Instant::now());
         let _ = self.changed.try_send(());
     }
 
@@ -182,6 +234,9 @@ impl Reporter {
         }
         {
             let mut latest = self.latest.lock().unwrap();
+            if self.is_closed() {
+                return;
+            }
             if status.is_some() {
                 latest.update.status = status;
             }
@@ -200,9 +255,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn watchdog_arms_only_after_the_worker_begins_an_attempt() {
+        let (mut updates, reporter) = Updates::channel();
+        assert!(updates.next().now_or_never().is_none());
+        assert!(matches!(updates.startup, Startup::Waiting));
+
+        reporter.begin_attempt();
+
+        assert!(updates.next().now_or_never().is_none());
+        assert!(matches!(updates.startup, Startup::Watching(_)));
+    }
+
+    #[test]
     fn stalled_start_reports_one_failure_and_closes_the_reporter() {
         let (mut updates, reporter) = Updates::channel();
-        updates.startup = Some(Timer::at(Instant::now()));
+        updates.startup = Startup::Watching(Timer::at(Instant::now()));
 
         let update = updates.next().now_or_never().unwrap().unwrap();
         assert!(matches!(
@@ -214,9 +281,27 @@ mod tests {
     }
 
     #[test]
+    fn discarding_a_reporter_removes_queued_and_future_updates() {
+        let (mut updates, reporter) = Updates::channel();
+        let status = Status {
+            phase: Phase::Playing,
+            ..Status::default()
+        };
+
+        reporter.publish(Some(status.clone()), None);
+        reporter.discard();
+        reporter.begin_attempt();
+        reporter.publish(Some(status), None);
+
+        assert!(updates.next().now_or_never().unwrap().is_none());
+        assert!(reporter.latest.lock().unwrap().attempt.is_none());
+        assert!(reporter.latest.lock().unwrap().update.status.is_none());
+    }
+
+    #[test]
     fn new_candidate_renews_startup_and_a_ready_status_disarms_it() {
         let (mut updates, reporter) = Updates::channel();
-        updates.startup = Some(Timer::at(Instant::now()));
+        updates.startup = Startup::Watching(Timer::at(Instant::now()));
 
         reporter.begin_attempt();
         assert!(updates.next().now_or_never().is_none());
@@ -230,7 +315,7 @@ mod tests {
 
         let update = updates.next().now_or_never().unwrap().unwrap();
         assert!(matches!(update.status.unwrap().phase, Phase::Playing));
-        assert!(updates.startup.is_none());
+        assert!(matches!(updates.startup, Startup::Finished));
         assert!(!reporter.is_closed());
     }
 }

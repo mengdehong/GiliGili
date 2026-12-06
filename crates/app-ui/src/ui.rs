@@ -42,7 +42,9 @@ pub(crate) mod split;
 pub(crate) mod theme;
 pub(crate) mod tick_slider;
 pub(crate) use auth_gate::AuthGateEmptyState;
-pub(crate) use feed_cover::{begin_feed_cover_frame, feed_cover};
+pub(crate) use feed_cover::{
+    FeedCoverFrame, begin_feed_cover_frame, feed_cover, release_home_covers,
+};
 pub use theme::Palette;
 
 pub(crate) const INLINE_OBJECT: char = '\u{fffc}';

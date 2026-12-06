@@ -45,7 +45,15 @@ impl MainView {
             }
             return;
         }
-        if matches || !window.is_window_active() || self.embedded_player().is_some() {
+        if matches
+            || !window.is_window_active()
+            || self
+                .buffered_detail
+                .as_ref()
+                .and_then(|buffered| buffered.view.upgrade())
+                .is_some_and(|detail| detail.read(cx).has_buffered_player())
+            || self.background_playback.is_some()
+        {
             return;
         }
         self.stop_feed_preview(window, cx);
