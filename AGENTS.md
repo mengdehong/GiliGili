@@ -16,6 +16,7 @@ GiliGili is a Bilibili desktop client built with Rust and GPUI.
 * Group settings by task and put common options first. When space allows, align labels and short explanations on the left and controls on the right. Show when changes take effect, with one note for settings that share the same timing.
 * Anchor popovers to their trigger and keep them reachable by pointer and keyboard. Close them with Escape and return keyboard focus to the trigger. Show the result as the user drags. Use brief motion to clarify a change and respect reduced-motion preferences.
 * Start from the running app. Preserve useful interactions and refine a representative screen before reusing its controls on related screens. Compare visual changes with screenshots taken under the same conditions. Verify real entry points across window widths and themes with the relevant keyboard, mouse, or trackpad input.
+* Feedback Hierarchy: Keep feedback local and minimize disruption. Routine operation outcomes and expected state changes should use inline feedback rather than global toasts. Reserve global notifications for critical errors, blocking conditions, and asynchronous results requiring user attention.
 
 ## Coding Style
 
