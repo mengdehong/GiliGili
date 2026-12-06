@@ -1,11 +1,15 @@
 mod login;
 
-use std::{collections::BTreeMap, num::NonZeroU64};
+use std::{
+    collections::BTreeMap,
+    num::NonZeroU64,
+    time::{Duration, Instant},
+};
 
 use app_core::{
     Application, RequestError,
     accounts::{Account, Accounts, Buvid, Identity, LoginMethod, LoginTarget, Purpose},
-    space::account::ProfileSummary,
+    space::account::{Membership, MembershipTier, ProfileSummary},
 };
 use gpui_kit::{
     Anchor, AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Global, Hsla, Pixels,
@@ -34,6 +38,7 @@ use crate::{
 use login::LoginIntent;
 
 const ANONYMOUS: &str = "匿名";
+const PROFILE_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct AccountChanges {
@@ -128,11 +133,12 @@ struct AccountOption {
     identity: Identity,
     name: SharedString,
     avatar_url: Option<String>,
+    membership: Option<String>,
     palette: Palette,
 }
 
 impl AccountOption {
-    fn content(&self) -> Div {
+    fn content(&self, show_membership: bool) -> Div {
         div()
             .flex()
             .items_center()
@@ -140,7 +146,26 @@ impl AccountOption {
             .min_w_0()
             .text_size(rems(12. / 14.))
             .child(avatar(self.avatar_url.as_ref(), px(16.), self.palette))
-            .child(div().min_w_0().flex_1().truncate().child(self.name.clone()))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .child(div().truncate().child(self.name.clone()))
+                    .children(
+                        self.membership
+                            .as_ref()
+                            .filter(|_| show_membership)
+                            .map(|label| {
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(rgb(self.palette.muted))
+                                    .child(label.clone())
+                            }),
+                    ),
+            )
     }
 }
 
@@ -156,11 +181,41 @@ impl SearchableListItem for AccountOption {
     }
 
     fn display_title(&self) -> Option<AnyElement> {
-        Some(self.content().into_any_element())
+        Some(self.content(false).into_any_element())
     }
 
     fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        self.content()
+        self.content(true)
+    }
+}
+
+pub(crate) fn membership_status(summary: Option<&ProfileSummary>) -> Membership {
+    summary.map_or(Membership::Unknown, |profile| {
+        profile.membership.at(chrono::Utc::now())
+    })
+}
+
+pub(crate) fn membership_label(membership: Membership) -> String {
+    match membership {
+        Membership::Unknown => "会员状态未知".into(),
+        Membership::Inactive => "非大会员".into(),
+        Membership::Expired => "大会员已过期".into(),
+        Membership::Active { tier, expires_at } => {
+            let tier = match tier {
+                MembershipTier::Monthly => "月度大会员",
+                MembershipTier::Annual => "年度大会员",
+                MembershipTier::Other => "大会员",
+            };
+            expires_at.map_or_else(
+                || tier.to_owned(),
+                |date| {
+                    format!(
+                        "{tier} · {} 到期",
+                        date.with_timezone(&chrono::Local).format("%Y-%m-%d")
+                    )
+                },
+            )
+        }
     }
 }
 
@@ -297,6 +352,7 @@ pub(crate) fn login_for_purpose(target: LoginTarget, window: &mut Window, cx: &m
 struct AccountProfile {
     summary: Option<ProfileSummary>,
     request: Option<Task<()>>,
+    requested_at: Option<Instant>,
 }
 
 pub(crate) struct AccountView {
@@ -346,6 +402,10 @@ impl AccountView {
             Identity::Guest => None,
             Identity::Saved(uid) => self.profiles.get(&uid)?.summary.as_ref(),
         }
+    }
+
+    pub(crate) fn refresh_memberships(&mut self, cx: &mut Context<Self>) {
+        self.refresh_profiles(false, cx);
     }
 
     fn read_saved(cx: &App) -> Result<SavedAccounts, String> {
@@ -424,11 +484,21 @@ impl AccountView {
         }) {
             self.device = None;
         }
+        let now = Instant::now();
         for uid in saved.accounts.iter().map(|account| account.mid) {
             let profile = self.profiles.entry(uid).or_default();
-            if !replace && (profile.request.is_some() || profile.summary.is_some()) {
+            if !replace
+                && (profile.request.is_some()
+                    || profile
+                        .requested_at
+                        .is_some_and(|at| now.duration_since(at) < PROFILE_REFRESH_INTERVAL))
+            {
                 continue;
             }
+            if replace {
+                profile.summary = None;
+            }
+            profile.requested_at = Some(now);
             let api = crate::application(cx);
             profile.request = Some(cx.spawn(async move |view, cx| {
                 let result = cx
@@ -774,7 +844,11 @@ impl AccountView {
                                             .font_weight(FontWeight::MEDIUM)
                                             .child(name),
                                     )
-                                    .child(hint(details, cx).truncate()),
+                                    .child(hint(details, cx).truncate())
+                                    .children(account.map(|_| {
+                                        hint(membership_label(membership_status(summary)), cx)
+                                            .truncate()
+                                    })),
                             ),
                     )
                     .child(
@@ -898,6 +972,7 @@ impl Render for AccountView {
                     identity: Identity::Guest,
                     name: ANONYMOUS.into(),
                     avatar_url: None,
+                    membership: None,
                     palette,
                 })
                 .chain(accounts.iter().map(|account| {
@@ -908,6 +983,9 @@ impl Render for AccountView {
                         avatar_url: self
                             .summary(identity)
                             .and_then(|profile| profile.avatar.clone()),
+                        membership: Some(membership_label(membership_status(
+                            self.summary(identity),
+                        ))),
                         palette,
                     }
                 }))

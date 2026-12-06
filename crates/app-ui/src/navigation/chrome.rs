@@ -657,6 +657,7 @@ impl MainView {
         palette: Palette,
     ) -> Popover {
         let accounts = self.account_view.clone();
+        let refresh = accounts.clone();
         let scale = self.settings.scale();
         Popover::new(id)
             .anchor(anchor)
@@ -665,6 +666,11 @@ impl MainView {
             .trigger_style(StyleRefinement::default().w_full())
             .trigger(trigger)
             .p_1()
+            .on_open_change(move |open, _, cx| {
+                if *open {
+                    refresh.update(cx, AccountView::refresh_memberships);
+                }
+            })
             .content(move |_, window, cx| {
                 account_menu(accounts.read(cx), scale, palette, window, cx)
             })
@@ -1264,7 +1270,7 @@ fn account_menu(
             .ghost()
             .flex_none()
             .w_full()
-            .h(px(34. * scale))
+            .min_h(px(34. * scale))
             .px_2()
     };
     let action = |id: &'static str, icon, label: &'static str| {
@@ -1307,13 +1313,19 @@ fn account_menu(
                     let selected = !is_split && identity == main;
                     let profile = accounts.summary(identity);
                     let avatar = profile.and_then(|profile| profile.avatar.as_ref());
-                    let level = profile.and_then(|profile| profile.level);
+                    let membership = matches!(identity, Identity::Saved(_)).then(|| {
+                        account_view::membership_label(account_view::membership_status(profile))
+                    });
                     button(id)
-                        .accessibility_label(if selected {
-                            format!("{name}，当前全部用途")
-                        } else {
-                            name.to_owned()
-                        })
+                        .accessibility_label(
+                            if selected {
+                                format!("{name}，当前全部用途")
+                            } else {
+                                name.to_owned()
+                            } + &membership
+                                .as_ref()
+                                .map_or_else(String::new, |label| format!("，{label}")),
+                        )
                         .on_click(cx.listener(move |state, _, window, cx| {
                             state.dismiss(window, cx);
                             let result = application(cx).accounts().and_then(|store| {
@@ -1341,14 +1353,21 @@ fn account_menu(
                                     },
                                 ))
                                 .child(account_view::avatar(avatar, px(24. * scale), palette))
-                                .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
-                                .children(level.map(|level| {
+                                .child(
                                     div()
-                                        .flex_none()
-                                        .text_xs()
-                                        .text_color(rgb(palette.accent))
-                                        .child(format!("LV{level}"))
-                                })),
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(div().truncate().child(name.to_owned()))
+                                        .children(membership.map(|membership| {
+                                            div()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(rgb(palette.muted))
+                                                .child(membership)
+                                        })),
+                                ),
                         )
                 });
         menu = menu

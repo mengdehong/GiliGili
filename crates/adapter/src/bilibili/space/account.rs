@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-use chrono::{Local, NaiveDate};
+use chrono::{DateTime, Local, NaiveDate};
 use image::{ImageFormat, ImageReader, Limits};
 use reqwest::{
     blocking::multipart::{Form, Part},
@@ -145,6 +145,39 @@ fn privacy_spec(value: PrivacyKey) -> (&'static str, bool) {
     }
 }
 
+#[derive(Default, Deserialize)]
+struct WireMembership {
+    #[serde(alias = "vipType", alias = "type")]
+    tier: Option<u8>,
+    #[serde(alias = "vipStatus")]
+    status: Option<u8>,
+    #[serde(alias = "vipDueDate", alias = "due_date")]
+    due: Option<i64>,
+}
+
+impl WireMembership {
+    fn resolve(self, legacy: Self) -> Membership {
+        let tier = self.tier.or(legacy.tier);
+        match self.status.or(legacy.status) {
+            Some(1) => Membership::Active {
+                tier: match tier {
+                    Some(1) => MembershipTier::Monthly,
+                    Some(2) => MembershipTier::Annual,
+                    _ => MembershipTier::Other,
+                },
+                expires_at: self
+                    .due
+                    .or(legacy.due)
+                    .filter(|&due| due > 0)
+                    .and_then(DateTime::from_timestamp_millis),
+            },
+            Some(0) if matches!(tier, Some(1 | 2)) => Membership::Expired,
+            Some(0) => Membership::Inactive,
+            _ => Membership::Unknown,
+        }
+    }
+}
+
 impl OwnSpaceSession for OwnSpace {
     fn summary(&self) -> Result<ProfileSummary, RequestError> {
         #[derive(Deserialize)]
@@ -155,6 +188,13 @@ impl OwnSpaceSession for OwnSpace {
             face: Option<String>,
             level_info: Option<Level>,
             money: Option<f64>,
+            vip: Option<WireMembership>,
+            #[serde(rename = "vipType")]
+            vip_type: Option<u8>,
+            #[serde(rename = "vipStatus")]
+            vip_status: Option<u8>,
+            #[serde(rename = "vipDueDate")]
+            vip_due: Option<i64>,
         }
 
         #[derive(Deserialize)]
@@ -182,6 +222,11 @@ impl OwnSpaceSession for OwnSpace {
             })
             .transpose()?;
         Ok(ProfileSummary {
+            membership: summary.vip.unwrap_or_default().resolve(WireMembership {
+                tier: summary.vip_type,
+                status: summary.vip_status,
+                due: summary.vip_due,
+            }),
             avatar,
             level: summary.level_info.and_then(|level| level.current_level),
             coin_balance: summary
@@ -479,5 +524,42 @@ impl From<WireBalanceRecord> for BalanceRecord {
             delta: value.delta.to_string(),
             reason: value.reason,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nav_membership_preserves_known_tiers_without_inventing_dates_or_status() {
+        let decode = |value| {
+            serde_json::from_value::<WireMembership>(value)
+                .unwrap()
+                .resolve(WireMembership::default())
+        };
+        assert_eq!(
+            decode(serde_json::json!({"type": 2, "status": 1, "due_date": 1900000000000_i64})),
+            Membership::Active {
+                tier: MembershipTier::Annual,
+                expires_at: DateTime::from_timestamp_millis(1900000000000),
+            }
+        );
+        assert_eq!(
+            decode(serde_json::json!({"type": 1, "status": 0})),
+            Membership::Expired
+        );
+        assert_eq!(
+            decode(serde_json::json!({"type": 0, "status": 0})),
+            Membership::Inactive
+        );
+        assert_eq!(decode(serde_json::json!({"type": 2})), Membership::Unknown);
+        assert_eq!(
+            decode(serde_json::json!({"type": 1, "status": 1, "due_date": -1})),
+            Membership::Active {
+                tier: MembershipTier::Monthly,
+                expires_at: None
+            }
+        );
     }
 }

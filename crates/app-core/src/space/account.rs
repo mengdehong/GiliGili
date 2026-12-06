@@ -7,9 +7,41 @@ pub struct Profile {
 }
 
 pub struct ProfileSummary {
+    pub membership: Membership,
     pub avatar: Option<String>,
     pub level: Option<u8>,
     pub coin_balance: Option<CoinBalance>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Membership {
+    #[default]
+    Unknown,
+    Inactive,
+    Expired,
+    Active {
+        tier: MembershipTier,
+        expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MembershipTier {
+    Monthly,
+    Annual,
+    Other,
+}
+
+impl Membership {
+    pub fn at(self, now: chrono::DateTime<chrono::Utc>) -> Self {
+        match self {
+            Self::Active {
+                expires_at: Some(expires_at),
+                ..
+            } if expires_at <= now => Self::Expired,
+            membership => membership,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
