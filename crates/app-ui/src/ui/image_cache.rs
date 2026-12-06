@@ -77,6 +77,7 @@ pub(crate) struct ImageCache {
     windows: HashMap<WindowId, WindowClaims>,
     entries: HashMap<ImageKey, Entry>,
     pending: usize,
+    collect_scheduled: bool,
 }
 
 impl Global for ImageCache {}
@@ -272,13 +273,18 @@ impl ImageCache {
 
     fn dispose(keys: Vec<ImageKey>, cx: &mut App, mut window: Option<&mut Window>) {
         let mut freed_slot = false;
+        let mut freed_pixels = false;
         for key in keys {
             let cache = cx.global_mut::<Self>();
-            if let Some(entry) = cache.entries.remove(&key)
-                && matches!(entry.status, Status::Pending)
-            {
-                cache.pending -= 1;
-                freed_slot = true;
+            if let Some(entry) = cache.entries.remove(&key) {
+                match entry.status {
+                    Status::Pending => {
+                        cache.pending -= 1;
+                        freed_slot = true;
+                    }
+                    Status::Ready(bytes) => freed_pixels |= bytes != 0,
+                    Status::Failed => {}
+                }
             }
             for claims in cache.windows.values_mut() {
                 claims.images.remove(&key);
@@ -287,6 +293,12 @@ impl ImageCache {
         }
         if freed_slot {
             Self::wake_waiting(cx);
+        }
+        if freed_pixels && !std::mem::replace(&mut cx.global_mut::<Self>().collect_scheduled, true) {
+            cx.defer(|cx| {
+                cx.global_mut::<Self>().collect_scheduled = false;
+                memory_allocator::collect();
+            });
         }
     }
 

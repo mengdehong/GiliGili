@@ -49,6 +49,7 @@ markup5ever_rcdom = "0.3"
 md-5 = "0.10.6"
 media-core = { path = "crates/media-core" }
 media-mpv = { path = "crates/media-mpv" }
+memory-allocator = { path = "crates/memory-allocator" }
 mpris-server = "0.11"
 notify-rust = "4.19"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSView", "NSWindow"] }
@@ -105,6 +106,7 @@ adapter.workspace = true
 app-core.workspace = true
 app-ui.workspace = true
 media-mpv.workspace = true
+memory-allocator.workspace = true
 storage.workspace = true
 
 [build-dependencies]

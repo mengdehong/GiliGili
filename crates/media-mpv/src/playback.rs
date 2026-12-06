@@ -259,7 +259,7 @@ fn run(
     if let Some(trace) = startup_trace {
         trace.mark(StartupStage::MpvConfigStarted);
     }
-    let mut trim = TrimAllocator::default();
+    let mut collect = CollectAfterPlayback::default();
     let (mpv, configured) = initialize_mpv(|init| {
         init.set_property("config", "no")?;
         if audio_only {
@@ -335,7 +335,7 @@ fn run(
         Ok(())
     })
     .map_err(|error| format!("无法启动播放器（{error}）。"))?;
-    trim.initialized = true;
+    collect.initialized = true;
     configured.map_err(|error| format!("无法启动播放器（{error}）。"))?;
     if let Some(trace) = startup_trace {
         trace.mark(StartupStage::MpvConfigured);
@@ -1054,28 +1054,14 @@ fn control(
 }
 
 #[derive(Default)]
-struct TrimAllocator {
+struct CollectAfterPlayback {
     initialized: bool,
 }
 
-impl Drop for TrimAllocator {
+impl Drop for CollectAfterPlayback {
     fn drop(&mut self) {
-        if !self.initialized {
-            return;
-        }
-        #[cfg(target_os = "macos")]
-        unsafe {
-            unsafe extern "C" {
-                fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
-            }
-            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
-        }
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        unsafe {
-            unsafe extern "C" {
-                fn malloc_trim(pad: usize) -> std::ffi::c_int;
-            }
-            malloc_trim(0);
+        if self.initialized {
+            memory_allocator::collect();
         }
     }
 }
