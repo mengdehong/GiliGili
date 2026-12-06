@@ -145,29 +145,33 @@ impl Login {
         let Some(intent) = self.intent.as_ref() else {
             return;
         };
-        let saved = application(cx).accounts().and_then(|store| match intent {
-            LoginIntent::Add => store.save(session),
-            LoginIntent::Refresh(uid) => {
-                if *uid != session.account().mid {
-                    return Err(format!("请登录原账号 UID {uid}。"));
+        let saved = application(cx).accounts().and_then(|store| {
+            match intent {
+                LoginIntent::Add => store.save(session)?,
+                LoginIntent::Refresh(uid) => {
+                    if *uid != session.account().mid {
+                        return Err(format!("请登录原账号 UID {uid}。"));
+                    }
+                    if store.session(*uid)?.is_none() {
+                        return Err("此账号已移除，请使用「添加账号」重新登录。".into());
+                    }
+                    store.save(session)?;
                 }
-                if store.session(*uid)?.is_none() {
-                    return Err("此账号已移除，请使用「添加账号」重新登录。".into());
+                LoginIntent::ForPurpose(target, _) => {
+                    if !target.renew(store.as_ref(), session)? {
+                        return Err("账号用途已切换，请返回原页面重试。".into());
+                    }
                 }
-                store.save(session)
             }
-            LoginIntent::ForPurpose(target, _) => {
-                if target.renew(store.as_ref(), session)? {
-                    Ok(())
-                } else {
-                    Err("账号用途已切换，请返回原页面重试。".into())
-                }
-            }
+            Ok(store)
         });
-        if let Err(error) = saved {
-            self.notice = Some(error);
-            return;
-        }
+        let store = match saved {
+            Ok(store) => store,
+            Err(error) => {
+                self.notice = Some(error);
+                return;
+            }
+        };
 
         let intent = self.intent.take();
         self.cancel(window, cx);
@@ -177,38 +181,44 @@ impl Login {
             Some(LoginIntent::Add) => {
                 let account = session.account();
                 let identity = Identity::Saved(account.mid);
+                let offer_recommendations = store
+                    .selected(Purpose::Recommendations)
+                    .is_ok_and(|selected| selected != identity);
                 window.push_notification(
                     Notification::success(format!("已保存 {}", account.name))
                         .delivery(NotificationDelivery::InApp)
-                        .action(move |_, _, cx| {
-                            button(
-                                "use-saved-recommendation-account",
-                                "用于推荐与搜索",
-                                false,
-                                false,
-                            )
-                            .on_click(cx.listener(
-                                move |notification, _, window, cx| {
-                                    let result = application(cx).accounts().and_then(|store| {
-                                        AccountChanges::switch(
-                                            store.as_ref(),
-                                            Some(Purpose::Recommendations),
-                                            identity,
-                                            cx,
-                                        )
-                                    });
-                                    match result {
-                                        Ok(()) => {
-                                            notification.dismiss(window, cx);
-                                            window.push_notification("已切换推荐与搜索账号", cx);
+                        .when(offer_recommendations, |notification| {
+                            notification.action(move |_, _, cx| {
+                                button(
+                                    "use-saved-recommendation-account",
+                                    "用于推荐与搜索",
+                                    false,
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |notification, _, window, cx| {
+                                        let result = application(cx).accounts().and_then(|store| {
+                                            AccountChanges::switch(
+                                                store.as_ref(),
+                                                Some(Purpose::Recommendations),
+                                                identity,
+                                                cx,
+                                            )
+                                        });
+                                        match result {
+                                            Ok(()) => {
+                                                notification.dismiss(window, cx);
+                                                window
+                                                    .push_notification("已切换推荐与搜索账号", cx);
+                                            }
+                                            Err(error) => window.push_notification(
+                                                format!("无法切换推荐与搜索账号。{error}"),
+                                                cx,
+                                            ),
                                         }
-                                        Err(error) => window.push_notification(
-                                            format!("无法切换推荐与搜索账号。{error}"),
-                                            cx,
-                                        ),
-                                    }
-                                },
-                            ))
+                                    },
+                                ))
+                            })
                         }),
                     cx,
                 );

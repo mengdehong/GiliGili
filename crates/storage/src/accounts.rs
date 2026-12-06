@@ -1,6 +1,8 @@
 use std::{collections::HashSet, fmt, fs::OpenOptions, io, num::NonZeroU64, path::Path};
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use app_core::accounts::{
@@ -240,19 +242,13 @@ impl AccountStore {
     }
 
     pub fn switch_all(&self, identity: Identity) -> Result<(), StoreError> {
-        self.connection
-            .execute("UPDATE purposes SET mid = ?", [saved_mid(identity)])?;
-        Ok(())
+        set_all_purposes(&self.connection, identity)
     }
 
     pub fn save(&self, session: &Session) -> Result<(), StoreError> {
-        let transaction = self.connection.unchecked_transaction()?;
-        save_session(
-            &transaction,
-            session.account(),
-            session.cookies(),
-            session.access_key(),
-        )?;
+        let transaction =
+            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        save_login(&transaction, session)?;
         transaction.commit()?;
         Ok(())
     }
@@ -264,18 +260,14 @@ impl AccountStore {
         previous: Identity,
     ) -> Result<bool, StoreError> {
         let identity = Identity::Saved(session.account().mid);
-        let transaction = self.connection.unchecked_transaction()?;
+        let transaction =
+            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         if self.selected(purpose)? != previous
             || (previous != Identity::Guest && previous != identity)
         {
             return Ok(false);
         }
-        save_session(
-            &transaction,
-            session.account(),
-            session.cookies(),
-            session.access_key(),
-        )?;
+        save_login(&transaction, session)?;
         self.switch(purpose, identity)?;
         transaction.commit()?;
         Ok(true)
@@ -416,6 +408,28 @@ impl AccountStore {
     }
 }
 
+fn set_all_purposes(connection: &Connection, identity: Identity) -> Result<(), StoreError> {
+    connection.execute("UPDATE purposes SET mid = ?", [saved_mid(identity)])?;
+    Ok(())
+}
+
+fn save_login(transaction: &Transaction<'_>, session: &Session) -> Result<(), StoreError> {
+    let first_account: bool =
+        transaction.query_row("SELECT NOT EXISTS (SELECT 1 FROM accounts)", [], |row| {
+            row.get(0)
+        })?;
+    save_session(
+        transaction,
+        session.account(),
+        session.cookies(),
+        session.access_key(),
+    )?;
+    if first_account {
+        set_all_purposes(transaction, Identity::Saved(session.account().mid))?;
+    }
+    Ok(())
+}
+
 fn save_session(
     connection: &Connection,
     account: &Account,
@@ -553,6 +567,59 @@ impl Accounts for AccountStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use app_core::accounts::{AccountScope, AccountSelection, LoginTarget, PlaybackAccount};
+
+    #[test]
+    fn first_qr_login_assigns_all_purposes_and_later_logins_preserve_choices() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("accounts.sqlite3");
+        let store = AccountStore::open(&path).unwrap();
+        let first = qr_session(1);
+        Accounts::save(&store, &first).unwrap();
+        drop(store);
+
+        let store = AccountStore::open(&path).unwrap();
+        let identity = Identity::Saved(first.account().mid);
+        for purpose in Purpose::ALL {
+            assert_eq!(store.selected(purpose).unwrap(), identity, "{purpose:?}");
+        }
+        let selection =
+            AccountSelection::read(&store, Purpose::Playback, AccountScope::IncludeGuest).unwrap();
+        let playback = PlaybackAccount::from_session(selection.session, selection.buvid);
+        assert!(playback.authenticated);
+        assert_eq!(playback.cookie.unwrap(), "SESSDATA=qr-cookie");
+
+        let second = qr_session(2);
+        Accounts::save(&store, &second).unwrap();
+        let other = Identity::Saved(second.account().mid);
+        store
+            .switch(Purpose::Recommendations, Identity::Guest)
+            .unwrap();
+        store.switch(Purpose::Playback, other).unwrap();
+        Accounts::save(&store, &first).unwrap();
+        Accounts::save(&store, &qr_session(3)).unwrap();
+        assert_eq!(
+            store.selected(Purpose::Recommendations).unwrap(),
+            Identity::Guest
+        );
+        assert_eq!(store.selected(Purpose::Playback).unwrap(), other);
+        assert_eq!(store.selected(Purpose::Main).unwrap(), identity);
+        assert_eq!(store.selected(Purpose::History).unwrap(), identity);
+    }
+
+    #[test]
+    fn first_qr_login_from_a_guest_page_also_assigns_all_purposes() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = AccountStore::open(directory.path().join("accounts.sqlite3")).unwrap();
+        let first = qr_session(1);
+        let target = LoginTarget::for_account(Purpose::History, None);
+        assert!(target.renew(&store, &first).unwrap());
+
+        let identity = Identity::Saved(first.account().mid);
+        for purpose in Purpose::ALL {
+            assert_eq!(store.selected(purpose).unwrap(), identity, "{purpose:?}");
+        }
+    }
 
     #[test]
     fn account_backup_replaces_sessions_and_keeps_purpose_selection() {
@@ -571,7 +638,7 @@ mod tests {
         let identity = Identity::Saved(account.account().mid);
         let device = Buvid::parse("device-id").unwrap();
         source.save(&account).unwrap();
-        source.switch(Purpose::Playback, identity).unwrap();
+        source.switch(Purpose::Playback, Identity::Guest).unwrap();
         source.set_buvid(identity, Some(&device)).unwrap();
         target.save(&session(2, "old", "old-cookie")).unwrap();
 
@@ -579,8 +646,8 @@ mod tests {
         let backup = serde_json::from_slice(&encoded).unwrap();
         target.restore_backup(&backup).unwrap();
         assert_eq!(target.accounts().unwrap(), [account.account().clone()]);
-        assert_eq!(target.selected(Purpose::Main).unwrap(), Identity::Guest);
-        assert_eq!(target.selected(Purpose::Playback).unwrap(), identity);
+        assert_eq!(target.selected(Purpose::Main).unwrap(), identity);
+        assert_eq!(target.selected(Purpose::Playback).unwrap(), Identity::Guest);
         assert_eq!(target.buvid(identity).unwrap(), Some(device));
         let restored = target.session(account.account().mid).unwrap().unwrap();
         assert_eq!(restored.cookie_header(None), "SESSDATA=saved-cookie");
@@ -657,6 +724,18 @@ mod tests {
 
             assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
         }
+    }
+
+    fn qr_session(mid: u64) -> Session {
+        Session::new(
+            Account {
+                mid: mid.try_into().unwrap(),
+                name: format!("account-{mid}"),
+                method: LoginMethod::App,
+            },
+            Cookies::parse("SESSDATA=qr-cookie").unwrap(),
+            Some("app-token".to_owned()),
+        )
     }
 
     fn session(mid: u64, name: &str, value: &str) -> Session {
