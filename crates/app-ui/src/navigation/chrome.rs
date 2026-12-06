@@ -13,7 +13,9 @@ use gpui_kit::{
     ElementId, Empty, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, Point, Stateful, StyleRefinement, Window, WindowButton, WindowButtonLayout,
     assets::IconName,
-    base::{LayoutDirection, LogicalStyledExt, Tab, Tabs, animation::ease_out_cubic},
+    base::{
+        LayoutDirection, LogicalStyledExt, ResizeHandleState, Tab, Tabs, animation::ease_out_cubic,
+    },
     canvas,
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable, Size, TITLE_BAR_HEIGHT, TitleBar,
@@ -38,7 +40,7 @@ use crate::{
     settings_view::{OpenSettings, Section},
     ui::{
         self, Palette,
-        split::{HandleEdge, rail_handle},
+        split::{HandleEdge, rail_handle, resize_rail},
     },
 };
 
@@ -120,6 +122,7 @@ enum SidebarMode {
 pub(crate) struct SidebarLayout {
     pub(crate) width: f32,
     label_reveal: f32,
+    resizable: bool,
 }
 
 struct SidebarDrag {
@@ -181,9 +184,11 @@ impl Sidebar {
     fn layout(&mut self, viewport: f32, scale: f32, window: &Window, cx: &App) -> SidebarLayout {
         let rail = Self::rail_width(scale);
         let Some(expanded) = Self::expanded_width_range(viewport, scale) else {
+            self.motion = SidebarMotion::Idle;
             return SidebarLayout {
                 width: rail,
                 label_reveal: 0.,
+                resizable: false,
             };
         };
         let (minimum, maximum) = expanded.into_inner();
@@ -212,6 +217,7 @@ impl Sidebar {
         SidebarLayout {
             width,
             label_reveal: ((width - rail) / (minimum - rail)).clamp(0., 1.),
+            resizable: true,
         }
     }
 
@@ -340,6 +346,7 @@ impl MainView {
         let SidebarLayout {
             width,
             label_reveal,
+            resizable,
         } = layout;
         let destinations = self
             .settings
@@ -356,7 +363,7 @@ impl MainView {
                 destinations
                     .filter(|destination| destination.sidebar_slot() == SidebarSlot::Profile),
             );
-        div()
+        let sidebar = div()
             .flex()
             .flex_none()
             .flex_col()
@@ -410,7 +417,16 @@ impl MainView {
                                 )
                             })),
                     ),
-            )
+            );
+        if !resizable {
+            return sidebar.children(resize_rail(
+                Axis::Horizontal,
+                Some(HandleEdge::Trailing),
+                palette,
+                ResizeHandleState::Idle,
+            ));
+        }
+        sidebar
             .child(
                 rail_handle::<(), Empty>(
                     "sidebar-divider",
