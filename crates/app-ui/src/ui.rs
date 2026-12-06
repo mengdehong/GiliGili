@@ -323,6 +323,18 @@ impl Global for CoverAssets {}
 
 impl CoverAssets {
     fn image(source: &CoverSource, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+        if matches!(source.variant, CoverVariant::RelatedTile(_))
+            && cx
+                .try_global::<Self>()
+                .and_then(|assets| assets.0.get(&source.url))
+                .is_some_and(|variants| variants.contains(&CoverVariant::Thumbnail))
+            && let Some(Some(image)) = cx.fetch_asset::<CoverImage>(&CoverSource {
+                url: source.url.clone(),
+                variant: CoverVariant::Thumbnail,
+            })
+        {
+            return Some(image);
+        }
         let variants = cx
             .default_global::<Self>()
             .0
