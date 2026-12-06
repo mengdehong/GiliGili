@@ -382,14 +382,15 @@ impl SearchView {
             .when(self.category == Category::All, |row| {
                 row.child(self.playback_control(results, window, cx))
             });
+        let header = div().flex().flex_col().gap_3().child(header).children(
+            (has_filters && self.layout.filters_open)
+                .then(|| self.filters.render(self.category, self.palette, cx)),
+        );
         let contents = div()
             .w_full()
             .flex()
             .flex_col()
             .gap_3()
-            .when(has_filters && self.layout.filters_open, |panel| {
-                panel.child(self.filters.render(self.category, self.palette, cx))
-            })
             .child(self.results_body(results, window, cx))
             .when(previous || next, |panel| {
                 panel.child(
