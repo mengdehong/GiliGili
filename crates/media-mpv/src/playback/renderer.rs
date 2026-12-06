@@ -13,7 +13,7 @@ use std::{
     ptr::{self, NonNull},
 };
 
-use libmpv2::Mpv;
+use libmpv2::{Error as MpvError, Mpv, mpv_error};
 use libmpv2_sys as sys;
 use media_core::playback::{
     BgraImage, Frame, HardwareDecode, SharedFrame, SuperResolution, Target,
@@ -58,6 +58,10 @@ impl<'mpv> Renderer<'mpv> {
         _super_resolution: SuperResolution,
         _target: Option<&Target>,
     ) -> Result<Self, String> {
+        match mpv.set_property("options/hwdec-threads", 1_i64) {
+            Ok(()) | Err(MpvError::Raw(mpv_error::PropertyNotFound)) => {}
+            Err(error) => return Err(error.to_string()),
+        }
         #[cfg(target_os = "linux")]
         let native = NativeRenderer::new(
             mpv,
