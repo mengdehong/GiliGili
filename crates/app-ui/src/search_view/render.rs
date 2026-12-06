@@ -5,16 +5,17 @@ use gpui_kit::{
     SharedString, Window,
     accesskit::Role,
     assets::IconName,
+    base::Button as BaseButton,
     component::{
         Disableable, Icon, Sizable, Size,
-        button::{Button, ButtonVariants, DropdownButton},
+        button::{Button, ButtonCustomVariant, ButtonVariants, DropdownButton},
         checkbox::Checkbox,
         input::Input,
         menu::{DropdownMenu, PopupMenuItem},
     },
     div,
     prelude::*,
-    px, rems, rgb,
+    px, rems, rgb, transparent_black,
 };
 
 use app_core::{
@@ -177,6 +178,7 @@ impl SearchView {
     }
 
     fn home_panel(&self, width: f32, cx: &Context<Self>) -> Div {
+        let accent = rgb(self.palette.accent);
         let history = match &self.history {
             Ok(history) if history.terms.is_empty() => None,
             Ok(history) => Some(
@@ -206,32 +208,51 @@ impl SearchView {
                             let keyword = term.clone();
                             let removed = term.clone();
                             div()
+                                .id(("history-pill", index))
                                 .flex()
                                 .items_center()
+                                .h(px(26.))
                                 .rounded_full()
+                                .border_1()
+                                .border_color(transparent_black())
                                 .bg(rgb(self.palette.hover))
+                                .text_color(rgb(self.palette.muted))
+                                .hover(move |pill| {
+                                    pill.bg(accent.opacity(0.1))
+                                        .border_color(accent.opacity(0.25))
+                                        .text_color(accent)
+                                })
                                 .child(
-                                    ui::soft_pill(
-                                        ("history-word", index),
-                                        term.clone(),
-                                        self.palette,
-                                    )
-                                    .max_w(px(220.))
-                                    .overflow_hidden()
-                                    .on_click(cx.listener(
-                                        move |view, _, window, cx| {
+                                    BaseButton::new(("history-word", index))
+                                        .h_full()
+                                        .pl_2()
+                                        .justify_start()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .focus_visible(|button| button.underline())
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .max_w(px(204.))
+                                                .truncate()
+                                                .child(term.clone()),
+                                        )
+                                        .on_click(cx.listener(move |view, _, window, cx| {
                                             view.search_term(keyword.clone(), window, cx);
-                                        },
-                                    )),
+                                        })),
                                 )
                                 .child(
                                     Button::new(("remove-history", index))
-                                        .ghost()
+                                        .custom(
+                                            ButtonCustomVariant::new(cx)
+                                                .hover_foreground(accent.into()),
+                                        )
                                         .rounded_full()
-                                        .h(px(26.))
+                                        .h_full()
                                         .label("×")
                                         .px_2()
                                         .accessibility_label(format!("删除搜索历史 {term}"))
+                                        .tooltip("删除搜索历史")
                                         .on_click(cx.listener(move |view, _, _, cx| {
                                             view.change_history(
                                                 |store| store.remove_search(&removed),
