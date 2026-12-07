@@ -1636,7 +1636,8 @@ impl Element for List {
                 {
                     return;
                 }
-                accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
+                accumulated_scroll_delta =
+                    accumulated_scroll_delta.coalesce(window.content_scroll_delta(event));
                 let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
                 list_state.0.borrow_mut().scroll(
                     &scroll_top,
