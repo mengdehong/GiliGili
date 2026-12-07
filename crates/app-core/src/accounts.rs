@@ -61,7 +61,8 @@ impl Session {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Identity {
     #[default]
     Guest,
@@ -279,13 +280,79 @@ impl LoginTarget {
             identity: api.accounts()?.selected(purpose)?,
         })
     }
-    pub fn renew(self, store: &dyn Accounts, session: &Session) -> Result<bool, String> {
-        if let Identity::Saved(uid) = self.identity
-            && uid != session.account().mid
-        {
+}
+
+#[derive(Clone, Copy)]
+pub enum LoginRequest {
+    Add,
+    Refresh(NonZeroU64),
+    ForPurpose(LoginTarget),
+}
+
+#[derive(Clone, Copy)]
+pub enum LoginAssignment {
+    Preserve,
+    All,
+    GuestPurpose(Purpose),
+}
+
+impl LoginAssignment {
+    pub fn binds_guest_history(self) -> bool {
+        matches!(self, Self::All | Self::GuestPurpose(Purpose::History))
+    }
+}
+
+#[derive(Debug)]
+pub struct LoginOutcome {
+    pub bound_guest_history: bool,
+}
+
+impl LoginRequest {
+    pub fn validate_session(
+        self,
+        accounts: &dyn AccountReader,
+        session: &Session,
+    ) -> Result<(), String> {
+        let uid = match self {
+            Self::Refresh(uid)
+            | Self::ForPurpose(LoginTarget {
+                identity: Identity::Saved(uid),
+                ..
+            }) => uid,
+            _ => return Ok(()),
+        };
+        if uid != session.account().mid {
             return Err(format!("请登录原账号 UID {uid}。"));
         }
-        store.renew(session, self.purpose, self.identity)
+        if matches!(self, Self::Refresh(_)) && accounts.session(uid)?.is_none() {
+            return Err("此账号已移除，请使用「添加账号」重新登录。".into());
+        }
+        Ok(())
+    }
+
+    pub fn assignment(
+        self,
+        accounts: &dyn AccountReader,
+        is_first_account: impl FnOnce() -> Result<bool, String>,
+    ) -> Result<LoginAssignment, String> {
+        let guest_purpose = match self {
+            Self::Refresh(_) => return Ok(LoginAssignment::Preserve),
+            Self::Add => None,
+            Self::ForPurpose(target) => {
+                if accounts.selected(target.purpose)? != target.identity {
+                    return Err("账号用途已切换，请返回原页面重试。".into());
+                }
+                if target.identity != Identity::Guest {
+                    return Ok(LoginAssignment::Preserve);
+                }
+                Some(target.purpose)
+            }
+        };
+        Ok(if is_first_account()? {
+            LoginAssignment::All
+        } else {
+            guest_purpose.map_or(LoginAssignment::Preserve, LoginAssignment::GuestPurpose)
+        })
     }
 }
 
@@ -310,13 +377,8 @@ pub trait Accounts: AccountReader {
     fn accounts(&self) -> Result<Vec<Account>, String>;
     fn switch(&self, purpose: Purpose, identity: Identity) -> Result<(), String>;
     fn switch_all(&self, identity: Identity) -> Result<(), String>;
-    fn save(&self, session: &Session) -> Result<(), String>;
-    fn renew(
-        &self,
-        session: &Session,
-        purpose: Purpose,
-        previous: Identity,
-    ) -> Result<bool, String>;
+    fn preview_login(&self, request: LoginRequest) -> Result<LoginAssignment, String>;
+    fn login(&self, request: LoginRequest, session: &Session) -> Result<LoginOutcome, String>;
     fn forget(&self, mid: NonZeroU64) -> Result<bool, String>;
     fn forget_session(&self, session: &Session) -> Result<bool, String>;
     fn set_buvid(&self, identity: Identity, value: Option<&Buvid>) -> Result<(), String>;
@@ -360,13 +422,25 @@ impl AccountSelection {
         purpose: Purpose,
         scope: AccountScope,
     ) -> Result<Self, String> {
-        let identity = accounts.selected(purpose)?;
+        Self::read_identity(accounts, accounts.selected(purpose)?, scope)
+    }
+
+    pub(crate) fn read_identity(
+        accounts: &dyn AccountReader,
+        identity: Identity,
+        scope: AccountScope,
+    ) -> Result<Self, String> {
         let (session, buvid) = match identity {
             Identity::Guest if matches!(scope, AccountScope::SavedOnly) => (None, None),
             Identity::Guest => (None, accounts.buvid(identity)?),
             Identity::Saved(uid) => {
-                let buvid = accounts.buvid(identity)?;
-                (accounts.session(uid)?, buvid)
+                let session = accounts.session(uid)?;
+                let buvid = if session.is_some() {
+                    accounts.buvid(identity)?
+                } else {
+                    None
+                };
+                (session, buvid)
             }
         };
         Ok(Self {
