@@ -11,7 +11,6 @@ use app_core::{
 };
 use gpui_kit::{
     Anchor, AnyElement, App, ClickEvent, Context, Div, FontWeight, ObjectFit, Window,
-    assets::IconName,
     black,
     component::{
         button::{Button, ButtonVariants},
@@ -30,10 +29,7 @@ use crate::{
         copy_link_menu, selection_outline,
     },
     detail::VideoIdentity,
-    navigation::{
-        Destination, HomeTab, Page, Route, Subpage,
-        chrome::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab},
-    },
+    navigation::{Destination, HomeTab, Page, Route, Subpage, chrome::ToolbarTab},
     settings_view::{OpenSettings, Section},
     shortcuts::GridCommand,
     ui::{
@@ -541,18 +537,6 @@ impl MainView {
                 view.open_subpage(Subpage::Browse(tab), window, cx);
             }
         })
-    }
-
-    pub(crate) fn pgc_refresh_action(&self, cx: &Context<Self>) -> ToolbarButton {
-        ToolbarButton::icon(
-            Self::icon_button(
-                "pgc-refresh",
-                IconName::RefreshCw,
-                "刷新番剧",
-                TOOLBAR_BUTTON,
-            )
-            .on_click(cx.listener(|view, _, _, cx| view.refresh_pgc(BrowseKind::Anime, cx))),
-        )
     }
 
     pub(crate) fn refresh_pgc(&mut self, kind: BrowseKind, cx: &mut Context<Self>) {

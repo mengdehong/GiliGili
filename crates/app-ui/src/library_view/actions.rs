@@ -1,10 +1,9 @@
-use media_core::playlist::{Order, Playlist};
 use std::{collections::BTreeSet, future::Future, num::NonZeroU64};
 
 use app_core::{
     Application, RequestError,
     favorites::Folder,
-    list::{HistoryKey, List, ListItem, ListKey, Progress, WatchLaterCleanup, WatchLaterTransfer},
+    list::{HistoryKey, List, ListAction, ListItem, ListKey, Progress, WatchLaterCleanup, WatchLaterTransfer},
 };
 use gpui_kit::{Context, PromptLevel, Task, Window, component::WindowExt};
 
@@ -413,7 +412,7 @@ impl LibraryView {
         }
     }
 
-    pub(super) fn play_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn play_list(&mut self, action: ListAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(account) = self.action_account(cx) else {
             return;
         };
@@ -442,12 +441,14 @@ impl LibraryView {
                     };
                     cursor = Some(next);
                 }
-                Playlist::new(episodes, 0, Order::Forward).ok_or_else(|| {
-                    RequestError::Unavailable("当前列表没有可加入播放队列的普通视频。".into())
-                })
+                Ok(episodes)
             },
-            |view, result, _, cx| match result {
-                Ok(playlist) => cx.emit(LibraryEvent::Playlist(playlist)),
+            move |view, result, _, cx| match result {
+                Ok(episodes) => match crate::ListPlayback::new(episodes, action, cx) {
+                    Some(playback) => cx.emit(LibraryEvent::Playlist(playback)),
+                    None => view.actions.notice =
+                        Some("当前列表没有可连续播放的普通视频。".into()),
+                },
                 Err(error) => view.actions.notice = Some(error.to_string()),
             },
         );

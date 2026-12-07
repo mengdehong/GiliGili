@@ -30,13 +30,15 @@ use crate::{
     ui::{
         self, Load, Read,
         page::{
-            more_button, profile_metric, search_input, segmented_filter, thumbnail, underline_tab,
-            underline_tabs,
+            list_playback_button, more_button, profile_metric, search_input, segmented_filter,
+            thumbnail, underline_tab, underline_tabs,
         },
     },
 };
 
-use super::{Content, Mode, Panel, SpaceEvent, SpaceSubpage, SpaceView, search_label};
+use super::{
+    Content, Mode, Panel, PlaylistPreparation, SpaceEvent, SpaceSubpage, SpaceView, search_label,
+};
 
 const AVATAR_SIZE: f32 = 80.;
 const HEADER_PADDING: f32 = 16.;
@@ -553,6 +555,15 @@ impl SpaceView {
     ) -> Div {
         let kind = content.kind;
         let tab = content.tab;
+        let playlist = content.playlist_scope().map(|tooltip| {
+            list_playback_button(
+                "space-playback",
+                content.playlist_page().is_some(),
+                tooltip,
+                cx,
+                Self::prepare_playlist,
+            )
+        });
         if let Some((_, title)) = &content.collection {
             return self
                 .flow()
@@ -568,7 +579,8 @@ impl SpaceView {
                             }));
                         })),
                 )
-                .child(self.heading(title.clone()));
+                .child(self.heading(title.clone()))
+                .children(playlist.map(|button| div().ml_auto().child(button)));
         }
         if tab == SpaceTab::Uploads {
             let sections = sections.to_vec();
@@ -593,14 +605,21 @@ impl SpaceView {
                     }
                 }));
 
+            let searchable = search_label(kind).is_some();
             return self.flow().justify_between().child(filter).when(
-                search_label(kind).is_some(),
+                searchable || playlist.is_some(),
                 |row| {
                     row.child(
-                        search_input(&self.input, cx)
-                            .w(px(220. * self.layout.scale))
-                            .flex_none()
-                            .ml_auto(),
+                        self.flow()
+                            .ml_auto()
+                            .when(searchable, |actions| {
+                                actions.child(
+                                    search_input(&self.input, cx)
+                                        .w(px(220. * self.layout.scale))
+                                        .flex_none(),
+                                )
+                            })
+                            .children(playlist),
                     )
                 },
             );
@@ -619,7 +638,9 @@ impl SpaceView {
                         }))
                 }))
         } else {
-            self.flow().child(self.heading(kind.label()))
+            self.flow()
+                .child(self.heading(kind.label()))
+                .children(playlist.map(|button| div().ml_auto().child(button)))
         }
     }
 
@@ -654,11 +675,20 @@ impl SpaceView {
         };
         let number = content.cursors.len();
         let next = matches!(&content.data, Read::Ready(page) if page.next.is_some());
+        let playlist_notice = match &content.playlist {
+            PlaylistPreparation::Idle => None,
+            PlaylistPreparation::Loading { .. } => Some(self.muted("正在整理播放列表…")),
+            PlaylistPreparation::Failed(error) => {
+                Some(self.muted(format!("播放列表加载失败。{error}")))
+            }
+            PlaylistPreparation::Empty => Some(self.muted("此列表没有可播放的视频")),
+        };
         div()
             .flex()
             .flex_col()
             .gap_3()
             .child(controls)
+            .children(playlist_notice)
             .when(
                 tab != SpaceTab::Uploads
                     && content.collection.is_none()

@@ -3,14 +3,16 @@ mod card;
 mod panel;
 
 use app_core::{
-    accounts::Purpose,
-    dynamics::{FeedItem, Person, Post, Source, Topic, TopicAction, topic_report_url},
+    Episode, accounts::Purpose,
+    dynamics::{FeedItem, MediaKind, MediaTarget, Person, Post, Source, Topic, TopicAction, topic_report_url},
+    links::LinkTarget,
+    list::ListAction,
 };
 use gpui_kit::{
     AnyElement, Context, Div, Entity, FontWeight, Stateful, Window,
     assets::IconName,
     component::{
-        Disableable, Selectable,
+        Disableable, Selectable, Sizable,
         button::{Button, ButtonVariants},
     },
     div,
@@ -19,9 +21,9 @@ use gpui_kit::{
 };
 
 use crate::{
-    MainView,
+    ListPlayback,
     content::ReadingPage,
-    navigation::chrome::{INSET, TOOLBAR_BUTTON, ToolbarButton, ToolbarTab},
+    navigation::chrome::{INSET, ToolbarTab},
     ui::{self, Load},
 };
 
@@ -29,6 +31,22 @@ use super::{
     Body, Discussion, DiscussionTab, DynamicsEvent, DynamicsView, FeedTab, Listing, Reader, Screen,
     actions::ReactionKind, compose::ComposeMode,
 };
+
+fn dynamic_video(post: &Post) -> Option<Episode> {
+    if let Some(media) = &post.media
+        && let MediaKind::Video { duration, .. } = media.kind
+        && let Some(MediaTarget::Content(url)) = &media.target
+        && let Some(LinkTarget::Video(link)) = LinkTarget::parse(url.as_str())
+    {
+        return Some(Episode {
+            cid: None,
+            link,
+            title: media.label.clone(),
+            duration,
+        });
+    }
+    post.original.as_deref().and_then(dynamic_video)
+}
 
 impl Render for DynamicsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -249,92 +267,77 @@ impl DynamicsView {
         ]
     }
 
-    pub(crate) fn toolbar_actions(
-        &self,
-        entity: &Entity<Self>,
-        cx: &gpui_kit::App,
-    ) -> Vec<ToolbarButton> {
-        if self.composer.is_some() || self.panel.is_some() {
-            return Vec::new();
+    pub(crate) fn can_refresh(&self) -> bool {
+        self.composer.is_none()
+            && self.panel.is_none()
+            && self.work.is_none()
+            && (!matches!(self.body, Body::Feed(_)) || self.signed_in().is_some())
+    }
+
+    pub(crate) fn refresh_feedback(&self, cx: &gpui_kit::App) -> (bool, bool) {
+        match &self.body {
+            Body::Feed(feed) => (
+                feed.active
+                    .refreshed_unchanged
+                    .as_ref()
+                    .is_some_and(|feedback| feedback.read(cx).active()),
+                feed.active.loading_head(),
+            ),
+            Body::Topics { .. } => (false, self.request.is_some()),
+            _ => (false, false),
         }
-        if matches!(self.body, Body::Topics { .. }) {
-            let owner = entity.downgrade();
-            return vec![ToolbarButton::icon(
-                MainView::icon_button(
-                    "dynamic-topic-refresh",
-                    IconName::RefreshCw,
-                    "刷新动态话题",
-                    TOOLBAR_BUTTON,
-                )
-                .disabled(self.request.is_some())
-                .on_click(move |_, _, cx| {
-                    let _ = owner.update(cx, |view, cx| view.refresh(cx));
-                }),
-            )];
-        }
-        let Body::Feed(feed) = &self.body else {
-            return Vec::new();
+    }
+
+    fn queued_videos<'a>(&'a self, listing: &'a Listing) -> impl Iterator<Item = Episode> + 'a {
+        listing.posts.rows.iter().filter_map(|row| match row {
+            FeedItem::Post(post) if self.allows_post(post) => dynamic_video(post),
+            _ => None,
+        })
+    }
+
+    fn play_loaded(&mut self, action: ListAction, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(listing) = self.body.listing() else {
+            return;
         };
-        if self.signed_in().is_none() {
-            return Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let entries = self
+            .queued_videos(listing)
+            .filter(|episode| seen.insert((episode.link.id.clone(), episode.link.part)))
+            .collect();
+        if let Some(playback) = ListPlayback::new(entries, action, cx) {
+            cx.emit(DynamicsEvent::Playlist(playback));
         }
-        let topics = entity.downgrade();
-        let refresh = entity.downgrade();
-        let compose = entity.downgrade();
-        let busy = self.work.is_some();
-        vec![
-            ToolbarButton::icon(
-                MainView::icon_button("dynamic-topics", IconName::Hash, "话题", TOOLBAR_BUTTON)
-                    .on_click(move |_, _, cx| {
-                        let _ = topics.update(cx, |_, cx| {
-                            cx.emit(DynamicsEvent::Open(Screen::Topics(String::new())))
-                        });
-                    }),
-            ),
-            ToolbarButton::icon(
-                MainView::icon_button(
-                    "dynamic-refresh",
-                    if feed
-                        .active
-                        .refreshed_unchanged
-                        .as_ref()
-                        .is_some_and(|feedback| feedback.read(cx).active())
-                    {
-                        IconName::Check
-                    } else {
-                        IconName::RefreshCw
-                    },
-                    "刷新动态",
-                    TOOLBAR_BUTTON,
-                )
-                .disabled(busy)
-                .loading(feed.active.loading_head())
-                .on_click(move |_, _, cx| {
-                    let _ = refresh.update(cx, |view, cx| view.refresh(cx));
-                }),
-            ),
-            ToolbarButton::labeled(
-                Button::new("dynamic-compose")
-                    .secondary()
-                    .icon(IconName::Plus)
-                    .accessibility_label("发布动态")
-                    .disabled(busy)
-                    .on_click(move |_, window, cx| {
-                        let _ = compose.update(cx, |view, cx| {
-                            view.open_editor(ComposeMode::New(None), window, cx)
-                        });
-                    }),
-                "发布动态",
-                100.,
-            ),
-        ]
     }
 
     fn header(&self, cx: &Context<Self>) -> Option<Div> {
         let busy = self.work.is_some();
+        let playback = self
+            .body
+            .listing()
+            .filter(|listing| self.queued_videos(listing).next().is_some())
+            .map(|_| ui::page::list_playback_button(
+                "dynamic-playback",
+                !busy,
+                "播放已加载的动态视频",
+                cx,
+                Self::play_loaded,
+            ));
+        let actions = flow().children(playback);
         let row = flow().justify_between();
         Some(match &self.body {
-            Body::Feed(_) | Body::Topics { .. } => return None,
+            Body::Feed(_) => row
+                .child(
+                    Button::new("dynamic-topics")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Hash)
+                        .label("话题")
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(DynamicsEvent::Open(Screen::Topics(String::new())));
+                        })),
+                )
+                .child(actions.child(self.compose_button(None, busy, cx))),
+            Body::Topics { .. } => return None,
             Body::User(person, _) => {
                 let own = self
                     .signed_in()
@@ -344,11 +347,9 @@ impl DynamicsView {
                 } else {
                     person.name.clone()
                 }))
-                .child(
-                    flow().child(self.refresh_button(cx)).when(own, |actions| {
-                        actions.child(self.compose_button(None, busy, cx))
-                    }),
-                )
+                .child(actions.when(own, |actions| {
+                    actions.child(self.compose_button(None, busy, cx))
+                }))
             }
             Body::Topic { topic, .. } => row
                 .child(heading(if topic.name.is_empty() {
@@ -356,27 +357,19 @@ impl DynamicsView {
                 } else {
                     format!("#{}#", topic.name)
                 }))
-                .child(
-                    flow()
-                        .child(self.refresh_button(cx))
-                        .child(self.compose_button(
-                            Some(topic.clone()),
-                            busy || topic.name.is_empty(),
-                            cx,
-                        )),
-                ),
+                .child(actions.child(self.compose_button(
+                    Some(topic.clone()),
+                    busy || topic.name.is_empty(),
+                    cx,
+                ))),
             Body::Folded(topic, _) => row
                 .child(heading(if topic.name.is_empty() {
                     "折叠的动态".into()
                 } else {
                     format!("#{}# 折叠的动态", topic.name)
                 }))
-                .child(self.refresh_button(cx)),
-            Body::Post(..) => row.child(heading("动态详情")).child(
-                ui::page::icon_button("dynamic-refresh", IconName::RefreshCw, "刷新")
-                    .disabled(busy)
-                    .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
-            ),
+                .child(actions),
+            Body::Post(..) => row.child(heading("动态详情")),
         })
     }
 

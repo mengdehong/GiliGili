@@ -37,8 +37,8 @@ use crate::{
     ui::{
         self, AuthGateEmptyState, Read,
         page::{
-            PageHeader, PageLayout, RowActions, empty_state, icon_button, interactive_row,
-            more_button, search_input, segmented_filter, selection_count, underline_tab,
+            PageHeader, PageLayout, RowActions, empty_state, interactive_row,
+            list_playback_button, more_button, search_input, segmented_filter, selection_count, underline_tab,
             underline_tabs,
         },
     },
@@ -123,20 +123,12 @@ impl FavoritesView {
         if let Some(panel) = self.panel(cx) {
             return header.filter(panel);
         }
-        let header = if self.searchable() {
+        let mut header = if self.searchable() {
             header.tool(search_input(&self.input, cx).disabled(self.work.is_some()))
         } else {
             header
         };
         let busy = self.busy();
-        let mut header = header.tool(
-            icon_button("refresh-favorites", IconName::RefreshCw, "刷新")
-                .disabled(busy)
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.notice = None;
-                    view.first(cx);
-                })),
-        );
         if matches!(self.location, Location::Subscriptions) {
             return header;
         }
@@ -152,7 +144,7 @@ impl FavoritesView {
                 }
                 _ => None,
             };
-            header = header.tool(self.favorite_menu(results, cx)).action(
+            header = header.tool(self.favorite_menu(results.is_some(), cx)).action(
                 Button::new("new-favorite-folder")
                     .small()
                     .primary()
@@ -163,8 +155,8 @@ impl FavoritesView {
                         cx.listener(|view, _, window, cx| view.edit_folder(None, window, cx)),
                     ),
             );
-            if results.is_some() {
-                header = header.filter(
+            if let Some(resources) = results {
+                header = header.action(self.playback_control(resources, cx)).filter(
                     self.resource_order(
                         Button::new("favorite-order")
                             .secondary()
@@ -182,14 +174,13 @@ impl FavoritesView {
         header
     }
 
-    fn favorite_menu(&self, results: Option<&Resources>, cx: &Context<Self>) -> impl IntoElement {
+    fn favorite_menu(&self, has_resources: bool, cx: &Context<Self>) -> impl IntoElement {
         let sortable = self
             .folders
             .iter()
             .filter(|folder| !folder.is_default())
             .count()
             >= 2;
-        let result_count = results.map(|results| results.items.len());
         let reverse = self.reverse;
         let view = cx.weak_entity();
         more_button("favorite-actions")
@@ -208,19 +199,11 @@ impl FavoritesView {
                             });
                         }),
                 );
-                let Some(result_count) = result_count else {
+                if !has_resources {
                     return menu;
-                };
-                let play_view = view.clone();
+                }
                 let page_view = view.clone();
                 menu.separator()
-                    .item(
-                        PopupMenuItem::new("播放全部")
-                            .disabled(result_count == 0)
-                            .on_click(move |_, window, cx| {
-                                let _ = play_view.update(cx, |view, cx| view.play_all(window, cx));
-                            }),
-                    )
                     .item(PopupMenuItem::new("页码倒序").checked(reverse).on_click(
                         move |_, _, cx| {
                             let _ = page_view.update(cx, |view, cx| {
@@ -238,7 +221,6 @@ impl FavoritesView {
         resources: Option<&Resources>,
         cx: &Context<Self>,
     ) -> Div {
-        let busy = self.busy();
         let works = self.work.is_some();
         let info = resources.and_then(|resources| resources.info.as_ref());
         let title = info.map_or(title, |info| &info.title);
@@ -288,16 +270,7 @@ impl FavoritesView {
                     )
                 });
         }
-        controls.child(
-            Button::new("refresh-favorites")
-                .ghost()
-                .label("刷新")
-                .disabled(busy)
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.notice = None;
-                    view.first(cx);
-                })),
-        )
+        controls
     }
 
     fn resource_order(&self, button: Button, cx: &Context<Self>) -> impl IntoElement {
@@ -324,16 +297,24 @@ impl FavoritesView {
             })
     }
 
+    fn playback_control(&self, resources: &Resources, cx: &Context<Self>) -> impl IntoElement {
+        let tooltip = match self.location {
+            Location::Detail { id: SubscriptionId::Season(_), .. } => "播放此合集中的全部视频",
+            _ => "播放当前收藏列表",
+        };
+        list_playback_button(
+            "favorite-playback",
+            !self.busy() && !resources.items.is_empty(),
+            tooltip,
+            cx,
+            Self::play_list,
+        )
+    }
+
     fn resources_controls(&self, resources: &Resources, cx: &Context<Self>) -> Div {
         let busy = self.busy();
         let mut tools = bar()
-            .child(
-                Button::new("favorite-play-all")
-                    .primary()
-                    .label("播放全部")
-                    .disabled(busy || resources.items.is_empty())
-                    .on_click(cx.listener(|view, _, window, cx| view.play_all(window, cx))),
-            )
+            .child(self.playback_control(resources, cx))
             .child(
                 choice(
                     "favorite-page-direction",

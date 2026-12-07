@@ -55,6 +55,7 @@ pub enum DynamicsEvent {
     User(NonZeroU64),
     Search(String),
     Link(Url),
+    Playlist(crate::ListPlayback),
     Share(ShareCard),
 }
 
@@ -287,6 +288,16 @@ enum Body {
 }
 
 impl Body {
+    fn listing(&self) -> Option<&Listing> {
+        match self {
+            Self::Feed(feed) => Some(&feed.active.listing),
+            Self::User(_, listing) | Self::Topic { listing, .. } | Self::Folded(_, listing) => {
+                Some(listing)
+            }
+            _ => None,
+        }
+    }
+
     fn listing_mut(&mut self) -> Option<&mut Listing> {
         match self {
             Self::Feed(feed) => Some(&mut feed.active.listing),

@@ -15,7 +15,7 @@ use gpui_kit::{
     App, ClickEvent, Context, Div, FontWeight, Window,
     assets::IconName,
     component::{
-        WindowExt,
+        Sizable, WindowExt,
         button::{Button, ButtonVariants},
         input::Input,
         menu::ContextMenuExt,
@@ -31,13 +31,13 @@ use crate::{
     browse_nav::{BrowseSubpage, LiveTab},
     content::{
         BrowseCardLayout, CardGrid, GridSelection, PaginationTrigger, adjacent_category,
-        copy_link_menu, plain_browse_grid, selection_outline,
+        copy_link_menu, selection_outline,
     },
     detail::VideoIdentity,
     live_view::room_from_url,
     navigation::{
         Subpage,
-        chrome::{TOOLBAR_BUTTON, ToolbarButton, ToolbarTab},
+        chrome::ToolbarTab,
     },
     settings_view::{OpenSettings, Section},
     shortcuts::GridCommand,
@@ -369,33 +369,6 @@ impl MainView {
         .collect()
     }
 
-    pub(crate) fn live_toolbar_actions(&self, cx: &Context<Self>) -> [ToolbarButton; 2] {
-        [
-            ToolbarButton::icon(
-                Self::icon_button(
-                    "live-refresh",
-                    IconName::RefreshCw,
-                    "刷新直播",
-                    TOOLBAR_BUTTON,
-                )
-                .tooltip_with_action("刷新当前页面", &crate::RefreshPage, Some("Global"))
-                .on_click(cx.listener(|view, _, _, cx| view.refresh_live_browse(cx))),
-            ),
-            ToolbarButton::icon(
-                Self::icon_button(
-                    "live-room-entry-trigger",
-                    IconName::LogIn,
-                    "打开直播间",
-                    TOOLBAR_BUTTON,
-                )
-                .accessibility_id("live-room-entry-trigger")
-                .on_click(
-                    cx.listener(|view, _, window, cx| view.open_live_room_dialog(window, cx)),
-                ),
-            ),
-        ]
-    }
-
     pub(crate) fn refresh_live_browse(&mut self, cx: &mut Context<Self>) {
         let page = self.live_page();
         if page.live().borrow().scope().is_none() {
@@ -496,11 +469,22 @@ impl MainView {
         let show_rooms = state.scope().is_some();
         let area_tab = state.tab == LiveTab::Area;
         drop(state);
-        let body = if area_tab {
-            BrowseSections::tabbed(Self::live_area_controls(page, palette, cx), palette).render()
-        } else {
-            plain_browse_grid(self.settings.scale())
-        };
+        let entry = Button::new("live-room-entry-trigger")
+            .ghost()
+            .small()
+            .icon(IconName::LogIn)
+            .label("打开直播间")
+            .accessibility_id("live-room-entry-trigger")
+            .on_click(cx.listener(|view, _, window, cx| view.open_live_room_dialog(window, cx)));
+        let tools = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .children(area_tab.then(|| Self::live_area_controls(page, palette, cx)))
+            .child(div().ml_auto().child(entry));
+        let body = BrowseSections::tabbed(tools, palette).render();
         body.when(show_rooms, |body| {
             body.child(self.live_room_cards(page, grid, palette, window, cx))
         })

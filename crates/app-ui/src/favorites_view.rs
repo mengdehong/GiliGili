@@ -1,11 +1,10 @@
-use media_core::playlist::{Order, Playlist};
 mod render;
 mod reorder;
 
 use std::{collections::BTreeSet, num::NonZeroU64, path::PathBuf, rc::Rc};
 
 use app_core::{
-    Application, Episode, RequestError, VideoCard,
+    Application, RequestError, VideoCard,
     accounts::Purpose,
     favorites::{
         FavoriteCategory, FavoriteEntryPage, FavoriteOrder, FavoritePage, FavoriteResource,
@@ -13,6 +12,7 @@ use app_core::{
         SubscriptionId, SubscriptionPage, Transfer,
     },
     links::{LinkTarget, VideoLink},
+    list::ListAction,
     pgc::FollowStatus,
     pgc_browse::BrowseKind,
     video::VideoAccount,
@@ -92,7 +92,7 @@ enum Event {
     },
     Show(Location),
     SelectTab(FavoritesTab),
-    Playlist(Playlist<Episode>),
+    Playlist(crate::ListPlayback),
     SignIn,
     CloseFolder,
     FollowChanged,
@@ -583,6 +583,15 @@ impl FavoritesView {
         true
     }
 
+    pub(crate) fn can_refresh(&self) -> bool {
+        self.panel.is_none() && !self.busy()
+    }
+
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.notice = None;
+        self.first(cx);
+    }
+
     fn first(&mut self, cx: &mut Context<Self>) {
         self.page = 1;
         self.last_page = None;
@@ -818,7 +827,7 @@ impl FavoritesView {
         );
     }
 
-    fn play_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn play_list(&mut self, action: ListAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(source) = self.source() else {
             return;
         };
@@ -836,12 +845,15 @@ impl FavoritesView {
                 if reverse {
                     episodes.reverse();
                 }
-                Playlist::new(episodes, 0, Order::Forward)
-                    .ok_or_else(|| RequestError::Unavailable("暂无可连续播放的视频。".into()))
+                Ok(episodes)
             },
-            move |view, playlist, _, cx| {
-                if view.tab == tab {
-                    cx.emit(Event::Playlist(playlist));
+            move |view, episodes, _, cx| {
+                if view.tab != tab {
+                    return;
+                }
+                match crate::ListPlayback::new(episodes, action, cx) {
+                    Some(playback) => cx.emit(Event::Playlist(playback)),
+                    None => view.notice = Some("暂无可连续播放的视频。".into()),
                 }
             },
         );
@@ -1249,17 +1261,8 @@ impl MainView {
                     Event::SelectTab(tab) => {
                         view.open_subpage(Subpage::Mine(MineSubpage::Favorites(*tab)), window, cx);
                     }
-                    Event::Playlist(playlist) => {
-                        let link = playlist.current().playback_link(true);
-                        view.open_detail(
-                            link,
-                            None,
-                            Some(playlist.clone()),
-                            None,
-                            true,
-                            window,
-                            cx,
-                        );
+                    Event::Playlist(playback) => {
+                        view.open_list_playback(playback, window, cx);
                     }
                     Event::CloseFolder => view.travel(-1, window, cx),
                     Event::FollowChanged => {}

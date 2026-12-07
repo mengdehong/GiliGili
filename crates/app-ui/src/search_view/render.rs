@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Div, Entity, FocusHandle, FontWeight, IntoElement,
+    Anchor, AnyElement, Context, Div, Entity, FocusHandle, FontWeight, IntoElement,
     SharedString, Window,
     accesskit::Role,
     assets::IconName,
@@ -28,7 +28,7 @@ use app_core::{
 use crate::{
     content::selection_outline,
     gallery::{VideoCardMenu, VideoCreator, VideoTile},
-    navigation::{chrome::ToolbarButton, links::NativePageLink},
+    navigation::links::NativePageLink,
     ui::{
         self,
         browse::{
@@ -89,7 +89,9 @@ impl Render for SearchView {
         let (sections, body) = match &self.results {
             Some(results) => self.results_panel(results, window, cx),
             None => (
-                BrowseSections::new(),
+                BrowseSections::new().leading(Some(
+                    div().flex().justify_end().child(self.search_settings_control(cx)),
+                )),
                 self.home_panel(f32::from(width) / scale, cx),
             ),
         };
@@ -135,41 +137,17 @@ impl SearchView {
         )
     }
 
-    pub(crate) fn toolbar_refresh(&self, cx: &App) -> Option<ToolbarButton> {
-        if !self.input.read(cx).value().is_empty() {
-            return None;
-        }
-        let hint = BrowseHints::entity(cx).read(cx).default.as_ref()?;
-        let label = if matches!(hint, BrowseHint::Failed(_)) {
-            "换词失败，重试"
-        } else {
-            "换一个搜索推荐"
-        };
-        Some(ToolbarButton::icon(
-            ui::page::icon_button("next-default-search", IconName::RefreshCw, label)
-                .disabled(hint.is_loading())
-                .on_click(|_, _, cx| {
-                    BrowseHints::entity(cx)
-                        .clone()
-                        .update(cx, BrowseHints::reload_default);
-                }),
-        ))
-    }
-
-    pub(crate) fn toolbar_options(view: &Entity<Self>, cx: &App) -> PopupMenuItem {
-        let open = view.read(cx).options_open;
-        let view = view.downgrade();
-        PopupMenuItem::new("搜索设置")
-            .checked(open)
-            .on_click(move |_, _, cx| {
-                let _ = view.update(cx, |view, cx| {
-                    view.options_open = !view.options_open;
-                    if view.options_open {
-                        view.scroll.set_offset(Default::default());
-                    }
-                    cx.notify();
-                });
-            })
+    fn search_settings_control(&self, cx: &Context<Self>) -> Button {
+        let open = self.options_open;
+        ui::page::icon_button("search-options", IconName::Settings, "搜索设置")
+            .aria_expanded(open)
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.options_open = !view.options_open;
+                if view.options_open {
+                    view.scroll.set_offset(Default::default());
+                }
+                cx.notify();
+            }))
     }
 
     fn home_panel(&self, width: f32, cx: &Context<Self>) -> Div {
@@ -381,7 +359,8 @@ impl SearchView {
             .when(has_filters, |row| row.child(self.filter_control(cx)))
             .when(self.category == Category::All, |row| {
                 row.child(self.playback_control(results, window, cx))
-            });
+            })
+            .child(self.search_settings_control(cx).flex_none());
         let header = div().flex().flex_col().gap_3().child(header).children(
             (has_filters && self.layout.filters_open)
                 .then(|| self.filters.render(self.category, self.palette, cx)),

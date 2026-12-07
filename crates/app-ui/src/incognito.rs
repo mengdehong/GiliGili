@@ -1,11 +1,4 @@
-use gpui_kit::{
-    App, Context, Global, WeakEntity, Window,
-    assets::IconName,
-    component::{
-        WindowExt,
-        menu::{PopupMenu, PopupMenuItem},
-    },
-};
+use gpui_kit::{Context, Global, Window, component::WindowExt};
 
 use crate::{MainView, navigation::Route, preferences::Settings};
 
@@ -31,6 +24,14 @@ impl Incognito {
         self != Self::Off
     }
 
+    pub(crate) fn toggled(self) -> Self {
+        if self.is_enabled() {
+            Self::Off
+        } else {
+            Self::Temporary
+        }
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Off => "无痕模式",
@@ -41,41 +42,6 @@ impl Incognito {
 }
 
 impl MainView {
-    pub(crate) fn incognito_menu(menu: PopupMenu, view: &WeakEntity<Self>, cx: &App) -> PopupMenu {
-        let mode = *cx.global::<Incognito>();
-        let enabled = mode.is_enabled();
-        let toggle = view.clone();
-        let next = if enabled {
-            Incognito::Off
-        } else {
-            Incognito::Temporary
-        };
-        let menu = menu.item(
-            PopupMenuItem::new(mode.label())
-                .icon(if enabled {
-                    IconName::EyeOff
-                } else {
-                    IconName::Eye
-                })
-                .checked(enabled)
-                .on_click(move |_, window, cx| {
-                    let _ = toggle.update(cx, |view, cx| view.set_incognito(next, window, cx));
-                }),
-        );
-        if mode == Incognito::Temporary {
-            let view = view.clone();
-            menu.item(
-                PopupMenuItem::new("保存为永久无痕").on_click(move |_, window, cx| {
-                    let _ = view.update(cx, |view, cx| {
-                        view.set_incognito(Incognito::Persistent, window, cx)
-                    });
-                }),
-            )
-        } else {
-            menu
-        }
-    }
-
     pub(crate) fn set_incognito(
         &mut self,
         mode: Incognito,
@@ -111,14 +77,6 @@ impl MainView {
                 }
             }
         }
-        window.push_notification(
-            match mode {
-                Incognito::Off => "已退出无痕模式",
-                Incognito::Temporary => "已进入无痕模式",
-                Incognito::Persistent => "已保存为永久无痕",
-            },
-            cx,
-        );
         cx.notify();
     }
 }

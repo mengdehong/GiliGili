@@ -196,6 +196,38 @@ pub(crate) struct ShareMessage(pub(crate) ShareCard);
 #[action(no_json)]
 pub(crate) struct MessageUser(pub(crate) NonZeroU64, pub(crate) String);
 
+#[derive(Clone)]
+pub struct ListPlayback {
+    playlist: Playlist<Episode>,
+    from_beginning: bool,
+}
+
+impl ListPlayback {
+    pub(crate) fn new(
+        entries: Vec<Episode>,
+        action: app_core::list::ListAction,
+        cx: &gpui_kit::App,
+    ) -> Option<Self> {
+        let reverse_from_first = cx
+            .global::<LocalHistory>()
+            .store()
+            .ok()
+            .and_then(|store| store.player_options().ok())
+            .unwrap_or_default()
+            .reverse_from_first;
+        let start = action.start(
+            &entries,
+            None,
+            reverse_from_first,
+            LocalHistory::recent_playback(cx),
+        )?;
+        Some(Self {
+            playlist: Playlist::new(entries, start.index, start.order)?,
+            from_beginning: start.from_beginning,
+        })
+    }
+}
+
 struct LocalHistory(Result<Box<dyn HistoryRepository>, String>);
 
 impl Global for LocalHistory {}
@@ -425,6 +457,7 @@ struct MainView {
     appearance_observer: (AnyWindowHandle, Subscription),
     window_events: Option<[Subscription; 5]>,
     _shared_settings: Subscription,
+    _incognito: Subscription,
     _app_update: Subscription,
     _sponsor: Subscription,
     #[cfg(any(target_os = "linux", windows))]
@@ -664,6 +697,7 @@ impl MainView {
             appearance_observer: Self::observe_appearance(window, cx),
             window_events: None,
             _shared_settings: shared_settings,
+            _incognito: cx.observe_global::<Incognito>(|_, cx| cx.notify()),
             _app_update: cx.observe_global::<settings_view::AppUpdate>(|_, cx| cx.notify()),
             _sponsor: cx.observe(&sponsor::connection(cx), |_, _, cx| cx.notify()),
             #[cfg(any(target_os = "linux", windows))]
@@ -1275,6 +1309,7 @@ impl MainView {
                     view.open_content_url(url.as_str(), window, cx)
                 }
                 DynamicsEvent::Share(card) => view.share_message(card.clone(), window, cx),
+                DynamicsEvent::Playlist(playback) => view.open_list_playback(playback, window, cx),
             }
         });
         let toolbar = cx.observe_in(&dynamics, window, |view, dynamics, _, cx| {
@@ -1327,6 +1362,7 @@ impl MainView {
                     ),
                     SpaceEvent::Profile(uid) => view.open_space(SpaceLink::home(*uid), window, cx),
                     SpaceEvent::Content(target) => view.open_link_target(target, window, cx),
+                    SpaceEvent::Playlist(playback) => view.open_list_playback(playback, window, cx),
                     SpaceEvent::Favorites(location) => {
                         view.open_favorites(location.clone(), window, cx)
                     }
@@ -1338,6 +1374,23 @@ impl MainView {
             },
         );
         (space, events)
+    }
+
+    fn open_list_playback(
+        &mut self,
+        playback: &ListPlayback,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_detail(
+            playback.playlist.current().playback_link(playback.from_beginning),
+            None,
+            Some(playback.playlist.clone()),
+            None,
+            true,
+            window,
+            cx,
+        );
     }
 
     fn open_detail(
@@ -1692,8 +1745,14 @@ impl MainView {
         self.cover_press.take();
         self.stop_feed_preview(window, cx);
         self.close_gallery(Some(window), cx);
-        if let Route::Article { view, .. } = self.history.current() {
-            view.update(cx, |article, _| article.deactivate());
+        match self.history.current() {
+            Route::Article { view, .. } => view.update(cx, |article, _| article.deactivate()),
+            Route::Space { view, .. } => view.update(cx, |space, _| space.deactivate()),
+            _ => {
+                if let Some(view) = self.mine_profile() {
+                    view.update(cx, |space, _| space.deactivate());
+                }
+            }
         }
         self.cancel_pending_link(cx);
         self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));

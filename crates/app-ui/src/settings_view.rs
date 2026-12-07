@@ -657,6 +657,26 @@ impl MainView {
             ),
             row(
                 Card::Interactions,
+                "启动时开启无痕模式",
+                "开启后会在重启应用时保留无痕模式",
+                crate::ui::settings::settings_switch(
+                    "persistent-incognito",
+                    "启动时开启无痕模式",
+                    settings.persistent_incognito,
+                    cx,
+                )
+                    .on_click(cx.listener(|view, &enabled, window, cx| {
+                        let mode = if enabled {
+                            crate::incognito::Incognito::Persistent
+                        } else {
+                            crate::incognito::Incognito::Off
+                        };
+                        view.set_incognito(mode, window, cx);
+                    }))
+                    .into_any_element(),
+            ),
+            row(
+                Card::Interactions,
                 "快速收藏",
                 "开启后可指定默认收藏夹",
                 self.settings_toggle(

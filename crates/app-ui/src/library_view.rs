@@ -4,7 +4,7 @@ mod render;
 use std::{collections::BTreeSet, num::NonZeroU64, time::Duration};
 
 use app_core::{
-    Application, Episode, RequestError,
+    Application, RequestError,
     accounts::Purpose,
     links::LinkTarget,
     list::{Cursor, HistoryCategory, List, ListItem, ListKey, ListPage, Progress, WatchLaterQuery},
@@ -15,7 +15,6 @@ use gpui_kit::{
     prelude::*,
 };
 use http::HeaderValue;
-use media_core::playlist::Playlist;
 
 use crate::{
     MainView, PageContent,
@@ -70,7 +69,7 @@ enum LibraryEvent {
         progress: Option<Progress>,
         play_now: bool,
     },
-    Playlist(Playlist<Episode>),
+    Playlist(crate::ListPlayback),
     WatchSync(bool),
 }
 
@@ -254,6 +253,16 @@ impl LibraryView {
         }
         self.actions.notice = None;
         self.keyword = self.search.read(cx).value().trim().to_owned();
+        self.first_page(&[], cx);
+    }
+
+    pub(crate) fn can_refresh(&self) -> bool {
+        !self.actions.working()
+    }
+
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.actions.notice = None;
+        self.refresh_history_status(cx);
         self.first_page(&[], cx);
     }
 
@@ -474,9 +483,8 @@ impl MainView {
                         cx.notify();
                     });
                 }
-                LibraryEvent::Playlist(playlist) => {
-                    let link = playlist.current().playback_link(true);
-                    view.open_detail(link, None, Some(playlist.clone()), None, true, window, cx);
+                LibraryEvent::Playlist(playback) => {
+                    view.open_list_playback(playback, window, cx);
                 }
                 LibraryEvent::Open { target, progress, play_now } => match target {
                     LinkTarget::Video(link) => {
