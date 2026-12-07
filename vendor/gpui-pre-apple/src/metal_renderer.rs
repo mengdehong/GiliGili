@@ -143,6 +143,7 @@ pub struct MetalRenderer {
     instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
     sprite_atlas: Arc<MetalAtlas>,
     core_video_texture_cache: CFRetained<CVMetalTextureCache>,
+    surface_sizes: Vec<[usize; 2]>,
     /// Offscreen render target reused across `render_scene` calls when
     /// rendering headlessly without reading pixels back.
     #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
@@ -422,6 +423,7 @@ impl MetalRenderer {
             instance_buffer_pool,
             sprite_atlas,
             core_video_texture_cache,
+            surface_sizes: Vec::new(),
             #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
             headless_render_target: None,
         })
@@ -526,6 +528,19 @@ impl MetalRenderer {
         texture: &ProtocolObject<dyn MTLTexture>,
         viewport_size: Size<DevicePixels>,
     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
+        let sizes = scene.surfaces.iter().map(|surface| {
+            [
+                CVPixelBufferGetWidth(&surface.image_buffer),
+                CVPixelBufferGetHeight(&surface.image_buffer),
+            ]
+        });
+        if !self.surface_sizes.iter().copied().eq(sizes.clone()) {
+            if !self.surface_sizes.is_empty() {
+                self.core_video_texture_cache.flush(0);
+            }
+            self.surface_sizes.clear();
+            self.surface_sizes.extend(sizes);
+        }
         let mut writer = InstanceBufferWriter::new(
             &self.device,
             &self.instance_buffer_pool,
