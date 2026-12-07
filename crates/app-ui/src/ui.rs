@@ -1,14 +1,13 @@
 pub(crate) mod export;
 
 use std::{
-    collections::HashSet,
     num::NonZeroU32,
     ops::Range,
     sync::{Arc, LazyLock},
 };
 
 use gpui_kit::{
-    AnyElement, App, Asset, Div, ElementId, FontFeatures, FontWeight, Global, HighlightStyle, Hsla,
+    AnyElement, App, Asset, Div, ElementId, FontFeatures, FontWeight, HighlightStyle, Hsla,
     ImageSource, ListState, ObjectFit, Pixels, RenderImage, RenderOnce, ScrollEvent, ScrollHandle,
     SharedString, Stateful, StyledText, Task, Window,
     assets::IconName,
@@ -33,6 +32,7 @@ pub(crate) mod cdn;
 mod feed_cover;
 pub(crate) mod feedback;
 pub(crate) mod icons;
+pub(crate) mod image_cache;
 pub(crate) mod page;
 pub(crate) mod player;
 pub(crate) mod quality;
@@ -45,6 +45,8 @@ pub(crate) mod tick_slider;
 pub(crate) use auth_gate::AuthGateEmptyState;
 pub(crate) use feed_cover::{begin_feed_cover_frame, feed_cover};
 pub use theme::Palette;
+
+use image_cache::{ImageAsset, ImageCache};
 
 pub(crate) const INLINE_OBJECT: char = '\u{fffc}';
 
@@ -301,23 +303,16 @@ enum CoverSource {
     Original(String),
 }
 
-#[derive(Default)]
-struct CoverAssets(HashSet<CoverSource>);
-
-impl Global for CoverAssets {}
-
 pub(crate) fn clear_cover_assets(window: &mut Window, cx: &mut App) {
     feed_cover::clear(window, cx);
-    if cx.has_global::<CoverAssets>() {
-        let assets = cx.remove_global::<CoverAssets>();
-        for source in assets.0 {
-            if let Some(Some(image)) = cx.fetch_asset::<CoverImage>(&source) {
-                cx.drop_image(image, Some(window));
-            }
-            cx.remove_asset::<CoverImage>(&source);
-        }
-    }
+    ImageCache::<CoverImage>::clear(window, cx);
+    crate::comments::clear_picture_cache(window, cx);
     cx.refresh_windows();
+}
+
+pub(crate) fn trim_page_images(cx: &mut App) {
+    ImageCache::<CoverImage>::schedule_trim(cx);
+    crate::comments::trim_picture_cache(cx);
 }
 
 impl Asset for CoverImage {
@@ -337,6 +332,12 @@ impl Asset for CoverImage {
             .ok()?;
             Some(render_cover(image::load_from_memory(&bytes).ok()?))
         }
+    }
+}
+
+impl ImageAsset for CoverImage {
+    fn image(output: &Self::Output) -> Option<&Arc<RenderImage>> {
+        output.as_ref()
     }
 }
 
@@ -387,8 +388,7 @@ pub(crate) fn load_original_image(
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
     let source = CoverSource::Original(url.to_owned());
-    cx.default_global::<CoverAssets>().0.insert(source.clone());
-    window.use_asset::<CoverImage>(&source, cx).flatten()
+    ImageCache::<CoverImage>::load(&source, window, cx).flatten()
 }
 
 pub(crate) fn original_image(url: &str, fit: ObjectFit) -> Div {
@@ -434,12 +434,7 @@ impl RenderOnce for Cover {
             .rounded(self.radius)
             .children(self.source.map(move |source| {
                 img(ImageSource::Custom(Arc::new(move |window, cx| {
-                    let assets = cx.default_global::<CoverAssets>();
-                    if !assets.0.contains(&source) {
-                        assets.0.insert(source.clone());
-                    }
-                    window
-                        .use_asset::<CoverImage>(&source, cx)
+                    ImageCache::<CoverImage>::load(&source, window, cx)
                         .flatten()
                         .map(Ok)
                 })))

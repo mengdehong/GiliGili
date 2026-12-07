@@ -375,6 +375,7 @@ struct MainView {
     account_view: Entity<account_view::AccountView>,
     bottom_navigation_focus: FocusHandle,
     history: History,
+    trim_page_images: bool,
     dynamics_feed: Option<Route>,
     history_swipe: HistorySwipe,
     swipe_cue: Entity<SwipeCue>,
@@ -618,6 +619,7 @@ impl MainView {
             account_view,
             bottom_navigation_focus: cx.focus_handle(),
             history: History::new(initial_route),
+            trim_page_images: false,
             dynamics_feed,
             history_swipe: HistorySwipe::default(),
             swipe_cue: cx.new(|_| SwipeCue::default()),
@@ -1534,6 +1536,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.trim_page_images = true;
         self.remember_current_subpage(cx);
         self.shortcut_editor.cancel_capture();
         self.settings.scale = cx.global::<CurrentSettings>().0.scale;
@@ -1931,6 +1934,9 @@ impl Render for MainView {
                 )
             }
             Route::Live { view, .. } => (view.read(cx).is_player_fullscreen(window), false),
+        if std::mem::take(&mut self.trim_page_images) {
+            ui::trim_page_images(cx);
+        }
             _ => (false, false),
         };
         self.cancel_unavailable_history_swipe(window, cx);

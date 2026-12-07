@@ -10,7 +10,10 @@ use image::ImageDecoder as _;
 
 use crate::{
     gallery::{OpenLightbox, PicturePresentation},
-    ui::Palette,
+    ui::{
+        Palette,
+        image_cache::{ImageAsset, ImageCache},
+    },
 };
 
 #[derive(IntoElement)]
@@ -37,6 +40,20 @@ struct Preview {
     width: u32,
     height: u32,
     gif: bool,
+}
+
+pub(crate) fn clear_picture_cache(window: &mut Window, cx: &mut App) {
+    ImageCache::<ThumbnailAsset>::clear(window, cx);
+}
+
+pub(crate) fn trim_picture_cache(cx: &mut App) {
+    ImageCache::<ThumbnailAsset>::schedule_trim(cx);
+}
+
+impl ImageAsset for ThumbnailAsset {
+    fn image(output: &Self::Output) -> Option<&Arc<RenderImage>> {
+        output.as_ref().map(|preview| &preview.image)
+    }
 }
 
 impl Asset for ThumbnailAsset {
@@ -74,9 +91,7 @@ impl Asset for ThumbnailAsset {
 impl RenderOnce for Thumbnail {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let picture = &self.pictures[self.index];
-        let preview = window
-            .use_asset::<ThumbnailAsset>(&picture.url, cx)
-            .flatten();
+        let preview = ImageCache::<ThumbnailAsset>::load(&picture.url, window, cx).flatten();
         let (source_w, source_h) = preview
             .as_ref()
             .map_or((picture.width.max(1), picture.height.max(1)), |preview| {

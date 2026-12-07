@@ -34,6 +34,7 @@ use crate::{
 };
 use compose::Composer;
 use keyboard::KeyboardList;
+pub(crate) use pictures::{clear_picture_cache, trim_picture_cache};
 use sent::Sent;
 use thread::{Thread, ThreadMode, ThreadTarget};
 
