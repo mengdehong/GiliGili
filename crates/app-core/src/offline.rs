@@ -15,6 +15,7 @@ use url::Url;
 
 use crate::{
     Application,
+    accounts::{AccountReader, AccountScope, AccountSelection, Identity, Purpose, account_cookie},
     download::{Episode, Group, Marker, OfflineDownloads, Subtitle},
     links::Bvid,
     streams::VideoQuality,
@@ -92,6 +93,8 @@ pub struct Progress {
 pub struct Entry {
     pub episode: Episode,
     pub options: Options,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<Identity>,
     pub state: State,
     pub position_ms: u64,
     root: PathBuf,
@@ -114,10 +117,11 @@ impl Entry {
             && self.options.kind() == key.kind
     }
 
-    pub fn new(episode: Episode, options: Options, root: PathBuf) -> Self {
+    pub fn new(episode: Episode, options: Options, account: Identity, root: PathBuf) -> Self {
         Self {
             episode,
             options,
+            account: Some(account),
             state: State::Queued,
             position_ms: 0,
             root,
@@ -287,12 +291,22 @@ impl Application {
     pub fn download_offline(
         &self,
         entry: &Entry,
-        fetch: FetchContext<'_>,
+        sponsor_server: Option<&Url>,
         cancelled: &AtomicBool,
         mut report: impl FnMut(Progress),
     ) -> Result<u64, String> {
-        self.offline
-            .download(self.remote.as_ref(), entry, fetch, cancelled, &mut report)
+        let accounts = self.accounts()?;
+        let cookie = download_cookie(accounts.as_ref(), entry.account)?;
+        self.offline.download(
+            self.remote.as_ref(),
+            entry,
+            FetchContext {
+                cookie: cookie.as_ref(),
+                sponsor_server,
+            },
+            cancelled,
+            &mut report,
+        )
     }
 
     pub fn refresh_offline(
@@ -306,6 +320,20 @@ impl Application {
     }
 }
 
+fn download_cookie(
+    accounts: &dyn AccountReader,
+    queued_as: Option<Identity>,
+) -> Result<Option<HeaderValue>, String> {
+    let identity = match queued_as {
+        Some(identity) => identity,
+        None => accounts.selected(Purpose::Playback)?,
+    };
+    let (session, buvid) =
+        AccountSelection::read_identity(accounts, identity, AccountScope::IncludeGuest)?
+            .require_saved("下载任务的取流账号已移除，请登录原账号或重新添加任务。")?;
+    Ok(account_cookie(session.as_ref(), buvid.as_ref()))
+}
+
 pub trait QueueStore: Send {
     fn entries(&self) -> &[Entry];
     fn get(&self, key: &Key) -> Option<&Entry> {
@@ -315,6 +343,7 @@ pub trait QueueStore: Send {
         &mut self,
         episodes: Vec<Episode>,
         options: Options,
+        account: Identity,
         root: &Path,
     ) -> Result<usize, String>;
     fn replace(&mut self, entry: Entry) -> Result<(), String>;
@@ -510,4 +539,85 @@ fn edit(
         queue.replace(entry)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accounts::{Account, Buvid, Cookies, LoginMethod, Session};
+
+    struct PlaybackAccounts {
+        selected: Identity,
+        sessions: Vec<Session>,
+    }
+
+    impl AccountReader for PlaybackAccounts {
+        fn selected(&self, purpose: Purpose) -> Result<Identity, String> {
+            assert_eq!(purpose, Purpose::Playback);
+            Ok(self.selected)
+        }
+
+        fn session(&self, uid: NonZeroU64) -> Result<Option<Session>, String> {
+            Ok(self
+                .sessions
+                .iter()
+                .find(|session| session.account().mid == uid)
+                .cloned())
+        }
+
+        fn buvid(&self, identity: Identity) -> Result<Option<Buvid>, String> {
+            match identity {
+                Identity::Saved(uid) if self.session(uid)?.is_none() => Err("未知账号".into()),
+                _ => Ok(None),
+            }
+        }
+    }
+
+    #[test]
+    fn queued_download_resolves_credentials_for_its_original_account() {
+        let original = NonZeroU64::new(41).unwrap();
+        let current = NonZeroU64::new(42).unwrap();
+        let session = |mid, cookie| {
+            Session::new(
+                Account {
+                    mid,
+                    name: String::new(),
+                    method: LoginMethod::Cookie,
+                },
+                Cookies::parse(cookie).unwrap(),
+                None,
+            )
+        };
+        let mut accounts = PlaybackAccounts {
+            selected: Identity::Saved(current),
+            sessions: vec![
+                session(original, "SESSDATA=original; bili_jct=test"),
+                session(current, "SESSDATA=current; bili_jct=test"),
+            ],
+        };
+        assert_eq!(
+            download_cookie(&accounts, Some(Identity::Saved(original)))
+                .unwrap()
+                .unwrap(),
+            "SESSDATA=original; bili_jct=test"
+        );
+        assert_eq!(
+            download_cookie(&accounts, None).unwrap().unwrap(),
+            "SESSDATA=current; bili_jct=test"
+        );
+        assert!(
+            download_cookie(&accounts, Some(Identity::Guest))
+                .unwrap()
+                .is_none()
+        );
+
+        accounts
+            .sessions
+            .retain(|session| session.account().mid == current);
+        assert!(
+            download_cookie(&accounts, Some(Identity::Saved(original)))
+                .unwrap_err()
+                .contains("已移除")
+        );
+    }
 }

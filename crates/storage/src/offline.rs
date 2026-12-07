@@ -8,6 +8,7 @@ use std::{
 };
 
 use app_core::{
+    accounts::Identity,
     download::Episode,
     offline::{Entry, Key, Options, Progress, QueueStore, State},
 };
@@ -143,12 +144,13 @@ impl QueueStore for Queue {
         &mut self,
         episodes: Vec<Episode>,
         options: Options,
+        account: Identity,
         root: &Path,
     ) -> Result<usize, String> {
         let mut added = Vec::new();
         let tx = self.connection.transaction().map_err(database_error)?;
         for episode in episodes {
-            let entry = Entry::new(episode, options, root.to_owned());
+            let entry = Entry::new(episode, options, account, root.to_owned());
             let json = serde_json::to_string(&entry).map_err(|error| error.to_string())?;
             let inserted = tx
                 .execute(
