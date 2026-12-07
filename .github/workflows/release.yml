@@ -292,7 +292,9 @@ jobs:
             fi
           }
           verify_tag
-          draft_url=$(gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes -- "$packages"/release/*)
+          store_note='[从 Microsoft Store 安装 GiliGili](https://apps.microsoft.com/detail/9nwjwfppwdzq)'
+          draft_url=$(gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --generate-notes --notes "$store_note" -- "$packages"/release/*)
           draft_id=$(gh api --method GET --paginate --slurp "repos/$GITHUB_REPOSITORY/releases" -f per_page=100 \
             | jq -er --arg url "$draft_url" --arg tag "$GITHUB_REF_NAME" '
                 [.[][] | select(.draft and .html_url == $url and .tag_name == $tag)]
