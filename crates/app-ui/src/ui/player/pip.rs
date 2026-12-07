@@ -1,12 +1,23 @@
-use gpui_kit::component::button::Button;
+mod controls;
+mod geometry;
+
+use std::time::Duration;
+
 use gpui_kit::{
-    AnyWindowHandle, App, Bounds, Context, CursorStyle, DisplayId, Div, Entity, FocusHandle,
-    Global, KeyDownEvent, KeyUpEvent, MouseButton, Pixels, Point, ResizeEdge, ScrollEvent, Size,
-    Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowDecorations,
-    WindowHandle, WindowOptions, assets::IconName, div, point, prelude::*, px, rgb, rgba, size,
+    AnyWindowHandle, App, Bounds, Context, DispatchPhase, DisplayId, Div, Entity, FocusHandle,
+    Global, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, Size, Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds,
+    WindowDecorations, WindowHandle, WindowOptions,
+    base::{
+        motion::{Presence, Transition},
+        slider::{SliderEvent, SliderState, SliderValue},
+    },
+    canvas, div,
+    prelude::*,
+    px, rgb,
 };
 
-use platform::desktop::set_topmost;
+use platform::desktop::{PipZoom, pip_bounds, pip_work_area, set_pip_bounds, set_topmost};
 #[cfg(target_os = "macos")]
 use platform::desktop::{
     WindowTransition, activate_for_transition, hide_after_transition, restore_window_opacity,
@@ -14,17 +25,20 @@ use platform::desktop::{
 };
 
 use crate::{
+    background_playback::PlaybackSurface,
+    desktop::is_wayland,
     playback::FrameOutput,
     shortcuts::{Shortcut, ShortcutBindings, dismiss_key},
     ui::{self, Palette},
 };
 
-use super::input::PressedKeys;
+use self::geometry::{Aspect, ResizeGrip, keep_inside, snap};
+use super::input::{PressedKeys, ScrollAction, focus_revealed_controls};
 
-const MIN_SIZE: Size<Pixels> = size(px(250.), px(140.));
-const MARGIN: Pixels = px(24.);
+const FADE_DURATION: Duration = Duration::from_millis(150);
+const DRAG_THRESHOLD: Pixels = px(4.);
 #[cfg(target_os = "macos")]
-const HANDOFF_DURATION: std::time::Duration = std::time::Duration::from_millis(280);
+const HANDOFF_DURATION: Duration = Duration::from_millis(280);
 
 pub(crate) trait PipSource: Sized + 'static {
     fn pip_window(&self) -> &PlayerWindow<Self>;
@@ -32,7 +46,7 @@ pub(crate) trait PipSource: Sized + 'static {
     fn playback_page_visible(&self) -> bool;
     fn pip_focus(&self) -> &FocusHandle;
     fn pip_activated(&self, window: &Window, cx: &mut Context<Self>);
-    fn pip_changed(&self, window: &Window, cx: &App);
+    fn pip_changed(&mut self, window: &Window, cx: &App);
     fn pip_display_size(&self, cx: &App) -> Option<[u32; 2]>;
     fn pip_content(&self, available: [f32; 2], window: &mut Window, cx: &App) -> PipContent;
     fn pip_action(&mut self, action: PipAction, window: &mut Window, cx: &mut Context<Self>);
@@ -49,13 +63,6 @@ pub(crate) trait PipSource: Sized + 'static {
         self.pip_keys().release(event)
     }
     fn pip_cancel_input(&mut self, _: &mut Context<Self>) {}
-    fn pip_scroll(
-        &mut self,
-        event: &ScrollEvent,
-        size: [f32; 2],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool;
 }
 
 pub(crate) enum PipKeyResult {
@@ -67,30 +74,42 @@ pub(crate) enum PipKeyResult {
 #[derive(Clone, Copy)]
 pub(crate) enum PipAction {
     PlayPause,
+    Pause,
+    Skip(f64),
+    Seek(f32),
+    VolumeStep(f32),
+    ToggleMute,
     Refresh,
     ToggleDanmaku,
     Dismiss,
 }
 
-pub(crate) enum PipControls {
-    Video {
-        paused: bool,
-    },
-    Live {
-        playback: Option<PipPlayback>,
-        danmaku: bool,
-    },
-}
-
+#[derive(Clone, Copy)]
 pub(crate) enum PipPlayback {
     Playing,
     Paused,
     Notice,
 }
 
+pub(crate) struct PipTimeline {
+    fraction: f32,
+}
+
+impl PipTimeline {
+    pub(crate) fn new(position: f64, duration: f64) -> Self {
+        Self {
+            fraction: (position / duration).clamp(0., 1.) as f32,
+        }
+    }
+}
+
 pub(crate) struct PipContent {
     pub(crate) stage: Div,
-    pub(crate) controls: PipControls,
+    pub(crate) playback: Option<PipPlayback>,
+    pub(crate) danmaku: Option<bool>,
+    pub(crate) volume: Option<u16>,
+    pub(crate) timeline: Option<PipTimeline>,
+    pub(crate) can_refresh: bool,
 }
 
 pub(crate) struct PlayerWindow<T: PipSource> {
@@ -121,6 +140,11 @@ impl<T: PipSource> PipSession<T> {
     }
 }
 
+enum PipExit {
+    Close,
+    Return,
+}
+
 #[derive(Clone, Copy)]
 enum PipPhase {
     #[cfg(target_os = "macos")]
@@ -133,17 +157,28 @@ impl<T: PipSource> PlayerWindow<T> {
         self.pip.is_some()
     }
 
-    pub(crate) fn shows_placeholder(&self) -> bool {
+    fn detached_window(&self) -> Option<AnyWindowHandle> {
         self.pip
             .as_ref()
-            .is_some_and(|pip| matches!(pip.phase, PipPhase::Detached))
+            .filter(|pip| matches!(pip.phase, PipPhase::Detached))
+            .map(|pip| pip.window.into())
+    }
+
+    pub(crate) fn shows_placeholder(&self) -> bool {
+        self.detached_window().is_some()
+    }
+
+    pub(crate) fn video_window(
+        &self,
+        parent: &Window,
+        surface: PlaybackSurface,
+    ) -> Option<AnyWindowHandle> {
+        self.detached_window()
+            .or_else(|| (surface != PlaybackSurface::Hidden).then(|| parent.window_handle()))
     }
 
     pub(crate) fn pip_output<'a>(&self, window: &'a Window) -> FrameOutput<'a> {
-        if self.pip.as_ref().is_some_and(|pip| {
-            matches!(pip.phase, PipPhase::Detached)
-                && AnyWindowHandle::from(pip.window) == window.window_handle()
-        }) {
+        if self.detached_window() == Some(window.window_handle()) {
             FrameOutput::Window(window)
         } else {
             FrameOutput::Preserve(window)
@@ -160,10 +195,21 @@ impl<T: PipSource> PlayerWindow<T> {
         self.pinned
     }
 
+    pub(crate) fn refresh(&self, cx: &mut Context<T>) {
+        if let Some(pip) = &self.pip {
+            let window = pip.window;
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, _, cx| cx.notify());
+            });
+        }
+    }
+
     pub(crate) fn leave(&self, cx: &mut Context<T>) {
         if let Some(handle) = self.pip.as_ref().map(|pip| pip.window) {
             cx.defer(move |cx| {
-                let _ = handle.update(cx, |view, window, cx| view.leave(window, cx));
+                let _ = handle.update(cx, |view, window, cx| {
+                    view.exit(PipExit::Return, window, cx)
+                });
             });
         }
     }
@@ -183,15 +229,14 @@ impl<T: PipSource> PlayerWindow<T> {
                 if view.pip_window().in_pip() || view.pip_fullscreen(window) {
                     return;
                 }
-                let opened = match view.pip_display_size(cx) {
-                    Some([width, height]) => {
-                        let height = (360. * height as f32 / width.max(1) as f32).clamp(140., 420.);
-                        let initial = size(px(360.), px(height));
-                        MiniPlayer::open(&source, window, initial, true, cx)
+                let opened = view
+                    .pip_display_size(cx)
+                    .and_then(Aspect::new)
+                    .ok_or_else(|| "画面尚未就绪，无法进入画中画。".into())
+                    .and_then(|aspect| {
+                        MiniPlayer::open(&source, window, aspect, true, cx)
                             .map_err(|error| format!("无法打开画中画。{error}"))
-                    }
-                    None => Err("画面尚未就绪，无法进入画中画。".into()),
-                };
+                    });
                 source.update(cx, |view, cx| {
                     let player_window = view.pip_window_mut();
                     player_window.notice = match opened {
@@ -200,7 +245,7 @@ impl<T: PipSource> PlayerWindow<T> {
                             #[cfg(windows)]
                             platform::desktop::minimize_without_activation(window);
                             #[cfg(target_os = "linux")]
-                            if !wayland(cx) {
+                            if !is_wayland(cx) {
                                 window.minimize_window();
                             }
                             None
@@ -240,7 +285,7 @@ impl<T: PipSource> PlayerWindow<T> {
     }
 
     pub(crate) fn parent_pin_label(&self, cx: &App) -> Option<&'static str> {
-        (!wayland(cx)).then_some(if self.pinned {
+        (!is_wayland(cx)).then_some(if self.pinned {
             "取消置顶"
         } else {
             "窗口置顶"
@@ -279,6 +324,7 @@ impl<T: PipSource> PlayerWindow<T> {
                             parent.update(cx, |_, window, cx| restore_window_opacity(window, cx));
                     });
                 }
+                view.finish_drag(cx);
                 view.remember(pip.phase, window, cx);
                 window.remove_window();
             });
@@ -292,18 +338,34 @@ struct Placement {
     rect: Bounds<Pixels>,
 }
 
-impl Global for Placement {}
+struct PipWindowState {
+    placement: Option<Placement>,
+    zoom: PipZoom,
+}
+
+impl Default for PipWindowState {
+    fn default() -> Self {
+        Self {
+            placement: None,
+            zoom: PipZoom::load(),
+        }
+    }
+}
+
+impl Global for PipWindowState {}
 
 #[derive(Clone, Copy)]
 enum Gesture {
+    Press,
     Move,
-    Resize,
+    Resize(ResizeGrip),
 }
 
 struct Drag {
     gesture: Gesture,
     start: Point<Pixels>,
     rect: Bounds<Pixels>,
+    initial_zoom: PipZoom,
 }
 
 struct Overlay {
@@ -315,27 +377,36 @@ struct MiniPlayer<T: PipSource> {
     source: WeakEntity<T>,
     parent: AnyWindowHandle,
     display: DisplayId,
+    aspect: Aspect,
+    zoom: PipZoom,
     overlay: Option<Overlay>,
     drag: Option<Drag>,
     pinned: bool,
     locked: bool,
     hovered: bool,
+    keyboard_reveal: bool,
+    timeline_hovered: bool,
+    scrubbing: bool,
+    timeline: Entity<SliderState>,
+    timeline_focus: FocusHandle,
     focus: FocusHandle,
     notice: Option<String>,
     _source: Subscription,
-    _input: [Subscription; 2],
+    _input: [Subscription; 3],
 }
 
 impl<T: PipSource> MiniPlayer<T> {
     fn open(
         source: &Entity<T>,
         window: &Window,
-        initial: Size<Pixels>,
+        aspect: Aspect,
         pinned: bool,
         cx: &mut App,
     ) -> Result<PipSession<T>, String> {
-        let saved = cx.try_global::<Placement>().copied();
-        let wayland = wayland(cx);
+        let state = cx.default_global::<PipWindowState>();
+        let saved = state.placement;
+        let zoom = state.zoom;
+        let wayland = is_wayland(cx);
         let display = saved
             .filter(|_| !wayland)
             .and_then(|saved| {
@@ -362,14 +433,10 @@ impl<T: PipSource> MiniPlayer<T> {
         let previous = saved
             .filter(|saved| saved.display == display.id())
             .map(|saved| saved.rect);
-        let rect = fit(
-            previous.unwrap_or_else(|| initial_rect(initial, area)),
-            area,
-        );
+        let rect = aspect.place(previous, area, zoom);
         let parent = window.window_handle();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(rect)),
-            window_min_size: Some(MIN_SIZE),
             display_id: Some(display.id()),
             app_id: Some("giligili-pip".into()),
             titlebar: Some(TitlebarOptions {
@@ -379,6 +446,8 @@ impl<T: PipSource> MiniPlayer<T> {
             }),
             window_decorations: Some(WindowDecorations::Client),
             is_minimizable: false,
+            is_resizable: false,
+            app_owns_titlebar_drag: true,
             show: !cfg!(target_os = "macos"),
             ..Default::default()
         };
@@ -414,12 +483,27 @@ impl<T: PipSource> MiniPlayer<T> {
             options
         };
         cx.open_window(options, |window, cx| {
+            #[cfg(target_os = "macos")]
+            window.set_native_titlebar_visibility(false);
             let view = cx.new(|cx: &mut Context<Self>| {
                 let watch = cx.observe(source, |_, _, cx| cx.notify());
                 let focus = cx.focus_handle().tab_stop(true);
                 window.focus(&focus, cx);
+                let timeline = cx.new(|_| SliderState::new().max(1.).step(0.01));
+                let timeline_focus = cx.focus_handle().tab_stop(true);
                 let input = [
-                    cx.on_blur(&focus, window, |view, _, cx| view.player_focus_lost(cx)),
+                    cx.subscribe_in(&timeline, window, |view, _, event: &SliderEvent, _, cx| {
+                        match event {
+                            SliderEvent::Change(_) => view.scrubbing = true,
+                            SliderEvent::Release(SliderValue::Single(value)) => {
+                                view.scrubbing = false;
+                                view.action(PipAction::Seek(*value), cx);
+                            }
+                            _ => {}
+                        }
+                        cx.notify();
+                    }),
+                    cx.on_focus_out(&focus, window, |view, _, _, cx| view.player_focus_lost(cx)),
                     cx.observe_window_activation(window, |view, window, cx| {
                         if window.is_window_active() {
                             let _ = view
@@ -434,6 +518,8 @@ impl<T: PipSource> MiniPlayer<T> {
                     source: source.downgrade(),
                     parent,
                     display: display.id(),
+                    aspect,
+                    zoom,
                     overlay: overlay.then_some(Overlay {
                         rect,
                         input_region: None,
@@ -442,6 +528,11 @@ impl<T: PipSource> MiniPlayer<T> {
                     pinned: overlay,
                     locked: false,
                     hovered: false,
+                    keyboard_reveal: false,
+                    timeline_hovered: false,
+                    scrubbing: false,
+                    timeline,
+                    timeline_focus,
                     focus,
                     notice: None,
                     _source: watch,
@@ -450,7 +541,9 @@ impl<T: PipSource> MiniPlayer<T> {
             });
             let close = view.downgrade();
             window.on_window_should_close(cx, move |window, cx| {
-                close.update(cx, |view, cx| view.leave(window, cx)).is_err()
+                close
+                    .update(cx, |view, cx| view.exit(PipExit::Close, window, cx))
+                    .is_err()
             });
             if !wayland {
                 let view = view.downgrade();
@@ -492,15 +585,15 @@ impl<T: PipSource> MiniPlayer<T> {
                     .display(cx)
                     .map_or(self.display, |display| display.id());
                 if self.overlay.is_none()
-                    && wayland(cx)
-                    && let Some(saved) = cx.try_global::<Placement>()
+                    && is_wayland(cx)
+                    && let Some(saved) = cx.global::<PipWindowState>().placement
                 {
                     rect.origin = saved.rect.origin;
                 }
                 Placement { display, rect }
             }
         };
-        cx.set_global(placement);
+        cx.global_mut::<PipWindowState>().placement = Some(placement);
     }
 
     #[cfg(target_os = "macos")]
@@ -545,6 +638,7 @@ impl<T: PipSource> MiniPlayer<T> {
                         {
                             pip.phase = PipPhase::Detached;
                             hide_after_transition(window, cx);
+                            view.pip_changed(window, cx);
                             cx.notify();
                         }
                     });
@@ -554,7 +648,7 @@ impl<T: PipSource> MiniPlayer<T> {
         .detach();
     }
 
-    fn leave(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn exit(&mut self, exit: PipExit, window: &mut Window, cx: &mut Context<Self>) {
         let closing = window.window_handle();
         let Ok(Some(phase)) = self.source.update(cx, |view, cx| {
             let player = view.pip_window_mut();
@@ -571,17 +665,28 @@ impl<T: PipSource> MiniPlayer<T> {
             window.remove_window();
             return;
         };
+        self.finish_drag(cx);
         self.remember(phase, window, cx);
+        if matches!(exit, PipExit::Close) {
+            self.action(PipAction::Pause, cx);
+        }
         let parent = self.parent;
         let source = self.source.clone();
         cx.defer(move |cx| {
             let transitioning = parent
                 .update(cx, |_, window, cx| {
-                    if let Some(view) = source.upgrade() {
-                        let view = view.read(cx);
-                        view.pip_changed(window, cx);
+                    if let Some(entity) = source.upgrade() {
+                        entity.update(cx, |view, cx| view.pip_changed(window, cx));
+                        let view = entity.read(cx);
                         #[cfg(target_os = "macos")]
                         if view.pip_window().in_pip() {
+                            return false;
+                        }
+                        if matches!(exit, PipExit::Close) {
+                            #[cfg(target_os = "macos")]
+                            if matches!(phase, PipPhase::Opening(_)) {
+                                hide_after_transition(window, cx);
+                            }
                             return false;
                         }
                         if view.playback_page_visible() {
@@ -643,6 +748,10 @@ impl<T: PipSource> MiniPlayer<T> {
     }
 
     fn player_focus_lost(&mut self, cx: &mut Context<Self>) {
+        self.finish_drag(cx);
+        self.scrubbing = false;
+        self.keyboard_reveal = false;
+        cx.notify();
         let _ = self.source.update(cx, |source, cx| {
             if source.pip_window().in_pip() {
                 source.pip_keys().clear();
@@ -658,6 +767,7 @@ impl<T: PipSource> MiniPlayer<T> {
     fn toggle_control_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.locked = !self.locked;
         if self.locked {
+            self.scrubbing = false;
             self.cancel_player_input(cx);
         }
         window.focus(&self.focus, cx);
@@ -666,11 +776,27 @@ impl<T: PipSource> MiniPlayer<T> {
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if dismiss_key(&event.keystroke) {
-            self.leave(window, cx);
+            self.exit(PipExit::Return, window, cx);
             cx.stop_propagation();
             return;
         }
-        let Some(shortcut) = ShortcutBindings::resolve(&event.keystroke, cx) else {
+        let key = &event.keystroke;
+        if key.key == "tab"
+            && !self.hovered
+            && self.focus.is_focused(window)
+            && !self.keyboard_reveal
+            && !key.modifiers.control
+            && !key.modifiers.alt
+            && !key.modifiers.platform
+        {
+            self.keyboard_reveal = true;
+            focus_revealed_controls(key.modifiers.shift, window, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+        let Some(shortcut) = ShortcutBindings::resolve(key, cx) else {
             return;
         };
         let accepted = self.source.update(cx, |view, cx| {
@@ -682,7 +808,7 @@ impl<T: PipSource> MiniPlayer<T> {
         }
         match shortcut {
             Shortcut::Pip => {
-                self.leave(window, cx);
+                self.exit(PipExit::Return, window, cx);
             }
             Shortcut::Lock => self.toggle_control_lock(window, cx),
             _ if self.locked => return,
@@ -705,7 +831,7 @@ impl<T: PipSource> MiniPlayer<T> {
                         {
                             return;
                         }
-                        self.leave(window, cx);
+                        self.exit(PipExit::Return, window, cx);
                         let parent = self.parent;
                         let source = self.source.clone();
                         let event = event.clone();
@@ -727,14 +853,15 @@ impl<T: PipSource> MiniPlayer<T> {
 
     fn toggle_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pinned = !self.pinned;
-        if wayland(cx) {
+        if is_wayland(cx) {
+            self.finish_drag(cx);
             self.remember(PipPhase::Detached, window, cx);
-            let initial = cx.global::<Placement>().rect.size;
             self.notice = match self.parent.update(cx, |_, parent, cx| {
                 let source = self.source.upgrade().ok_or("播放器已关闭。")?;
-                let pip = Self::open(&source, parent, initial, pinned, cx)?;
+                let pip = Self::open(&source, parent, self.aspect, pinned, cx)?;
                 source.update(cx, |view, cx| {
                     view.pip_window_mut().pip = Some(pip);
+                    view.pip_changed(parent, cx);
                     cx.notify();
                 });
                 Ok::<_, String>(())
@@ -759,100 +886,164 @@ impl<T: PipSource> MiniPlayer<T> {
         cx.notify();
     }
 
-    fn action_button(
-        cx: &Context<Self>,
-        id: &'static str,
-        icon: IconName,
-        label: &'static str,
-        selected: bool,
-        action: PipAction,
-    ) -> Button {
-        Self::control(cx, id, icon, label, selected).on_click(cx.listener(move |view, _, _, cx| {
-            let _ = view.parent.update(cx, |_, window, cx| {
-                let _ = view
-                    .source
-                    .update(cx, |source, cx| source.pip_action(action, window, cx));
-            });
-        }))
+    fn action(&self, action: PipAction, cx: &mut Context<Self>) {
+        let _ = self.parent.update(cx, |_, window, cx| {
+            let _ = self
+                .source
+                .update(cx, |source, cx| source.pip_action(action, window, cx));
+        });
     }
 
-    fn control(
-        cx: &App,
-        id: &'static str,
-        icon: IconName,
-        label: &'static str,
-        selected: bool,
-    ) -> Button {
-        ui::player::icon_button(id, "play", label, cx)
-            .icon(icon)
-            .toggled(selected)
-            .when(selected, |button| {
-                button.text_color(rgb(Palette::DARK.accent))
-            })
-    }
-
-    fn gesture(&mut self, event: &gpui_kit::MouseDownEvent, gesture: Gesture, window: &Window) {
-        if let Some(overlay) = &self.overlay {
-            self.drag = Some(Drag {
-                gesture,
-                start: event.position,
-                rect: overlay.rect,
-            });
-        } else {
-            match gesture {
-                Gesture::Move => window.start_window_move(),
-                Gesture::Resize if cfg!(target_os = "macos") => {
-                    let rect = window.inner_window_bounds().get_bounds();
-                    self.drag = Some(Drag {
-                        gesture,
-                        start: rect.origin + event.position,
-                        rect,
-                    });
-                }
-                Gesture::Resize => window.start_window_resize(ResizeEdge::BottomRight),
-            }
-        }
-    }
-
-    fn drag(
+    fn start_drag(
         &mut self,
-        event: &gpui_kit::MouseMoveEvent,
+        position: Point<Pixels>,
+        gesture: Gesture,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        window.focus(&self.focus, cx);
+        self.finish_drag(cx);
+        let rect = self.drag_bounds(window, cx);
+        self.drag = Some(Drag {
+            gesture,
+            start: self.drag_position(position, rect, cx),
+            rect,
+            initial_zoom: self.zoom,
+        });
+        cx.stop_propagation();
+    }
+
+    fn drag_bounds(&self, window: &Window, cx: &App) -> Bounds<Pixels> {
+        if let Some(overlay) = &self.overlay {
+            overlay.rect
+        } else if is_wayland(cx) {
+            Bounds::new(Point::default(), window.viewport_size())
+        } else {
+            pip_bounds(window)
+        }
+    }
+
+    fn drag_position(
+        &self,
+        position: Point<Pixels>,
+        rect: Bounds<Pixels>,
+        cx: &App,
+    ) -> Point<Pixels> {
+        if is_wayland(cx) {
+            position
+        } else {
+            position + rect.origin
+        }
+    }
+
+    fn work_area(&self, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+        if self.overlay.is_some() {
+            Some(Bounds::new(Point::default(), window.viewport_size()))
+        } else if is_wayland(cx) {
+            window
+                .display(cx)
+                .map(|display| Bounds::new(Point::default(), display.visible_bounds().size))
+        } else {
+            pip_work_area(window, cx)
+        }
+    }
+
+    fn apply_bounds(&mut self, rect: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(overlay) = &mut self.overlay {
+            overlay.rect = rect;
+            cx.notify();
+        } else {
+            set_pip_bounds(window, rect, cx);
+        }
+    }
+
+    fn drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !event.dragging() {
-            self.drag = None;
+            self.finish_drag(cx);
             return;
         }
-        let Some(drag) = &self.drag else { return };
-        let Some(overlay) = &mut self.overlay else {
-            let bounds = window.inner_window_bounds().get_bounds();
-            let delta = bounds.origin + event.position - drag.start;
-            let target = size(
-                drag.rect.size.width + delta.x,
-                drag.rect.size.height + delta.y,
-            )
-            .max(&MIN_SIZE);
-            if bounds.size != target {
-                window.resize(target);
+        let bounds = self.drag_bounds(window, cx);
+        let position = self.drag_position(event.position, bounds, cx);
+        let Some(drag) = &mut self.drag else { return };
+        let delta = position - drag.start;
+        if matches!(drag.gesture, Gesture::Press) {
+            if delta.x.abs().max(delta.y.abs()) < DRAG_THRESHOLD {
+                return;
             }
+            if is_wayland(cx) && self.overlay.is_none() {
+                self.drag = None;
+                window.start_window_move();
+                return;
+            }
+            drag.gesture = Gesture::Move;
+        }
+        let gesture = drag.gesture;
+        let mut target = drag.rect;
+        let Some(area) = self.work_area(window, cx) else {
             return;
         };
-        let delta = event.position - drag.start;
-        let mut rect = drag.rect;
-        match drag.gesture {
-            Gesture::Move => rect.origin += delta,
-            Gesture::Resize => {
-                rect.size.width += delta.x;
-                rect.size.height += delta.y;
-                rect.size = rect.size.min(&size(
-                    window.viewport_size().width - rect.origin.x,
-                    window.viewport_size().height - rect.origin.y,
-                ));
+        match gesture {
+            Gesture::Press => return,
+            Gesture::Move => {
+                target.origin += delta;
+                target = snap(target, area);
+                if self.overlay.is_some() {
+                    target = keep_inside(target, area);
+                }
+            }
+            Gesture::Resize(grip) => {
+                target = grip.resize(target, delta, area, self.aspect);
+                if target.size != bounds.size {
+                    self.zoom = self.aspect.zoom_for(target.size.width, area.size);
+                }
             }
         }
-        overlay.rect = fit(rect, Bounds::new(Point::default(), window.viewport_size()));
-        cx.notify();
+        if target != bounds {
+            self.apply_bounds(target, window, cx);
+        }
+    }
+
+    fn finish_drag(&mut self, cx: &mut App) -> Option<Drag> {
+        let drag = self.drag.take()?;
+        if matches!(drag.gesture, Gesture::Resize(_)) && self.zoom != drag.initial_zoom {
+            cx.global_mut::<PipWindowState>().zoom = self.zoom;
+            if let Err(error) = self.zoom.save() {
+                eprintln!("无法保存画中画窗口尺寸（{:?}）。", error.kind());
+            }
+        }
+        Some(drag)
+    }
+
+    fn end_drag(&mut self, event: &MouseUpEvent, window: &Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.finish_drag(cx) else {
+            return;
+        };
+        let bounds = self.drag_bounds(window, cx);
+        let position = self.drag_position(event.position, bounds, cx);
+        let delta = position - drag.start;
+        if !self.locked
+            && matches!(drag.gesture, Gesture::Press)
+            && delta.x.abs().max(delta.y.abs()) < DRAG_THRESHOLD
+        {
+            self.action(PipAction::PlayPause, cx);
+        }
+    }
+
+    fn resize_grip(grip: ResizeGrip, viewport: Size<Pixels>, cx: &Context<Self>) -> Div {
+        let bounds = grip.hitbox(viewport);
+        div()
+            .absolute()
+            .left(bounds.origin.x)
+            .top(bounds.origin.y)
+            .w(bounds.size.width)
+            .h(bounds.size.height)
+            .cursor(grip.cursor())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, event: &MouseDownEvent, window, cx| {
+                    view.start_drag(event.position, Gesture::Resize(grip), window, cx);
+                }),
+            )
     }
 }
 
@@ -862,8 +1053,29 @@ impl<T: PipSource> Render for MiniPlayer<T> {
         if viewport.width <= Pixels::ZERO || viewport.height <= Pixels::ZERO {
             return div().into_any_element();
         }
+        let Some(source) = self.source.upgrade() else {
+            window.remove_window();
+            return div().into_any_element();
+        };
+        if let Some(aspect) = source.read(cx).pip_display_size(cx).and_then(Aspect::new)
+            && aspect != self.aspect
+            && let Some(area) = self.work_area(window, cx)
+        {
+            self.finish_drag(cx);
+            self.aspect = aspect;
+            let current = self.drag_bounds(window, cx);
+            let resized = aspect.place(Some(current), area, self.zoom);
+            self.apply_bounds(resized, window, cx);
+        }
         let rect = if let Some(overlay) = &mut self.overlay {
-            let rect = fit(overlay.rect, Bounds::new(Point::default(), viewport));
+            let area = Bounds::new(Point::default(), viewport);
+            let rect = if overlay.rect.size.width > viewport.width
+                || overlay.rect.size.height > viewport.height
+            {
+                self.aspect.place(Some(overlay.rect), area, self.zoom)
+            } else {
+                keep_inside(overlay.rect, area)
+            };
             overlay.rect = rect;
             if overlay.input_region != Some(rect) {
                 window.set_input_region(Some(&[rect]));
@@ -875,36 +1087,132 @@ impl<T: PipSource> Render for MiniPlayer<T> {
         };
         let palette = Palette::current(window, cx).player();
         let available = [f32::from(rect.size.width), f32::from(rect.size.height)];
-        let Some(source) = self.source.upgrade() else {
-            window.remove_window();
-            return div().into_any_element();
-        };
-        let PipContent { stage, controls } = source.read(cx).pip_content(available, window, cx);
-        let (playback, danmaku) = match controls {
-            PipControls::Video { paused } => (
-                Some(if paused {
-                    PipPlayback::Paused
-                } else {
-                    PipPlayback::Playing
-                }),
-                None,
-            ),
-            PipControls::Live { playback, danmaku } => (playback, Some(danmaku)),
-        };
+        let picture = self.aspect.picture_size(rect.size, window.scale_factor());
+        let mut content = source.read(cx).pip_content(
+            [f32::from(picture.width), f32::from(picture.height)],
+            window,
+            cx,
+        );
+        let descendant_focused =
+            self.focus.contains_focused(window, cx) && !self.focus.is_focused(window);
+        if descendant_focused {
+            self.keyboard_reveal = false;
+        }
         let show_tools = self.hovered
-            || self.focus.contains_focused(window, cx) && !self.focus.is_focused(window)
-            || matches!(playback, Some(PipPlayback::Notice));
-        let control_group = || {
-            div()
-                .absolute()
-                .flex()
-                .items_center()
-                .gap_0p5()
-                .p_0p5()
-                .rounded_md()
-                .bg(rgba(ui::theme::player::OVERLAY))
-                .when(!show_tools, |controls| controls.opacity(0.))
-        };
+            || self.scrubbing && !self.locked
+            || window.is_window_active() && (self.keyboard_reveal || descendant_focused);
+        let presence = Presence::new("pip-tools", show_tools)
+            .transition(Transition::new(if show_tools {
+                Duration::ZERO
+            } else {
+                FADE_DURATION
+            }))
+            .sample(window, cx);
+        if presence.should_render() && !show_tools && !window.is_window_active() {
+            window.request_animation_frame_while_inactive();
+        }
+        let controls = presence
+            .should_render()
+            .then(|| self.controls(&content, presence.progress, show_tools, cx));
+        let timeline = content
+            .timeline
+            .take()
+            .filter(|_| !self.locked)
+            .map(|timeline| {
+                self.timeline(
+                    timeline,
+                    show_tools,
+                    0.54 + 0.46 * presence.progress,
+                    window,
+                    cx,
+                )
+            });
+        let view = cx.weak_entity();
+        let input = canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                let moving = view.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = moving.update(cx, |view, cx| view.drag(event, window, cx));
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        let _ = view.update(cx, |view, cx| view.end_drag(event, window, cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full();
+        let canvas = div()
+            .absolute()
+            .left(rect.origin.x)
+            .top(rect.origin.y)
+            .w(rect.size.width)
+            .h(rect.size.height)
+            .overflow_hidden()
+            .bg(rgb(ui::theme::player::CANVAS))
+            .text_color(rgb(palette.ink))
+            .id("pip-canvas")
+            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
+                if view.hovered != *hovered {
+                    view.hovered = *hovered;
+                    if !*hovered {
+                        view.timeline_hovered = false;
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_scroll(cx.listener(move |view, event, _, cx| {
+                if !view.locked
+                    && let Some(ScrollAction::Volume(delta)) =
+                        ScrollAction::from_event(event, true, available)
+                {
+                    view.action(PipAction::VolumeStep(delta), cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|view, event: &MouseDownEvent, window, cx| {
+                            view.start_drag(event.position, Gesture::Press, window, cx);
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(picture.width)
+                            .h(picture.height)
+                            .child(content.stage),
+                    ),
+            )
+            .children(
+                ResizeGrip::CORNERS
+                    .into_iter()
+                    .chain(ResizeGrip::EDGES)
+                    .map(|grip| Self::resize_grip(grip, rect.size, cx)),
+            )
+            .children(controls)
+            .children(timeline)
+            .children(self.notice.clone().map(|notice| {
+                div()
+                    .absolute()
+                    .top(px(43.))
+                    .left_2()
+                    .px_2()
+                    .text_sm()
+                    .bg(rgb(palette.surface))
+                    .child(notice)
+            }));
         let content = div()
             .size_full()
             .relative()
@@ -919,244 +1227,8 @@ impl<T: PipSource> Render for MiniPlayer<T> {
                     cx.stop_propagation();
                 }
             }))
-            .on_mouse_move(cx.listener(|view, event, window, cx| view.drag(event, window, cx)))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|view, _, _, _| view.drag = None),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|view, _, _, _| view.drag = None),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(rect.origin.x)
-                    .top(rect.origin.y)
-                    .w(rect.size.width)
-                    .h(rect.size.height)
-                    .overflow_hidden()
-                    .bg(rgb(ui::theme::player::CANVAS))
-                    .text_color(rgb(palette.ink))
-                    .id("pip-canvas")
-                    .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
-                        if view.hovered != *hovered {
-                            view.hovered = *hovered;
-                            cx.notify();
-                        }
-                    }))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|view, event, window, cx| {
-                                    window.focus(&view.focus, cx);
-                                    view.gesture(event, Gesture::Move, window);
-                                }),
-                            )
-                            .on_scroll(cx.listener(move |view, event, _, cx| {
-                                if !view.locked
-                                    && matches!(
-                                        view.parent.update(cx, |_, window, cx| {
-                                            view.source.update(cx, |source, cx| {
-                                                source.pip_scroll(event, available, window, cx)
-                                            })
-                                        }),
-                                        Ok(Ok(true))
-                                    )
-                                {
-                                    cx.stop_propagation();
-                                }
-                            }))
-                            .child(stage)
-                            .children(self.notice.clone().map(|notice| {
-                                div()
-                                    .absolute()
-                                    .top_1()
-                                    .px_2()
-                                    .text_sm()
-                                    .bg(rgb(palette.surface))
-                                    .child(notice)
-                            })),
-                    )
-                    .child(
-                        control_group()
-                            .top_2()
-                            .right_2()
-                            .when(!self.locked, |group| {
-                                group.child(
-                                    Self::control(
-                                        cx,
-                                        "pin-pip",
-                                        if self.pinned {
-                                            IconName::PinOff
-                                        } else {
-                                            IconName::Pin
-                                        },
-                                        if self.pinned {
-                                            "取消置顶"
-                                        } else {
-                                            "置顶"
-                                        },
-                                        self.pinned,
-                                    )
-                                    .on_click(cx.listener(
-                                        |view, _, window, cx| {
-                                            view.toggle_pin(window, cx);
-                                        },
-                                    )),
-                                )
-                            })
-                            .child(
-                                Self::control(
-                                    cx,
-                                    "pip-lock",
-                                    if self.locked {
-                                        IconName::LockOpen
-                                    } else {
-                                        IconName::Lock
-                                    },
-                                    if self.locked { "解锁" } else { "锁定" },
-                                    self.locked,
-                                )
-                                .on_click(cx.listener(
-                                    |view, _, window, cx| {
-                                        view.toggle_control_lock(window, cx);
-                                    },
-                                )),
-                            )
-                            .child(
-                                Self::control(
-                                    cx,
-                                    "close-pip",
-                                    IconName::ExternalLink,
-                                    "返回主窗口",
-                                    false,
-                                )
-                                .on_click(
-                                    cx.listener(|view, _, window, cx| view.leave(window, cx)),
-                                ),
-                            ),
-                    )
-                    .when(
-                        !self.locked && (playback.is_some() || danmaku.is_some()),
-                        |window| {
-                            window.child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .right_0()
-                                    .bottom_2()
-                                    .flex()
-                                    .justify_center()
-                                    .child(
-                                        control_group()
-                                            .relative()
-                                            .children(playback.map(|playback| {
-                                                let (id, icon, label, action) = match playback {
-                                                    PipPlayback::Playing => (
-                                                        "pip-play",
-                                                        IconName::Pause,
-                                                        "暂停",
-                                                        PipAction::PlayPause,
-                                                    ),
-                                                    PipPlayback::Paused => (
-                                                        "pip-play",
-                                                        IconName::Play,
-                                                        "播放",
-                                                        PipAction::PlayPause,
-                                                    ),
-                                                    PipPlayback::Notice => (
-                                                        "pip-dismiss-notice",
-                                                        IconName::X,
-                                                        "关闭提示",
-                                                        PipAction::Dismiss,
-                                                    ),
-                                                };
-                                                Self::action_button(
-                                                    cx, id, icon, label, false, action,
-                                                )
-                                            }))
-                                            .children(danmaku.map(|_| {
-                                                Self::action_button(
-                                                    cx,
-                                                    "pip-refresh",
-                                                    IconName::RefreshCw,
-                                                    "刷新",
-                                                    false,
-                                                    PipAction::Refresh,
-                                                )
-                                            }))
-                                            .children(danmaku.map(|enabled| {
-                                                Self::action_button(
-                                                    cx,
-                                                    "pip-danmaku",
-                                                    IconName::MessageSquare,
-                                                    "弹幕",
-                                                    enabled,
-                                                    PipAction::ToggleDanmaku,
-                                                )
-                                            })),
-                                    ),
-                            )
-                        },
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .right_1()
-                            .bottom_1()
-                            .size(px(24.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor(CursorStyle::ResizeUpDown)
-                            .text_color(rgb(palette.ink))
-                            .rounded_sm()
-                            .bg(rgba(ui::theme::player::OVERLAY))
-                            .when(!show_tools, |grip| grip.opacity(0.))
-                            .child(
-                                gpui_kit::component::Icon::new(IconName::Maximize2).size(px(14.)),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|view, event, window, cx| {
-                                    window.focus(&view.focus, cx);
-                                    view.gesture(event, Gesture::Resize, window);
-                                    cx.stop_propagation();
-                                }),
-                            ),
-                    ),
-            );
+            .child(canvas)
+            .child(input);
         ui::theme::PlayerTheme::scope(content, cx)
     }
-}
-
-fn fit(mut rect: Bounds<Pixels>, area: Bounds<Pixels>) -> Bounds<Pixels> {
-    rect.size = rect.size.max(&MIN_SIZE).min(&area.size);
-    rect.origin = rect.origin.max(&area.origin).min(&point(
-        area.right() - rect.size.width,
-        area.bottom() - rect.size.height,
-    ));
-    rect
-}
-
-fn initial_rect(size: Size<Pixels>, area: Bounds<Pixels>) -> Bounds<Pixels> {
-    Bounds::new(
-        point(
-            area.right() - size.width - MARGIN,
-            area.bottom() - size.height - MARGIN,
-        ),
-        size,
-    )
-}
-
-fn wayland(cx: &App) -> bool {
-    cfg!(target_os = "linux") && cx.compositor_name() == "Wayland"
 }

@@ -138,14 +138,7 @@ impl ProgressViews {
             0.
         };
         self.watched.update(cx, |layer, cx| {
-            layer.sync(
-                &detail.timeline,
-                detail.watched_ranges(cx),
-                duration,
-                self.accent,
-                seconds_per_pixel,
-                cx,
-            );
+            layer.sync(detail, window, duration, self.accent, seconds_per_pixel, cx);
         });
     }
 
@@ -420,47 +413,30 @@ impl DetailView {
             || !matches!(&self.playback, Playback::Active { status, progress: Progress::Following, .. } if status.phase == super::Phase::Playing);
         let scale = window.scale_factor();
         let accent = self.palette.player().accent;
-        if self.is_player_fullscreen(window) {
-            let width = f32::from(window.viewport_size().width);
-            let bars = self.fullscreen_controls_shown(window, cx);
-            let style = self.options.progress_style;
-            let meter = !bars && style != ProgressStyle::Hidden && sample.duration > 0.;
-            self.fullscreen_controls.update(cx, |controls, cx| {
-                controls
-                    .progress
-                    .sync(sample, bars, bars && force, accent, window, cx);
-                controls.progress.sync_watched(self, window, cx);
-            });
-            self.progress_meter.update(cx, |meter_view, cx| {
-                let moved = meter_view.paint.update(
-                    sample.fraction(),
-                    width * scale,
-                    meter,
-                    meter && force,
-                );
-                if moved || meter_view.style != style {
-                    meter_view.style = style;
-                    cx.notify();
-                }
-            });
+        let visible = self.controls_shown(window);
+        let style = self.options.progress_style;
+        let meter = !visible && style != ProgressStyle::Hidden && sample.duration > 0.;
+        let width = if self.is_player_fullscreen(window) {
+            f32::from(window.viewport_size().width)
         } else {
-            let visible = !matches!(&self.playback, Playback::Active { status, .. } if status.phase == super::Phase::Playing)
-                || sample.dragging
-                || window.is_window_active() && self.inline_player_hovered
-                || self.progress_focus.is_focused(window)
-                || window.last_input_was_keyboard() && self.focus.contains_focused(window, cx)
-                || self.control_menu.active().is_some()
-                || self.tools.panel_open();
-            self.inline_controls.update(cx, |controls, cx| {
-                controls
-                    .progress
-                    .sync(sample, visible, force, accent, window, cx);
-                controls.progress.sync_watched(self, window, cx);
-                if std::mem::replace(&mut controls.visible, visible) != visible {
-                    cx.notify();
-                }
-            });
-        }
+            self.controls.read(cx).width
+        };
+        self.controls.update(cx, |controls, cx| {
+            controls
+                .progress
+                .sync(sample, visible, force && visible, accent, window, cx);
+            controls.progress.sync_watched(self, window, cx);
+        });
+        self.progress_meter.update(cx, |meter_view, cx| {
+            let moved =
+                meter_view
+                    .paint
+                    .update(sample.fraction(), width * scale, meter, meter && force);
+            if moved || meter_view.style != style {
+                meter_view.style = style;
+                cx.notify();
+            }
+        });
     }
 }
 

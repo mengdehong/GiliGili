@@ -2,12 +2,53 @@ use std::cell::RefCell;
 
 use app_core::timeline::{Heatmap, TimeRange};
 use gpui_kit::{
-    Bounds, ContentMask, Path, PathBuilder, Pixels, Point, Rgba, Window, fill, point, px, size,
-    white,
+    Background, Bounds, ContentMask, Hsla, Path, PathBuilder, Pixels, Point, Rgba, Window, fill,
+    linear_color_stop, linear_gradient, point, px, size, white,
 };
 
 const OUTLINE_WIDTH: Pixels = px(1.);
 const WAVE_FLOOR: Pixels = px(2.);
+
+#[derive(Clone, Copy)]
+pub(super) enum Finish {
+    Standard,
+    Dock,
+}
+
+impl Finish {
+    fn wave(self) -> (f32, f32) {
+        match self {
+            Self::Standard => (0.10, 0.25),
+            Self::Dock => (0.08, 0.18),
+        }
+    }
+
+    fn watched(self) -> (f32, f32) {
+        match self {
+            Self::Standard => (0.24, 0.85),
+            Self::Dock => (0.18, 0.62),
+        }
+    }
+
+    fn flat(self) -> f32 {
+        match self {
+            Self::Standard => 0.08,
+            Self::Dock => 0.06,
+        }
+    }
+
+    fn fill(self, color: impl Into<Hsla>) -> Background {
+        let color = color.into();
+        match self {
+            Self::Standard => color.into(),
+            Self::Dock => linear_gradient(
+                180.,
+                linear_color_stop(color, 0.),
+                linear_color_stop(color.opacity(0.25), 1.),
+            ),
+        }
+    }
+}
 
 pub(super) struct HeatLayer {
     heat: Heatmap,
@@ -39,6 +80,7 @@ impl HeatLayer {
         duration: f64,
         watched: &[TimeRange],
         accent: Rgba,
+        finish: Finish,
         window: &mut Window,
     ) {
         let mut geometry = self.geometry.borrow_mut();
@@ -57,17 +99,19 @@ impl HeatLayer {
         };
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            window.paint_path(paths.fill.clone(), white().opacity(0.10));
-            window.paint_path(paths.outline.clone(), white().opacity(0.25));
+            let (fill, outline) = finish.wave();
+            window.paint_path(paths.fill.clone(), finish.fill(white().opacity(fill)));
+            window.paint_path(paths.outline.clone(), white().opacity(outline));
 
             paint_watched(
                 bounds,
                 duration,
                 watched,
                 accent,
+                finish,
                 window,
                 |_, fill, outline, window| {
-                    window.paint_path(paths.fill.clone(), fill);
+                    window.paint_path(paths.fill.clone(), finish.fill(fill));
                     window.paint_path(paths.outline.clone(), outline);
                 },
             );
@@ -80,15 +124,17 @@ pub(super) fn paint_flat(
     duration: f64,
     watched: &[TimeRange],
     accent: Rgba,
+    finish: Finish,
     window: &mut Window,
 ) {
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
-        window.paint_quad(fill(bounds, white().opacity(0.08)));
+        window.paint_quad(fill(bounds, white().opacity(finish.flat())));
         paint_watched(
             bounds,
             duration,
             watched,
             accent.opacity(0.75),
+            finish,
             window,
             |bounds, color, outline, window| {
                 window.paint_quad(fill(bounds, color));
@@ -106,11 +152,13 @@ fn paint_watched(
     duration: f64,
     watched: &[TimeRange],
     accent: Rgba,
+    finish: Finish,
     window: &mut Window,
     paint: impl Fn(Bounds<Pixels>, Rgba, Rgba, &mut Window),
 ) {
-    let fill = accent.opacity(0.24);
-    let outline = accent.opacity(0.85);
+    let (fill, outline) = finish.watched();
+    let fill = accent.opacity(fill);
+    let outline = accent.opacity(outline);
     for range in watched.iter().take_while(|range| range.start() < duration) {
         let start = time_x(bounds, duration, range.start());
         let end = time_x(bounds, duration, range.end().min(duration));

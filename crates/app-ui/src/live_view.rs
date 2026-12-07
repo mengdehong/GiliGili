@@ -319,8 +319,11 @@ impl LiveView {
         }
         if matches!(self.state, State::Idle) {
             self.load(window, cx);
-        } else if window.is_window_active() {
-            self.focus_player(window, cx);
+        } else {
+            self.sync_idle_sleep_inhibition(window, cx);
+            if window.is_window_active() {
+                self.focus_player(window, cx);
+            }
         }
     }
 
@@ -337,6 +340,7 @@ impl LiveView {
         );
         self.surface = PlaybackSurface::on_departure(presentation);
         if let Some(presentation) = presentation {
+            self.sync_idle_sleep_inhibition(window, cx);
             self.player_focus_lost();
             self.close_control_panel();
             self.hide_overlay(cx);
@@ -742,6 +746,7 @@ impl LiveView {
             cx,
             Self::media_command,
         );
+        let track_id = media_track.id();
         self.state = State::Active(Active {
             player,
             media_track,
@@ -754,9 +759,16 @@ impl LiveView {
                         view.update_playback(update, retry, window, cx)
                     });
                     if !matches!(advanced, Ok(true)) {
-                        break;
+                        return;
                     }
                 }
+                let _ = update_in_owner_window(&view, cx, |view, _, _| {
+                    if let State::Active(active) = &mut view.state
+                        && active.media_track.id() == track_id
+                    {
+                        active.media_track.release_idle_sleep_inhibition();
+                    }
+                });
             }),
         });
         self.start_messages(id, account, window, cx);
@@ -783,6 +795,15 @@ impl LiveView {
     fn menu_pip(&self, window: &Window, cx: &App) -> Option<bool> {
         self.player_window
             .menu_state(self.can_open_pip(window) && self.frame.read(cx).current.is_some())
+    }
+
+    fn sync_idle_sleep_inhibition(&mut self, window: &Window, cx: &App) {
+        if let State::Active(active) = &mut self.state {
+            let video_window = self.player_window.video_window(window, self.surface);
+            active
+                .media_track
+                .sync_idle_sleep_inhibition(&active.status, video_window, cx);
+        }
     }
 
     fn sync_pip_menu(&self, window: &Window, cx: &App) {
@@ -865,6 +886,7 @@ impl LiveView {
                 },
             );
             active.status = status;
+            self.sync_idle_sleep_inhibition(window, cx);
             self.sync_trace(window, cx);
         } else {
             active

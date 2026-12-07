@@ -649,6 +649,22 @@ impl DetailView {
                         ))
                     }),
             )
+            .when(
+                fullscreen && has_video && self.options.show_interactions,
+                |menu| {
+                    let dislike = self.fullscreen_dislike_button(cx);
+                    let subscription = self.collection_subscription(cx);
+                    menu.children((dislike.is_some() || subscription.is_some()).then(|| {
+                        group()
+                            .mt_1()
+                            .pt_1()
+                            .border_t_1()
+                            .border_color(rgb(self.palette.player().border))
+                            .children(dislike.map(|button| row(button, "thumbs-down", None)))
+                            .children(subscription.map(|button| row(button, "bookmark", None)))
+                    }))
+                },
+            )
             .when(can_list, |menu| {
                 menu.child(
                     group()

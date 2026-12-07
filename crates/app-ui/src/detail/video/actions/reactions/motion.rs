@@ -149,7 +149,7 @@ impl EffectFrame {
     }
 }
 
-pub(super) fn reaction_notice(message: String, opacity: f32) -> impl IntoElement {
+pub(super) fn reaction_notice(message: String, opacity: f32, offset: Pixels) -> impl IntoElement {
     canvas(
         move |trigger, window, cx| {
             let hint = div()
@@ -166,7 +166,7 @@ pub(super) fn reaction_notice(message: String, opacity: f32) -> impl IntoElement
                 .opacity(opacity);
             let mut popup = Positioner::side(trigger)
                 .placement(Placement::Top)
-                .offset(px(6.))
+                .offset(offset)
                 .child(hint)
                 .into_any_element();
             popup.layout_as_root(AvailableSpace::min_size(), window, cx);

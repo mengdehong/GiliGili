@@ -1,17 +1,19 @@
 pub(crate) mod export;
 
 use std::{
+    cell::Cell,
     num::{NonZeroU16, NonZeroU32},
     ops::Range,
+    rc::Rc,
     sync::{Arc, LazyLock},
 };
 
 use gpui_kit::{
-    AnyElement, App, Asset, Div, ElementId, FontFeatures, FontWeight, HighlightStyle, Hsla,
-    ImageSource, ListState, ObjectFit, Pixels, RenderImage, RenderOnce, ScrollEvent, ScrollHandle,
-    SharedString, Stateful, StyledText, Task, Window,
+    AnyElement, App, Asset, DispatchPhase, Div, ElementId, FontFeatures, FontWeight,
+    HighlightStyle, Hsla, ImageSource, ListState, ObjectFit, Pixels, RenderImage, RenderOnce,
+    ScrollEvent, ScrollHandle, SharedString, Stateful, StyledText, Task, Window,
     assets::IconName,
-    combine_highlights,
+    canvas, combine_highlights,
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
@@ -145,6 +147,48 @@ pub(crate) fn nested_vertical_scroll(content: Stateful<Div>) -> Stateful<Div> {
     content
         .overflow_y_scroll()
         .on_scroll(stop_vertical_scroll_propagation)
+}
+
+pub(crate) fn chain_vertical_scroll(
+    scroll: &ScrollHandle,
+    content: impl IntoElement,
+) -> Stateful<Div> {
+    let scroll = scroll.clone();
+    let previous = Rc::new(Cell::new(Pixels::ZERO));
+    div()
+        .id("nested-scroll-chain")
+        .relative()
+        .flex_none()
+        .child(content)
+        .child(
+            canvas(|_, _, _| {}, {
+                let scroll = scroll.clone();
+                let previous = previous.clone();
+                move |_, (), window, _| {
+                    let scroll = scroll.clone();
+                    let previous = previous.clone();
+                    window.on_mouse_event(move |_: &ScrollEvent, phase, _, _| {
+                        if phase == DispatchPhase::Capture {
+                            previous.set(scroll.offset().y);
+                        }
+                    });
+                }
+            })
+            .absolute()
+            .inset_0(),
+        )
+        .on_scroll(move |_, _, cx| {
+            let mut offset = scroll.offset();
+            let minimum = -scroll.max_offset().y;
+            let y = offset.y.clamp(minimum, Pixels::ZERO);
+            if y != offset.y {
+                offset.y = y;
+                scroll.set_offset(offset);
+            }
+            if y != previous.get().clamp(minimum, Pixels::ZERO) {
+                cx.stop_propagation();
+            }
+        })
 }
 
 #[track_caller]

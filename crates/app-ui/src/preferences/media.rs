@@ -190,8 +190,10 @@ pub struct MediaPrefs {
     pub audio_end: EndBehavior,
     pub window_audio: WindowAudio,
     pub home_mini_player: bool,
+    pub scroll_mini_player: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) mini_player_width: Option<MiniPlayerWidth>,
+    pub(crate) fullscreen_sidebar_width: FullscreenSidebarWidth,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -211,6 +213,49 @@ impl From<u16> for MiniPlayerWidth {
 
 impl From<MiniPlayerWidth> for u16 {
     fn from(width: MiniPlayerWidth) -> Self {
+        width.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(from = "u16", into = "u16")]
+pub(crate) struct FullscreenSidebarWidth(u16);
+
+impl FullscreenSidebarWidth {
+    pub(crate) const MIN: u16 = 320;
+    pub(crate) const MAX: u16 = 520;
+
+    fn limit(viewport: f32) -> f32 {
+        (viewport * 0.5).min(f32::from(Self::MAX))
+    }
+
+    pub(crate) fn fits(self, viewport: f32) -> f32 {
+        f32::from(self.0).min(Self::limit(viewport))
+    }
+
+    pub(crate) fn can_resize(viewport: f32) -> bool {
+        Self::limit(viewport).floor() > f32::from(Self::MIN)
+    }
+
+    pub(crate) fn dragged(width: f32, viewport: f32) -> Self {
+        Self::from(width.round().min(Self::limit(viewport).floor()) as u16)
+    }
+}
+
+impl Default for FullscreenSidebarWidth {
+    fn default() -> Self {
+        Self(360)
+    }
+}
+
+impl From<u16> for FullscreenSidebarWidth {
+    fn from(width: u16) -> Self {
+        Self(width.clamp(Self::MIN, Self::MAX))
+    }
+}
+
+impl From<FullscreenSidebarWidth> for u16 {
+    fn from(width: FullscreenSidebarWidth) -> Self {
         width.0
     }
 }
@@ -260,6 +305,7 @@ pub(crate) enum MediaChange {
     PreferredCdn(CdnKind, Option<String>),
     LiveDisplay(LiveDisplay),
     AudioEnd(EndBehavior),
+    FullscreenSidebarWidth(FullscreenSidebarWidth),
 }
 
 impl MediaChange {
@@ -269,6 +315,7 @@ impl MediaChange {
             Self::PreferredCdn(kind, host) => kind.set_preferred(prefs, host.clone()),
             Self::LiveDisplay(display) => prefs.live_display = *display,
             Self::AudioEnd(behavior) => prefs.audio_end = *behavior,
+            Self::FullscreenSidebarWidth(width) => prefs.fullscreen_sidebar_width = *width,
         }
     }
 }
@@ -293,7 +340,9 @@ impl Default for MediaPrefs {
             audio_end: EndBehavior::Advance,
             window_audio: WindowAudio::default(),
             home_mini_player: false,
+            scroll_mini_player: true,
             mini_player_width: None,
+            fullscreen_sidebar_width: FullscreenSidebarWidth::default(),
         }
     }
 }
@@ -421,9 +470,25 @@ impl SuperChatDisplay {
 #[cfg(test)]
 mod tests {
     use super::{
-        AudioQuality, AudioQualityPreference, CdnKind, LiveQuality,
+        AudioQuality, AudioQualityPreference, CdnKind, FullscreenSidebarWidth, LiveQuality,
         LiveQualityPreference, MediaChange, MediaPrefs, MiniPlayerWidth,
     };
+
+    #[test]
+    fn fullscreen_sidebar_width_persists_without_overwriting_the_narrow_viewport_cap() {
+        let defaults: MediaPrefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(u16::from(defaults.fullscreen_sidebar_width), 360);
+        let mut prefs: MediaPrefs =
+            serde_json::from_str(r#"{"fullscreen_sidebar_width":620}"#).unwrap();
+        assert_eq!(prefs.fullscreen_sidebar_width.fits(640.), 320.);
+        assert_eq!(prefs.fullscreen_sidebar_width.fits(1440.), 520.);
+        let width = FullscreenSidebarWidth::dragged(480., 1280.);
+        MediaChange::FullscreenSidebarWidth(width).apply(&mut prefs);
+        let restored: MediaPrefs =
+            serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
+        assert_eq!(u16::from(restored.fullscreen_sidebar_width), 480);
+        assert_eq!(u16::from(FullscreenSidebarWidth::dragged(250., 1280.)), 320);
+    }
 
     #[test]
     fn audio_preferences_migrate_legacy_presets_and_round_trip_explicit_quality() {
@@ -508,6 +573,20 @@ mod tests {
         let saved = serde_json::to_string(&prefs).unwrap();
         let restored: MediaPrefs = serde_json::from_str(&saved).unwrap();
         assert!(restored.home_mini_player);
+    }
+
+    #[test]
+    fn obsolete_window_wheel_volume_preference_is_ignored() {
+        let prefs: MediaPrefs =
+            serde_json::from_str(r#"{"wheel_volume":true,"window_wheel_volume":true}"#).unwrap();
+        assert!(prefs.wheel_volume);
+        assert!(prefs.scroll_mini_player);
+        assert!(
+            serde_json::to_value(prefs)
+                .unwrap()
+                .get("window_wheel_volume")
+                .is_none()
+        );
     }
 
     #[test]

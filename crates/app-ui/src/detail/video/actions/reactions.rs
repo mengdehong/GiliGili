@@ -3,7 +3,10 @@ mod motion;
 
 use std::time::Instant;
 
-use app_core::video::{CoinAmount, Relation, Vote};
+use app_core::{
+    RequestError,
+    video::{CoinAmount, Relation, Vote},
+};
 use gpui_kit::{
     Context, Hsla, Stateful, Task,
     base::Button as SurfaceButton,
@@ -18,7 +21,10 @@ use gpui_kit::{
     px, rgb,
 };
 
-use crate::ui::{self, player::input::focus_after_pointer};
+use crate::ui::{
+    self,
+    player::{input::focus_after_pointer, vod},
+};
 
 use super::super::{button_row, video_icon};
 use super::{
@@ -180,6 +186,50 @@ impl ReactionState {
 }
 
 impl DetailView {
+    fn reaction_load_error(&self) -> Option<&RequestError> {
+        match &self.tools.actions.viewer {
+            Viewer::Failed(error)
+            | Viewer::Signed {
+                state: Load::Failed(error),
+                ..
+            } => Some(error),
+            _ => None,
+        }
+    }
+
+    pub(in crate::detail) fn reaction_load_feedback(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<gpui_kit::Div> {
+        let error = self.reaction_load_error()?;
+        Some(
+            button_row()
+                .child(self.video_caption(&error.to_string()))
+                .child(
+                    self.video_button("retry-video-relation", "重试互动状态", false)
+                        .on_click(cx.listener(|view, event, window, cx| {
+                            focus_after_pointer(event, &view.focus, window, cx);
+                            view.refresh_video_relation(cx);
+                        })),
+                ),
+        )
+    }
+
+    pub(in crate::detail) fn fullscreen_reaction_feedback_visible(&self) -> bool {
+        let reactions = &self.tools.actions.reactions;
+        self.video_panel_at(ActionSite::Fullscreen).is_some()
+            || self.tools.error.is_some()
+            || (self.options.show_interactions
+                && (self.reaction_load_error().is_some()
+                    || reactions
+                        .notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.site == ActionSite::Fullscreen)
+                    || reactions
+                        .effect
+                        .is_some_and(|(effect, at)| effect.is_running(at.elapsed()))))
+    }
+
     pub(in crate::detail::video) fn coins_at_limit(&self) -> bool {
         self.relation()
             .is_some_and(|relation| !CoinAmount::One.fits(relation.coins))
@@ -253,23 +303,19 @@ impl DetailView {
             .notice
             .as_ref()
             .filter(|notice| notice.site == site);
+        let fullscreen = site == ActionSite::Fullscreen;
         let hint = |reaction| {
             notice
                 .filter(|notice| notice.reaction == reaction)
-                .map(|notice| reaction_notice(notice.message.clone(), notice.opacity()))
+                .map(|notice| {
+                    let offset = 6. + if fullscreen { vod::TIMELINE_HEIGHT } else { 0. };
+                    reaction_notice(notice.message.clone(), notice.opacity(), px(offset))
+                })
         };
         let notice_target = notice.map(|notice| notice.reaction);
         let effect = effect.filter(|(effect, _)| {
             !matches!(effect, ReactionEffect::CoinLimit) || notice_target == Some(Reaction::Coin)
         });
-        let error = match &state.viewer {
-            Viewer::Failed(error)
-            | Viewer::Signed {
-                state: Load::Failed(error),
-                ..
-            } => Some(error),
-            _ => None,
-        };
         let frame = |reaction: Reaction| {
             let selected = reaction.selected(displayed);
             let effect = if cx.reduce_motion() {
@@ -309,6 +355,7 @@ impl DetailView {
         });
         let like_button = self.hold_button(
             self.reaction_button(
+                site,
                 &like,
                 likes,
                 compact,
@@ -336,6 +383,7 @@ impl DetailView {
             button_row()
                 .id("video-reactions")
                 .gap_1()
+                .when(fullscreen, |row| row.flex_none().flex_nowrap().gap_0())
                 .child(
                     div()
                         .relative()
@@ -354,6 +402,7 @@ impl DetailView {
                             self.coin_popover(
                                 site,
                                 self.reaction_button(
+                                    site,
                                     &coin,
                                     stats.and_then(|s| s.coins),
                                     compact,
@@ -390,22 +439,17 @@ impl DetailView {
                         .size_0(),
                     )
                 })
-                .children(error.map(|error| {
-                    button_row()
-                        .child(self.video_caption(&error.to_string()))
-                        .child(
-                            self.video_button("retry-video-relation", "重试互动状态", false)
-                                .on_click(cx.listener(|view, event, window, cx| {
-                                    focus_after_pointer(event, &view.focus, window, cx);
-                                    view.refresh_video_relation(cx);
-                                })),
-                        )
-                })),
+                .children(
+                    (!fullscreen)
+                        .then(|| self.reaction_load_feedback(cx))
+                        .flatten(),
+                ),
         )
     }
 
     fn reaction_button(
         &self,
+        site: ActionSite,
         visual: &ReactionVisual,
         count: Option<u64>,
         compact: bool,
@@ -414,8 +458,15 @@ impl DetailView {
     ) -> Button {
         let reaction = visual.reaction;
         let label = reaction.label();
-        let ink: Hsla = rgb(self.palette.ink).into();
-        let accent: Hsla = rgb(self.palette.accent).into();
+        let fullscreen = site == ActionSite::Fullscreen;
+        let (ink, accent) = if fullscreen {
+            let palette = self.palette.player();
+            (palette.ink, palette.accent)
+        } else {
+            (self.palette.ink, self.palette.accent)
+        };
+        let ink: Hsla = rgb(ink).into();
+        let accent: Hsla = rgb(accent).into();
         let hover = cx.theme().tokens.button_hover;
         let tint = if visual.selected {
             1.
@@ -430,6 +481,9 @@ impl DetailView {
         let coin_at_limit = reaction == Reaction::Coin && self.coins_at_limit();
         let tooltip = match reaction {
             Reaction::Like => format!("{accessible_label} · 长按三连"),
+            Reaction::Coin if coin_at_limit && fullscreen => {
+                format!("{accessible_label} · {}", coin_limit_label())
+            }
             Reaction::Coin if coin_at_limit => coin_limit_label(),
             _ => accessible_label.clone(),
         };
@@ -491,19 +545,38 @@ impl DetailView {
         let hover = cx.theme().tokens.button_hover;
         let pressed = cx.theme().tokens.button_active;
         let favorite = self
-            .reaction_button(visual, count, compact, show_tooltip, cx)
-            .rounded_tr(px(0.))
-            .rounded_br(px(0.))
+            .reaction_button(site, visual, count, compact, show_tooltip, cx)
+            .when(site == ActionSite::Video, |button| {
+                button.rounded_tr(px(0.)).rounded_br(px(0.))
+            })
             .toggled(self.relation().is_some_and(|relation| relation.favorited))
+            .when(site == ActionSite::Fullscreen, |button| {
+                button.aria_expanded(open)
+            })
             .track_focus(&buttons.favorite)
             .on_click(
                 cx.listener(move |view, event: &gpui_kit::ClickEvent, window, cx| {
+                    if site == ActionSite::Fullscreen
+                        && matches!(view.video_panel_at(site), Some(Panel::Folders(_)))
+                    {
+                        view.dismiss_video_panel(window, cx);
+                        return;
+                    }
                     view.favorite_video(PanelOrigin::new(site), window, cx);
                     if !view.tools.panel_open() {
                         focus_after_pointer(event, &view.focus, window, cx);
                     }
                 }),
             );
+        if site == ActionSite::Fullscreen {
+            return div()
+                .id("fullscreen-video-favorite")
+                .relative()
+                .flex_none()
+                .child(favorite)
+                .children(self.folders_popover(site, cx))
+                .children(visual.overlay(accent));
+        }
         let arrow = SurfaceButton::new("choose-folders")
             .h(px(BUTTON_HEIGHT))
             .w(px(24.))

@@ -66,6 +66,10 @@ struct Drag {
 }
 
 impl Subtitles {
+    pub(super) fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
     pub(super) fn restore(&self, player: &dyn Player) {
         if self.revision != 0 {
             let file = self

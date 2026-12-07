@@ -1,4 +1,5 @@
 use std::{
+    future::pending,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -9,7 +10,9 @@ use gpui_kit::{AnyWindowHandle, App, Context, Global, Task, Window};
 use platform::media_session::{self, Snapshot, Source};
 pub(crate) use platform::media_session::{Command, Playback};
 
-use crate::{playback::update_in_owner_window, preferences::media::WindowAudio};
+use crate::{
+    desktop::is_wayland, playback::update_in_owner_window, preferences::media::WindowAudio,
+};
 use media_core::playback::{AudioGate, Mode, Phase, Player, Status};
 
 #[derive(Clone, Copy, PartialEq, Eq, gpui_kit::Action)]
@@ -123,7 +126,6 @@ pub(crate) struct MenuPlayback {
 struct Active {
     id: u64,
     title: Arc<str>,
-    mode: Mode,
     commands: Sender<TrackCommand>,
     snapshot: Option<Snapshot>,
     controls: MenuControls,
@@ -329,10 +331,55 @@ fn ensure_backend(window: &Window, cx: &mut App) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IdleSleepTarget {
+    System,
+    Window(AnyWindowHandle),
+}
+
+struct IdleSleepInhibition {
+    target: IdleSleepTarget,
+    _task: Task<()>,
+}
+
+impl IdleSleepInhibition {
+    fn start(target: IdleSleepTarget, cx: &App) -> Self {
+        let task = cx.spawn(async move |cx| {
+            let _guard = match target {
+                IdleSleepTarget::System => {
+                    let inhibition = cx.update(|cx| cx.prevent_idle_sleep("GiliGili 正在播放媒体"));
+                    match inhibition.await {
+                        Ok(guard) => guard,
+                        Err(error) => {
+                            eprintln!("无法阻止播放期间的系统自动休眠（{error:#}）。");
+                            return;
+                        }
+                    }
+                }
+                IdleSleepTarget::Window(window) => {
+                    let Ok(Some(guard)) =
+                        window.update(cx, |_, window, _| window.prevent_idle_while_visible())
+                    else {
+                        return;
+                    };
+                    guard
+                }
+            };
+            pending::<()>().await;
+        });
+        Self {
+            target,
+            _task: task,
+        }
+    }
+}
+
 pub(crate) struct Track {
     id: u64,
+    mode: Mode,
     shared: Shared,
     suspended: Option<Active>,
+    idle_sleep_inhibition: Option<IdleSleepInhibition>,
     _commands: Task<()>,
 }
 
@@ -368,7 +415,6 @@ impl Track {
         let track = Active {
             id,
             title: title.into(),
-            mode,
             commands,
             snapshot: None,
             controls: MenuControls::default(),
@@ -400,13 +446,55 @@ impl Track {
         });
         Self {
             id,
+            mode,
             shared,
             suspended: None,
+            idle_sleep_inhibition: None,
             _commands: commands,
         }
     }
 
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub(crate) fn sync_idle_sleep_inhibition(
+        &mut self,
+        status: &Status,
+        video_window: Option<AnyWindowHandle>,
+        cx: &App,
+    ) {
+        let target = if self.suspended.is_some()
+            || !matches!(status.phase, Phase::Playing | Phase::Buffering)
+        {
+            None
+        } else if is_wayland(cx) {
+            video_window
+                .filter(|_| {
+                    matches!(self.mode, Mode::Video | Mode::Live { audio_only: false })
+                        && status.display_size.is_some()
+                })
+                .map(IdleSleepTarget::Window)
+        } else {
+            Some(IdleSleepTarget::System)
+        };
+        if self
+            .idle_sleep_inhibition
+            .as_ref()
+            .map(|active| active.target)
+            != target
+        {
+            self.idle_sleep_inhibition =
+                target.map(|target| IdleSleepInhibition::start(target, cx));
+        }
+    }
+
+    pub(crate) fn release_idle_sleep_inhibition(&mut self) {
+        self.idle_sleep_inhibition = None;
+    }
+
     pub(crate) fn suspend(&mut self) {
+        self.release_idle_sleep_inhibition();
         if self.suspended.is_none() {
             self.suspended = self.shared.remove(self.id);
         }
@@ -461,7 +549,7 @@ impl Track {
         else {
             return;
         };
-        let (duration, position, seek_revision) = match active.mode {
+        let (duration, position, seek_revision) = match self.mode {
             Mode::Live { .. } => (None, Duration::ZERO, 0),
             Mode::Video | Mode::Audio => {
                 let duration = Duration::try_from_secs_f64(status.duration)
@@ -516,7 +604,6 @@ mod tests {
         Active {
             id,
             title: title.clone(),
-            mode: Mode::Video,
             commands: async_channel::unbounded().0,
             snapshot: controllable.map(|controllable| Snapshot {
                 id,

@@ -172,7 +172,7 @@ impl VolumeControl {
         if !menu.open {
             return (trigger, None);
         }
-        let scroll = || scroll_listener(menu.wheel_volume, handle, cx);
+        let trigger = trigger.on_scroll(scroll_listener(menu.wheel_volume, handle, cx));
         let content = div()
             .flex()
             .flex_col()
@@ -195,8 +195,8 @@ impl VolumeControl {
                     handle(view, VolumeAction::ToggleMute, window, cx);
                 })),
             )
-            .on_scroll(scroll());
-        (trigger.on_scroll(scroll()), Some(content))
+            .on_scroll(scroll_listener(menu.wheel_volume, handle, cx));
+        (trigger, Some(content))
     }
 }
 
@@ -212,14 +212,14 @@ fn scroll_listener<T: 'static>(
     const PIXELS_PER_STEP: f32 = 32.;
 
     cx.listener(move |view, event: &ScrollEvent, window, cx| {
-        if event.source == ScrollSource::Touch || event.modifiers.modified() {
-            return;
-        }
         if event.source.is_trackpad() {
             window.prevent_default();
         }
         cx.stop_propagation();
-        if event.source == ScrollSource::TrackpadMomentum
+        if matches!(
+            event.source,
+            ScrollSource::Touch | ScrollSource::TrackpadMomentum
+        ) || event.modifiers.modified()
             || event.touch_phase == TouchPhase::Cancelled
         {
             return;

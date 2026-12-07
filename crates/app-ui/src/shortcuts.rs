@@ -22,6 +22,7 @@ use crate::{desktop::app_menu::Command as AppMenuCommand, media_session::MenuAct
 pub(crate) enum Shortcut {
     PlayPause,
     Fullscreen,
+    FullscreenSidebar,
     Theater,
     VolumeUp,
     VolumeDown,
@@ -124,6 +125,7 @@ const PLAYBACK: &[ShortcutSpec] = &[
 
 const PICTURE: &[ShortcutSpec] = &[
     (Shortcut::Fullscreen, "切换全屏", &["f"]),
+    (Shortcut::FullscreenSidebar, "切换全屏侧栏", &["b"]),
     (Shortcut::Theater, "切换影院模式", &["t"]),
     (Shortcut::Pip, "切换画中画", &["p"]),
     (Shortcut::Screenshot, "截图", &["s"]),
@@ -135,7 +137,7 @@ const PICTURE: &[ShortcutSpec] = &[
 const INTERACTION: &[ShortcutSpec] = &[
     (Shortcut::Danmaku, "切换弹幕", &["d"]),
     (Shortcut::Captions, "切换字幕", &["c"]),
-    (Shortcut::ComposeDanmaku, "编辑弹幕", &["/"]),
+    (Shortcut::ComposeDanmaku, "编辑弹幕", &["enter", "/"]),
     (Shortcut::Like, "点赞（长按三连）", &["q"]),
     (Shortcut::Coin, "投币", &["w"]),
     (Shortcut::Favorite, "收藏", &["e"]),
@@ -427,6 +429,12 @@ pub(crate) enum SeekInPlayerList {
 #[action(no_json)]
 pub(crate) struct ShowDanmakuStyle;
 
+#[derive(gpui_kit::Action, Clone, PartialEq)]
+#[action(no_json)]
+pub(crate) struct SendDanmaku;
+
+pub(crate) const DANMAKU_INPUT_CONTEXT: &str = "DanmakuInput";
+const DANMAKU_FIELD_CONTEXT: &str = "(DanmakuInput > Input)";
 pub(crate) const COMMENT_REPLIES_CONTEXT: &str = "CommentReplies";
 pub(crate) const COMMENT_INPUT_CONTEXT: &str = "CommentInput";
 
@@ -492,6 +500,7 @@ enum FixedAction {
     Pane(MovePlayerPane),
     PaneSeek(SeekInPlayerList),
     DanmakuStyle,
+    SendDanmaku,
     SendComment,
     Comment(CommentCommand),
     Sidebar(SidebarCommand),
@@ -541,7 +550,8 @@ impl FixedShortcut {
             }
             FixedAction::Pane(action) => (Box::new(action), "VideoPage", true),
             FixedAction::PaneSeek(action) => (Box::new(action), "PlayerLists", true),
-            FixedAction::DanmakuStyle => (Box::new(ShowDanmakuStyle), "DanmakuInput", false),
+            FixedAction::DanmakuStyle => (Box::new(ShowDanmakuStyle), DANMAKU_INPUT_CONTEXT, false),
+            FixedAction::SendDanmaku => (Box::new(SendDanmaku), DANMAKU_FIELD_CONTEXT, false),
             FixedAction::SendComment => (Box::new(SendComment), COMMENT_INPUT_CONTEXT, false),
             FixedAction::Comment(CommentCommand::ToggleReplies) => (
                 Box::new(CommentCommand::ToggleReplies),
@@ -575,6 +585,10 @@ impl FixedShortcut {
 
 const PREVIOUS_TAB: TabCommand = TabCommand::Cycle { backwards: true };
 const NEXT_TAB: TabCommand = TabCommand::Cycle { backwards: false };
+
+pub(crate) const SEND_DANMAKU_SHORTCUT: FixedShortcut =
+    FixedShortcut::new("发送弹幕", &["ctrl-enter"], FixedScope::DanmakuInput)
+        .action(FixedAction::SendDanmaku);
 
 pub(crate) const SEND_COMMENT_SHORTCUT: FixedShortcut = FixedShortcut::new(
     "发送评论",
@@ -697,6 +711,7 @@ pub(crate) const FIXED: &[FixedShortcut] = &[
         FixedScope::DanmakuInput,
     )
     .action(FixedAction::DanmakuStyle),
+    SEND_DANMAKU_SHORTCUT,
     FixedShortcut::new(
         "跳到播放列表",
         &["ctrl-up", "ctrl-k"],
@@ -1315,6 +1330,38 @@ mod tests {
                 .bindings_for_input(&space, &[player, popover])
                 .0
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn danmaku_send_binding_matches_at_the_focused_input_depth() {
+        let (action, context, protect_input) = SEND_DANMAKU_SHORTCUT.binding().unwrap();
+        assert!(action.partial_eq(&SendDanmaku));
+        assert_eq!(SEND_DANMAKU_SHORTCUT.keys, &["ctrl-enter"]);
+
+        let predicate = context_predicate(context, protect_input);
+        let player = KeyContext::parse("PlayerControls").unwrap();
+        let composer = KeyContext::parse(DANMAKU_INPUT_CONTEXT).unwrap();
+        let input = KeyContext::parse("Input").unwrap();
+        let popover = KeyContext::parse("PopoverContent").unwrap();
+        assert!(
+            predicate
+                .depth_of(&[player.clone(), input.clone()])
+                .is_none()
+        );
+        assert!(
+            predicate
+                .depth_of(&[player.clone(), composer.clone()])
+                .is_none()
+        );
+        assert_eq!(
+            predicate.depth_of(&[player.clone(), composer.clone(), input.clone()]),
+            Some(3)
+        );
+        assert!(
+            predicate
+                .depth_of(&[player, composer, input, popover])
+                .is_none()
         );
     }
 

@@ -701,6 +701,17 @@ impl DetailView {
     }
 
     pub(in crate::detail) fn dislike_button(&self, cx: &Context<Self>) -> Option<Button> {
+        self.dislike_control(false, cx)
+    }
+
+    pub(in crate::detail) fn fullscreen_dislike_button(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<Button> {
+        self.dislike_control(true, cx)
+    }
+
+    fn dislike_control(&self, show_label: bool, cx: &Context<Self>) -> Option<Button> {
         self.video_target()?;
         if self.season.is_some() {
             return None;
@@ -708,22 +719,19 @@ impl DetailView {
         let confirmed = self.relation().unwrap_or_default();
         let disliked = self.displayed_vote(confirmed.vote) == Vote::Dislike;
         let busy = self.video_busy();
+        let label = if disliked { "取消点踩" } else { "点踩" };
         Some(
-            self.tool_button(
-                "video-dislike",
-                "thumbs-down",
-                if disliked { "取消点踩" } else { "点踩" },
-                disliked,
-            )
-            .disabled(busy)
-            .when(busy && !disliked, |button| {
-                button.text_color(cx.theme().secondary_foreground)
-            })
-            .toggled(disliked)
-            .on_click(cx.listener(|view, event, window, cx| {
-                crate::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);
-                view.run_video_change(Change::ToggleDislike, window, cx);
-            })),
+            self.tool_button("video-dislike", "thumbs-down", label, disliked)
+                .when(show_label, |button| button.label(label))
+                .disabled(busy)
+                .when(busy && !disliked, |button| {
+                    button.text_color(cx.theme().secondary_foreground)
+                })
+                .toggled(disliked)
+                .on_click(cx.listener(|view, event, window, cx| {
+                    crate::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);
+                    view.run_video_change(Change::ToggleDislike, window, cx);
+                })),
         )
     }
 

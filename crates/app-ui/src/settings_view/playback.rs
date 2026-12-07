@@ -55,6 +55,7 @@ impl MainView {
     pub(super) fn playback_rows(&self, palette: Palette, cx: &Context<Self>) -> PlayerRows {
         const MINI_PLAYER: &str = "返回首页时在小窗继续播放";
         const WATCH_SYNC: &str = "同步观看记录到 B 站";
+        const SCROLL_MINI_PLAYER: &str = "滚动播放页时显示迷你播放器";
         let mini_player_row = (
             Card::PlaybackBehavior,
             MINI_PLAYER,
@@ -64,6 +65,19 @@ impl MainView {
                 MINI_PLAYER,
                 self.settings.media.home_mini_player,
                 |settings| &mut settings.media.home_mini_player,
+                cx,
+            )
+            .into_any_element(),
+        );
+        let scroll_mini_player_row = (
+            Card::PlaybackBehavior,
+            SCROLL_MINI_PLAYER,
+            "视频向上滚出一半时显示小窗，回到视频时自动收起。",
+            self.settings_toggle(
+                "scroll-mini-player",
+                SCROLL_MINI_PLAYER,
+                self.settings.media.scroll_mini_player,
+                |settings| &mut settings.media.scroll_mini_player,
                 cx,
             )
             .into_any_element(),
@@ -111,21 +125,22 @@ impl MainView {
             .as_ref()
             .map_err(|error| (*error).clone())
             .and_then(|store| store.player_options().map_err(|error| error.to_string()));
-        let gestures =
+        let playback_settings =
             store.and_then(|store| store.playback_settings().map_err(|error| error.to_string()));
-        let gesture_row = match gestures {
-            Ok(gestures) => self.gesture_row(gestures, cx),
-            Err(error) => (
+        let playback_settings_rows = match playback_settings {
+            Ok(settings) => Vec::from(self.playback_settings_rows(settings, cx)),
+            Err(error) => vec![(
                 Card::PlaybackBehavior,
-                "双击画面快进 / 快退",
+                "双击与快进 / 快退",
                 "",
-                ui::notice(palette, "无法读取双击设置", Some(&error)).into_any_element(),
-            ),
+                ui::notice(palette, "无法读取播放操作设置", Some(&error)).into_any_element(),
+            )],
         };
         let options = match options {
             Ok(options) => options,
             Err(error) => {
-                let mut rows = vec![watch_sync_row, mini_player_row, gesture_row];
+                let mut rows = vec![watch_sync_row, mini_player_row, scroll_mini_player_row];
+                rows.extend(playback_settings_rows);
                 rows.extend([Card::PlaybackBehavior, Card::Subtitles].map(|card| {
                     (
                         card,
@@ -185,7 +200,7 @@ impl MainView {
             )
         }));
         rows.insert(0, watch_sync_row);
-        rows.push(mini_player_row);
+        rows.extend([mini_player_row, scroll_mini_player_row]);
         let end_behaviors = [
             (None, "按播放入口"),
             (Some(EndBehavior::Stop), "暂停"),
@@ -216,9 +231,10 @@ impl MainView {
                 .into_any_element(),
             ));
         }
-        rows.push(gesture_row);
-        rows.extend(self.fullscreen_rows(&options, palette, cx));
-        rows.extend(self.speed_rows(&options, cx));
+        rows.extend(playback_settings_rows);
+        rows.push(self.hold_speed_row(&options, cx));
+        rows.extend(self.control_rows(&options, palette, cx));
+        rows.push(self.default_speed_row(&options, cx));
         rows.extend(self.subtitle_rows(options.subtitles, palette, cx));
         PlayerRows {
             rows,
@@ -226,35 +242,48 @@ impl MainView {
         }
     }
 
-    fn gesture_row(&self, settings: PlaybackSettings, cx: &Context<Self>) -> Row {
-        (
-            Card::PlaybackBehavior,
-            "双击画面快进 / 快退",
-            "左侧快退，右侧快进。关闭时双击切换全屏。",
-            segmented(
-                "double-click-seek",
-                [
-                    (None, "关闭"),
-                    (Some(5), "5 秒"),
-                    (Some(10), "10 秒"),
-                    (Some(15), "15 秒"),
-                ],
-                settings.double_click_seek.then_some(settings.seek_seconds),
-                |view, duration, _, cx| {
-                    view.edit_playback_gestures(cx, |settings| {
-                        settings.double_click_seek = duration.is_some();
-                        if let Some(seconds) = duration {
-                            settings.seek_seconds = seconds;
-                        }
-                    });
+    fn playback_settings_rows(&self, settings: PlaybackSettings, cx: &Context<Self>) -> [Row; 2] {
+        [
+            (
+                Card::PlaybackBehavior,
+                "双击画面",
+                if settings.double_click_seek {
+                    "左侧快退，中间切换全屏，右侧快进。"
+                } else {
+                    "双击画面任意位置切换全屏。"
                 },
-                cx,
-            )
-            .into_any_element(),
-        )
+                segmented(
+                    "double-click-seek",
+                    [(false, "切换全屏"), (true, "两侧快进 / 快退")],
+                    settings.double_click_seek,
+                    |view, enabled, _, cx| {
+                        view.edit_playback_settings(cx, |settings| {
+                            settings.double_click_seek = enabled;
+                        });
+                    },
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            (
+                Card::PlaybackBehavior,
+                "单次快进 / 快退",
+                "用于快进 / 快退快捷键，也用于双击画面两侧快进 / 快退。",
+                segmented(
+                    "seek-seconds",
+                    [(5, "5 秒"), (10, "10 秒"), (15, "15 秒")],
+                    settings.seek_seconds,
+                    |view, seconds, _, cx| {
+                        view.edit_playback_settings(cx, |settings| settings.seek_seconds = seconds);
+                    },
+                    cx,
+                )
+                .into_any_element(),
+            ),
+        ]
     }
 
-    fn fullscreen_rows(
+    fn control_rows(
         &self,
         options: &PlayerOptions,
         palette: Palette,
@@ -305,11 +334,11 @@ impl MainView {
                     .into_any_element(),
             ),
             (
-                Card::PlaybackFullscreen,
+                Card::PlaybackBehavior,
                 "控件自动隐藏延迟",
                 "",
                 segmented(
-                    "fullscreen-controls-delay",
+                    "player-controls-delay",
                     [(false, "默认"), (true, "30 秒")],
                     options.long_controls,
                     |view, value, _, cx| {
@@ -320,11 +349,11 @@ impl MainView {
                 .into_any_element(),
             ),
             (
-                Card::PlaybackFullscreen,
+                Card::PlaybackBehavior,
                 "控件收起时的进度条",
                 "",
                 segmented(
-                    "fullscreen-progress-style",
+                    "player-progress-style",
                     [
                         (ProgressStyle::Standard, "标准"),
                         (ProgressStyle::Thin, "细线"),
@@ -341,47 +370,50 @@ impl MainView {
         ]
     }
 
-    fn speed_rows(&self, options: &PlayerOptions, cx: &Context<Self>) -> [Row; 2] {
+    fn default_speed_row(&self, options: &PlayerOptions, cx: &Context<Self>) -> Row {
+        const LABEL: &str = "默认倍速";
+        (
+            Card::PlaybackSpeed,
+            LABEL,
+            "",
+            choice(
+                "default-player-rate",
+                LABEL,
+                options.rates.iter().map(|&rate| (rate, rate_label(rate))),
+                (options.video.rate, rate_label(options.video.rate)),
+                |view, rate, _, cx| {
+                    view.edit_player_options(cx, |o| o.video.rate = rate);
+                },
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn hold_speed_row(&self, options: &PlayerOptions, cx: &Context<Self>) -> Row {
+        const LABEL: &str = "长按倍速";
         let hold_label = |hold| match hold {
             HoldRate::Double => "当前倍速翻倍".into(),
             HoldRate::Fixed(rate) => rate_label(rate),
         };
-        let default = choice(
-            "default-player-rate",
-            "默认倍速",
-            options.rates.iter().map(|&rate| (rate, rate_label(rate))),
-            (options.video.rate, rate_label(options.video.rate)),
-            |view, rate, _, cx| {
-                view.edit_player_options(cx, |o| o.video.rate = rate);
-            },
-            cx,
-        );
-        let hold = choice(
-            "player-hold-rate",
-            "长按画面倍速",
-            std::iter::once(HoldRate::Double)
-                .chain(options.rates.iter().copied().map(HoldRate::Fixed))
-                .map(|value| (value, hold_label(value))),
-            (options.hold_rate, hold_label(options.hold_rate)),
-            |view, value, _, cx| {
-                view.edit_player_options(cx, |o| o.hold_rate = value);
-            },
-            cx,
-        );
-        [
-            (
-                Card::PlaybackSpeed,
-                "默认倍速",
-                "",
-                default.into_any_element(),
-            ),
-            (
-                Card::PlaybackSpeed,
-                "长按画面倍速",
-                "",
-                hold.into_any_element(),
-            ),
-        ]
+        (
+            Card::PlaybackBehavior,
+            LABEL,
+            "长按画面或快进键时临时加速，松开恢复原倍速。",
+            choice(
+                "player-hold-rate",
+                LABEL,
+                std::iter::once(HoldRate::Double)
+                    .chain(options.rates.iter().copied().map(HoldRate::Fixed))
+                    .map(|value| (value, hold_label(value))),
+                (options.hold_rate, hold_label(options.hold_rate)),
+                |view, value, _, cx| {
+                    view.edit_player_options(cx, |o| o.hold_rate = value);
+                },
+                cx,
+            )
+            .into_any_element(),
+        )
     }
 
     pub(super) fn reset_speed_list(cx: &Context<Self>) -> AnyElement {
@@ -658,7 +690,7 @@ impl MainView {
         self.settings_error.is_none()
     }
 
-    fn edit_playback_gestures(
+    fn edit_playback_settings(
         &mut self,
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut PlaybackSettings),
@@ -679,7 +711,7 @@ impl MainView {
         });
         self.settings_error = result
             .err()
-            .map(|error| format!("无法保存双击设置。{error}"));
+            .map(|error| format!("无法保存播放操作设置。{error}"));
         cx.notify();
     }
 }

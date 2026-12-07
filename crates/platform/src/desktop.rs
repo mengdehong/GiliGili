@@ -17,6 +17,7 @@ use gpui_kit::{
 use serde::{Deserialize, Serialize};
 
 use crate::{APP_ID, APP_NAME};
+pub use geometry::PipZoom;
 #[cfg(target_os = "linux")]
 pub use geometry::place_x11;
 use geometry::{Placement, Screen};
@@ -27,6 +28,7 @@ pub use native_window::{
     WindowTransition, activate_for_transition, hide_after_transition, restore_window_opacity,
     transition_window,
 };
+pub use native_window::{pip_bounds, pip_work_area, set_pip_bounds};
 pub use topmost::set_topmost;
 pub use tray::{TrayCommand, TrayItem};
 

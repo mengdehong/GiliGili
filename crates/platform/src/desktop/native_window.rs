@@ -1,7 +1,103 @@
-use gpui_kit::{App, Window};
+use gpui_kit::{App, Bounds, Pixels, Window};
 
 #[cfg(any(target_os = "macos", windows))]
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+pub fn pip_bounds(window: &Window) -> Bounds<Pixels> {
+    #[cfg(target_os = "macos")]
+    if let Some(native) = ns_window(window) {
+        return appkit_bounds(native.frame());
+    }
+    window.bounds()
+}
+
+pub fn pip_work_area(window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+    #[cfg(target_os = "macos")]
+    if let Some(screen) = ns_window(window).and_then(|native| native.screen()) {
+        return Some(appkit_bounds(screen.visibleFrame()));
+    }
+    window.display(cx).map(|display| display.visible_bounds())
+}
+
+pub fn set_pip_bounds(window: &mut Window, bounds: Bounds<Pixels>, cx: &App) {
+    #[cfg(target_os = "macos")]
+    if let Some(native) = ns_window(window) {
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+        let frame = NSRect::new(
+            NSPoint::new(
+                f64::from(f32::from(bounds.left())),
+                -f64::from(f32::from(bounds.bottom())),
+            ),
+            NSSize::new(
+                f64::from(f32::from(bounds.size.width)),
+                f64::from(f32::from(bounds.size.height)),
+            ),
+        );
+        cx.foreground_executor()
+            .spawn(async move { native.setFrame_display(frame, true) })
+            .detach();
+        return;
+    }
+    #[cfg(windows)]
+    if let Some(hwnd) = hwnd(window) {
+        use windows_sys::Win32::{
+            Foundation::{POINT, RECT},
+            Graphics::Gdi::ClientToScreen,
+            UI::WindowsAndMessaging::{
+                GetWindowRect, IsWindow, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+            },
+        };
+
+        let mut outer = RECT::default();
+        let mut client = POINT::default();
+        if unsafe { GetWindowRect(hwnd, &mut outer) != 0 && ClientToScreen(hwnd, &mut client) != 0 }
+        {
+            let scale = window.scale_factor();
+            let coordinate = |value| (f32::from(value) * scale).round() as i32;
+            let width = coordinate(bounds.size.width)
+                + (outer.right - outer.left - coordinate(window.viewport_size().width));
+            let height = coordinate(bounds.size.height)
+                + (outer.bottom - outer.top - coordinate(window.viewport_size().height));
+            let x = coordinate(bounds.left()) + outer.left - client.x;
+            let y = coordinate(bounds.top()) + outer.top - client.y;
+            cx.foreground_executor()
+                .spawn(async move {
+                    if unsafe { IsWindow(hwnd) } != 0 {
+                        unsafe {
+                            SetWindowPos(
+                                hwnd,
+                                std::ptr::null_mut(),
+                                x,
+                                y,
+                                width,
+                                height,
+                                SWP_NOACTIVATE | SWP_NOZORDER,
+                            )
+                        };
+                    }
+                })
+                .detach();
+            return;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if super::geometry::configure_x11(window, bounds.origin, Some(bounds.size), cx).is_some() {
+        return;
+    }
+    window.resize(bounds.size);
+}
+
+#[cfg(target_os = "macos")]
+fn appkit_bounds(rect: objc2_foundation::NSRect) -> Bounds<Pixels> {
+    use gpui_kit::{point, px, size};
+    Bounds::new(
+        point(
+            px(rect.origin.x as f32),
+            px(-(rect.origin.y + rect.size.height) as f32),
+        ),
+        size(px(rect.size.width as f32), px(rect.size.height as f32)),
+    )
+}
 
 #[cfg(windows)]
 pub fn minimize_without_activation(window: &Window) {

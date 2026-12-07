@@ -16,6 +16,8 @@ use gpui_kit::{
     px, rgb,
 };
 
+use media_core::playback::PictureFit;
+
 use crate::{
     OpenSpace, ShareMessage,
     background_playback::{MiniPlayerContent, PlaybackSurface},
@@ -35,11 +37,8 @@ use crate::{
                 focus_revealed_controls,
             },
             menu::{self, HoverScope, HoverTarget, MenuActivation, MenuEvent},
-            pip::{
-                PipAction, PipContent, PipControls, PipKeyResult, PipPlayback, PipSource,
-                PlayerWindow,
-            },
-            volume::{MENU_WIDTH, VolumeMenu},
+            pip::{PipAction, PipContent, PipKeyResult, PipPlayback, PipSource, PlayerWindow},
+            volume::{MENU_WIDTH, VolumeAction, VolumeMenu},
         },
         split::{HandleEdge, horizontal_split_handle},
         theme::player as color,
@@ -562,7 +561,7 @@ impl LiveView {
     ) -> Stateful<Div> {
         let recovery = self.has_notice().then(|| self.room_recovery(cx));
         let output = FrameOutput::Window(window);
-        self.stage(available, fullscreen, recovery, output, cx)
+        self.stage(available, fullscreen, recovery, output, self.fit, cx)
             .children(self.hint.render(window, cx))
             .children(shutdown::Timer::badge(&self.timer, cx).map(|badge| {
                 div()
@@ -608,14 +607,16 @@ impl LiveView {
                     }
                 }),
             )
-            .on_scroll(cx.listener(move |view, event: &ScrollEvent, window, cx| {
-                if event.source.is_trackpad() {
-                    window.prevent_default();
-                }
-                if view.player_scroll(event, available, window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
+            .when(fullscreen, |stage| {
+                stage.on_scroll(cx.listener(move |view, event: &ScrollEvent, window, cx| {
+                    if view.player_scroll(event, available, window, cx) {
+                        if event.source.is_trackpad() {
+                            window.prevent_default();
+                        }
+                        cx.stop_propagation();
+                    }
+                }))
+            })
     }
 
     fn stage(
@@ -624,6 +625,7 @@ impl LiveView {
         fullscreen: bool,
         recovery: Option<Div>,
         output: FrameOutput<'_>,
+        fit: PictureFit,
         cx: &App,
     ) -> Div {
         let active = self.active();
@@ -685,7 +687,7 @@ impl LiveView {
                     .children(active.filter(|_| !self.audio_only).map(|active| {
                         render_frame(
                             active.player.as_ref(),
-                            self.fit,
+                            fit,
                             active.status.display_size,
                             &self.frame,
                             available,
@@ -846,10 +848,9 @@ impl LiveView {
                     view.dismiss_control_menu(window, cx);
                 }
             }));
-        menu::render_popover(
-            id,
-            popover,
-            content,
+        let activation = if panel == Panel::Volume {
+            MenuActivation::Click
+        } else {
             MenuActivation::Hover(
                 move |view: &mut Self,
                       event: &MenuEvent,
@@ -857,9 +858,9 @@ impl LiveView {
                       cx: &mut Context<Self>| {
                     view.hover_control_menu(panel, *event, window, cx);
                 },
-            ),
-            cx,
-        )
+            )
+        };
+        menu::render_popover(id, popover, content, activation, cx)
     }
 
     fn open_control_panel(&mut self, panel: Panel, window: &Window, cx: &mut Context<Self>) {
@@ -892,6 +893,9 @@ impl LiveView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.is_player_fullscreen(window) {
+            return;
+        }
         let target = HoverTarget {
             panel,
             scope: HoverScope::Trigger,
@@ -1486,7 +1490,14 @@ impl LiveView {
             stage: if notice.is_some() {
                 div().size_full()
             } else {
-                self.stage(available, false, None, FrameOutput::Window(window), cx)
+                self.stage(
+                    available,
+                    false,
+                    None,
+                    FrameOutput::Window(window),
+                    self.fit,
+                    cx,
+                )
             },
             notice,
             playback: self.mini_player_toggle(),
@@ -1499,7 +1510,8 @@ impl PipSource for LiveView {
         self.focus_player(window, cx);
     }
 
-    fn pip_changed(&self, window: &Window, cx: &App) {
+    fn pip_changed(&mut self, window: &Window, cx: &App) {
+        self.sync_idle_sleep_inhibition(window, cx);
         self.sync_pip_menu(window, cx);
     }
 
@@ -1522,7 +1534,7 @@ impl PipSource for LiveView {
     fn pip_display_size(&self, cx: &App) -> Option<[u32; 2]> {
         let active = self.active()?;
         self.frame.read(cx).current.as_ref()?;
-        Some(active.status.display_size.unwrap_or([16, 9]))
+        active.status.display_size
     }
 
     fn pip_content(&self, available: [f32; 2], window: &mut Window, cx: &App) -> PipContent {
@@ -1538,18 +1550,26 @@ impl PipSource for LiveView {
                 false,
                 None,
                 self.player_window.pip_output(window),
+                PictureFit::Stretch,
                 cx,
             ),
-            controls: PipControls::Live {
-                playback,
-                danmaku: self.prefs.live_display.danmaku,
-            },
+            playback,
+            danmaku: Some(self.prefs.live_display.danmaku),
+            volume: self.active().map(|_| self.player_volume().level),
+            timeline: None,
+            can_refresh: true,
         }
     }
 
     fn pip_action(&mut self, action: PipAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             PipAction::PlayPause => self.toggle_pause(cx),
+            PipAction::Pause => self.set_paused(true, cx),
+            PipAction::ToggleMute => self.on_volume_action(VolumeAction::ToggleMute, window, cx),
+            PipAction::VolumeStep(delta) => {
+                self.on_volume_action(VolumeAction::Step(delta), window, cx)
+            }
+            PipAction::Skip(_) | PipAction::Seek(_) => {}
             PipAction::Refresh => self.load(window, cx),
             PipAction::ToggleDanmaku => self.toggle_danmaku(cx),
             PipAction::Dismiss => self.dismiss_notice(cx),
@@ -1576,15 +1596,5 @@ impl PipSource for LiveView {
             _ if self.playback_key(shortcut, window, cx) => PipKeyResult::Handled,
             _ => PipKeyResult::Ignored,
         }
-    }
-
-    fn pip_scroll(
-        &mut self,
-        event: &gpui_kit::ScrollEvent,
-        size: [f32; 2],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.player_scroll(event, size, window, cx)
     }
 }

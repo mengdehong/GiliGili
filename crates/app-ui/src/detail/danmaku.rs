@@ -425,6 +425,10 @@ impl DetailView {
         cx.notify();
     }
 
+    pub(super) fn danmaku_enabled(&self) -> bool {
+        self.danmaku.prefs.enabled
+    }
+
     pub(super) fn toggle_danmaku(&mut self, cx: &mut Context<Self>) {
         cx.emit(DanmakuPreferences::Toggle);
     }

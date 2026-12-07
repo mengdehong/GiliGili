@@ -43,6 +43,7 @@ impl DetailView {
                             start_margin: view.options.subtitles.bottom_margin,
                             margin: view.options.subtitles.bottom_margin,
                         });
+                        view.refresh_controls(window, cx);
                         cx.stop_propagation();
                     }),
                 )
@@ -61,7 +62,6 @@ impl DetailView {
     pub(in crate::detail) fn move_subtitle(
         &mut self,
         event: &MouseMoveEvent,
-        window: &Window,
         cx: &mut Context<Self>,
     ) {
         if event.pressed_button != Some(MouseButton::Left) {
@@ -78,9 +78,6 @@ impl DetailView {
         if drag.margin != margin {
             drag.margin = margin;
             cx.notify();
-        }
-        if self.is_player_fullscreen(window) {
-            self.show_controls(window, cx);
         }
     }
 
