@@ -60,14 +60,12 @@ impl Render for CommentsView {
             self.keyboard.clear_reveal();
             scroll_to(&self.scroll.active().selected, window, cx);
         }
-        if self.scroll.presentation == super::CommentsPresentation::FullscreenSidebar {
+        if self.scroll.presentation == super::CommentsPresentation::PlayerSidebar {
             return ui::scroll_area(
                 &self.scroll.active().handle,
-                div().id("fullscreen-comments-scroll").child(self.section(
-                    can_toggle_replies,
-                    window,
-                    cx,
-                )),
+                div()
+                    .id("player-sidebar-comments-scroll")
+                    .child(self.section(can_toggle_replies, window, cx)),
             )
             .into_any_element();
         }
@@ -289,7 +287,7 @@ impl CommentsView {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let show_main = !matches!(self.panel, Panel::Blocked);
-        let in_sidebar = self.scroll.presentation == super::CommentsPresentation::FullscreenSidebar;
+        let in_sidebar = self.scroll.presentation == super::CommentsPresentation::PlayerSidebar;
         let count = self.total_count().filter(|_| show_main);
         let busy = self.work.is_some();
         let controls = if show_main {

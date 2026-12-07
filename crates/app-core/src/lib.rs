@@ -29,6 +29,7 @@ pub mod sessions;
 pub mod space;
 pub mod streams;
 pub mod subtitles;
+pub mod system_media;
 pub mod timeline;
 pub mod updates;
 pub mod video;

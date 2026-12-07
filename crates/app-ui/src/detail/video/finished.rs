@@ -60,7 +60,7 @@ impl DetailView {
         let cards = self.related_cards();
         let [width, height] = layout.stage();
         let fullscreen = layout.fullscreen();
-        let sidebar_inset = fullscreen.map_or(0., |layout| layout.sidebar_inset());
+        let sidebar_inset = layout.overlay_inset();
         let replay = Button::new("playback-replay")
             .custom(
                 ButtonCustomVariant::new(cx)

@@ -38,16 +38,22 @@ wayland-protocols.workspace = true
 x11rb.workspace = true
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
-souvlaki.workspace = true
 tray-icon.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
+objc2 = "0.6.4"
+objc2-core-audio = { version = "0.3.2", default-features = false, features = ["AudioHardware", "block2", "dispatch2", "objc2"] }
+objc2-media-player = { version = "0.3.2", default-features = false, features = [
+    "MPMediaItem", "MPNowPlayingInfoCenter", "MPRemoteCommand", "MPRemoteCommandCenter",
+    "MPRemoteCommandEvent", "block2", "objc2-app-kit", "objc2-core-foundation",
+] }
 dispatch2 = { version = "0.3.1", default-features = false, features = ["alloc", "block2"] }
 objc2-app-kit = { workspace = true, features = [
     "NSAnimation",
     "NSAnimationContext",
     "NSHapticFeedback",
+    "NSImage",
     "NSResponder",
     "NSScreen",
     "block2",
@@ -55,6 +61,9 @@ objc2-app-kit = { workspace = true, features = [
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSBundle",
+    "NSData",
+    "NSDictionary",
+    "NSValue",
     "NSError",
     "NSFileManager",
     "NSString",
@@ -68,6 +77,11 @@ rustix = { workspace = true, features = ["event"] }
 rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Foundation", "Media", "Storage_Streams", "Win32_Foundation", "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming", "Win32_System_Com", "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant", "Win32_System_WinRT",
+] }
 raw-window-handle.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Shell"] }
 winreg.workspace = true

@@ -10,7 +10,7 @@ use crate::ui::{self, player};
 
 use super::{
     DetailSource, DetailView, Load, local_title,
-    overlay::{DOCK_SIDE_INSET, FullscreenLayout},
+    overlay::{DOCK_SIDE_INSET, ExpandedLayout},
 };
 
 const HEADER_SCRIM_HEIGHT: f32 = 44.;
@@ -56,7 +56,7 @@ fn until_next_minute(at: DateTime<Local>) -> Duration {
 impl DetailView {
     pub(super) fn fullscreen_header(
         &self,
-        layout: FullscreenLayout,
+        layout: ExpandedLayout,
         opacity: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -101,7 +101,7 @@ impl DetailView {
             .right_0()
             .h(px(HEADER_SCRIM_HEIGHT))
             .pl(px(DOCK_SIDE_INSET))
-            .pr(px(DOCK_SIDE_INSET + layout.sidebar_inset()))
+            .pr(px(DOCK_SIDE_INSET + layout.overlay_inset()))
             .flex()
             .items_center()
             .justify_between()

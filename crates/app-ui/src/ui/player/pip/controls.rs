@@ -1,5 +1,5 @@
 use gpui_kit::{
-    App, Context, CursorStyle, Div, MouseButton, Pixels, Window,
+    App, Context, Div, MouseButton, Pixels, Window,
     assets::IconName,
     base::slider::{Slider, SliderIndicator, SliderThumb, SliderTrack, SliderValue},
     component::{Sizable, Size, button::Button},
@@ -283,7 +283,6 @@ impl<T: PipSource> MiniPlayer<T> {
             .absolute()
             .inset_0()
             .opacity(opacity)
-            .when(!interactive, |ui| ui.cursor(CursorStyle::Arrow))
             .child(close)
             .child(right)
             .children(bottom)

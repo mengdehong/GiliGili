@@ -34,6 +34,12 @@ enum PlayerPane {
 }
 
 impl PlayerPane {
+    fn permits_playback_shortcut(self, shortcut: Shortcut, in_theater: bool) -> bool {
+        self == Self::Player
+            || matches!(shortcut, Shortcut::PlayPause | Shortcut::Mute)
+            || self == Self::Sidebar && in_theater && shortcut == Shortcut::Theater
+    }
+
     fn neighbor(self, direction: MovePlayerPane) -> Option<Self> {
         match (self, direction) {
             (Self::Player, MovePlayerPane::Down) => Some(Self::Comments),
@@ -245,17 +251,17 @@ impl DetailView {
             }
             return;
         };
-        if shortcut == Shortcut::FullscreenSidebar {
-            if !self.fullscreen_sidebar_shortcut_available(pane, window) {
+        if shortcut == Shortcut::PlayerSidebar {
+            if !self.player_sidebar_shortcut_available(pane, window) {
                 return;
             }
             if !event.is_held && self.pressed_keys.accept(event, shortcut, cx) {
-                self.toggle_fullscreen_sidebar(window, cx);
+                self.toggle_player_sidebar(window, cx);
             }
             cx.stop_propagation();
             return;
         }
-        if pane != PlayerPane::Player && !matches!(shortcut, Shortcut::PlayPause | Shortcut::Mute) {
+        if !pane.permits_playback_shortcut(shortcut, self.is_theater(window)) {
             return;
         }
         if (shortcut != Shortcut::Like && !self.pressed_keys.accept(event, shortcut, cx))
@@ -533,13 +539,13 @@ impl DetailView {
     }
 
     fn keyboard_pane(&self, window: &Window, cx: &gpui_kit::App) -> Option<PlayerPane> {
-        if self.focus.contains_focused(window, cx) {
-            Some(PlayerPane::Player)
-        } else if self.is_player_fullscreen(window)
-            && self.fullscreen_sidebar_open()
-            && self.fullscreen_sidebar_focus.contains_focused(window, cx)
+        if self.expanded_player_mode(window).is_some()
+            && self.player_sidebar_open()
+            && self.player_sidebar_focus.contains_focused(window, cx)
         {
             Some(PlayerPane::Sidebar)
+        } else if self.focus.contains_focused(window, cx) {
+            Some(PlayerPane::Player)
         } else if self
             .visible_keyboard_comments(window)
             .is_some_and(|comments| {
@@ -560,13 +566,10 @@ impl DetailView {
     fn keyboard_pane_available(&self, pane: PlayerPane, window: &Window) -> bool {
         match pane {
             PlayerPane::Player => !self.player_window.in_pip(),
-            PlayerPane::Comments => {
-                !self.is_player_fullscreen(window)
-                    && self.visible_keyboard_comments(window).is_some()
-            }
+            PlayerPane::Comments => self.visible_keyboard_comments(window).is_some(),
             PlayerPane::Sidebar => {
-                if self.is_player_fullscreen(window) {
-                    self.fullscreen_sidebar_open()
+                if self.expanded_player_mode(window).is_some() {
+                    self.player_sidebar_open()
                 } else {
                     self.sidebar_available(window) && self.keyboard_sidebar_available()
                 }
@@ -594,8 +597,8 @@ impl DetailView {
                 }
             }
             PlayerPane::Sidebar => {
-                if self.is_player_fullscreen(window) {
-                    self.focus_fullscreen_sidebar(window, cx);
+                if self.expanded_player_mode(window).is_some() {
+                    self.focus_player_sidebar(window, cx);
                 } else {
                     window.focus(&self.episodes_focus, cx);
                     self.prepare_keyboard_sidebar(window, cx);
@@ -698,8 +701,8 @@ impl DetailView {
     ) -> Option<&gpui_kit::Entity<crate::comments::CommentsView>> {
         self.comments.as_ref().filter(|_| {
             self.video_comment_target().is_some()
-                && (!self.is_player_fullscreen(window)
-                    || self.fullscreen_sidebar_comments_visible())
+                && !self.is_player_fullscreen(window)
+                && !self.player_sidebar_comments_visible()
         })
     }
 
@@ -723,13 +726,10 @@ impl DetailView {
         }
     }
 
-    fn fullscreen_sidebar_shortcut_available(&self, pane: PlayerPane, window: &Window) -> bool {
-        self.is_player_fullscreen(window)
-            && !window.is_fullscreen_transitioning()
-            && !self.controls_locked(window)
-            && self.fullscreen_sidebar_available()
+    fn player_sidebar_shortcut_available(&self, pane: PlayerPane, window: &Window) -> bool {
+        self.player_sidebar_toggle_available(window)
             && (pane == PlayerPane::Player
-                || (pane == PlayerPane::Sidebar && self.fullscreen_sidebar_open()))
+                || (pane == PlayerPane::Sidebar && self.player_sidebar_open()))
     }
 
     pub(crate) fn shortcut_available(
@@ -746,13 +746,11 @@ impl DetailView {
         let Some(pane) = self.keyboard_pane(window, cx) else {
             return false;
         };
-        if shortcut == Shortcut::FullscreenSidebar {
-            return self.fullscreen_sidebar_shortcut_available(pane, window);
+        if shortcut == Shortcut::PlayerSidebar {
+            return self.player_sidebar_shortcut_available(pane, window);
         }
-        match pane {
-            PlayerPane::Player => {}
-            _ if matches!(shortcut, Shortcut::PlayPause | Shortcut::Mute) => {}
-            _ => return false,
+        if !pane.permits_playback_shortcut(shortcut, self.is_theater(window)) {
+            return false;
         }
         if self.controls_locked(window)
             && !matches!(
@@ -818,7 +816,7 @@ impl DetailView {
         } else if self.download_panel.is_some() {
             self.download_panel.take();
         } else if !self.close_cast_panel() {
-            if self.close_fullscreen_sidebar(window, cx) {
+            if self.close_player_sidebar(window, cx) {
                 return true;
             }
             let pane = self.keyboard_pane(window, cx);
@@ -846,6 +844,14 @@ mod tests {
     use gpui_kit::point;
 
     use super::*;
+
+    #[test]
+    fn focused_sidebar_can_exit_theater_without_stealing_other_shortcuts() {
+        let pane = PlayerPane::Sidebar;
+        assert!(pane.permits_playback_shortcut(Shortcut::Theater, true));
+        assert!(!pane.permits_playback_shortcut(Shortcut::Theater, false));
+        assert!(!pane.permits_playback_shortcut(Shortcut::SeekForward, true));
+    }
 
     fn precise_scroll(
         source: ScrollSource,

@@ -1,8 +1,11 @@
 #[cfg(target_os = "linux")]
 #[path = "media_session/linux.rs"]
 mod platform;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-#[path = "media_session/native.rs"]
+#[cfg(target_os = "macos")]
+#[path = "media_session/macos.rs"]
+mod platform;
+#[cfg(target_os = "windows")]
+#[path = "media_session/windows.rs"]
 mod platform;
 
 use std::{sync::Arc, time::Duration};
@@ -14,6 +17,8 @@ pub enum Command {
     Play,
     Pause,
     Toggle,
+    Previous,
+    Next,
     SeekBy(f64),
     SeekTo(f64),
 }
@@ -25,17 +30,26 @@ pub enum Playback {
     Ended,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct Metadata {
+    pub title: Arc<str>,
+    pub artist: Option<Arc<str>>,
+    pub cover_url: Option<Arc<str>>,
+}
+
 #[derive(Clone)]
 pub struct Snapshot {
     pub id: u64,
-    pub title: Arc<str>,
+    pub metadata: Metadata,
     pub playback: Playback,
     pub position: Duration,
     pub duration: Option<Duration>,
     pub seek_revision: u64,
     pub controllable: bool,
     pub seekable: bool,
-    #[cfg(target_os = "linux")]
+    pub can_previous: bool,
+    pub can_next: bool,
+    pub live: bool,
     pub speed: f64,
 }
 
@@ -50,6 +64,8 @@ impl Snapshot {
 }
 
 pub trait Source: Clone + Send + 'static {
+    #[cfg(target_os = "macos")]
+    fn artwork(&self, url: &str) -> Option<Vec<u8>>;
     fn snapshot(&self) -> Option<Snapshot>;
     fn dispatch(&self, command: Command, matches_track: impl FnOnce(u64) -> bool);
 }

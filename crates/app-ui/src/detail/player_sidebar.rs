@@ -11,7 +11,7 @@ use gpui_kit::{
 use crate::{
     CurrentSettings,
     comments::CommentsPresentation,
-    preferences::media::{FullscreenSidebarWidth, MediaChange},
+    preferences::media::{MediaChange, PlayerSidebarWidth},
     shortcuts::Shortcut,
     ui::{
         self, Load,
@@ -22,7 +22,7 @@ use crate::{
 
 use super::{
     CommentsAccess, DetailView,
-    overlay::{FULLSCREEN_SURFACE, SidebarOverlay},
+    overlay::{FULLSCREEN_SURFACE, SidebarLayout},
 };
 
 const INSET: f32 = 10.;
@@ -39,9 +39,9 @@ pub(super) enum SidebarTab {
 impl SidebarTab {
     fn id(self) -> &'static str {
         match self {
-            Self::Comments => "fullscreen-sidebar-comments",
-            Self::Related => "fullscreen-sidebar-related",
-            Self::Episodes => "fullscreen-sidebar-episodes",
+            Self::Comments => "player-sidebar-comments",
+            Self::Related => "player-sidebar-related",
+            Self::Episodes => "player-sidebar-episodes",
         }
     }
 }
@@ -50,7 +50,7 @@ impl SidebarTab {
 pub(super) struct Sidebar {
     open: bool,
     tab: SidebarTab,
-    preview_width: Option<FullscreenSidebarWidth>,
+    preview_width: Option<PlayerSidebarWidth>,
 }
 
 impl Sidebar {
@@ -59,76 +59,76 @@ impl Sidebar {
         std::mem::take(&mut self.open)
     }
 
-    fn tab(self) -> Option<SidebarTab> {
-        self.open.then_some(self.tab)
+    pub(super) fn continuation(self) -> Self {
+        Self {
+            preview_width: None,
+            ..self
+        }
     }
 }
 
 impl DetailView {
-    pub(super) fn fullscreen_sidebar_width(&self, cx: &Context<Self>) -> FullscreenSidebarWidth {
-        self.fullscreen.sidebar.preview_width.unwrap_or_else(|| {
-            cx.global::<CurrentSettings>()
-                .0
-                .media
-                .fullscreen_sidebar_width
-        })
+    pub(super) fn player_sidebar_width(&self, cx: &Context<Self>) -> PlayerSidebarWidth {
+        self.player_sidebar
+            .preview_width
+            .unwrap_or_else(|| cx.global::<CurrentSettings>().0.media.player_sidebar_width)
     }
 
-    fn preview_fullscreen_sidebar_width(
+    fn preview_player_sidebar_width(
         &mut self,
         width: &Option<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let saved = cx
-            .global::<CurrentSettings>()
-            .0
-            .media
-            .fullscreen_sidebar_width;
-        let viewport = f32::from(window.viewport_size().width);
+        let saved = cx.global::<CurrentSettings>().0.media.player_sidebar_width;
+        let viewport = self.player_sidebar_viewport_width(window);
         if let Some(width) = width {
-            let width = FullscreenSidebarWidth::dragged(f32::from(*width), viewport);
+            let width = PlayerSidebarWidth::dragged(f32::from(*width), viewport);
             let preview =
                 (f32::from(u16::from(width)) != saved.fits(viewport).floor()).then_some(width);
-            if std::mem::replace(&mut self.fullscreen.sidebar.preview_width, preview) != preview {
+            if std::mem::replace(&mut self.player_sidebar.preview_width, preview) != preview {
                 cx.notify();
             }
         } else {
-            let default = FullscreenSidebarWidth::default();
+            let default = PlayerSidebarWidth::default();
             if default != saved {
-                cx.emit(MediaChange::FullscreenSidebarWidth(default));
+                cx.emit(MediaChange::PlayerSidebarWidth(default));
             }
         }
     }
 
-    fn commit_fullscreen_sidebar_width(
+    fn commit_player_sidebar_width(
         &mut self,
         event: &MouseUpEvent,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if event.button == MouseButton::Left
-            && let Some(width) = self.fullscreen.sidebar.preview_width.take()
+            && let Some(width) = self.player_sidebar.preview_width.take()
         {
-            cx.emit(MediaChange::FullscreenSidebarWidth(width));
+            cx.emit(MediaChange::PlayerSidebarWidth(width));
             cx.stop_propagation();
             cx.notify();
         }
     }
 
-    pub(super) fn fullscreen_sidebar_open(&self) -> bool {
-        self.fullscreen.sidebar.open
+    pub(super) fn player_sidebar_open(&self) -> bool {
+        self.player_sidebar.open
     }
 
-    pub(super) fn fullscreen_sidebar_comments_visible(&self) -> bool {
-        self.fullscreen.sidebar.tab() == Some(SidebarTab::Comments)
+    pub(super) fn player_sidebar_shows_comments(&self) -> bool {
+        self.player_sidebar.tab == SidebarTab::Comments
     }
 
-    pub(super) fn fullscreen_sidebar_related_visible(&self) -> bool {
-        self.fullscreen.sidebar.tab() == Some(SidebarTab::Related)
+    pub(super) fn player_sidebar_comments_visible(&self) -> bool {
+        self.player_sidebar_open() && self.player_sidebar_shows_comments()
     }
 
-    fn fullscreen_sidebar_tabs(&self) -> [(SidebarTab, bool); 3] {
+    pub(super) fn player_sidebar_related_visible(&self) -> bool {
+        self.player_sidebar_open() && self.player_sidebar.tab == SidebarTab::Related
+    }
+
+    fn player_sidebar_tabs(&self) -> [(SidebarTab, bool); 3] {
         let comments = self.video_comment_target().is_some()
             || matches!(self.detail, Load::Loading)
                 && self.source.video_link().is_some()
@@ -143,156 +143,157 @@ impl DetailView {
             ),
             (
                 SidebarTab::Episodes,
-                self.fullscreen_episode_tab().is_some(),
+                self.player_sidebar_episode_tab().is_some(),
             ),
         ]
     }
 
-    pub(super) fn fullscreen_sidebar_available(&self) -> bool {
+    pub(super) fn player_sidebar_available(&self) -> bool {
         !self.media.audio_only
             && self
-                .fullscreen_sidebar_tabs()
+                .player_sidebar_tabs()
                 .into_iter()
                 .any(|(_, available)| available)
     }
 
-    pub(super) fn fullscreen_sidebar_button(&self, cx: &Context<Self>) -> Option<Button> {
-        if !self.fullscreen_sidebar_available() {
+    pub(super) fn player_sidebar_toggle_available(&self, window: &Window) -> bool {
+        self.expanded_player_mode(window).is_some()
+            && !window.is_fullscreen_transitioning()
+            && !self.controls_locked(window)
+            && self.player_sidebar_available()
+    }
+
+    pub(super) fn player_sidebar_button(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<Button> {
+        if !self.player_sidebar_toggle_available(window) {
             return None;
         }
-        let open = self.fullscreen_sidebar_open();
+        let open = self.player_sidebar_open();
         Some(
             self.control_icon(
-                "fullscreen-sidebar-toggle",
+                "player-sidebar-toggle",
                 "panel-right",
                 if open { "收起侧栏" } else { "显示侧栏" },
-                Some(Shortcut::FullscreenSidebar),
+                Some(Shortcut::PlayerSidebar),
                 cx,
             )
             .selected(open)
             .aria_expanded(open)
-            .track_focus(&self.fullscreen_sidebar_toggle)
-            .on_click(
-                cx.listener(|view, _, window, cx| view.toggle_fullscreen_sidebar(window, cx)),
-            ),
+            .track_focus(&self.player_sidebar_toggle)
+            .on_click(cx.listener(|view, _, window, cx| view.toggle_player_sidebar(window, cx))),
         )
     }
 
-    pub(super) fn toggle_fullscreen_sidebar(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.close_fullscreen_sidebar(window, cx) {
-            self.open_fullscreen_sidebar(window, cx);
+    pub(super) fn toggle_player_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.player_sidebar_toggle_available(window) && !self.close_player_sidebar(window, cx) {
+            self.open_player_sidebar(window, cx);
         }
     }
 
-    fn open_fullscreen_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.is_player_fullscreen(window)
-            || self.controls_locked(window)
-            || window.is_fullscreen_transitioning()
-            || !self.fullscreen_sidebar_available()
-        {
-            return;
-        }
+    fn open_player_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_player_input(cx);
         self.close_control_panel();
         if self.tools.panel_open() {
             self.dismiss_video_panel(window, cx);
         }
-        self.fullscreen.sidebar.open = true;
-        self.sync_fullscreen_sidebar(true, window, cx);
-        self.focus_fullscreen_sidebar(window, cx);
+        if self.is_theater(window) {
+            self.scroll.set_offset(Default::default());
+        }
+        self.player_sidebar.open = true;
+        self.sync_player_sidebar(true, window, cx);
+        self.focus_player_sidebar(window, cx);
         self.show_controls(window, cx);
         cx.notify();
     }
 
-    pub(super) fn focus_fullscreen_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.fullscreen_sidebar_comments_visible()
+    pub(super) fn focus_player_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.player_sidebar_comments_visible()
             && let Some(comments) = self.video_comments(CommentsAccess::Requested, window, cx)
         {
             let focus = comments.read(cx).keyboard_focus().clone();
             window.focus(&focus, cx);
         } else {
-            window.focus(&self.fullscreen_sidebar_focus, cx);
+            window.focus(&self.player_sidebar_focus, cx);
         }
     }
 
-    pub(super) fn close_fullscreen_sidebar(
+    pub(super) fn close_player_sidebar(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.fullscreen.sidebar.close() {
+        if !self.player_sidebar.close() {
             return false;
         }
-        window.focus(&self.fullscreen_sidebar_toggle, cx);
+        window.focus(&self.player_sidebar_toggle, cx);
         self.show_controls(window, cx);
         cx.notify();
         true
     }
 
-    pub(super) fn sync_fullscreen_sidebar(
+    pub(super) fn sync_player_sidebar(
         &mut self,
-        fullscreen: bool,
+        expanded: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !fullscreen || self.controls_locked(window) || !self.fullscreen_sidebar_available() {
-            if self.fullscreen.sidebar.close() {
+        if !expanded || self.controls_locked(window) || !self.player_sidebar_available() {
+            if self.player_sidebar.close() {
                 window.focus(&self.focus, cx);
             }
             return;
         }
         if !window.is_window_active() {
-            self.fullscreen.sidebar.preview_width = None;
+            self.player_sidebar.preview_width = None;
         }
-        if !self.fullscreen_sidebar_open() || matches!(self.detail, Load::Loading) {
+        if !self.player_sidebar_open() || matches!(self.detail, Load::Loading) {
             return;
         }
-        let tabs = self.fullscreen_sidebar_tabs();
+        let tabs = self.player_sidebar_tabs();
         if !tabs
             .into_iter()
-            .any(|(tab, available)| available && tab == self.fullscreen.sidebar.tab)
+            .any(|(tab, available)| available && tab == self.player_sidebar.tab)
             && let Some((tab, _)) = tabs.into_iter().find(|(_, available)| *available)
         {
-            self.fullscreen.sidebar.tab = tab;
-            window.focus(&self.fullscreen_sidebar_focus, cx);
+            self.player_sidebar.tab = tab;
+            window.focus(&self.player_sidebar_focus, cx);
         }
     }
 
-    pub(super) fn render_fullscreen_sidebar(
+    pub(super) fn render_player_sidebar(
         &mut self,
-        layout: SidebarOverlay,
+        layout: SidebarLayout,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let selected = self.fullscreen.sidebar.tab;
+        let selected = self.player_sidebar.tab;
         let palette = self.palette.player();
-        let resizable = self.fullscreen_sidebar_open()
-            && FullscreenSidebarWidth::can_resize(f32::from(window.viewport_size().width))
+        let resizable = self.player_sidebar_open()
+            && PlayerSidebarWidth::can_resize(self.player_sidebar_viewport_width(window))
             && resize_rail_available(window, cx);
         let resize = resizable.then(|| {
             horizontal_split_handle(
-                "fullscreen-sidebar-width",
+                "player-sidebar-width",
                 px(layout.width),
                 HandleEdge::Leading,
                 palette,
                 window,
                 cx,
-                Self::preview_fullscreen_sidebar_width,
+                Self::preview_player_sidebar_width,
             )
         });
         let content_width = (layout.width - 2. * INSET - SEPARATOR).max(1.);
-        let comments = if selected == SidebarTab::Comments {
+        let comments = if self.player_sidebar_shows_comments() {
             self.video_comments(CommentsAccess::Requested, window, cx)
         } else {
             None
         };
         if let Some(comments) = &comments {
             comments.update(cx, |comments, cx| {
-                comments.set_presentation(CommentsPresentation::FullscreenSidebar, cx);
+                comments.set_presentation(CommentsPresentation::PlayerSidebar, cx);
                 comments.set_layout(
                     content_width,
                     palette,
@@ -308,19 +309,19 @@ impl DetailView {
                 .total_count()
                 .filter(|_| comments.subject() == Some(subject))
         });
-        let episode_tab = self.fullscreen_episode_tab();
+        let episode_tab = self.player_sidebar_episode_tab();
         let tabs = ui::player::sidebar_tabs(palette)
             .flex_nowrap()
             .child(
                 div()
-                    .id("fullscreen-sidebar-tabs")
+                    .id("player-sidebar-tabs")
                     .flex()
                     .flex_1()
                     .min_w_0()
                     .items_center()
                     .gap_1()
                     .overflow_x_scroll()
-                    .children(self.fullscreen_sidebar_tabs().into_iter().filter_map(
+                    .children(self.player_sidebar_tabs().into_iter().filter_map(
                         |(tab, available)| {
                             if !available && tab != selected {
                                 return None;
@@ -339,7 +340,7 @@ impl DetailView {
                                 ui::chip(tab.id(), label, tab == selected, palette)
                                     .flex_none()
                                     .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.fullscreen.sidebar.tab = tab;
+                                        view.player_sidebar.tab = tab;
                                         cx.notify();
                                     })),
                             )
@@ -347,30 +348,30 @@ impl DetailView {
                     )),
             )
             .child(
-                ui::page::icon_button("fullscreen-sidebar-close", IconName::X, "收起侧栏")
+                ui::page::icon_button("player-sidebar-close", IconName::X, "收起侧栏")
                     .flex_none()
                     .on_click(cx.listener(|view, _, window, cx| {
-                        view.close_fullscreen_sidebar(window, cx);
+                        view.close_player_sidebar(window, cx);
                     })),
             );
         let body = match selected {
             SidebarTab::Comments => comments.map(IntoElement::into_any_element),
             SidebarTab::Related => Some(
-                self.fullscreen_related_videos(window, cx)
+                self.player_sidebar_related_videos(window, cx)
                     .into_any_element(),
             ),
             SidebarTab::Episodes => {
-                episode_tab.and_then(|(tab, _)| self.fullscreen_episode_list(tab, cx))
+                episode_tab.and_then(|(tab, _)| self.player_sidebar_episode_list(tab, cx))
             }
         }
         .unwrap_or_else(|| ui::notice(palette, "加载中…", None).into_any_element());
-        PlayerTheme::scope(
+        PlayerTheme::sidebar_scope(
             div()
-                .id("fullscreen-sidebar")
-                .track_focus(&self.fullscreen_sidebar_focus)
+                .id("player-sidebar")
+                .track_focus(&self.player_sidebar_focus)
                 .absolute()
                 .top_0()
-                .bottom_0()
+                .bottom(px(layout.bottom_inset()))
                 .right(layout.right())
                 .w(px(layout.width))
                 .min_w_0()
@@ -391,10 +392,10 @@ impl DetailView {
                 .overflow_hidden()
                 .occlude()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
-                .capture_any_mouse_up(cx.listener(Self::commit_fullscreen_sidebar_width))
+                .capture_any_mouse_up(cx.listener(Self::commit_player_sidebar_width))
                 .on_mouse_up_out(
                     MouseButton::Left,
-                    cx.listener(Self::commit_fullscreen_sidebar_width),
+                    cx.listener(Self::commit_player_sidebar_width),
                 )
                 .child(tabs)
                 .child(body)

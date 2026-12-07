@@ -22,7 +22,8 @@ use crate::{desktop::app_menu::Command as AppMenuCommand, media_session::MenuAct
 pub(crate) enum Shortcut {
     PlayPause,
     Fullscreen,
-    FullscreenSidebar,
+    #[serde(rename = "fullscreen_sidebar")]
+    PlayerSidebar,
     Theater,
     VolumeUp,
     VolumeDown,
@@ -125,7 +126,7 @@ const PLAYBACK: &[ShortcutSpec] = &[
 
 const PICTURE: &[ShortcutSpec] = &[
     (Shortcut::Fullscreen, "切换全屏", &["f"]),
-    (Shortcut::FullscreenSidebar, "切换全屏侧栏", &["b"]),
+    (Shortcut::PlayerSidebar, "切换播放器侧栏", &["b"]),
     (Shortcut::Theater, "切换影院模式", &["t"]),
     (Shortcut::Pip, "切换画中画", &["p"]),
     (Shortcut::Screenshot, "截图", &["s"]),
@@ -1476,6 +1477,22 @@ mod tests {
             .find(|fixed| matches!(fixed.scope, FixedScope::Grid(GridCommand::Left)))
             .unwrap();
         assert_eq!(bindings.fixed_keys(grid_left).collect::<Vec<_>>(), ["left"]);
+    }
+
+    #[test]
+    fn player_sidebar_keeps_default_key_and_saved_override() {
+        let (_, _, defaults) = player_shortcuts()
+            .find(|(shortcut, _, _)| *shortcut == Shortcut::PlayerSidebar)
+            .unwrap();
+        assert_eq!(defaults, &["b"]);
+
+        let saved = r#"{"fullscreen_sidebar":"shift-b"}"#;
+        let bindings: ShortcutBindings = serde_json::from_str(saved).unwrap();
+        assert_eq!(
+            bindings.keys(Shortcut::PlayerSidebar, defaults).next(),
+            Some("shift-b")
+        );
+        assert_eq!(serde_json::to_string(&bindings).unwrap(), saved);
     }
 
     #[test]

@@ -66,19 +66,19 @@ pub(super) enum SidebarTab {
 pub(super) enum EpisodeListLayout {
     Inline,
     Bounded(f32),
-    Fullscreen,
+    PlayerSidebar,
 }
 
 impl EpisodeListLayout {
     pub(super) fn palette(self, page: Palette) -> Palette {
         match self {
-            Self::Fullscreen => page.player(),
+            Self::PlayerSidebar => page.player(),
             _ => page,
         }
     }
 
-    pub(super) fn fullscreen(self) -> bool {
-        matches!(self, Self::Fullscreen)
+    pub(super) fn in_player_sidebar(self) -> bool {
+        matches!(self, Self::PlayerSidebar)
     }
 
     pub(super) fn scroll(self, list: Stateful<Div>, scroll: &ScrollHandle) -> Stateful<Div> {
@@ -90,7 +90,7 @@ impl EpisodeListLayout {
                     .overflow_y_scroll()
                     .track_scroll(scroll),
             ),
-            Self::Fullscreen => ui::nested_vertical_scroll(list)
+            Self::PlayerSidebar => ui::nested_vertical_scroll(list)
                 .min_h_0()
                 .flex_1()
                 .track_scroll(scroll),
@@ -397,8 +397,7 @@ impl DetailView {
             self.play(window, cx);
         } else {
             self.card = None;
-            self.fullscreen_related_scroll
-                .set_offset(Default::default());
+            self.player_related_scroll.set_offset(Default::default());
             self.play_on_load = true;
             self.fetch_detail(window, cx);
         }
@@ -470,6 +469,7 @@ impl DetailView {
         queue.related_seen.clear();
         queue.cancel_related();
         if !from_beginning && self.is_current_episode(&link) {
+            self.sync_media_episode_neighbors();
             match &self.playback {
                 Playback::Resolving(_) => {}
                 Playback::Active { status, .. } => {
@@ -650,7 +650,7 @@ impl DetailView {
         true
     }
 
-    pub(super) fn fullscreen_episode_tab(&self) -> Option<(SidebarTab, &'static str)> {
+    pub(super) fn player_sidebar_episode_tab(&self) -> Option<(SidebarTab, &'static str)> {
         if let Some(season) = &self.season {
             let episodes = season
                 .work
@@ -684,12 +684,12 @@ impl DetailView {
             })
     }
 
-    pub(super) fn fullscreen_episode_list(
+    pub(super) fn player_sidebar_episode_list(
         &self,
         tab: SidebarTab,
         cx: &Context<Self>,
     ) -> Option<gpui_kit::AnyElement> {
-        let layout = EpisodeListLayout::Fullscreen;
+        let layout = EpisodeListLayout::PlayerSidebar;
         match tab {
             SidebarTab::Episodes(source) => self.episode_queue.list(source).map(|list| {
                 self.episode_list(source, list, layout, None, cx)
@@ -761,6 +761,24 @@ impl DetailView {
                 }
             })
             .or_else(|| tabs.first().map(|(tab, _)| *tab))
+    }
+
+    pub(super) fn sync_media_episode_neighbors(&self) {
+        if let Playback::Active { media_track, .. } = &self.playback {
+            media_track.update_neighbors(self.media_episode_neighbors());
+        }
+    }
+
+    pub(super) fn media_episode_neighbors(
+        &self,
+    ) -> Option<app_core::system_media::EpisodeNeighbors> {
+        if let Some(cached) = &self.cached {
+            neighbors(&cached.playlist)
+        } else if let Some(season) = &self.season {
+            neighbors(&season.queue)
+        } else {
+            neighbors(self.episode_queue.list(self.current_episode_list()?)?)
+        }
     }
 
     pub(super) fn episode_step_available(&self) -> bool {
@@ -1298,6 +1316,7 @@ impl DetailView {
                                     } else if let Some(cached) = &mut view.cached {
                                         cached.playlist.set_order(value);
                                     }
+                                    view.sync_media_episode_neighbors();
                                     cx.notify();
                                 },
                             ))
@@ -1352,8 +1371,8 @@ impl DetailView {
         let title = collection
             .map(|collection| collection.title.as_str())
             .filter(|title| !title.is_empty());
-        let heading = title.filter(|_| layout.fullscreen());
-        let title = title.filter(|_| !layout.fullscreen());
+        let heading = title.filter(|_| layout.in_player_sidebar());
+        let title = title.filter(|_| !layout.in_player_sidebar());
         let len = list.entries().len();
         let count = if current {
             format!(
@@ -1388,7 +1407,7 @@ impl DetailView {
             .flex()
             .flex_col()
             .gap_1()
-            .when(layout.fullscreen(), |list| list.min_h_0().flex_1())
+            .when(layout.in_player_sidebar(), |list| list.min_h_0().flex_1())
             .children(heading.map(|title| {
                 div()
                     .px_2()
@@ -1500,7 +1519,7 @@ impl DetailView {
                                     episode.title.clone(),
                                     episode.duration,
                                     selected,
-                                    layout.fullscreen(),
+                                    layout.in_player_sidebar(),
                                 )
                                 .when(
                                     keyboard_row == Some(&SidebarRow::Episode(source, index)),
@@ -1535,10 +1554,14 @@ impl DetailView {
         title: String,
         duration: Option<Duration>,
         selected: bool,
-        fullscreen: bool,
+        in_player_sidebar: bool,
     ) -> Button {
         ui::chip(id, "", selected, palette)
-            .h(px(if fullscreen { 40. } else { SIDEBAR_ROW_HEIGHT }))
+            .h(px(if in_player_sidebar {
+                40.
+            } else {
+                SIDEBAR_ROW_HEIGHT
+            }))
             .flex_none()
             .w_full()
             .justify_start()
@@ -1584,7 +1607,7 @@ impl DetailView {
                                     .flex_1()
                                     .min_w_0()
                                     .when_else(
-                                        fullscreen,
+                                        in_player_sidebar,
                                         |title| title.line_height(px(17.)).line_clamp(2),
                                         |title| title.truncate(),
                                     )
@@ -1621,6 +1644,13 @@ fn episode_rows_layout(id: &'static str) -> Stateful<Div> {
         .flex()
         .flex_col()
         .gap(px(EPISODE_ROW_GAP))
+}
+
+fn neighbors<T>(list: &Playlist<T>) -> Option<app_core::system_media::EpisodeNeighbors> {
+    (list.entries().len() > 1).then(|| app_core::system_media::EpisodeNeighbors {
+        previous: list.previous_index().is_some(),
+        next: list.next_index().is_some(),
+    })
 }
 
 pub(super) fn episode_index_in_direction<T>(

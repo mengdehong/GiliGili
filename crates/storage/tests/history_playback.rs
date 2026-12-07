@@ -9,7 +9,8 @@ use app_core::{
     links::Bvid,
 };
 use rusqlite::{Connection, Error};
-use storage::history::HistoryStore;
+use serde_json::json;
+use storage::history::{HistoryPreferences, HistoryStore};
 use tempfile::tempdir;
 
 fn resume_point(cid: u64, part: u32, position_ms: u64) -> ResumePoint {
@@ -21,26 +22,47 @@ fn resume_point(cid: u64, part: u32, position_ms: u64) -> ResumePoint {
 }
 
 #[test]
-fn double_click_settings_reopen_with_the_saved_preset() -> HistoryResult<()> {
+fn seek_settings_reopen_with_the_saved_preset() -> HistoryResult<()> {
     let directory = tempdir()?;
     let path = directory.path().join("history.sqlite");
     let store = HistoryStore::open(&path)?;
     assert_eq!(
         store.playback_settings()?,
-        PlaybackSettings {
-            double_click_seek: false,
-            seek_seconds: 10
-        }
+        PlaybackSettings { seek_seconds: 10 }
     );
 
-    let settings = PlaybackSettings {
-        double_click_seek: true,
-        seek_seconds: 15,
-    };
+    let connection = Connection::open(&path)?;
+    connection.execute("INSERT INTO playback_settings VALUES (1, 0, 5)", [])?;
+    assert_eq!(
+        store.playback_settings()?,
+        PlaybackSettings { seek_seconds: 5 }
+    );
+    let settings = PlaybackSettings { seek_seconds: 15 };
     store.set_playback_settings(settings)?;
     drop(store);
     let reopened = HistoryStore::open(&path)?;
     assert_eq!(reopened.playback_settings()?, settings);
+    Ok(())
+}
+
+#[test]
+fn legacy_playback_preferences_restore_seek_seconds() -> HistoryResult<()> {
+    let directory = tempdir()?;
+    let store = HistoryStore::open(directory.path().join("history.sqlite"))?;
+    let mut backup = serde_json::to_value(HistoryPreferences::default()).unwrap();
+    backup["playback"] = json!({"double_click_seek": false, "seek_seconds": 15});
+    let mut preferences: HistoryPreferences = serde_json::from_value(backup).unwrap();
+    preferences.normalize().unwrap();
+    store.restore_preferences(&preferences)?;
+    assert_eq!(
+        store.playback_settings()?,
+        PlaybackSettings { seek_seconds: 15 }
+    );
+    let exported = serde_json::to_value(store.backup_preferences()?).unwrap();
+    assert_eq!(
+        exported["playback"],
+        json!({"double_click_seek": true, "seek_seconds": 15})
+    );
     Ok(())
 }
 

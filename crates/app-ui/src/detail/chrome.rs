@@ -462,9 +462,7 @@ impl DetailView {
                                     )),
                                 )
                             })
-                            .when(docked, |row| {
-                                row.children(self.fullscreen_sidebar_button(cx))
-                            })
+                            .children(self.player_sidebar_button(window, cx))
                             .when(video, |row| {
                                 row.child(self.fullscreen_button(fullscreen, cx))
                             }),

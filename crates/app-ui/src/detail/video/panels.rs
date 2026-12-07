@@ -102,14 +102,14 @@ const FINISHED_RECOMMENDATIONS_WARMUP_SECONDS: f64 = 25.;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RelatedCardSite {
     Page,
-    FullscreenSidebar,
+    PlayerSidebar,
 }
 
 impl RelatedCardSite {
     fn action(self, page: RelatedAction) -> RelatedAction {
         match self {
             Self::Page => page,
-            Self::FullscreenSidebar => RelatedAction::PlayInFullscreen,
+            Self::PlayerSidebar => RelatedAction::PlayInExpandedPlayer,
         }
     }
 }
@@ -622,7 +622,7 @@ impl DetailView {
         }
     }
 
-    pub(in crate::detail) fn fullscreen_related_videos(
+    pub(in crate::detail) fn player_sidebar_related_videos(
         &self,
         window: &Window,
         cx: &Context<Self>,
@@ -630,11 +630,11 @@ impl DetailView {
         let palette = self.palette.player();
         let body = match &self.tools.related {
             Some(Load::Ready(cards)) => {
-                self.related_video_cards(cards, RelatedCardSite::FullscreenSidebar, window, cx)
+                self.related_video_cards(cards, RelatedCardSite::PlayerSidebar, window, cx)
             }
             Some(Load::Failed(error)) => {
                 ui::notice(palette, "相关推荐加载失败", Some(&error.to_string())).child(
-                    ui::button("retry-fullscreen-recommendations", "重试", false)
+                    ui::button("retry-player-sidebar-recommendations", "重试", false)
                         .on_click(cx.listener(|view, _, _, cx| view.load_related_videos(cx))),
                 )
             }
@@ -645,8 +645,8 @@ impl DetailView {
             None => ui::notice(palette, "暂无相关推荐", None),
         };
         ui::scroll_area(
-            &self.fullscreen_related_scroll,
-            div().id("fullscreen-related-scroll").pr_1().child(body),
+            &self.player_related_scroll,
+            div().id("player-sidebar-related-scroll").pr_1().child(body),
         )
     }
 
@@ -657,7 +657,7 @@ impl DetailView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let palette = if site == RelatedCardSite::FullscreenSidebar {
+        let palette = if site == RelatedCardSite::PlayerSidebar {
             self.palette.player()
         } else {
             self.palette
@@ -665,7 +665,7 @@ impl DetailView {
         if cards.is_empty() {
             return match site {
                 RelatedCardSite::Page => self.video_caption("暂无相关推荐"),
-                RelatedCardSite::FullscreenSidebar => ui::notice(palette, "暂无相关推荐", None),
+                RelatedCardSite::PlayerSidebar => ui::notice(palette, "暂无相关推荐", None),
             };
         }
         let hover = palette.hover;

@@ -79,7 +79,7 @@ use background_playback::{BackgroundPlayback, Departure};
 use comments::CommentsView;
 use content::HomeFeeds;
 use detail::{
-    DanmakuPreferences, DetailView, FullscreenContinuation, OpenRelated, RelatedAction, SearchText,
+    DanmakuPreferences, DetailView, OpenRelated, PlayerContinuation, RelatedAction, SearchText,
     SeasonEvent,
 };
 use dynamics_view::{DynamicsEvent, DynamicsView, Screen as DynamicsScreen};
@@ -756,6 +756,7 @@ impl MainView {
         let tray_changed = current.window.tray != next.window.tray;
         let cache_path_changed = current.offline_cache_path != next.offline_cache_path;
         let window_audio_changed = current.media.window_audio != next.media.window_audio;
+        let system_media_changed = current.media.system_media != next.media.system_media;
         let cache_limit_changed = current.network.cache_max_bytes != next.network.cache_max_bytes;
         let shortcuts_changed = next.shortcuts != current.shortcuts;
         let watch_sync_changed = next.watch_sync_enabled() != current.watch_sync_enabled();
@@ -776,6 +777,9 @@ impl MainView {
         }
         if window_audio_changed {
             media_session::set_window_audio(next.media.window_audio, cx);
+        }
+        if system_media_changed {
+            media_session::set_preferences(next.media.system_media, cx);
         }
         if cache_limit_changed {
             crate::application(cx)
@@ -1336,23 +1340,26 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_detail_with_fullscreen(
+        self.open_detail_with_presentation(
             link, preview, playlist, anchor, play_now, None, window, cx,
         );
     }
 
-    fn open_detail_with_fullscreen(
+    fn open_detail_with_presentation(
         &mut self,
         link: VideoLink,
         preview: Option<detail::DetailPreview>,
         playlist: Option<Playlist<Episode>>,
         anchor: Option<CommentAnchor>,
         play_now: bool,
-        fullscreen: Option<FullscreenContinuation>,
+        continuation: Option<PlayerContinuation>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let departure = if fullscreen.is_some() {
+        let departure = if continuation
+            .as_ref()
+            .is_some_and(PlayerContinuation::keeps_fullscreen)
+        {
             Departure::FullscreenPlayback
         } else {
             Departure::Playback
@@ -1373,9 +1380,9 @@ impl MainView {
             detail
         });
         self.push_detail(detail.clone(), window, cx);
-        if let Some(fullscreen) = fullscreen {
+        if let Some(continuation) = continuation {
             detail.update(cx, |detail, cx| {
-                detail.continue_fullscreen(fullscreen, window, cx)
+                detail.continue_expanded_player(continuation, window, cx)
             });
         }
     }
@@ -1517,7 +1524,7 @@ impl MainView {
         let media = cx.subscribe_in(&detail, window, |view, detail, change: &MediaChange, window, cx| {
             if matches!(view.playback_route(), Some(Route::Detail { view: active, .. }) if active == detail) {
                 view.edit_settings(window, cx, |settings| change.apply(&mut settings.media));
-                if matches!(change, MediaChange::PreferredCdn(..) | MediaChange::FullscreenSidebarWidth(_)) {
+                if matches!(change, MediaChange::PreferredCdn(..) | MediaChange::PlayerSidebarWidth(_)) {
                     let error = view.settings_error.clone();
                     detail.update(cx, |detail, cx| match error {
                         Some(error) => detail.player_hint(error, window, cx),
@@ -1578,13 +1585,13 @@ impl MainView {
                         part: None,
                         start: None,
                     };
-                    let fullscreen = match event.action {
-                        RelatedAction::PlayInFullscreen => detail.read(cx).fullscreen_continuation(window),
+                    let continuation = match event.action {
+                        RelatedAction::PlayInExpandedPlayer => detail.read(cx).expanded_player_continuation(window),
                         _ => None,
                     };
                     let play_now = !matches!(event.action, RelatedAction::Open);
-                    view.open_detail_with_fullscreen(
-                        link, Some(card.into()), None, None, play_now, fullscreen, window, cx,
+                    view.open_detail_with_presentation(
+                        link, Some(card.into()), None, None, play_now, continuation, window, cx,
                     );
                 }
             },
@@ -2781,7 +2788,7 @@ pub fn run(
             local_data: local.clone(),
             playback_backend: Arc::new(playback_backend),
         });
-        media_session::init(settings.media.window_audio, cx);
+        media_session::init(&settings.media, cx);
         cx.set_global(Incognito::from_settings(&settings));
         SuspendedPlayback::init(cx);
         let offline_root = downloads::cache_path(settings.offline_cache_path.as_ref(), cx);

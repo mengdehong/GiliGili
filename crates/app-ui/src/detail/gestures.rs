@@ -59,7 +59,6 @@ impl DetailView {
             if matches!(event, ClickEvent::Mouse(mouse) if mouse.up.click_count == 2) {
                 let seek_direction = direction.filter(|direction| {
                     Some(*direction) == pending.direction
-                        && self.settings.double_click_seek
                         && matches!(self.playback, Playback::Active { .. })
                 });
                 if let Some(direction) = seek_direction {

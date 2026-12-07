@@ -6,7 +6,6 @@ pub(crate) mod danmaku;
 mod episodes;
 mod fullscreen;
 mod fullscreen_header;
-mod fullscreen_sidebar;
 mod gestures;
 mod history;
 pub(crate) mod input;
@@ -18,6 +17,7 @@ mod overlay;
 pub(crate) use options::{FITS, rate_label};
 mod pgc;
 pub(crate) mod pip;
+mod player_sidebar;
 mod progress;
 pub(crate) mod screenshot;
 mod scroll_mini_player;
@@ -32,7 +32,7 @@ mod video;
 mod watch;
 mod watched;
 
-use self::overlay::PlayerLayout;
+use self::overlay::{ExpandedLayout, ExpandedPlayerMode, PlayerLayout};
 
 use std::{
     num::{NonZeroU32, NonZeroU64},
@@ -102,7 +102,7 @@ pub(crate) use commands::VideoCommand;
 pub use danmaku::DanmakuPreferences;
 use danmaku::DanmakuState;
 use episodes::{EpisodeQueue, SidebarRow, SidebarTab};
-pub(crate) use fullscreen::FullscreenContinuation;
+pub(crate) use fullscreen::PlayerContinuation;
 use fullscreen::{Fullscreen, HoldTrigger, SpeedHold};
 use gestures::PendingStageClick;
 pub(crate) use history::{DetailSnapshot, DetailVisit};
@@ -403,7 +403,7 @@ pub(crate) struct OpenRelated {
 pub(crate) enum RelatedAction {
     Open,
     Play,
-    PlayInFullscreen,
+    PlayInExpandedPlayer,
 }
 
 pub(crate) struct DetailPreview {
@@ -500,9 +500,10 @@ pub struct DetailView {
     controls_focus: FocusHandle,
     progress_meter: Entity<progress::ProgressMeter>,
     fullscreen_focus: FocusHandle,
-    fullscreen_sidebar_toggle: FocusHandle,
-    fullscreen_sidebar_focus: FocusHandle,
-    fullscreen_related_scroll: ScrollHandle,
+    player_sidebar: player_sidebar::Sidebar,
+    player_sidebar_toggle: FocusHandle,
+    player_sidebar_focus: FocusHandle,
+    player_related_scroll: ScrollHandle,
     control_picker_focus: FocusHandle,
     timer: Entity<shutdown::Timer>,
     seek_input: SeekInput,
@@ -766,9 +767,10 @@ impl DetailView {
             controls_focus,
             progress_meter: cx.new(|_| progress::ProgressMeter::default()),
             fullscreen_focus: cx.focus_handle().tab_stop(true),
-            fullscreen_sidebar_toggle: cx.focus_handle().tab_stop(true),
-            fullscreen_sidebar_focus: cx.focus_handle(),
-            fullscreen_related_scroll: ScrollHandle::new(),
+            player_sidebar: player_sidebar::Sidebar::default(),
+            player_sidebar_toggle: cx.focus_handle().tab_stop(true),
+            player_sidebar_focus: cx.focus_handle(),
+            player_related_scroll: ScrollHandle::new(),
             control_picker_focus,
             timer,
             seek_input: SeekInput::new(window, cx),
@@ -1159,6 +1161,7 @@ impl DetailView {
         self.fullscreen.pending = !switching
             && self.surface == PlaybackSurface::Page
             && self.options.enter_fullscreen
+            && !self.is_theater(window)
             && !self.media.audio_only;
         self.cancel_segment_preview();
         self.release_segment_effects();
@@ -1166,7 +1169,7 @@ impl DetailView {
         self.watched.break_continuity();
         self.playback = Playback::Resolving(start);
         if self.surface == PlaybackSurface::Page
-            && !self.fullscreen_sidebar_open()
+            && !self.player_sidebar_open()
             && !crate::ui::player::input::editing_input(window)
         {
             window.focus(&self.focus, cx);
@@ -1383,6 +1386,32 @@ impl DetailView {
         }
     }
 
+    fn system_media_metadata(&self, title: String) -> media_session::Metadata {
+        if let Some(season) = &self.season {
+            let episode = season.episode();
+            return media_session::Metadata {
+                title: format!("{} · {}", season.work.title, episode.title).into(),
+                artist: None,
+                cover_url: episode
+                    .cover
+                    .as_deref()
+                    .or(season.work.cover.as_deref())
+                    .map(Into::into),
+            };
+        }
+        let detail = match (&self.source, &self.detail) {
+            (DetailSource::Video(_), Load::Ready(video)) => Some(&video.detail),
+            _ => None,
+        };
+        media_session::Metadata {
+            title: title.into(),
+            artist: detail.map(|detail| detail.owner.as_str().into()),
+            cover_url: detail
+                .and_then(|detail| detail.cover.as_deref())
+                .map(Into::into),
+        }
+    }
+
     fn start_player(
         &mut self,
         source: Source,
@@ -1431,7 +1460,8 @@ impl DetailView {
                 let mut checkpoint = Checkpoint::new();
                 checkpoint.latest = previous_checkpoint;
                 let media_track = media_session::Track::new(
-                    title,
+                    self.system_media_metadata(title),
+                    self.surface == PlaybackSurface::Page,
                     mode,
                     player.as_ref(),
                     window,
@@ -1504,6 +1534,7 @@ impl DetailView {
             && !self.media.audio_only
             && !self.player_window.in_pip()
             && (matches!(self.source, DetailSource::File(_))
+                || self.theater && matches!(self.detail, Load::Loading)
                 || matches!(&self.detail, Load::Ready(video) if video.start.is_ok()))
     }
 
@@ -1576,6 +1607,9 @@ impl DetailView {
 
     pub fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.surface = PlaybackSurface::Page;
+        if let Playback::Active { media_track, .. } = &self.playback {
+            media_track.set_on_playback_page(true);
+        }
         let history = std::mem::take(&mut self.history_pending);
         self.refresh_settings(cx);
         self.refresh_options(cx);
@@ -1632,12 +1666,16 @@ impl DetailView {
         );
         self.save_watched(true, cx);
         self.surface = PlaybackSurface::on_departure(presentation);
+        if let Playback::Active { media_track, .. } = &self.playback {
+            media_track.set_on_playback_page(false);
+        }
         self.overlay = overlay::VodOverlay::default();
         self.close_control_panel();
         self.sync_online_viewers(false, cx);
         if let Some(presentation) = presentation {
             self.cancel_player_input(cx);
             self.fullscreen = Fullscreen::default();
+            self.player_sidebar.close();
             self.hint.clear();
             self.sync_idle_sleep_inhibition(window, cx);
             self.sync_menu_controls(window, cx);
@@ -1671,6 +1709,7 @@ impl DetailView {
         self.volume.reset_input();
         self.paused_while_hidden = false;
         self.fullscreen = Fullscreen::default();
+        self.player_sidebar.close();
         self.overlay = overlay::VodOverlay::default();
         self.hint.clear();
         self.clear_screenshot(cx);
@@ -1979,6 +2018,7 @@ impl DetailView {
                 position,
                 !self.interaction_waiting(),
                 self.menu_controls(window, cx),
+                self.media_episode_neighbors(),
             );
         }
         self.watch_automatic_quality(window, cx);
@@ -2099,6 +2139,20 @@ impl DetailView {
     ) {
         let command = match command {
             TrackCommand::System(command) => command,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            TrackCommand::OutputDisconnected => {
+                self.paused_while_hidden = false;
+                if let Playback::Active { status, player, .. } = &self.playback
+                    && matches!(
+                        status.phase,
+                        Phase::Loading | Phase::Playing | Phase::Buffering
+                    )
+                {
+                    self.media.reset_quality_monitor();
+                    player.send(Command::SetPaused(true));
+                }
+                return;
+            }
             TrackCommand::Menu(MenuAction::PlayPause) => MediaCommand::Toggle,
             TrackCommand::Menu(action) => {
                 self.run_media_menu(action, window, cx);
@@ -2124,6 +2178,26 @@ impl DetailView {
                     self.paused_while_hidden = false;
                 }
                 self.toggle(window, cx);
+            }
+            MediaCommand::Previous | MediaCommand::Next => {
+                use app_core::system_media::{TrackButton, TrackButtonAction};
+                use input::Direction::{Backward, Forward};
+                let (button, direction, seconds) = if matches!(command, MediaCommand::Next) {
+                    (TrackButton::Next, Forward, self.settings.seek_seconds)
+                } else {
+                    (TrackButton::Previous, Backward, -self.settings.seek_seconds)
+                };
+                let preference = cx
+                    .global::<crate::CurrentSettings>()
+                    .0
+                    .media
+                    .system_media
+                    .track_buttons;
+                match preference.action(button, self.media_episode_neighbors(), status.seekable) {
+                    Some(TrackButtonAction::Episode) => self.step_episode(direction, window, cx),
+                    Some(TrackButtonAction::Seek) => self.seek(seconds, cx),
+                    None => {}
+                }
             }
             MediaCommand::SeekBy(seconds) => {
                 self.seek_relative(seconds, cx);
@@ -2281,13 +2355,13 @@ impl DetailView {
 impl Render for DetailView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_inline_danmaku(window, cx);
-        let fullscreen = self.is_player_fullscreen(window);
-        self.sync_fullscreen_sidebar(fullscreen, window, cx);
+        let mode = self.expanded_player_mode(window);
+        self.sync_player_sidebar(mode.is_some(), window, cx);
         self.sync_control_visibility(false, window, cx);
         if !self.history_pending {
             if !self.starting_video(cx)
                 || self.sidebar_tab == Some(SidebarTab::Recommendations)
-                || self.fullscreen_sidebar_related_visible()
+                || self.player_sidebar_related_visible()
             {
                 self.ensure_related_videos(cx);
             }
@@ -2308,9 +2382,9 @@ impl Render for DetailView {
                     cx.stop_propagation();
                 }
             }));
-        if fullscreen {
-            let layout = self.fullscreen_layout(window, cx);
-            let player_layout = PlayerLayout::Fullscreen(layout);
+        let expanded = mode.map(|mode| self.expanded_layout(mode, window, cx));
+        if let Some(layout) = expanded.filter(|_| mode == Some(ExpandedPlayerMode::Fullscreen)) {
+            let player_layout = PlayerLayout::Expanded(layout);
             let [_, height] = layout.stage;
             let player = match (&self.source, &self.detail) {
                 (DetailSource::File(_), _) => {
@@ -2339,23 +2413,19 @@ impl Render for DetailView {
                         .into_any_element(),
                 ),
             };
+            let pane = self.player_pane(window, cx).size_full().children(player);
             return root
                 .size_full()
                 .relative()
                 .overflow_hidden()
                 .bg(rgb(player_color::CANVAS))
-                .child(self.player_pane(window, cx).size_full().children(player))
-                .children(
-                    layout
-                        .sidebar
-                        .map(|sidebar| self.render_fullscreen_sidebar(sidebar, window, cx)),
-                )
+                .child(self.expanded_stage(layout, pane, window, cx))
                 .into_any_element();
         }
         let scale = cx.global::<crate::CurrentSettings>().0.scale();
         let inset = crate::navigation::chrome::INSET * scale;
         let local = matches!(self.source, DetailSource::File(_));
-        let theater = self.is_theater(window);
+        let theater = expanded.is_some();
         let (player_width, sidebar_width) = if theater {
             (self.content_width, None)
         } else if local || self.media.audio_only {
@@ -2375,7 +2445,10 @@ impl Render for DetailView {
         } else {
             player_height * player::ASPECT_RATIO
         };
-        let player_layout = PlayerLayout::Inline([stage_width, player_height]);
+        let player_layout = expanded.map_or(
+            PlayerLayout::Inline([stage_width, player_height]),
+            PlayerLayout::Expanded,
+        );
         let root = root
             .size_full()
             .min_h_0()
@@ -2385,9 +2458,13 @@ impl Render for DetailView {
             let title = player::title(local_title(path))
                 .when(theater, |title| title.px(px(inset)).pb(px(inset)))
                 .into_any_element();
-            let player = self
-                .player(None, player_layout, None, window, cx)
-                .into_any_element();
+            let player = self.player(None, player_layout, None, window, cx);
+            let player = if let Some(layout) = expanded {
+                self.expanded_stage(layout, player, window, cx)
+                    .into_any_element()
+            } else {
+                player
+            };
             return root
                 .child(
                     self.player_pane(window, cx)
@@ -2409,8 +2486,11 @@ impl Render for DetailView {
         } else {
             stage_width
         };
-        let comments =
-            self.comments_for_video(comment_width, CommentsAccess::Automatic, window, cx);
+        let sidebar_has_comments = expanded.is_some_and(|layout| layout.sidebar.is_some())
+            && self.player_sidebar_shows_comments();
+        let comments = (!sidebar_has_comments)
+            .then(|| self.comments_for_video(comment_width, CommentsAccess::Automatic, window, cx))
+            .flatten();
         let show_scroll_mini_player = !theater && comments.is_some();
         let header = self
             .season_header(cx)
@@ -2418,14 +2498,18 @@ impl Render for DetailView {
             .into_any_element();
         let cover = self.player_cover();
         let body = match &self.detail {
-            Load::Loading => player::frame(self.palette)
-                .child(
-                    player::stage(player_height, true)
-                        .id("player-stage")
-                        .child(self.player_poster(cover, false))
-                        .child(player::Waiting::loading()),
-                )
-                .into_any_element(),
+            Load::Loading => {
+                let stage = player::stage(player_height, !theater)
+                    .id("player-stage")
+                    .child(self.player_poster(cover, false))
+                    .child(player::Waiting::loading());
+                if let Some(layout) = expanded {
+                    self.expanded_stage(layout, stage, window, cx)
+                        .into_any_element()
+                } else {
+                    player::frame(self.palette).child(stage).into_any_element()
+                }
+            }
             Load::Failed(
                 RequestError::Retryable(message) | RequestError::InvalidResponse(message),
             ) => ui::notice(self.palette, "详情加载失败", Some(message))
@@ -2459,6 +2543,7 @@ impl Render for DetailView {
                     .into_any_element()
             }
             Load::Ready(video) => {
+                let notice = video.saved.as_ref().err().cloned();
                 let player = match &video.start {
                     Err(reason) => ui::notice(self.palette, "无法播放", Some(reason))
                         .children(self.official_episode_button())
@@ -2467,16 +2552,22 @@ impl Render for DetailView {
                         .player(Some(*start), player_layout, cover, window, cx)
                         .into_any_element(),
                 };
+                let player = if let Some(layout) = expanded {
+                    self.expanded_stage(layout, player, window, cx)
+                        .into_any_element()
+                } else {
+                    player
+                };
                 div()
                     .flex()
                     .flex_col()
                     .gap_5()
                     .child(player)
-                    .children(video.saved.as_ref().err().map(|notice| {
+                    .children(notice.map(|notice| {
                         div()
                             .text_sm()
                             .text_color(rgb(self.palette.muted))
-                            .child(notice.clone())
+                            .child(notice)
                     }))
                     .into_any_element()
             }
@@ -2578,13 +2669,17 @@ impl Render for DetailView {
                     .children(comments),
             );
         let columns_width = stage_width + sidebar_width.map_or(0., |width| width + inset);
-        let left = ui::scroll_area(&self.scroll, div().id("video-main-scroll").child(main))
-            .id("video-main-viewport")
-            .children(
-                show_scroll_mini_player
-                    .then(|| self.render_scroll_mini_player(stage_width, scale, window, cx))
-                    .flatten(),
-            );
+        let left = ui::scroll_area_with_scrollbar(
+            &self.scroll,
+            div().id("video-main-scroll").child(main),
+            expanded.is_none_or(|layout| layout.sidebar.is_none()),
+        )
+        .id("video-main-viewport")
+        .children(
+            show_scroll_mini_player
+                .then(|| self.render_scroll_mini_player(stage_width, scale, window, cx))
+                .flatten(),
+        );
         root.child(
             div()
                 .flex()
@@ -2601,6 +2696,28 @@ impl Render for DetailView {
 }
 
 impl DetailView {
+    fn expanded_stage(
+        &mut self,
+        layout: ExpandedLayout,
+        player: impl IntoElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let [width, height] = layout.stage;
+        div()
+            .relative()
+            .w_full()
+            .h(px(height))
+            .overflow_hidden()
+            .bg(rgb(player_color::CANVAS))
+            .child(div().w(px(width)).h_full().child(player))
+            .children(
+                layout
+                    .sidebar
+                    .map(|sidebar| self.render_player_sidebar(sidebar, window, cx)),
+            )
+    }
+
     fn has_sidebar_column(&self, cx: &App) -> bool {
         let scale = cx.global::<crate::CurrentSettings>().0.scale();
         MediaLayout::Video
@@ -2776,7 +2893,7 @@ impl DetailView {
                 let next = comments.read(cx).total_count();
                 if count != next {
                     count = next;
-                    if view.fullscreen_sidebar_open() {
+                    if view.player_sidebar_open() {
                         cx.notify();
                     }
                 }
@@ -3259,7 +3376,7 @@ impl DetailView {
             }))
             .children(
                 (!self.media.audio_only)
-                    .then(|| self.vod_overlay(fullscreen_layout, foreground_clear, window, cx)),
+                    .then(|| self.vod_overlay(layout, foreground_clear, window, cx)),
             )
             .children(self.hint.render(window, cx))
             .children(self.danmaku_feedback(cx))

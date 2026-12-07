@@ -2,8 +2,8 @@ use std::{cell::Cell, sync::Arc, time::Duration};
 
 use app_core::danmaku::{Action, ActionResult, Danmaku, Mode, UserHash, segment_index};
 use gpui_kit::{
-    App, Bounds, BoxShadow, ClipboardItem, Context, Div, Entity, MouseButton, Pixels, PromptLevel,
-    ScrollStrategy, UniformListScrollHandle, WeakEntity, Window,
+    App, Bounds, BoxShadow, ClipboardItem, Context, Div, Entity, MouseButton, Pixels, PromptButton,
+    PromptLevel, ScrollStrategy, UniformListScrollHandle, WeakEntity, Window,
     base::input::InputState,
     black,
     component::{
@@ -863,7 +863,7 @@ impl DetailView {
         let recall_view = view.clone();
         let own = self
             .danmaku_row(id)
-            .and_then(|row| self.danmaku_owner(row))
+            .and_then(|row| self.own_danmaku_uid(row))
             .is_some();
         let liked = self.danmaku_liked(id);
         let ink = rgb(0xf4f5f7);
@@ -1057,7 +1057,7 @@ impl DetailView {
             .find_map(|page| page.rows.iter().find(|row| row.id == id))
     }
 
-    fn danmaku_owner(&self, row: &Danmaku) -> Option<Id> {
+    fn own_danmaku_uid(&self, row: &Danmaku) -> Option<Id> {
         self.danmaku
             .uid()
             .filter(|&uid| row.user_hash == Some(UserHash::from_uid(uid)))
@@ -1067,17 +1067,17 @@ impl DetailView {
         if self.danmaku.write.is_some() {
             return;
         }
-        let Some(owner) = self
-            .hovered_danmaku(id, cx)
-            .and_then(|row| self.danmaku_owner(row))
-        else {
+        let Some(row) = self.hovered_danmaku(id, cx) else {
+            return;
+        };
+        let Some(owner) = self.own_danmaku_uid(row) else {
             return;
         };
         let response = window.prompt(
             PromptLevel::Warning,
             "删除这条弹幕？",
-            None,
-            &["删除", "取消"],
+            Some(row.display_text()),
+            &[PromptButton::ok("删除"), PromptButton::cancel("取消")],
             cx,
         );
         self.danmaku.write = Some(cx.spawn_in(window, async move |view, cx| {

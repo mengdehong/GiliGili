@@ -183,7 +183,7 @@ struct ReturnToComments {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CommentsPresentation {
     Page,
-    FullscreenSidebar,
+    PlayerSidebar,
 }
 
 struct ScrollBinding {
@@ -222,7 +222,7 @@ impl CommentScroll {
     fn binding(&self, presentation: CommentsPresentation) -> &ScrollBinding {
         match presentation {
             CommentsPresentation::Page => &self.page,
-            CommentsPresentation::FullscreenSidebar => &self.sidebar,
+            CommentsPresentation::PlayerSidebar => &self.sidebar,
         }
     }
 
@@ -1233,20 +1233,20 @@ mod tests {
     }
 
     #[test]
-    fn comments_drawer_preserves_independent_scroll_positions() {
+    fn player_sidebar_comments_preserve_independent_scroll_positions() {
         let page = ScrollHandle::new();
         let mut scroll = CommentScroll::new(page.clone());
         let page_offset = gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-560.));
-        let drawer_offset = gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-124.));
+        let sidebar_offset = gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-124.));
         page.set_offset(page_offset);
 
-        scroll.presentation = CommentsPresentation::FullscreenSidebar;
+        scroll.presentation = CommentsPresentation::PlayerSidebar;
         assert_eq!(scroll.active().handle.offset(), Point::default());
-        scroll.active().handle.set_offset(drawer_offset);
+        scroll.active().handle.set_offset(sidebar_offset);
 
         scroll.presentation = CommentsPresentation::Page;
         assert_eq!(scroll.active().handle.offset(), page_offset);
-        scroll.presentation = CommentsPresentation::FullscreenSidebar;
-        assert_eq!(scroll.active().handle.offset(), drawer_offset);
+        scroll.presentation = CommentsPresentation::PlayerSidebar;
+        assert_eq!(scroll.active().handle.offset(), sidebar_offset);
     }
 }

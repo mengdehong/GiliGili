@@ -627,7 +627,7 @@ impl DetailView {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .when(layout.fullscreen(), |list| list.flex_1())
+                .when(layout.in_player_sidebar(), |list| list.flex_1())
                 .children(picker)
                 .child(
                     div()
@@ -678,6 +678,7 @@ impl DetailView {
                                     if let Some(season) = &mut view.season {
                                         season.queue.set_order(order);
                                         season.scroll.set_offset(Default::default());
+                                        view.sync_media_episode_neighbors();
                                         cx.notify();
                                     }
                                 },

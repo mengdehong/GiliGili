@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 use media_core::playback::{Phase, PictureFit, ProgressStyle};
 
-use crate::{preferences::media::FullscreenSidebarWidth, ui::player};
+use crate::{preferences::media::PlayerSidebarWidth, ui::player};
 
 use super::{DetailView, Playback, PlaybackSurface, Progress, video::ActionSite};
 
@@ -18,6 +18,7 @@ const SIDEBAR_SLIDE: Duration = Duration::from_millis(180);
 const SCRIM_HEIGHT: f32 = 96.;
 const DOCK_MAX_WIDTH: f32 = 960.;
 const DOCK_RADIUS: Pixels = px(6.);
+const THEATER_MIN_STAGE_WIDTH: f32 = 720.;
 pub(super) const FULLSCREEN_SURFACE: u32 = 0x16181deb;
 pub(super) const DOCK_SIDE_INSET: f32 = 24.;
 pub(super) const DOCK_BOTTOM: f32 = 8.;
@@ -27,68 +28,128 @@ pub(super) const DOCK_FOOTPRINT: f32 = DOCK_BOTTOM + DOCK_HEIGHT;
 #[derive(Clone, Copy)]
 pub(super) enum PlayerLayout {
     Inline([f32; 2]),
-    Fullscreen(FullscreenLayout),
+    Expanded(ExpandedLayout),
 }
 
 impl PlayerLayout {
     pub(super) fn stage(self) -> [f32; 2] {
         match self {
             Self::Inline(stage) => stage,
-            Self::Fullscreen(layout) => layout.stage,
+            Self::Expanded(layout) => layout.stage,
         }
     }
 
-    pub(super) fn fullscreen(self) -> Option<FullscreenLayout> {
+    pub(super) fn fullscreen(self) -> Option<ExpandedLayout> {
         match self {
-            Self::Inline(_) => None,
-            Self::Fullscreen(layout) => Some(layout),
+            Self::Expanded(layout) if layout.mode == ExpandedPlayerMode::Fullscreen => Some(layout),
+            _ => None,
+        }
+    }
+
+    pub(super) fn overlay_inset(self) -> f32 {
+        match self {
+            Self::Expanded(layout) => layout.overlay_inset(),
+            Self::Inline(_) => 0.,
+        }
+    }
+
+    fn sidebar_overlays_stage(self) -> bool {
+        match self {
+            Self::Expanded(layout) => layout
+                .sidebar
+                .is_some_and(|sidebar| sidebar.placement == SidebarPlacement::Overlay),
+            Self::Inline(_) => false,
         }
     }
 
     pub(super) fn picture_fit(self, fit: PictureFit) -> PictureFit {
-        match (self, fit) {
-            (Self::Fullscreen(_), PictureFit::Auto) => PictureFit::Crop,
+        match (self.fullscreen(), fit) {
+            (Some(_), PictureFit::Auto) => PictureFit::Crop,
             (_, fit) => fit,
         }
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct FullscreenLayout {
-    pub(super) stage: [f32; 2],
-    pub(super) sidebar: Option<SidebarOverlay>,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExpandedPlayerMode {
+    Fullscreen,
+    Theater,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SidebarPlacement {
+    Overlay,
+    Push,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct SidebarOverlay {
+pub(super) struct ExpandedLayout {
+    mode: ExpandedPlayerMode,
+    pub(super) stage: [f32; 2],
+    pub(super) sidebar: Option<SidebarLayout>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SidebarLayout {
     pub(super) width: f32,
     visible_width: f32,
+    placement: SidebarPlacement,
+    bottom_inset: f32,
 }
 
-impl SidebarOverlay {
+impl SidebarLayout {
     pub(super) fn right(self) -> Pixels {
         px(self.visible_width - self.width)
     }
+
+    pub(super) fn bottom_inset(self) -> f32 {
+        self.bottom_inset
+    }
 }
 
-impl FullscreenLayout {
-    fn new(viewport: Size<Pixels>, sidebar: Option<(FullscreenSidebarWidth, f32)>) -> Self {
+impl ExpandedLayout {
+    fn new(
+        mode: ExpandedPlayerMode,
+        viewport: Size<Pixels>,
+        sidebar: Option<(PlayerSidebarWidth, f32)>,
+    ) -> Self {
         let width = f32::from(viewport.width).max(1.);
+        let placement = if mode == ExpandedPlayerMode::Theater
+            && width >= THEATER_MIN_STAGE_WIDTH + f32::from(PlayerSidebarWidth::MAX)
+        {
+            SidebarPlacement::Push
+        } else {
+            SidebarPlacement::Overlay
+        };
         let sidebar = sidebar.map(|(preferred, reveal)| {
             let width = preferred.fits(width);
-            SidebarOverlay {
+            SidebarLayout {
                 width,
                 visible_width: width * reveal,
+                placement,
+                bottom_inset: if mode == ExpandedPlayerMode::Theater
+                    && placement == SidebarPlacement::Overlay
+                {
+                    player::VOD_STRIP
+                } else {
+                    0.
+                },
             }
         });
+        let reserved = sidebar
+            .filter(|sidebar| sidebar.placement == SidebarPlacement::Push)
+            .map_or(0., |sidebar| sidebar.visible_width);
         Self {
-            stage: [width, f32::from(viewport.height).max(1.)],
+            mode,
+            stage: [width - reserved, f32::from(viewport.height).max(1.)],
             sidebar,
         }
     }
 
-    pub(super) fn sidebar_inset(self) -> f32 {
-        self.sidebar.map_or(0., |sidebar| sidebar.visible_width)
+    pub(super) fn overlay_inset(self) -> f32 {
+        self.sidebar
+            .filter(|sidebar| sidebar.placement == SidebarPlacement::Overlay)
+            .map_or(0., |sidebar| sidebar.visible_width)
     }
 
     pub(super) fn dock_width(self) -> f32 {
@@ -141,15 +202,33 @@ impl VodOverlay {
 }
 
 impl DetailView {
-    pub(super) fn fullscreen_layout(
+    pub(super) fn expanded_player_mode(&self, window: &Window) -> Option<ExpandedPlayerMode> {
+        if self.is_player_fullscreen(window) {
+            Some(ExpandedPlayerMode::Fullscreen)
+        } else {
+            self.is_theater(window)
+                .then_some(ExpandedPlayerMode::Theater)
+        }
+    }
+
+    pub(super) fn player_sidebar_viewport_width(&self, window: &Window) -> f32 {
+        if self.is_player_fullscreen(window) {
+            f32::from(window.viewport_size().width)
+        } else {
+            self.content_width
+        }
+    }
+
+    pub(super) fn expanded_layout(
         &self,
+        mode: ExpandedPlayerMode,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> FullscreenLayout {
+    ) -> ExpandedLayout {
         let suspended = window.is_fullscreen_transitioning() || self.controls_locked(window);
-        let open = !suspended && self.fullscreen_sidebar_open();
+        let open = !suspended && self.player_sidebar_open();
         let reveal = transition(
-            (ElementId::View(cx.entity_id()), "fullscreen-sidebar-slide"),
+            (ElementId::View(cx.entity_id()), "player-sidebar-slide"),
             if open { 1. } else { 0. },
             Transition::new(if suspended {
                 Duration::ZERO
@@ -159,9 +238,17 @@ impl DetailView {
             window,
             cx,
         );
-        FullscreenLayout::new(
-            window.viewport_size(),
-            (open || reveal > 0.).then(|| (self.fullscreen_sidebar_width(cx), reveal)),
+        let viewport = match mode {
+            ExpandedPlayerMode::Fullscreen => window.viewport_size(),
+            ExpandedPlayerMode::Theater => gpui_kit::size(
+                px(self.player_sidebar_viewport_width(window)),
+                px(self.content_height),
+            ),
+        };
+        ExpandedLayout::new(
+            mode,
+            viewport,
+            (open || reveal > 0.).then(|| (self.player_sidebar_width(cx), reveal)),
         )
     }
 
@@ -210,9 +297,10 @@ impl DetailView {
             || self.media.audio_only
             || hovered
             || self.controls_focus.contains_focused(window, cx)
+            || self.player_sidebar_open()
             || fullscreen
-                && (self.fullscreen_sidebar_open()
-                    || !self.focus.is_focused(window) && self.focus.contains_focused(window, cx))
+                && !self.focus.is_focused(window)
+                && self.focus.contains_focused(window, cx)
             || self.control_menu.active().is_some()
             || self.tools.panel_open()
             || self.subtitles.dragging();
@@ -243,7 +331,7 @@ impl DetailView {
 
     pub(super) fn vod_overlay(
         &self,
-        layout: Option<FullscreenLayout>,
+        layout: PlayerLayout,
         foreground_clear: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -273,7 +361,7 @@ impl DetailView {
         }
         if presence.should_render() {
             let controls = div()
-                .id(("vod-controls", usize::from(layout.is_some())))
+                .id(("vod-controls", usize::from(layout.fullscreen().is_some())))
                 .track_focus(&self.controls_focus)
                 .block_mouse_except_scroll()
                 .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
@@ -282,7 +370,7 @@ impl DetailView {
                     view.refresh_controls(window, cx);
                 }))
                 .child(self.controls.clone());
-            if let Some(layout) = layout {
+            if let Some(layout) = layout.fullscreen() {
                 let width = self.controls.read(cx).width;
                 let dock = controls
                     .relative()
@@ -331,13 +419,16 @@ impl DetailView {
                     linear_color_stop(black().opacity(0.), 0.),
                     linear_color_stop(black().opacity(0.78), 1.),
                 ));
-            return footer.child(
-                div()
-                    .relative()
-                    .opacity(presence.progress)
-                    .child(scrim)
-                    .child(controls),
-            );
+            let strip = div()
+                .relative()
+                .opacity(presence.progress)
+                .child(scrim)
+                .child(controls);
+            return if foreground_clear && layout.sidebar_overlays_stage() {
+                footer.child(deferred(strip))
+            } else {
+                footer.child(strip)
+            };
         }
         footer
             .when(locked, |footer| {
@@ -395,13 +486,62 @@ impl DetailView {
 mod tests {
     use super::*;
 
+    fn fullscreen(
+        viewport: Size<Pixels>,
+        sidebar: Option<(PlayerSidebarWidth, f32)>,
+    ) -> ExpandedLayout {
+        ExpandedLayout::new(ExpandedPlayerMode::Fullscreen, viewport, sidebar)
+    }
+
+    #[test]
+    fn theater_reserves_side_space_only_in_wide_viewports() {
+        let wide = gpui_kit::size(px(1440.), px(800.));
+        let narrow = gpui_kit::size(px(1000.), px(800.));
+        let closed = ExpandedLayout::new(ExpandedPlayerMode::Theater, wide, None);
+        assert_eq!(closed.stage, [1440., 800.]);
+        let opening =
+            ExpandedLayout::new(ExpandedPlayerMode::Theater, wide, Some((420.into(), 0.5)));
+        assert_eq!(opening.stage, [1230., 800.]);
+        assert_eq!(opening.sidebar.unwrap().right(), px(-210.));
+        let wide_open =
+            ExpandedLayout::new(ExpandedPlayerMode::Theater, wide, Some((420.into(), 1.)));
+        assert_eq!(wide_open.stage, [1020., 800.]);
+        assert_eq!(wide_open.overlay_inset(), 0.);
+        let narrow_open =
+            ExpandedLayout::new(ExpandedPlayerMode::Theater, narrow, Some((420.into(), 1.)));
+        assert_eq!(narrow_open.stage, [1000., 800.]);
+        assert_eq!(narrow_open.overlay_inset(), 420.);
+        assert_eq!(
+            narrow_open.sidebar.unwrap().bottom_inset(),
+            player::VOD_STRIP
+        );
+    }
+
+    #[test]
+    fn theater_placement_does_not_switch_while_dragging_the_sidebar() {
+        for width in [320, 520] {
+            let wide = ExpandedLayout::new(
+                ExpandedPlayerMode::Theater,
+                gpui_kit::size(px(1240.), px(800.)),
+                Some((width.into(), 1.)),
+            );
+            let narrow = ExpandedLayout::new(
+                ExpandedPlayerMode::Theater,
+                gpui_kit::size(px(1239.), px(800.)),
+                Some((width.into(), 1.)),
+            );
+            assert_eq!(wide.stage[0], 1240. - f32::from(width));
+            assert_eq!(narrow.stage[0], 1239.);
+        }
+    }
+
     #[test]
     fn fullscreen_sidebar_does_not_change_the_video_stage() {
         let viewport = gpui_kit::size(px(1280.), px(800.));
-        let closed = FullscreenLayout::new(viewport, None);
+        let closed = fullscreen(viewport, None);
         assert_eq!(closed.stage, [1280., 800.]);
         for reveal in [0., 0.5, 1.] {
-            let open = FullscreenLayout::new(viewport, Some((520.into(), reveal)));
+            let open = fullscreen(viewport, Some((520.into(), reveal)));
             assert_eq!(open.stage, closed.stage);
             assert_eq!(open.dock_width(), closed.dock_width());
         }
@@ -410,28 +550,27 @@ mod tests {
     #[test]
     fn fullscreen_clock_tracks_the_sidebar_without_resizing_the_dock() {
         let viewport = gpui_kit::size(px(1280.), px(800.));
-        let closed = FullscreenLayout::new(viewport, None);
-        let sliding = FullscreenLayout::new(viewport, Some((420.into(), 0.5)));
+        let closed = fullscreen(viewport, None);
+        let sliding = fullscreen(viewport, Some((420.into(), 0.5)));
         assert_eq!(sliding.sidebar.unwrap().right(), px(-210.));
-        assert_eq!(sliding.sidebar_inset(), 210.);
+        assert_eq!(sliding.overlay_inset(), 210.);
         assert_eq!(sliding.dock_width(), closed.dock_width());
-        let open = FullscreenLayout::new(viewport, Some((420.into(), 1.)));
+        let open = fullscreen(viewport, Some((420.into(), 1.)));
         assert_eq!(open.sidebar.unwrap().right(), px(0.));
-        assert_eq!(open.sidebar_inset(), 420.);
+        assert_eq!(open.overlay_inset(), 420.);
         assert_eq!(open.dock_width(), closed.dock_width());
 
         let wide = gpui_kit::size(px(2560.), px(1440.));
-        let closed = FullscreenLayout::new(wide, None);
-        let open = FullscreenLayout::new(wide, Some((520.into(), 1.)));
+        let closed = fullscreen(wide, None);
+        let open = fullscreen(wide, Some((520.into(), 1.)));
         assert_eq!(closed.dock_width(), 960.);
         assert_eq!(open.dock_width(), closed.dock_width());
     }
 
     #[test]
     fn narrow_fullscreen_keeps_room_for_the_stage_and_dock_margins() {
-        let open =
-            FullscreenLayout::new(gpui_kit::size(px(640.), px(500.)), Some((520.into(), 1.)));
-        assert_eq!(open.sidebar_inset(), 320.);
+        let open = fullscreen(gpui_kit::size(px(640.), px(500.)), Some((520.into(), 1.)));
+        assert_eq!(open.overlay_inset(), 320.);
         assert!(open.stage[0] - open.dock_width() >= 2. * DOCK_SIDE_INSET);
     }
 
@@ -439,7 +578,7 @@ mod tests {
     fn fullscreen_auto_fills_the_viewport_without_overriding_explicit_fit() {
         let viewport = gpui_kit::size(px(1280.), px(800.));
         let inline = PlayerLayout::Inline([720., 405.]);
-        let fullscreen = PlayerLayout::Fullscreen(FullscreenLayout::new(viewport, None));
+        let fullscreen = PlayerLayout::Expanded(fullscreen(viewport, None));
         assert_eq!(inline.picture_fit(PictureFit::Auto), PictureFit::Auto);
         assert_eq!(fullscreen.picture_fit(PictureFit::Auto), PictureFit::Crop);
         assert_eq!(

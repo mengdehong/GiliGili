@@ -7,11 +7,22 @@ use media_core::playback::HoldRate;
 use crate::ui::player as chrome;
 use media_core::playback::{Command, Phase};
 
-use super::{DetailView, FullscreenMode, Playback, StartPosition, fullscreen_sidebar::Sidebar};
+use super::{DetailView, FullscreenMode, Playback, StartPosition, player_sidebar::Sidebar};
 
-pub(crate) struct FullscreenContinuation {
-    mode: FullscreenMode,
+pub(crate) struct PlayerContinuation {
+    mode: ContinuationMode,
     sidebar: Sidebar,
+}
+
+enum ContinuationMode {
+    Fullscreen { mode: FullscreenMode, theater: bool },
+    Theater,
+}
+
+impl PlayerContinuation {
+    pub(crate) fn keeps_fullscreen(&self) -> bool {
+        matches!(self.mode, ContinuationMode::Fullscreen { .. })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,7 +51,6 @@ impl SpeedHold {
 #[derive(Default)]
 pub(super) struct Fullscreen {
     pub(super) pending: bool,
-    pub(super) sidebar: Sidebar,
     mode: Option<FullscreenMode>,
     locked: bool,
     origin: Option<FocusHandle>,
@@ -51,36 +61,52 @@ impl DetailView {
         FullscreenMode::active(self.fullscreen.mode, window)
     }
 
-    pub(crate) fn fullscreen_continuation(
+    pub(crate) fn expanded_player_continuation(
         &self,
         window: &Window,
-    ) -> Option<FullscreenContinuation> {
-        let mode = if self.fullscreen.mode == Some(FullscreenMode::InApp) {
-            FullscreenMode::InApp
+    ) -> Option<PlayerContinuation> {
+        let fullscreen = if self.fullscreen.mode == Some(FullscreenMode::InApp) {
+            Some(FullscreenMode::InApp)
         } else if window.is_fullscreen() && !window.is_fullscreen_transitioning() {
-            FullscreenMode::Native
+            Some(FullscreenMode::Native)
+        } else {
+            None
+        };
+        let mode = if let Some(mode) = fullscreen {
+            ContinuationMode::Fullscreen {
+                mode,
+                theater: self.theater,
+            }
+        } else if self.is_theater(window) {
+            ContinuationMode::Theater
         } else {
             return None;
         };
-        Some(FullscreenContinuation {
+        Some(PlayerContinuation {
             mode,
-            sidebar: self.fullscreen.sidebar,
+            sidebar: self.player_sidebar.continuation(),
         })
     }
 
-    pub(crate) fn continue_fullscreen(
+    pub(crate) fn continue_expanded_player(
         &mut self,
-        continuation: FullscreenContinuation,
+        continuation: PlayerContinuation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.fullscreen = Fullscreen {
-            mode: Some(continuation.mode),
-            sidebar: continuation.sidebar,
-            ..Fullscreen::default()
-        };
-        if self.fullscreen_sidebar_open() {
-            self.focus_fullscreen_sidebar(window, cx);
+        match continuation.mode {
+            ContinuationMode::Fullscreen { mode, theater } => {
+                self.fullscreen = Fullscreen {
+                    mode: Some(mode),
+                    ..Fullscreen::default()
+                };
+                self.theater = theater;
+            }
+            ContinuationMode::Theater => self.theater = true,
+        }
+        self.player_sidebar = continuation.sidebar;
+        if self.player_sidebar_open() {
+            self.focus_player_sidebar(window, cx);
         } else {
             window.focus(&self.focus, cx);
         }
@@ -95,6 +121,9 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let sidebar = self
+            .expanded_player_mode(window)
+            .map(|_| self.player_sidebar.continuation());
         let fullscreen = self
             .is_player_fullscreen(window)
             .then(|| std::mem::take(&mut self.fullscreen));
@@ -106,6 +135,9 @@ impl DetailView {
         if let Some(mut fullscreen) = fullscreen {
             fullscreen.pending = false;
             self.fullscreen = fullscreen;
+        }
+        if let Some(sidebar) = sidebar {
+            self.player_sidebar = sidebar;
         }
     }
 
@@ -158,7 +190,7 @@ impl DetailView {
     pub(super) fn toggle_control_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.fullscreen.locked = !self.fullscreen.locked;
         if self.fullscreen.locked {
-            self.fullscreen.sidebar.close();
+            self.player_sidebar.close();
             self.overlay = super::overlay::VodOverlay::default();
             self.close_control_panel();
             self.tools.close_panel();

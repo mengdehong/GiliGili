@@ -311,6 +311,9 @@ impl LiveView {
 
     pub fn activate(&mut self, prefs: MediaPrefs, window: &mut Window, cx: &mut Context<Self>) {
         self.surface = PlaybackSurface::Page;
+        if let State::Active(active) = &self.state {
+            active.media_track.set_on_playback_page(true);
+        }
         self.prefs = prefs;
         self.accounts = LiveAccounts::current(cx);
         self.volume.sync_slider(self.prefs.volume, window, cx);
@@ -339,6 +342,9 @@ impl LiveView {
             active,
         );
         self.surface = PlaybackSurface::on_departure(presentation);
+        if let State::Active(active) = &self.state {
+            active.media_track.set_on_playback_page(false);
+        }
         if let Some(presentation) = presentation {
             self.sync_idle_sleep_inhibition(window, cx);
             self.player_focus_lost();
@@ -482,6 +488,11 @@ impl LiveView {
     ) {
         let command = match command {
             TrackCommand::System(command) => command,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            TrackCommand::OutputDisconnected => {
+                self.set_paused(true, cx);
+                return;
+            }
             TrackCommand::Menu(MenuAction::PlayPause) => MediaCommand::Toggle,
             TrackCommand::Menu(MenuAction::Mute) => {
                 self.on_volume_action(VolumeAction::ToggleMute, window, cx);
@@ -527,7 +538,10 @@ impl LiveView {
             MediaCommand::Play => self.set_paused(false, cx),
             MediaCommand::Pause => self.set_paused(true, cx),
             MediaCommand::Toggle => self.toggle_pause(cx),
-            MediaCommand::SeekBy(_) | MediaCommand::SeekTo(_) => {}
+            MediaCommand::Previous
+            | MediaCommand::Next
+            | MediaCommand::SeekBy(_)
+            | MediaCommand::SeekTo(_) => {}
         }
     }
 
@@ -739,7 +753,20 @@ impl LiveView {
             )
             .map_err(|error| RequestError::Unavailable(format!("无法启动播放器（{error}）。")))?;
         let media_track = media_session::Track::new(
-            title,
+            media_session::Metadata {
+                title: title.into(),
+                artist: self
+                    .anchor
+                    .as_ref()
+                    .and_then(|anchor| anchor.profile.as_ref())
+                    .map(|profile| profile.name.as_str().into()),
+                cover_url: self
+                    .info
+                    .as_ref()
+                    .and_then(|info| info.cover.as_deref())
+                    .map(Into::into),
+            },
+            self.surface == PlaybackSurface::Page,
             mode,
             player.as_ref(),
             window,
@@ -884,6 +911,7 @@ impl LiveView {
                     pinned: self.player_window.is_pinned(),
                     ..Default::default()
                 },
+                None,
             );
             active.status = status;
             self.sync_idle_sleep_inhibition(window, cx);
