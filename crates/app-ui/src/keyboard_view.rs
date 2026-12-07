@@ -83,7 +83,11 @@ impl MainView {
         {
             input.update(cx, |input, cx| input.focus(window, cx));
         } else {
+            let entering_search = self.current_search().is_none();
             self.open_search(window, cx);
+            if entering_search && let Some(search) = self.current_search() {
+                search.update(cx, |search, _| search.enable_back_on_escape());
+            }
         }
     }
 

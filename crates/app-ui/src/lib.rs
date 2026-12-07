@@ -54,7 +54,7 @@ use gpui_kit::{
     AnyWindowHandle, Context, DispatchPhase, Entity, ExternalPaths, FocusHandle, Global,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, NavigationDirection, PinchEvent, QuitMode,
     ScrollEvent, ScrollHandle, Subscription, Task, WeakEntity, Window, WindowVisibility, actions,
-    base::input::{InputEvent, InputState},
+    base::input::{Escape as InputEscape, InputEvent, InputState},
     canvas,
     component::WindowExt,
     div,
@@ -1980,13 +1980,21 @@ impl MainView {
                 .current_favorites()
                 .is_some_and(|view| view.update(cx, FavoritesView::dismiss_panel)),
         };
-        if !dismissed {
-            if self.focus.contains_focused(window, cx) && shortcuts::has_context(window, "Input") {
-                self.restore_page_focus(window, cx);
-            } else {
-                self.cancel_history_swipe(cx);
-                self.dismiss_route_panel(window, cx);
-            }
+        if dismissed {
+            return;
+        }
+        if self
+            .current_search()
+            .is_some_and(|search| search.read(cx).back_on_escape())
+            && !window.has_active_dialog(cx)
+        {
+            self.travel(-1, window, cx);
+        } else if self.focus.contains_focused(window, cx) && shortcuts::has_context(window, "Input")
+        {
+            self.restore_page_focus(window, cx);
+        } else {
+            self.cancel_history_swipe(cx);
+            self.dismiss_route_panel(window, cx);
         }
     }
 
@@ -2606,6 +2614,13 @@ impl Render for MainView {
                     messages.update(cx, |messages, cx| {
                         messages.message_user(action.0, action.1.clone(), window, cx)
                     });
+                }
+            }))
+            .capture_action(cx.listener(|view, _: &InputEscape, window, cx| {
+                if let Some(search) = view.current_search()
+                    && search.update(cx, |search, cx| search.dismiss_composition(window, cx))
+                {
+                    cx.stop_propagation();
                 }
             }))
             .on_action(cx.listener(|view, _: &Dismiss, window, cx| view.dismiss(window, cx)))

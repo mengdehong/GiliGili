@@ -12,8 +12,8 @@ use std::{
 };
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Pixels, ScrollHandle,
-    Subscription, Task, Window,
+    App, AppContext, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    Pixels, ScrollHandle, Subscription, Task, Window,
     base::input::{InputEvent, InputState},
     px,
 };
@@ -255,6 +255,7 @@ pub struct SearchView {
     filters: SearchFilters,
     results: Option<Results>,
     suggestions: Suggestions,
+    back_on_escape: bool,
     options_open: bool,
     history: Result<History, String>,
     account_revision: u64,
@@ -322,6 +323,7 @@ impl SearchView {
             filters: SearchFilters::new(window, cx),
             results: None,
             suggestions: Suggestions::default(),
+            back_on_escape: false,
             options_open: false,
             history: cx
                 .global::<LocalHistory>()
@@ -336,6 +338,28 @@ impl SearchView {
             _input_events: input_events,
             _browse_hints: browse_hints,
         }
+    }
+
+    pub(crate) fn enable_back_on_escape(&mut self) {
+        self.back_on_escape = true;
+    }
+
+    pub(crate) fn back_on_escape(&self) -> bool {
+        self.back_on_escape
+    }
+
+    pub(crate) fn dismiss_composition(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let input = [&self.input, &self.block_input].into_iter().find(|input| {
+            let input = input.read(cx);
+            input.focus_handle(cx).is_focused(window) && input.is_composing()
+        });
+        if self.back_on_escape
+            && let Some(input) = input
+        {
+            input.update(cx, |input, cx| input.unmark_text(window, cx));
+            return true;
+        }
+        false
     }
 
     pub(crate) fn set_layout(
@@ -461,6 +485,7 @@ impl SearchView {
     }
 
     fn search_keyword(&mut self, keyword: String, cx: &mut Context<Self>) {
+        self.back_on_escape = false;
         self.clear_input_feedback(cx);
         if !cx.global::<Incognito>().is_enabled() {
             self.change_history(|store| store.record_search(&keyword), cx);
@@ -759,6 +784,7 @@ impl SearchView {
         play_now: bool,
         cx: &mut Context<Self>,
     ) {
+        self.back_on_escape = false;
         self.clear_input_feedback(cx);
         match target {
             LinkTarget::Video(link) => cx.emit(OpenContent::Video {
