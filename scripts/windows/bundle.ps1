@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$ResourcesDir,
     [Parameter(Mandatory)][string]$MpvDir,
     [Parameter(Mandatory)][string]$MingwBin,
-    [Parameter(Mandatory)][string]$OutputPath
+    [Parameter(Mandatory)][string]$OutputPath,
+    [string]$MsixOutputPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,19 +40,39 @@ $outputDir = Split-Path -Parent $output
 $outputName = [System.IO.Path]::GetFileNameWithoutExtension($output)
 [void][System.IO.Directory]::CreateDirectory($outputDir)
 
-$compilerArguments = @(
-    "/O$outputDir"
-    "/F$outputName"
-    "/DAPP_DIR=$BinaryDir"
-    "/DMPV_DIR=$MpvDir"
-    "/DVULKAN_DIR=$MingwBin"
-    "/DAPP_ICON=$icon"
-    "/DAPP_NAME=$($metadata.ProductName)"
-    "/DAPP_VERSION=$version"
-    "/DWINDOWS_VERSION=$windowsVersion"
-    (Join-Path $PSScriptRoot 'installer.iss')
-)
-& $compiler @compilerArguments
-if ($LASTEXITCODE -ne 0) {
-    throw "ISCC.exe exited with code $LASTEXITCODE."
+$payload = Join-Path ([System.IO.Path]::GetTempPath()) ('giligili-windows-' + [guid]::NewGuid())
+[void][System.IO.Directory]::CreateDirectory($payload)
+try {
+    $files = @(
+        (Join-Path $BinaryDir 'giligili.exe')
+        (Join-Path $MpvDir 'libmpv-2.dll')
+        (Join-Path $MingwBin 'vulkan-1.dll')
+    )
+    Copy-Item -LiteralPath $files -Destination $payload
+
+    $compilerArguments = @(
+        "/O$outputDir"
+        "/F$outputName"
+        "/DAPP_DIR=$payload"
+        "/DAPP_ICON=$icon"
+        "/DAPP_NAME=$($metadata.ProductName)"
+        "/DAPP_VERSION=$version"
+        "/DWINDOWS_VERSION=$windowsVersion"
+        (Join-Path $PSScriptRoot 'installer.iss')
+    )
+    & $compiler @compilerArguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "ISCC.exe exited with code $LASTEXITCODE."
+    }
+
+    if ($MsixOutputPath) {
+        $msixMajor = [int]$metadata.ProductMajorPart + 1
+        if ($msixMajor -gt [uint16]::MaxValue) {
+            throw 'Cargo major version plus one must fit in the MSIX version field.'
+        }
+        $msixVersion = "$msixMajor.$($metadata.ProductMinorPart).$($metadata.ProductBuildPart).0"
+        & (Join-Path $PSScriptRoot 'pack-msix.ps1') -PayloadDir $payload -ResourcesDir $ResourcesDir -Version $msixVersion -OutputPath $MsixOutputPath
+    }
+} finally {
+    Remove-Item -LiteralPath $payload -Recurse -Force
 }

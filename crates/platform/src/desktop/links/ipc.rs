@@ -214,10 +214,12 @@ fn verify_peer(stream: &Stream) -> io::Result<()> {
 
 #[cfg(windows)]
 fn socket_name() -> io::Result<String> {
-    Ok(format!(
-        "giligili.{}.links",
-        session_id(std::process::id())?
-    ))
+    let session = session_id(std::process::id())?;
+    Ok(if crate::package::is_packaged()? {
+        format!("giligili.{session}.package.links")
+    } else {
+        format!("giligili.{session}.links")
+    })
 }
 
 #[cfg(windows)]
@@ -265,6 +267,7 @@ pub fn register_protocol() -> io::Result<()> {
 
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
+    crate::package::require_unpacked()?;
     let mut command = OsString::from("\"");
     command.push(env::current_exe()?);
     command.push("\" \"%1\"");

@@ -31,6 +31,7 @@ jobs:
     env:
       RUST_TARGET: ${{ matrix.target }}
       ARTIFACT_NAME: giligili-${{ matrix.package }}
+      WINDOWS_MSIX_NAME: giligili-windows-x64.msix
       RELEASE_PROFILE: dist
       CARGO_BUILD_JOBS: '2'
 
@@ -124,7 +125,7 @@ jobs:
           mkdir -p dist
           sh scripts/macos/bundle.sh "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
 
-      - name: Build Windows installer
+      - name: Build Windows packages
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -142,12 +143,21 @@ jobs:
             throw "Inno Setup installation exited with code $($install.ExitCode)."
           }
           $binaryDir = [System.IO.Path]::GetDirectoryName($env:RELEASE_BINARY)
-          ./scripts/windows/bundle.ps1 -BinaryDir $binaryDir -ResourcesDir $env:RELEASE_RESOURCES -MpvDir $env:MPV_DIR -MingwBin $env:MINGW_BIN -OutputPath "dist/$env:ARTIFACT_NAME"
+          ./scripts/windows/bundle.ps1 -BinaryDir $binaryDir -ResourcesDir $env:RELEASE_RESOURCES -MpvDir $env:MPV_DIR -MingwBin $env:MINGW_BIN -OutputPath "dist/$env:ARTIFACT_NAME" -MsixOutputPath "dist/$env:WINDOWS_MSIX_NAME"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ env.ARTIFACT_NAME }}
           path: dist/${{ env.ARTIFACT_NAME }}
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os == 'Windows'
+        with:
+          name: ${{ env.WINDOWS_MSIX_NAME }}
+          path: dist/${{ env.WINDOWS_MSIX_NAME }}
           archive: false
           overwrite: true
           if-no-files-found: error
