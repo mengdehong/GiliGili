@@ -100,7 +100,14 @@ impl DetailView {
         let (trigger, panel_width, content) = match active {
             Some(ControlPanel::Tools) => tools(
                 tools_width,
-                Some(self.session_tools(status, fullscreen, theater_available, compact, cx)),
+                Some(self.session_tools(
+                    status,
+                    fullscreen,
+                    theater_available,
+                    compact,
+                    window,
+                    cx,
+                )),
             ),
             Some(ControlPanel::OtherTools) => tools(
                 260.,
@@ -261,7 +268,8 @@ impl DetailView {
         fullscreen: bool,
         theater_available: bool,
         compact: bool,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Div {
         let row = |button, icon, shortcut| self.menu_row(button, icon, shortcut, cx);
         let button = |id, label| ui::button(id, label, false);
@@ -366,8 +374,35 @@ impl DetailView {
                 "chart-pie",
                 Some(Shortcut::Stats),
             ))
+            .when(fullscreen && video, |panel| {
+                panel.children(self.source.video_link().map(|link| {
+                    let link = self
+                        .share_link(self.selected_part(), None)
+                        .unwrap_or_else(|| {
+                            let mut link = link.clone();
+                            link.start = None;
+                            link
+                        });
+                    let url = link.to_url().to_string();
+                    let id = "fullscreen-copy-link";
+                    let feedback = ui::feedback::Feedback::for_control(id, window, cx);
+                    self.menu_row(
+                        button(id, feedback.read(cx).copied_label("复制视频链接")).on_click(
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                    url.clone(),
+                                ));
+                                feedback.update(cx, |feedback, cx| feedback.show(cx));
+                            },
+                        ),
+                        "copy",
+                        None,
+                        cx,
+                    )
+                }))
+            })
             .child(
-                row(
+                self.menu_row(
                     button("other-player-actions", "其他播放操作").on_click(cx.listener(
                         |view, _, window, cx| {
                             view.open_control_panel(ControlPanel::OtherTools, window, cx)
@@ -375,6 +410,7 @@ impl DetailView {
                     )),
                     "more-horiz",
                     None,
+                    cx,
                 )
                 .child(
                     Icon::empty()
