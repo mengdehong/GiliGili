@@ -4,7 +4,7 @@ mod panel;
 
 use app_core::{
     accounts::Purpose,
-    dynamics::{FeedItem, Person, Post, Source, Topic, TopicAction, topic_report_url},
+    dynamics::{Person, Post, Source, Topic, TopicAction, topic_report_url},
 };
 use gpui_kit::{
     AnyElement, Context, Div, Entity, FontWeight, Stateful, Window,
@@ -13,7 +13,7 @@ use gpui_kit::{
         Disableable, Selectable,
         button::{Button, ButtonVariants},
     },
-    div,
+    div, list,
     prelude::*,
     px, rgb,
 };
@@ -26,8 +26,8 @@ use crate::{
 };
 
 use super::{
-    Body, Discussion, DiscussionTab, DynamicsEvent, DynamicsView, FeedTab, Listing, Reader, Screen,
-    actions::ReactionKind, compose::ComposeMode,
+    Body, Discussion, DiscussionTab, DynamicsEvent, DynamicsView, FeedRow, FeedTab, Listing,
+    Reader, Screen, actions::ReactionKind, allows_post, compose::ComposeMode,
 };
 
 impl Render for DynamicsView {
@@ -69,6 +69,11 @@ impl Render for DynamicsView {
 
         if self.panel.is_none() {
             self.ensure_detail_comments(window, cx);
+            if let Some(listing) = self.body.listing_mut() {
+                let prefs = &self.prefs;
+                let blocked = &self.blocked_authors;
+                listing.sync(|post| allows_post(prefs, blocked, post));
+            }
         }
 
         let panel = self.panel.as_ref();
@@ -105,6 +110,7 @@ impl Render for DynamicsView {
         } else {
             ReadingPage::DynamicDetail.default_width()
         });
+        let virtualized = panel.is_none() && self.body.listing().is_some();
         let scroll = if panel.is_some() {
             &self.panel_scroll
         } else {
@@ -154,29 +160,41 @@ impl Render for DynamicsView {
                             })),
                     )
             }))
-            .child(ui::scroll_area(
-                scroll,
-                div()
-                    .id(if panel.is_some() {
-                        "dynamic-panel-scroll"
-                    } else {
-                        "dynamic-feed-scroll"
-                    })
+            .child({
+                let column = div()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
                     .w_full()
-                    .when(!feed && !detail, |viewport| viewport.px(px(inset)))
-                    .child(
+                    .when(!virtualized, |column| column.max_w(max_width).mx_auto())
+                    .when(!detail, |column| column.py_3())
+                    .when(feed && !virtualized, |column| column.px(px(FEED_PADDING)))
+                    .when(virtualized, |column| column.flex_1())
+                    .child(content);
+                if virtualized {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .when(!feed, |viewport| viewport.px(px(inset)))
+                        .child(column)
+                } else {
+                    ui::scroll_area(
+                        scroll,
                         div()
-                            .flex()
-                            .flex_col()
-                            .min_h_full()
+                            .id(if panel.is_some() {
+                                "dynamic-panel-scroll"
+                            } else {
+                                "dynamic-feed-scroll"
+                            })
                             .w_full()
-                            .max_w(max_width)
-                            .mx_auto()
-                            .when(!detail, |column| column.py_3())
-                            .when(feed, |column| column.px(px(FEED_PADDING)))
-                            .child(content),
-                    ),
-            ))
+                            .when(!feed && !detail, |viewport| viewport.px(px(inset)))
+                            .child(column.min_h_full()),
+                    )
+                }
+            })
             .children(feed.then(|| self.feed_status(cx)).flatten())
             .into_any_element()
     }
@@ -382,6 +400,78 @@ impl DynamicsView {
 
     fn content(&self, cx: &Context<Self>) -> Div {
         match &self.body {
+            Body::Feed(feed) => self.listing(&feed.active.listing, cx),
+            Body::User(_, listing) | Body::Folded(_, listing) => self.listing(listing, cx),
+            Body::Post(_, post, discussion) => match post {
+                Load::Loading => ui::notice(self.palette, "正在加载动态…", None)
+                    .mx(px(DETAIL_GUTTER))
+                    .my_3(),
+                Load::Ready(post) => div()
+                    .child(
+                        div()
+                            .px(px(DETAIL_GUTTER))
+                            .child(self.post_card(post, true, cx)),
+                    )
+                    .child(self.discussion(post, discussion, cx)),
+                Load::Failed(error) => {
+                    ui::notice(self.palette, "无法打开动态", Some(&error.to_string()))
+                        .mx(px(DETAIL_GUTTER))
+                        .my_3()
+                        .child(self.refresh_button(cx))
+                }
+            },
+            Body::Topics {
+                results, keyword, ..
+            } => match results {
+                Load::Loading => ui::notice(self.palette, "正在加载话题…", None),
+                Load::Failed(error) => {
+                    ui::notice(self.palette, "无法加载话题", Some(&error.to_string()))
+                        .child(self.refresh_button(cx))
+                }
+                Load::Ready(items) if items.is_empty() => ui::notice(
+                    self.palette,
+                    if keyword.is_empty() {
+                        "暂无热门话题"
+                    } else {
+                        "没有匹配的话题"
+                    },
+                    None,
+                ),
+                Load::Ready(items) => {
+                    let columns = if self.width >= 560. { 2 } else { 1 };
+                    self.section()
+                        .p_4()
+                        .rounded_lg()
+                        .bg(rgb(self.palette.surface))
+                        .border_1()
+                        .border_color(rgb(self.palette.border))
+                        .child(heading(if keyword.is_empty() {
+                            "热门话题"
+                        } else {
+                            "话题搜索结果"
+                        }))
+                        .child(ui::page::ranked_columns(items, columns, |index, topic| {
+                            let topic = topic.clone();
+                            ui::page::ranked_row(
+                                format!("dynamic-topic-{}", topic.id),
+                                index + 1,
+                                topic.name.clone(),
+                                self.palette,
+                            )
+                            .on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    cx.emit(DynamicsEvent::Open(Screen::Topic(topic.clone())));
+                                },
+                            ))
+                        }))
+                }
+            },
+            Body::Topic { listing, .. } => self.listing(listing, cx),
+        }
+    }
+
+    fn listing_header(&self, cx: &Context<Self>) -> Div {
+        let controls = match &self.body {
             Body::Feed(feed) => {
                 let entry = &feed.active;
                 let followed = &feed.followed;
@@ -469,81 +559,12 @@ impl DynamicsView {
                                     ),
                             )
                         });
-                self.listing(
-                    &entry.listing,
-                    (entry.person.is_some() || feed.picker).then_some(controls),
-                    cx,
-                )
-                .when(
-                    !entry.listing.posts.loaded && entry.loading_head(),
-                    |body| body.child(ui::notice(self.palette, "正在加载动态…", None)),
-                )
+                if entry.person.is_some() || feed.picker {
+                    controls
+                } else {
+                    div()
+                }
             }
-            Body::User(_, listing) | Body::Folded(_, listing) => self.listing(listing, None, cx),
-            Body::Post(_, post, discussion) => match post {
-                Load::Loading => ui::notice(self.palette, "正在加载动态…", None)
-                    .mx(px(DETAIL_GUTTER))
-                    .my_3(),
-                Load::Ready(post) => div()
-                    .child(
-                        div()
-                            .px(px(DETAIL_GUTTER))
-                            .child(self.post_card(post, true, cx)),
-                    )
-                    .child(self.discussion(post, discussion, cx)),
-                Load::Failed(error) => {
-                    ui::notice(self.palette, "无法打开动态", Some(&error.to_string()))
-                        .mx(px(DETAIL_GUTTER))
-                        .my_3()
-                        .child(self.refresh_button(cx))
-                }
-            },
-            Body::Topics {
-                results, keyword, ..
-            } => match results {
-                Load::Loading => ui::notice(self.palette, "正在加载话题…", None),
-                Load::Failed(error) => {
-                    ui::notice(self.palette, "无法加载话题", Some(&error.to_string()))
-                        .child(self.refresh_button(cx))
-                }
-                Load::Ready(items) if items.is_empty() => ui::notice(
-                    self.palette,
-                    if keyword.is_empty() {
-                        "暂无热门话题"
-                    } else {
-                        "没有匹配的话题"
-                    },
-                    None,
-                ),
-                Load::Ready(items) => {
-                    let columns = if self.width >= 560. { 2 } else { 1 };
-                    self.section()
-                        .p_4()
-                        .rounded_lg()
-                        .bg(rgb(self.palette.surface))
-                        .border_1()
-                        .border_color(rgb(self.palette.border))
-                        .child(heading(if keyword.is_empty() {
-                            "热门话题"
-                        } else {
-                            "话题搜索结果"
-                        }))
-                        .child(ui::page::ranked_columns(items, columns, |index, topic| {
-                            let topic = topic.clone();
-                            ui::page::ranked_row(
-                                format!("dynamic-topic-{}", topic.id),
-                                index + 1,
-                                topic.name.clone(),
-                                self.palette,
-                            )
-                            .on_click(cx.listener(
-                                move |_, _, _, cx| {
-                                    cx.emit(DynamicsEvent::Open(Screen::Topic(topic.clone())));
-                                },
-                            ))
-                        }))
-                }
-            },
             Body::Topic {
                 details, listing, ..
             } => {
@@ -618,13 +639,9 @@ impl DynamicsView {
                     Source::Topic { sort, .. } => sort,
                     _ => None,
                 };
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_grow_1()
-                    .gap_3()
-                    .child(section)
-                    .when(!listing.sorts.is_empty(), |body| {
+                div().flex().flex_col().gap_3().child(section).when(
+                    !listing.sorts.is_empty(),
+                    |body| {
                         body.child(flow().children(listing.sorts.iter().map(|sort| {
                             let id = sort.id;
                             Button::new(format!("dynamic-sort-{id}"))
@@ -635,10 +652,12 @@ impl DynamicsView {
                                     cx.listener(move |view, _, _, cx| view.choose_sort(id, cx)),
                                 )
                         })))
-                    })
-                    .child(self.listing(listing, None, cx))
+                    },
+                )
             }
-        }
+            _ => div(),
+        };
+        div().w_full().child(controls)
     }
 
     pub(super) fn discussion_tabs(&self, owner: &Entity<Self>) -> Option<AnyElement> {
@@ -722,80 +741,158 @@ impl DynamicsView {
             })
     }
 
-    fn listing(&self, listing: &Listing, controls: Option<Div>, cx: &Context<Self>) -> Div {
-        let state = &listing.posts;
-        let mut visible = state
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| match row {
-                FeedItem::Post(post) => self.allows_post(post),
-                FeedItem::Folded(_) => true,
-            })
-            .peekable();
-        let can_append = state.next.is_some() && state.request.is_none() && state.error.is_none();
-        if visible.peek().is_none()
-            && state.loaded
-            && state.request.is_none()
-            && state.error.is_none()
-            && !can_append
-        {
-            let notice = ui::notice(self.palette, "暂无动态", None);
-            return match controls {
-                Some(controls) => div()
-                    .flex()
-                    .flex_col()
-                    .flex_grow_1()
-                    .gap_3()
-                    .child(controls.flex_basis(px(0.)).flex_grow_1())
-                    .child(notice.flex_none())
-                    .child(div().flex_basis(px(0.)).flex_grow_1()),
-                None => notice.flex_grow_1(),
-            };
-        }
-
-        div()
-            .flex()
-            .flex_col()
-            .children(std::iter::from_fn(|| {
-                let (index, row) = visible.next()?;
-                let divider = visible.peek().is_some();
-                Some(match row {
-                    FeedItem::Post(post) => self
-                        .post_card(post, false, cx)
-                        .when(divider, |row| {
-                            row.border_b_1().border_color(rgb(self.palette.border))
-                        })
-                        .into_any_element(),
-                    FeedItem::Folded(label) => {
-                        let target = match (&self.body, listing.source) {
-                            (Body::Topic { topic, .. }, Source::Topic { sort, .. }) => {
-                                Some(Screen::FoldedTopic {
-                                    topic: topic.clone(),
-                                    sort,
-                                })
-                            }
-                            _ => None,
-                        };
-                        self.section()
-                            .child(
-                                Button::new(("dynamic-folded-topic", index))
-                                    .ghost()
-                                    .label(label.clone())
-                                    .disabled(target.is_none())
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        if let Some(target) = &target {
-                                            cx.emit(DynamicsEvent::Open(target.clone()));
-                                        }
-                                    })),
-                            )
-                            .into_any_element()
+    fn listing(&self, listing: &Listing, cx: &Context<Self>) -> Div {
+        let count = listing.viewport.len();
+        let state = listing.viewport.state.clone();
+        let owner = cx.weak_entity();
+        let source = listing.source;
+        let rows = list(state.clone(), move |index, _, cx| {
+            owner
+                .update(cx, |view, cx| {
+                    if let Some(listing) = view
+                        .body
+                        .listing_mut()
+                        .filter(|listing| listing.source == source)
+                        && let Some(position) = listing.viewport.position(index)
+                    {
+                        listing.posts.rows.prepare(position);
                     }
+                    let element = (|| {
+                        let Some(listing) = view
+                            .body
+                            .listing()
+                            .filter(|listing| listing.source == source)
+                        else {
+                            return div().into_any_element();
+                        };
+                        if index == 0 {
+                            return view.listing_header(cx).into_any_element();
+                        }
+                        let Some(position) = listing.viewport.position(index) else {
+                            return view
+                                .listing_status(listing, count == 0, cx)
+                                .into_any_element();
+                        };
+                        let Some(row) = listing.posts.rows.get(position) else {
+                            return div().into_any_element();
+                        };
+                        match row {
+                            FeedRow::Post(post) => view
+                                .post_card(post, false, cx)
+                                .when(index < count, |row| {
+                                    row.border_b_1().border_color(rgb(view.palette.border))
+                                })
+                                .into_any_element(),
+                            FeedRow::Folded(label) => {
+                                let target = match (&view.body, listing.source) {
+                                    (Body::Topic { topic, .. }, Source::Topic { sort, .. }) => {
+                                        Some(Screen::FoldedTopic {
+                                            topic: topic.clone(),
+                                            sort,
+                                        })
+                                    }
+                                    _ => None,
+                                };
+                                view.section()
+                                    .child(
+                                        Button::new(("dynamic-folded-topic", position))
+                                            .ghost()
+                                            .label(label.clone())
+                                            .disabled(target.is_none())
+                                            .on_click(cx.listener(move |_, _, _, cx| {
+                                                if let Some(target) = &target {
+                                                    cx.emit(DynamicsEvent::Open(target.clone()));
+                                                }
+                                            })),
+                                    )
+                                    .into_any_element()
+                            }
+                        }
+                    })();
+                    let feed = matches!(view.body, Body::Feed(_));
+                    div()
+                        .w_full()
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(px(if feed {
+                                    view.feed_column_width()
+                                } else {
+                                    ReadingPage::DynamicDetail.default_width()
+                                }))
+                                .mx_auto()
+                                .when(feed, |row| row.px(px(FEED_PADDING)))
+                                .child(element),
+                        )
+                        .into_any_element()
                 })
-            }))
-            .when(state.request.is_some(), |body| {
-                body.child(ui::notice(self.palette, "正在加载动态…", None))
-            })
+                .unwrap_or_else(|_| div().into_any_element())
+        })
+        .size_full();
+        let owner = cx.weak_entity();
+        let cursor = listing.posts.next.clone();
+        let can_append =
+            cursor.is_some() && listing.posts.request.is_none() && listing.posts.error.is_none();
+        div().flex().flex_col().flex_1().min_h_0().w_full().child(
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(rows)
+                .child(ui::theme::EdgeScrollbarTheme::scope(
+                    gpui_kit::component::scroll::Scrollbar::vertical(&listing.viewport.state),
+                    cx,
+                ))
+                .when(can_append, |body| {
+                    body.on_children_prepainted(move |_, window, cx| {
+                        let viewport = state.viewport_bounds();
+                        let near_bottom = state.bounds_for_item(count + 1).is_some_and(|last| {
+                            last.top() <= viewport.bottom() + viewport.size.height / 2.
+                        });
+                        if viewport.size.height <= px(0.) || !near_bottom {
+                            return;
+                        }
+                        let owner = owner.clone();
+                        let cursor = cursor.clone();
+                        window.defer(cx, move |_, cx| {
+                            let _ = owner.update(cx, |view, cx| {
+                                if view.panel.is_none()
+                                    && view.composer.is_none()
+                                    && view.body.listing().is_some_and(|listing| {
+                                        listing.source == source
+                                            && listing.posts.next == cursor
+                                            && listing.posts.error.is_none()
+                                            && listing.posts.request.is_none()
+                                    })
+                                {
+                                    view.load_feed(true, cx);
+                                }
+                            });
+                        });
+                    })
+                }),
+        )
+    }
+
+    fn listing_status(&self, listing: &Listing, empty: bool, cx: &Context<Self>) -> Div {
+        let state = &listing.posts;
+        div()
+            .w_full()
+            .min_h(px(1.))
+            .when(
+                empty
+                    && state.loaded
+                    && state.request.is_none()
+                    && state.error.is_none()
+                    && state.next.is_none(),
+                |body| body.child(ui::notice(self.palette, "暂无动态", None)),
+            )
+            .when(
+                state.request.is_some()
+                    || matches!(&self.body, Body::Feed(feed) if feed.active.loading_head()),
+                |body| body.child(ui::notice(self.palette, "正在加载动态…", None)),
+            )
             .children(state.error.as_ref().map(|error| {
                 let append = error.append;
                 let retry = if error.error.needs_sign_in() {
@@ -803,9 +900,7 @@ impl DynamicsView {
                         "dynamic-feed-login",
                         Purpose::Main,
                         cx,
-                        move |view, _, cx| {
-                            view.load_feed(append, cx);
-                        },
+                        move |view, _, cx| view.load_feed(append, cx),
                     )
                     .secondary()
                 } else {
@@ -816,34 +911,6 @@ impl DynamicsView {
                 ui::notice(self.palette, "无法加载动态", Some(&error.error.to_string()))
                     .child(retry)
             }))
-            .when(can_append, |body| {
-                let view = cx.weak_entity();
-                let source = listing.source;
-                body.on_children_prepainted(move |children, window, cx| {
-                    let viewport = window.content_mask().bounds;
-                    if viewport.size.height > px(0.)
-                        && children
-                            .last()
-                            .is_none_or(|bounds| bounds.bottom() <= viewport.bottom())
-                    {
-                        let view = view.clone();
-                        window.defer(cx, move |_, cx| {
-                            let _ = view.update(cx, |view, cx| {
-                                if view
-                                    .body
-                                    .listing_mut()
-                                    .is_some_and(|listing| listing.source == source)
-                                {
-                                    view.load_feed(true, cx);
-                                }
-                            });
-                        });
-                    }
-                })
-            })
-            .when_some(controls, |posts, controls| {
-                div().flex().flex_col().gap_3().child(controls).child(posts)
-            })
     }
 
     fn refresh_button(&self, cx: &Context<Self>) -> Button {

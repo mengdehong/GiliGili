@@ -6,6 +6,7 @@ pub(crate) mod inline;
 mod keyboard;
 pub(crate) mod pictures;
 mod render;
+mod scroll;
 mod sent;
 mod thread;
 
@@ -22,8 +23,8 @@ use app_core::{
     links::CommentAnchor,
 };
 use gpui_kit::{
-    AnyElement, App, Context, EventEmitter, FocusHandle, Pixels, Point, ScrollAnchor, ScrollHandle,
-    Task, Window, component::WindowExt,
+    AnyElement, App, Context, EventEmitter, FocusHandle, ListState, ScrollHandle, Task, Window,
+    component::WindowExt,
 };
 use http::HeaderValue;
 use url::Url;
@@ -35,6 +36,7 @@ use crate::{
 };
 use compose::Composer;
 use keyboard::KeyboardList;
+use scroll::{Anchor, Position, Target};
 use sent::Sent;
 use thread::{Thread, ThreadMode, ThreadTarget};
 
@@ -176,7 +178,7 @@ enum Panel {
 
 struct ReturnToComments {
     presentation: CommentsPresentation,
-    offset: Point<Pixels>,
+    offset: Position,
     selected: Option<Id>,
 }
 
@@ -187,19 +189,19 @@ pub(crate) enum CommentsPresentation {
 }
 
 struct ScrollBinding {
-    handle: ScrollHandle,
-    top: ScrollAnchor,
-    selected: ScrollAnchor,
-    draft: ScrollAnchor,
+    target: Target,
+    top: Anchor,
+    selected: Anchor,
+    draft: Anchor,
 }
 
 impl ScrollBinding {
-    fn new(handle: ScrollHandle) -> Self {
+    fn new(target: Target) -> Self {
         Self {
-            top: ScrollAnchor::for_handle(handle.clone()),
-            selected: ScrollAnchor::for_handle(handle.clone()),
-            draft: ScrollAnchor::for_handle(handle.clone()),
-            handle,
+            top: Anchor::new(&target),
+            selected: Anchor::new(&target),
+            draft: Anchor::new(&target),
+            target,
         }
     }
 }
@@ -213,8 +215,8 @@ struct CommentScroll {
 impl CommentScroll {
     fn new(page: ScrollHandle) -> Self {
         Self {
-            page: ScrollBinding::new(page),
-            sidebar: ScrollBinding::new(ScrollHandle::new()),
+            page: ScrollBinding::new(Target::Area(page)),
+            sidebar: ScrollBinding::new(Target::Area(ScrollHandle::new())),
             presentation: CommentsPresentation::Page,
         }
     }
@@ -304,6 +306,18 @@ impl CommentsView {
         )
     }
 
+    pub(crate) fn inline_in_list(
+        content: Content,
+        url: Url,
+        list: ListState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::inline(content, url, None, ScrollHandle::new(), window, cx);
+        view.scroll.page = ScrollBinding::new(Target::List(list));
+        view
+    }
+
     pub fn page(source: Source, url: Url, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let anchor = CommentAnchor::parse(&url);
         Self::new(
@@ -365,7 +379,7 @@ impl CommentsView {
         let rows = self.displayed_feed();
         let anchor = self.history_anchor.or_else(|| {
             self.feed_layout
-                .history_anchor(&rows, self.scroll.active().handle.bounds())
+                .history_anchor(&rows, self.scroll.active().target.bounds())
         });
         let index = anchor.and_then(|(id, _)| rows.iter().position(|row| row.id == id));
         let range = history_comment_range(rows.len(), index);
@@ -781,7 +795,7 @@ impl CommentsView {
         let mut thread = Thread::new(root, None);
         thread.return_to = Some(ReturnToComments {
             presentation: self.scroll.presentation,
-            offset: self.scroll.active().handle.offset(),
+            offset: self.scroll.active().target.position(),
             selected: self.selected,
         });
         self.open_thread(thread, cx);
@@ -835,9 +849,9 @@ impl CommentsView {
             && let Some(origin) = thread.return_to
         {
             self.selected = origin.selected;
-            let scroll = self.scroll.binding(origin.presentation).handle.clone();
+            let scroll = self.scroll.binding(origin.presentation).target.clone();
             window.on_next_frame(move |window, _| {
-                scroll.set_offset(origin.offset);
+                scroll.restore(origin.offset);
                 window.refresh();
             });
             if !self.keyboard_focus.is_focused(window)
@@ -1191,7 +1205,7 @@ fn append_unique(current: &mut Vec<Comment>, incoming: Vec<Comment>) {
     current.extend(incoming.into_iter().filter(|row| seen.insert(row.id)));
 }
 
-fn scroll_to(anchor: &ScrollAnchor, window: &mut Window, cx: &mut App) {
+fn scroll_to(anchor: &Anchor, window: &mut Window, cx: &mut App) {
     anchor.scroll_to(window, cx);
     window.on_next_frame(|window, _| window.refresh());
 }
@@ -1241,12 +1255,15 @@ mod tests {
         page.set_offset(page_offset);
 
         scroll.presentation = CommentsPresentation::PlayerSidebar;
-        assert_eq!(scroll.active().handle.offset(), Point::default());
-        scroll.active().handle.set_offset(sidebar_offset);
+        assert_eq!(
+            scroll.active().target.area().offset(),
+            gpui_kit::Point::default()
+        );
+        scroll.active().target.area().set_offset(sidebar_offset);
 
         scroll.presentation = CommentsPresentation::Page;
-        assert_eq!(scroll.active().handle.offset(), page_offset);
+        assert_eq!(scroll.active().target.area().offset(), page_offset);
         scroll.presentation = CommentsPresentation::PlayerSidebar;
-        assert_eq!(scroll.active().handle.offset(), sidebar_offset);
+        assert_eq!(scroll.active().target.area().offset(), sidebar_offset);
     }
 }

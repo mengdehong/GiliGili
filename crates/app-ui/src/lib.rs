@@ -2202,7 +2202,12 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        ui::begin_image_cache_frame(window, self.history.current_visit_id(), cx);
+        let image_scope = if matches!(self.history.current(), Route::Dynamics { .. }) {
+            ui::ImageClaimScope::Frame
+        } else {
+            ui::ImageClaimScope::Visit
+        };
+        ui::begin_image_cache_frame(window, self.history.current_visit_id(), image_scope, cx);
         let feed_cover_frame = match self.history.current() {
             Route::List(Page::Home(_), _) => ui::FeedCoverFrame::Home,
             Route::Detail { .. } | Route::Live { .. }
@@ -2337,10 +2342,16 @@ impl Render for MainView {
                 view.into_any_element()
             }
             Route::Dynamics { view, .. } => {
-                let reading_scroll = view.read(cx).reading_scroll();
-                let (column_width, rails) = if let Some((page, scroll)) = reading_scroll {
-                    let (width, rails) =
-                        self.reading_width_and_rails(page, width, &scroll, palette, window, cx);
+                let reading = view.read(cx).reading_resize();
+                let (column_width, rails) = if let Some((page, scroll)) = reading {
+                    let (width, rails) = self.reading_width_and_rails(
+                        page,
+                        width,
+                        scroll.as_ref(),
+                        palette,
+                        window,
+                        cx,
+                    );
                     (Some(width), Some(rails))
                 } else {
                     self.cancel_browse_resize();

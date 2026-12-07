@@ -126,7 +126,7 @@ impl DynamicsView {
                                         || "动态".into(),
                                         |author| author.name.clone(),
                                     )))
-                                    .child(self.post_content(post, false, 0., cx))
+                                    .child(self.post_content(post.content(), false, 0., cx))
                                     .child(
                                         Button::new(format!("dynamic-folded-detail-{}", id.0))
                                             .ghost()

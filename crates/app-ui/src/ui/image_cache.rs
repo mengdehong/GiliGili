@@ -51,15 +51,30 @@ struct WindowClaims {
     waiting: HashSet<EntityId>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ImageClaimScope {
+    Visit,
+    Frame,
+}
+
+enum ClaimChange {
+    None,
+    NewVisit,
+    PreviousFrame(HashSet<ImageKey>),
+}
+
 impl WindowClaims {
-    fn enter(&mut self, visit: u64) -> bool {
-        if self.visit == Some(visit) {
-            return false;
+    fn begin_frame(&mut self, visit: u64, scope: ImageClaimScope) -> ClaimChange {
+        if self.visit != Some(visit) {
+            self.visit = Some(visit);
+            self.images.clear();
+            self.waiting.clear();
+            ClaimChange::NewVisit
+        } else if matches!(scope, ImageClaimScope::Frame) && !self.images.is_empty() {
+            ClaimChange::PreviousFrame(std::mem::take(&mut self.images))
+        } else {
+            ClaimChange::None
         }
-        self.visit = Some(visit);
-        self.images.clear();
-        self.waiting.clear();
-        true
     }
 }
 
@@ -277,10 +292,13 @@ impl ImageCache {
         failures.sort_unstable_by_key(|(used, _)| *used);
         let retain_from = failures.len().saturating_sub(MAX_FAILURES);
         evicted.extend(failures.into_iter().take(retain_from).map(|(_, key)| key));
-        Self::dispose(evicted, cx, window);
+        let freed_pixels = Self::dispose(evicted, cx, window);
+        if freed_pixels && cancel_inactive {
+            Self::schedule_collect(cx);
+        }
     }
 
-    fn dispose(keys: Vec<ImageKey>, cx: &mut App, mut window: Option<&mut Window>) {
+    fn dispose(keys: Vec<ImageKey>, cx: &mut App, mut window: Option<&mut Window>) -> bool {
         let mut freed_slot = false;
         let mut freed_pixels = false;
         for key in keys {
@@ -303,8 +321,11 @@ impl ImageCache {
         if freed_slot {
             Self::wake_waiting(cx);
         }
-        if freed_pixels && !std::mem::replace(&mut cx.global_mut::<Self>().collect_scheduled, true)
-        {
+        freed_pixels
+    }
+
+    fn schedule_collect(cx: &mut App) {
+        if !std::mem::replace(&mut cx.global_mut::<Self>().collect_scheduled, true) {
             cx.defer(|cx| {
                 cx.global_mut::<Self>().collect_scheduled = false;
                 memory_allocator::collect();
@@ -315,25 +336,39 @@ impl ImageCache {
     pub(super) fn clear(window: &mut Window, cx: &mut App) {
         if cx.has_global::<Self>() {
             let keys = cx.global::<Self>().entries.keys().cloned().collect();
-            Self::dispose(keys, cx, Some(window));
+            if Self::dispose(keys, cx, Some(window)) {
+                Self::schedule_collect(cx);
+            }
         }
     }
 }
 
-pub(crate) fn begin_image_cache_frame(window: &Window, visit: u64, cx: &mut App) {
+pub(crate) fn begin_image_cache_frame(
+    window: &Window,
+    visit: u64,
+    scope: ImageClaimScope,
+    cx: &mut App,
+) {
     ImageCache::ensure(cx);
     let id = window.window_handle().window_id();
-    if cx
-        .global::<ImageCache>()
+    let change = cx
+        .global_mut::<ImageCache>()
         .windows
-        .get(&id)
-        .is_some_and(|claims| claims.visit == Some(visit))
-    {
-        return;
-    }
-    let cache = cx.global_mut::<ImageCache>();
-    if cache.windows.entry(id).or_default().enter(visit) {
-        window.defer(cx, |window, cx| ImageCache::trim(cx, Some(window), true));
+        .entry(id)
+        .or_default()
+        .begin_frame(visit, scope);
+    match change {
+        ClaimChange::None => {}
+        ClaimChange::NewVisit => {
+            window.defer(cx, |window, cx| ImageCache::trim(cx, Some(window), true));
+        }
+        ClaimChange::PreviousFrame(previous) => {
+            window.defer(cx, move |window, cx| {
+                if !previous.is_subset(&cx.global::<ImageCache>().windows[&id].images) {
+                    ImageCache::trim(cx, Some(window), false);
+                }
+            });
+        }
     }
 }
 
@@ -354,7 +389,9 @@ pub(crate) fn release_visit_images(visit: VisitKey, cx: &mut App) {
             .then(|| key.clone())
         })
         .collect();
-    ImageCache::dispose(keys, cx, None);
+    if ImageCache::dispose(keys, cx, None) {
+        ImageCache::schedule_collect(cx);
+    }
 }
 
 fn evict_lru<K>(mut entries: Vec<(Instant, usize, K)>, budget: usize) -> impl Iterator<Item = K> {
@@ -397,14 +434,37 @@ mod tests {
         let key = ImageKey::Cover(CoverVariant::Thumbnail.source("shared"));
         let mut first = WindowClaims::default();
         let mut second = WindowClaims::default();
-        first.enter(2);
-        second.enter(2);
+        first.begin_frame(2, ImageClaimScope::Visit);
+        second.begin_frame(2, ImageClaimScope::Visit);
         first.images.insert(key.clone());
         second.images.insert(key.clone());
-        assert!(!first.enter(2));
+        assert!(matches!(
+            first.begin_frame(2, ImageClaimScope::Visit),
+            ClaimChange::None
+        ));
         assert!(first.images.contains(&key));
-        assert!(first.enter(3));
+        assert!(matches!(
+            first.begin_frame(3, ImageClaimScope::Visit),
+            ClaimChange::NewVisit
+        ));
         assert!(!first.images.contains(&key));
         assert!(second.images.contains(&key));
+    }
+
+    #[test]
+    fn frame_claims_release_images_that_scroll_out_of_the_viewport() {
+        let first = ImageKey::Cover(CoverVariant::Thumbnail.source("first"));
+        let second = ImageKey::Cover(CoverVariant::Thumbnail.source("second"));
+        let mut claims = WindowClaims::default();
+        claims.begin_frame(3, ImageClaimScope::Frame);
+        claims.images.extend([first.clone(), second.clone()]);
+
+        let ClaimChange::PreviousFrame(previous) = claims.begin_frame(3, ImageClaimScope::Frame)
+        else {
+            panic!("expected claims from the preceding frame");
+        };
+        claims.images.insert(second.clone());
+        assert!(previous.difference(&claims.images).eq([&first]));
+        assert!(claims.images.contains(&second));
     }
 }

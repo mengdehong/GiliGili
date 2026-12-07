@@ -196,8 +196,7 @@ struct Press {
     position: Point<Pixels>,
     width: f32,
     pointer: Option<Pixels>,
-    scroll: ScrollHandle,
-    scroll_offset: Point<Pixels>,
+    scroll_position: Option<(ScrollHandle, Point<Pixels>)>,
 }
 
 #[derive(Default)]
@@ -253,8 +252,9 @@ impl MainView {
             || self.browse_resize.released;
         if let Some(press) = self.browse_resize.press.take()
             && press.pointer.is_some()
+            && let Some((scroll, offset)) = press.scroll_position
         {
-            press.scroll.set_offset(press.scroll_offset);
+            scroll.set_offset(offset);
         }
         self.browse_resize = BrowseResize::default();
         active
@@ -400,7 +400,7 @@ impl MainView {
                     side,
                 },
                 width,
-                scroll,
+                Some(scroll),
                 palette,
                 window,
                 cx,
@@ -413,7 +413,7 @@ impl MainView {
         &mut self,
         page: ReadingPage,
         available: f32,
-        scroll: &ScrollHandle,
+        scroll: Option<&ScrollHandle>,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<MainView>,
@@ -487,7 +487,7 @@ impl MainView {
         rail: Div,
         key: Rail,
         width: f32,
-        scroll: &ScrollHandle,
+        scroll: Option<&ScrollHandle>,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -512,7 +512,7 @@ impl MainView {
         rail = rail.children(
             resize_rail(Axis::Horizontal, None, palette, state).map(|line| line.opacity(opacity)),
         );
-        let scroll = scroll.clone();
+        let scroll = scroll.cloned();
         rail.cursor(CursorStyle::ResizeLeftRight)
             .on_mouse_down(
                 MouseButton::Left,
@@ -527,8 +527,9 @@ impl MainView {
                         position: event.position,
                         width,
                         pointer: None,
-                        scroll_offset: scroll.offset(),
-                        scroll: scroll.clone(),
+                        scroll_position: scroll
+                            .as_ref()
+                            .map(|scroll| (scroll.clone(), scroll.offset())),
                     });
                     cx.notify();
                 }),
@@ -619,8 +620,10 @@ impl MainView {
             return;
         };
         if press.target != pane.target || !self.browse_resize_available(window, cx) {
-            if press.pointer.is_some() {
-                press.scroll.set_offset(press.scroll_offset);
+            if press.pointer.is_some()
+                && let Some((scroll, offset)) = press.scroll_position
+            {
+                scroll.set_offset(offset);
             }
             self.browse_resize.hover = None;
             cx.notify();

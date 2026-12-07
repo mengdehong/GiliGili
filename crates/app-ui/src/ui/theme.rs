@@ -325,6 +325,23 @@ pub(crate) fn apply(theme: ThemeSettings, window: &Window, family: &str, cx: &mu
         .clone()
         .with_styles(styles)
         .with_motion(motion);
+
+    let mut edge = base.clone();
+    edge.scrollbar = edge
+        .scrollbar
+        .with_mode(ScrollbarMode::Hover)
+        .with_motion(motion.with_idle(Duration::ZERO));
+    cx.set_global(EdgeScrollbarTheme(RenderScope::default().with_global(edge)));
+}
+
+pub(crate) struct EdgeScrollbarTheme(RenderScope);
+
+impl Global for EdgeScrollbarTheme {}
+
+impl EdgeScrollbarTheme {
+    pub(crate) fn scope(child: impl IntoElement, cx: &App) -> AnyElement {
+        cx.global::<Self>().0.wrap(child)
+    }
 }
 
 pub(crate) struct PlayerTheme {

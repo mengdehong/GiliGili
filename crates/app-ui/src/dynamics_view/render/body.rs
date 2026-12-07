@@ -1,78 +1,41 @@
-use std::{num::NonZeroU64, ops::Range, sync::LazyLock};
+use std::{ops::Range, rc::Rc};
 
-use app_core::dynamics::{DynamicId, Post, Segment, Topic};
+use app_core::dynamics::DynamicId;
 use gpui_kit::{
-    App, Bounds, Context, HighlightStyle, InteractiveText, ObjectFit, WeakEntity, Window, canvas,
-    div, point, prelude::*, px, rgb, size,
+    App, Bounds, Context, HighlightStyle, InteractiveText, ObjectFit, SharedString, WeakEntity,
+    Window, canvas, div, point, prelude::*, px, rgb, size,
 };
-use regex::Regex;
-use url::Url;
 
 use crate::{
-    content_links,
-    dynamics_view::{DynamicsEvent, DynamicsView, Screen, actions::segment_text},
+    dynamics_view::{
+        DynamicsEvent, DynamicsView, Screen,
+        snapshot::{BodyPlan, SpanKind, TextAction},
+    },
     ui,
 };
 
 const EMOJI_SIZE: gpui_kit::Pixels = px(20.);
 const EMOJI_PADDING: gpui_kit::Pixels = px(1.);
 
-static TOPICS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"#[\p{L}\p{N}_·]+(?:\.[\p{L}\p{N}_·]+)*#?").expect("dynamic topic")
-});
-
-#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
-enum TextAction {
-    User(NonZeroU64),
-    Topic(Topic),
-    Search(String),
-    Link(Url),
-    Emoji(String),
-}
-
-fn plain_actions(plain: &str, topic: Option<&Topic>) -> Vec<(Range<usize>, TextAction)> {
-    let topics = |range: Range<usize>| {
-        let start = range.start;
-        TOPICS.find_iter(&plain[range]).filter_map(move |tag| {
-            let range = start + tag.start()..start + tag.end();
-            if plain[..range.start].ends_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '/') {
-                return None;
-            }
-            let name = tag.as_str().trim_matches('#');
-            let action = topic.filter(|topic| topic.name == name).map_or_else(
-                || TextAction::Search(name.into()),
-                |topic| TextAction::Topic(topic.clone()),
-            );
-            Some((range, action))
-        })
-    };
-    let mut actions = Vec::new();
-    let mut start = 0;
-    for (range, url) in content_links::in_prose(plain) {
-        actions.extend(topics(start..range.start));
-        start = range.end;
-        actions.push((range, TextAction::Link(url)));
-    }
-    actions.extend(topics(start..plain.len()));
-    actions
-}
-
 #[derive(IntoElement)]
 pub(super) struct BodyText {
     id: DynamicId,
-    segments: Vec<Segment>,
-    topic: Option<Topic>,
+    plan: Rc<BodyPlan>,
     accent: u32,
     emote_hints: bool,
     view: WeakEntity<DynamicsView>,
 }
 
 impl DynamicsView {
-    pub(super) fn rich_text(&self, post: &Post, cx: &Context<Self>) -> BodyText {
+    pub(super) fn rich_text(
+        &self,
+        id: DynamicId,
+        plan: Rc<BodyPlan>,
+        cx: &Context<Self>,
+    ) -> BodyText {
         BodyText {
-            id: post.id,
-            segments: post.body.clone(),
-            topic: post.topic.clone(),
+            id,
+            plan,
             accent: self.palette.accent,
             emote_hints: self.interactions.emote_hints,
             view: cx.weak_entity(),
@@ -80,67 +43,90 @@ impl DynamicsView {
     }
 }
 
+struct ResolvedBody<T> {
+    text: SharedString,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    ranges: Vec<Range<usize>>,
+    actions: Vec<usize>,
+    images: Vec<(usize, T)>,
+}
+
+fn resolve_body<T>(
+    plan: &BodyPlan,
+    accent: HighlightStyle,
+    emote_hints: bool,
+    mut load: impl FnMut(&str) -> Option<T>,
+) -> ResolvedBody<T> {
+    let mut text = String::new();
+    let mut source_end = 0;
+    let mut highlights = Vec::new();
+    let mut ranges = Vec::new();
+    let mut actions = Vec::new();
+    let mut images = Vec::new();
+    for (index, span) in plan.spans.iter().enumerate() {
+        let start = text.len() + span.range.start - source_end;
+        if let SpanKind::Emoji { url: Some(url), .. } = &span.kind
+            && let Some(image) = load(url)
+        {
+            text.push_str(&plan.text[source_end..span.range.start]);
+            text.push(ui::INLINE_OBJECT);
+            source_end = span.range.end;
+            images.push((start, image));
+            if emote_hints {
+                ranges.push(start..text.len());
+                actions.push(index);
+            }
+            continue;
+        }
+        if span.range.is_empty() {
+            continue;
+        }
+
+        let (highlight, clickable) = match &span.kind {
+            SpanKind::Accent(action) => (true, action.is_some()),
+            SpanKind::Emoji { .. } => (emote_hints, emote_hints),
+        };
+        let range = start..start + span.range.len();
+        if highlight {
+            highlights.push((range.clone(), accent));
+        }
+        if clickable {
+            ranges.push(range);
+            actions.push(index);
+        }
+    }
+
+    let text = if images.is_empty() {
+        plan.text.clone()
+    } else {
+        text.push_str(&plan.text[source_end..]);
+        text.into()
+    };
+    ResolvedBody {
+        text,
+        highlights,
+        ranges,
+        actions,
+        images,
+    }
+}
+
 impl RenderOnce for BodyText {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let mut text = String::new();
-        let mut clickable = Vec::new();
-        let mut highlights = Vec::new();
-        let mut images = Vec::new();
         let accent = HighlightStyle {
             color: Some(rgb(self.accent).into()),
             ..Default::default()
         };
+        let ResolvedBody {
+            text,
+            highlights,
+            ranges,
+            actions,
+            images,
+        } = resolve_body(&self.plan, accent, self.emote_hints, |url| {
+            ui::load_original_image(url, window, cx)
+        });
         let emoji_width = EMOJI_SIZE + EMOJI_PADDING * 2.;
-        for segment in &self.segments {
-            let start = text.len();
-            if let Segment::Emoji {
-                token,
-                url: Some(url),
-            } = segment
-                && let Some(image) = ui::load_original_image(url, window, cx)
-            {
-                text.push(ui::INLINE_OBJECT);
-                images.push((start, image));
-                if self.emote_hints {
-                    clickable.push((start..text.len(), TextAction::Emoji(token.clone())));
-                }
-                continue;
-            }
-            if matches!(segment, Segment::Lottery { .. }) {
-                text.push_str("🎁 ");
-            }
-            text.push_str(&segment_text(segment));
-            if start == text.len() {
-                continue;
-            }
-            let range = start..text.len();
-            let action = match segment {
-                Segment::Text(plain) => {
-                    for (range, action) in plain_actions(plain, self.topic.as_ref()) {
-                        let range = start + range.start..start + range.end;
-                        highlights.push((range.clone(), accent));
-                        clickable.push((range, action));
-                    }
-                    continue;
-                }
-                Segment::Mention(person) => Some(TextAction::User(person.id)),
-                Segment::Topic(topic) => Some(TextAction::Topic(topic.clone())),
-                Segment::Link { url, .. } => Some(TextAction::Link(url.clone())),
-                Segment::Lottery { url, .. } => url.clone().map(TextAction::Link),
-                Segment::Emoji { token, .. } if self.emote_hints => {
-                    Some(TextAction::Emoji(token.clone()))
-                }
-                _ => None,
-            };
-            if action.is_some() || matches!(segment, Segment::Lottery { .. }) {
-                highlights.push((range.clone(), accent));
-            }
-            if let Some(action) = action {
-                clickable.push((range, action));
-            }
-        }
-
-        let (ranges, actions): (Vec<_>, Vec<_>) = clickable.into_iter().unzip();
         let styled = ui::inline_text(
             text,
             highlights,
@@ -151,20 +137,28 @@ impl RenderOnce for BodyText {
         );
         let layout = styled.layout().clone();
         let view = self.view;
+        let plan = self.plan;
         let text = InteractiveText::new(format!("dynamic-body-{}", self.id.0), styled).on_click(
             ranges,
             move |index, _, cx| {
-                let _ = view.update(cx, |view, cx| match &actions[index] {
-                    TextAction::User(id) => cx.emit(DynamicsEvent::User(*id)),
-                    TextAction::Topic(topic) => {
+                let _ = view.update(cx, |view, cx| match &plan.spans[actions[index]].kind {
+                    SpanKind::Accent(Some(TextAction::User(id))) => {
+                        cx.emit(DynamicsEvent::User(*id))
+                    }
+                    SpanKind::Accent(Some(TextAction::Topic(topic))) => {
                         cx.emit(DynamicsEvent::Open(Screen::Topic(topic.clone())))
                     }
-                    TextAction::Search(query) => cx.emit(DynamicsEvent::Search(query.clone())),
-                    TextAction::Link(url) => cx.emit(DynamicsEvent::Link(url.clone())),
-                    TextAction::Emoji(token) => {
+                    SpanKind::Accent(Some(TextAction::Search(query))) => {
+                        cx.emit(DynamicsEvent::Search(query.clone()))
+                    }
+                    SpanKind::Accent(Some(TextAction::Link(url))) => {
+                        cx.emit(DynamicsEvent::Link(url.clone()))
+                    }
+                    SpanKind::Emoji { token, .. } => {
                         view.notice = Some(token.clone());
                         cx.notify();
                     }
+                    SpanKind::Accent(None) => {}
                 });
             },
         );
@@ -220,35 +214,84 @@ impl RenderOnce for BodyText {
 
 #[cfg(test)]
 mod tests {
+    use app_core::dynamics::Segment;
+    use url::Url;
+
     use super::*;
 
     #[test]
-    fn topic_tags_allow_internal_periods() {
-        let tags: Vec<_> = TOPICS
-            .find_iter("更新 #鸣潮4.0版本#、#鸣潮4.0版本. 和 #句末。")
-            .map(|matched| matched.as_str())
-            .collect();
-        assert_eq!(tags, ["#鸣潮4.0版本#", "#鸣潮4.0版本", "#句末"]);
-    }
-
-    #[test]
-    fn dynamic_plain_text_links_keep_fragments_and_surrounding_topics() {
-        let address = "https://example.com/survey?a=1&b=2#survey";
-        let text = format!("#问卷#\n链接见{address}，备用 http://example.net/。");
-        let actions = plain_actions(&text, None)
-            .into_iter()
-            .map(|(range, action)| (&text[range], action))
-            .collect::<Vec<_>>();
+    fn inline_emojis_keep_utf8_action_ranges_and_fallback_styles() {
+        let plan = BodyPlan::new(
+            &[
+                Segment::Text("前言".into()),
+                Segment::Emoji {
+                    token: "[就绪]".into(),
+                    url: Some("ready".into()),
+                },
+                Segment::Text("#活动#".into()),
+                Segment::Emoji {
+                    token: "[稍后]".into(),
+                    url: Some("missing".into()),
+                },
+                Segment::Lottery {
+                    label: "抽奖".into(),
+                    url: None,
+                },
+                Segment::Link {
+                    label: "链接".into(),
+                    url: Url::parse("https://example.net/").unwrap(),
+                },
+            ],
+            None,
+        );
+        let resolve = |ready, hints| {
+            resolve_body(&plan, HighlightStyle::default(), hints, |url| {
+                (ready && url == "ready").then_some(())
+            })
+        };
+        let shown = |text: &str, ranges: Vec<Range<usize>>| {
+            ranges
+                .into_iter()
+                .map(|range| text[range].to_owned())
+                .collect::<Vec<_>>()
+        };
+        let ready = resolve(true, true);
+        let object = ui::INLINE_OBJECT.to_string();
         assert_eq!(
-            actions,
-            [
-                ("#问卷#", TextAction::Search("问卷".into())),
-                (address, TextAction::Link(Url::parse(address).unwrap())),
-                (
-                    "http://example.net/",
-                    TextAction::Link(Url::parse("http://example.net/").unwrap()),
-                ),
-            ]
+            ready.text.as_ref(),
+            format!("前言{object}#活动#[稍后]🎁 抽奖链接")
+        );
+        assert_eq!(ready.images, [("前言".len(), ())]);
+        assert_eq!(ready.actions, [0, 1, 2, 4]);
+        assert_eq!(
+            shown(&ready.text, ready.ranges),
+            [object.as_str(), "#活动#", "[稍后]", "链接"]
+        );
+        assert_eq!(
+            shown(
+                &ready.text,
+                ready
+                    .highlights
+                    .into_iter()
+                    .map(|(range, _)| range)
+                    .collect()
+            ),
+            ["#活动#", "[稍后]", "🎁 抽奖", "链接"]
+        );
+
+        let fallback = resolve(false, true);
+        assert_eq!(fallback.text.as_ref(), "前言[就绪]#活动#[稍后]🎁 抽奖链接");
+        assert!(fallback.images.is_empty());
+        assert_eq!(
+            shown(&fallback.text, fallback.ranges),
+            ["[就绪]", "#活动#", "[稍后]", "链接"]
+        );
+
+        let without_hints = resolve(true, false);
+        assert_eq!(without_hints.text, ready.text);
+        assert_eq!(
+            shown(&without_hints.text, without_hints.ranges),
+            ["#活动#", "链接"]
         );
     }
 }
