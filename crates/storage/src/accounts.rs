@@ -6,7 +6,8 @@ use rusqlite::{
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use app_core::accounts::{
-    Account, AccountReader, Accounts, Buvid, Cookies, Identity, LoginMethod, Purpose, Session,
+    Account, AccountReader, Accounts, Buvid, Cookies, Identity, LoginAssignment, LoginMethod,
+    LoginOutcome, LoginRequest, Purpose, Session,
 };
 
 const SCHEMA: &str = "
@@ -245,34 +246,6 @@ impl AccountStore {
         set_all_purposes(&self.connection, identity)
     }
 
-    pub fn save(&self, session: &Session) -> Result<(), StoreError> {
-        let transaction =
-            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        save_login(&transaction, session)?;
-        transaction.commit()?;
-        Ok(())
-    }
-
-    pub fn renew(
-        &self,
-        session: &Session,
-        purpose: Purpose,
-        previous: Identity,
-    ) -> Result<bool, StoreError> {
-        let identity = Identity::Saved(session.account().mid);
-        let transaction =
-            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
-        if self.selected(purpose)? != previous
-            || (previous != Identity::Guest && previous != identity)
-        {
-            return Ok(false);
-        }
-        save_login(&transaction, session)?;
-        self.switch(purpose, identity)?;
-        transaction.commit()?;
-        Ok(true)
-    }
-
     pub fn backup(&self) -> Result<AccountBackup, StoreError> {
         let transaction = self.connection.unchecked_transaction()?;
         let accounts = {
@@ -413,23 +386,6 @@ fn set_all_purposes(connection: &Connection, identity: Identity) -> Result<(), S
     Ok(())
 }
 
-fn save_login(transaction: &Transaction<'_>, session: &Session) -> Result<(), StoreError> {
-    let first_account: bool =
-        transaction.query_row("SELECT NOT EXISTS (SELECT 1 FROM accounts)", [], |row| {
-            row.get(0)
-        })?;
-    save_session(
-        transaction,
-        session.account(),
-        session.cookies(),
-        session.access_key(),
-    )?;
-    if first_account {
-        set_all_purposes(transaction, Identity::Saved(session.account().mid))?;
-    }
-    Ok(())
-}
-
 fn save_session(
     connection: &Connection,
     account: &Account,
@@ -538,17 +494,41 @@ impl Accounts for AccountStore {
         Self::switch_all(self, identity).map_err(|error| error.to_string())
     }
 
-    fn save(&self, session: &Session) -> Result<(), String> {
-        Self::save(self, session).map_err(|error| error.to_string())
+    fn preview_login(&self, request: LoginRequest) -> Result<LoginAssignment, String> {
+        request.assignment(self, || {
+            self.connection
+                .query_row("SELECT NOT EXISTS (SELECT 1 FROM accounts)", [], |row| {
+                    row.get(0)
+                })
+                .map_err(|error| StoreError::from(error).to_string())
+        })
     }
 
-    fn renew(
-        &self,
-        session: &Session,
-        purpose: Purpose,
-        previous: Identity,
-    ) -> Result<bool, String> {
-        Self::renew(self, session, purpose, previous).map_err(|error| error.to_string())
+    fn login(&self, request: LoginRequest, session: &Session) -> Result<LoginOutcome, String> {
+        let database_error = |error| StoreError::from(error).to_string();
+        let transaction =
+            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
+                .map_err(database_error)?;
+        request.validate_session(self, session)?;
+        let assignment = self.preview_login(request)?;
+        save_session(
+            &transaction,
+            session.account(),
+            session.cookies(),
+            session.access_key(),
+        )
+        .map_err(|error| error.to_string())?;
+        let identity = Identity::Saved(session.account().mid);
+        match assignment {
+            LoginAssignment::Preserve => Ok(()),
+            LoginAssignment::All => set_all_purposes(&transaction, identity),
+            LoginAssignment::GuestPurpose(purpose) => self.switch(purpose, identity),
+        }
+        .map_err(|error| error.to_string())?;
+        transaction.commit().map_err(database_error)?;
+        Ok(LoginOutcome {
+            bound_guest_history: assignment.binds_guest_history(),
+        })
     }
 
     fn forget(&self, mid: NonZeroU64) -> Result<bool, String> {
@@ -575,7 +555,9 @@ mod tests {
         let path = directory.path().join("accounts.sqlite3");
         let store = AccountStore::open(&path).unwrap();
         let first = qr_session(1);
-        Accounts::save(&store, &first).unwrap();
+        let add = LoginRequest::Add;
+        assert!(store.preview_login(add).unwrap().binds_guest_history());
+        assert!(store.login(add, &first).unwrap().bound_guest_history);
         drop(store);
 
         let store = AccountStore::open(&path).unwrap();
@@ -590,21 +572,29 @@ mod tests {
         assert_eq!(playback.cookie.unwrap(), "SESSDATA=qr-cookie");
 
         let second = qr_session(2);
-        Accounts::save(&store, &second).unwrap();
+        assert!(!store.login(add, &second).unwrap().bound_guest_history);
         let other = Identity::Saved(second.account().mid);
         store
             .switch(Purpose::Recommendations, Identity::Guest)
             .unwrap();
         store.switch(Purpose::Playback, other).unwrap();
-        Accounts::save(&store, &first).unwrap();
-        Accounts::save(&store, &qr_session(3)).unwrap();
+        assert_eq!(store.selected(Purpose::History).unwrap(), identity);
+        store.switch(Purpose::History, Identity::Guest).unwrap();
+        assert!(!store.preview_login(add).unwrap().binds_guest_history());
+        assert!(!store.login(add, &first).unwrap().bound_guest_history);
+        assert!(
+            !store
+                .login(add, &qr_session(3))
+                .unwrap()
+                .bound_guest_history
+        );
         assert_eq!(
             store.selected(Purpose::Recommendations).unwrap(),
             Identity::Guest
         );
         assert_eq!(store.selected(Purpose::Playback).unwrap(), other);
         assert_eq!(store.selected(Purpose::Main).unwrap(), identity);
-        assert_eq!(store.selected(Purpose::History).unwrap(), identity);
+        assert_eq!(store.selected(Purpose::History).unwrap(), Identity::Guest);
     }
 
     #[test]
@@ -612,13 +602,49 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = AccountStore::open(directory.path().join("accounts.sqlite3")).unwrap();
         let first = qr_session(1);
-        let target = LoginTarget::for_account(Purpose::History, None);
-        assert!(target.renew(&store, &first).unwrap());
+        let request =
+            LoginRequest::ForPurpose(LoginTarget::for_account(Purpose::Recommendations, None));
+        assert!(store.preview_login(request).unwrap().binds_guest_history());
+        assert!(store.login(request, &first).unwrap().bound_guest_history);
 
         let identity = Identity::Saved(first.account().mid);
         for purpose in Purpose::ALL {
             assert_eq!(store.selected(purpose).unwrap(), identity, "{purpose:?}");
         }
+    }
+
+    #[test]
+    fn guest_history_login_only_assigns_history_and_rejects_a_stale_target() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = AccountStore::open(directory.path().join("accounts.sqlite3")).unwrap();
+        let first = qr_session(1);
+        let first_identity = Identity::Saved(first.account().mid);
+        store.login(LoginRequest::Add, &first).unwrap();
+        store.switch(Purpose::History, Identity::Guest).unwrap();
+        let request = LoginRequest::ForPurpose(LoginTarget::for_account(Purpose::History, None));
+        assert!(store.preview_login(request).unwrap().binds_guest_history());
+
+        let second = qr_session(2);
+        assert!(store.login(request, &second).unwrap().bound_guest_history);
+        assert_eq!(
+            store.selected(Purpose::History).unwrap(),
+            Identity::Saved(second.account().mid)
+        );
+        for purpose in [Purpose::Main, Purpose::Recommendations, Purpose::Playback] {
+            assert_eq!(
+                store.selected(purpose).unwrap(),
+                first_identity,
+                "{purpose:?}"
+            );
+        }
+
+        let third = qr_session(3);
+        assert!(store.preview_login(request).is_err());
+        assert_eq!(
+            store.login(request, &third).unwrap_err(),
+            "账号用途已切换，请返回原页面重试。"
+        );
+        assert!(store.session(third.account().mid).unwrap().is_none());
     }
 
     #[test]
@@ -629,8 +655,8 @@ mod tests {
         let other = qr_session(2);
         let history_uid = history.account().mid;
         let other_identity = Identity::Saved(other.account().mid);
-        store.save(&history).unwrap();
-        store.save(&other).unwrap();
+        store.login(LoginRequest::Add, &history).unwrap();
+        store.login(LoginRequest::Add, &other).unwrap();
         store.switch_all(other_identity).unwrap();
         store
             .switch(Purpose::History, Identity::Saved(history_uid))
@@ -658,10 +684,12 @@ mod tests {
         );
         let identity = Identity::Saved(account.account().mid);
         let device = Buvid::parse("device-id").unwrap();
-        source.save(&account).unwrap();
+        source.login(LoginRequest::Add, &account).unwrap();
         source.switch(Purpose::Playback, Identity::Guest).unwrap();
         source.set_buvid(identity, Some(&device)).unwrap();
-        target.save(&session(2, "old", "old-cookie")).unwrap();
+        target
+            .login(LoginRequest::Add, &session(2, "old", "old-cookie"))
+            .unwrap();
 
         let encoded = serde_json::to_vec(&source.backup().unwrap()).unwrap();
         let backup = serde_json::from_slice(&encoded).unwrap();
@@ -688,8 +716,8 @@ mod tests {
         for purpose in Purpose::ALL {
             assert_eq!(store.selected(purpose).unwrap(), Identity::Guest);
         }
-        store.save(&account).unwrap();
-        store.save(&second).unwrap();
+        store.login(LoginRequest::Add, &account).unwrap();
+        store.login(LoginRequest::Add, &second).unwrap();
         store.switch_all(identity).unwrap();
         store
             .switch(Purpose::Recommendations, Identity::Guest)
@@ -702,9 +730,33 @@ mod tests {
             .set_buvid(Identity::Guest, Some(&guest_device))
             .unwrap();
         let account = session(u64::MAX, "renamed", "new");
-        assert!(!store.renew(&second, Purpose::Main, identity).unwrap());
-        assert!(!store.renew(&account, Purpose::Playback, identity).unwrap());
-        assert!(store.renew(&account, Purpose::Main, identity).unwrap());
+        let refresh = LoginRequest::Refresh(account.account().mid);
+        let purpose = |purpose| {
+            LoginRequest::ForPurpose(LoginTarget::for_account(
+                purpose,
+                Some(account.account().mid),
+            ))
+        };
+        for request in [refresh, purpose(Purpose::Main)] {
+            assert_eq!(
+                store.login(request, &second).unwrap_err(),
+                format!("请登录原账号 UID {}。", account.account().mid)
+            );
+        }
+        assert_eq!(
+            store
+                .login(purpose(Purpose::Playback), &account)
+                .unwrap_err(),
+            "账号用途已切换，请返回原页面重试。"
+        );
+        assert!(!store.preview_login(refresh).unwrap().binds_guest_history());
+        assert!(!store.login(refresh, &account).unwrap().bound_guest_history);
+        assert!(
+            !store
+                .login(purpose(Purpose::Main), &account)
+                .unwrap()
+                .bound_guest_history
+        );
         drop(store);
 
         let store = AccountStore::open(&path).unwrap();
@@ -731,6 +783,10 @@ mod tests {
         assert!(!store.forget_session(&previous_session).unwrap());
         assert_eq!(store.selected(Purpose::Main).unwrap(), identity);
         assert!(store.forget_session(&account).unwrap());
+        assert_eq!(
+            store.login(refresh, &account).unwrap_err(),
+            "此账号已移除，请使用「添加账号」重新登录。"
+        );
         for purpose in [Purpose::Main, Purpose::History, Purpose::Recommendations] {
             assert_eq!(store.selected(purpose).unwrap(), Identity::Guest);
         }

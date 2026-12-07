@@ -32,7 +32,7 @@ use crate::{
             self,
             input::{
                 FullscreenMode, FullscreenTab, HIDDEN_CONTROLS, PressedKeys, focus_after_pointer,
-                focus_revealed_controls, playback_space,
+                focus_revealed_controls,
             },
             menu::{self, HoverScope, HoverTarget, MenuActivation, MenuEvent},
             pip::{
@@ -79,28 +79,23 @@ impl Render for LiveView {
             )
             .capture_key_down(
                 cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {
-                    if view.player_window.in_pip() || !playback_space(&event.keystroke, window) {
-                        return;
-                    }
-                    if !window.has_active_dialog(cx)
-                        && (!crate::ui::player::input::editing_input(window)
-                            || crate::shortcuts::has_context(window, "PopoverContent"))
-                        && ShortcutBindings::resolve(&event.keystroke, cx)
-                            == Some(Shortcut::PlayPause)
-                        && view.pressed_keys.accept(event, Shortcut::PlayPause, cx)
-                    {
+                    if view.pressed_keys.capture_playback_space_down(
+                        event,
+                        view.player_window.in_pip(),
+                        window,
+                        cx,
+                    ) {
                         view.playback_key(Shortcut::PlayPause, window, cx);
                     }
-                    window.prevent_default();
-                    cx.stop_propagation();
                 }),
             )
             .capture_key_up(cx.listener(|view, event: &KeyUpEvent, window, cx| {
-                if !view.player_window.in_pip() && playback_space(&event.keystroke, window) {
-                    view.pressed_keys.release(event);
-                    window.prevent_default();
-                    cx.stop_propagation();
-                }
+                view.pressed_keys.capture_playback_space_up(
+                    event,
+                    view.player_window.in_pip(),
+                    window,
+                    cx,
+                );
             }))
             .on_key_down(
                 cx.listener(|view, event: &gpui_kit::KeyDownEvent, window, cx| {

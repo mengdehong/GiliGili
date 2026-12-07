@@ -73,16 +73,6 @@ struct FirstPaint {
 }
 
 impl VideoFrame {
-    pub(crate) fn clear(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        let painting = self.first_paint.take().is_some();
-        if let Some(old) = self.current.take() {
-            cx.drop_image(old.image, window);
-            cx.notify();
-        } else if painting {
-            cx.notify();
-        }
-    }
-
     pub(crate) fn replace(
         &mut self,
         frame: Option<Frame>,
@@ -90,7 +80,8 @@ impl VideoFrame {
         cx: &mut Context<Self>,
     ) {
         if frame.is_none() {
-            self.first_paint = None;
+            self.clear(Some(window), cx);
+            return;
         }
         let new = frame.map(RenderedFrame::new);
         let presented = self.first_paint.is_none()
@@ -123,6 +114,16 @@ impl VideoFrame {
     ) {
         if let Some(old) = std::mem::replace(&mut self.current, new) {
             cx.drop_image(old.image, Some(window));
+        }
+    }
+
+    pub(crate) fn clear(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let tracking = self.first_paint.take().is_some();
+        if let Some(old) = self.current.take() {
+            cx.drop_image(old.image, window);
+            cx.notify();
+        } else if tracking {
+            cx.notify();
         }
     }
 

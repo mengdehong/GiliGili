@@ -5,7 +5,7 @@ use std::{
 };
 
 use app_core::accounts::{
-    Accounts, Identity, LoginTarget, Purpose, QrChallenge, Session,
+    Identity, LoginRequest, LoginTarget, Purpose, QrChallenge, Session,
     auth::{QrProgress, QrState},
 };
 use gpui_kit::{
@@ -48,27 +48,12 @@ pub(super) enum LoginIntent {
 }
 
 impl LoginIntent {
-    fn binds_history(&self, store: &dyn Accounts) -> bool {
-        store.selected(Purpose::History).is_ok_and(|history| {
-            self.binds_guest_history(history, || {
-                store.accounts().is_ok_and(|accounts| accounts.is_empty())
-            })
-        })
-    }
-
-    fn binds_guest_history(&self, history: Identity, first_account: impl FnOnce() -> bool) -> bool {
-        history == Identity::Guest
-            && match self {
-                Self::Add => first_account(),
-                Self::ForPurpose(
-                    LoginTarget {
-                        purpose,
-                        identity: Identity::Guest,
-                    },
-                    _,
-                ) => *purpose == Purpose::History || first_account(),
-                Self::Refresh(_) | Self::ForPurpose(_, _) => false,
-            }
+    fn request(&self) -> LoginRequest {
+        match self {
+            Self::Add => LoginRequest::Add,
+            Self::Refresh(uid) => LoginRequest::Refresh(*uid),
+            Self::ForPurpose(target, _) => LoginRequest::ForPurpose(*target),
+        }
     }
 }
 
@@ -147,7 +132,8 @@ impl Login {
             && self.intent.as_ref().is_some_and(|intent| {
                 application(cx)
                     .accounts()
-                    .is_ok_and(|store| intent.binds_history(store.as_ref()))
+                    .and_then(|store| store.preview_login(intent.request()))
+                    .is_ok_and(|assignment| assignment.binds_guest_history())
             })
     }
 
@@ -203,29 +189,10 @@ impl Login {
             return;
         };
         let saved = application(cx).accounts().and_then(|store| {
-            let watch_sync_choice = watch_sync_choice.filter(|_| {
-                watch_sync::onboarding_pending(cx) && intent.binds_history(store.as_ref())
-            });
-            match intent {
-                LoginIntent::Add => store.save(session)?,
-                LoginIntent::Refresh(uid) => {
-                    if *uid != session.account().mid {
-                        return Err(format!("请登录原账号 UID {uid}。"));
-                    }
-                    if store.session(*uid)?.is_none() {
-                        return Err("此账号已移除，请使用「添加账号」重新登录。".into());
-                    }
-                    store.save(session)?;
-                }
-                LoginIntent::ForPurpose(target, _) => {
-                    if !target.renew(store.as_ref(), session)? {
-                        return Err("账号用途已切换，请返回原页面重试。".into());
-                    }
-                }
-            }
-            Ok((store, watch_sync_choice))
+            let outcome = store.login(intent.request(), session)?;
+            Ok((store, outcome))
         });
-        let (store, watch_sync_choice) = match saved {
+        let (store, outcome) = match saved {
             Ok(saved) => saved,
             Err(error) => {
                 self.notice = Some(error);
@@ -237,12 +204,7 @@ impl Login {
         self.cancel(window, cx);
         AccountChanges::notify(cx, None);
         let watch_sync_save_failed = watch_sync_choice
-            .filter(|_| {
-                watch_sync::onboarding_pending(cx)
-                    && store
-                        .selected(Purpose::History)
-                        .is_ok_and(|selected| selected == Identity::Saved(session.account().mid))
-            })
+            .filter(|_| outcome.bound_guest_history && watch_sync::onboarding_pending(cx))
             .is_some_and(|enabled| watch_sync::set_enabled(enabled, cx).is_err());
         window.close_dialog(cx);
         match intent {
@@ -648,33 +610,5 @@ impl Login {
             )
             .on_click(cx.listener(|view, _, window, cx| view.start_qr(window, cx))),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_logins_that_assign_guest_history_offer_watch_sync() {
-        let uid = NonZeroU64::new(1).unwrap();
-        let for_purpose =
-            |purpose, uid| LoginIntent::ForPurpose(LoginTarget::for_account(purpose, uid), None);
-        let cases = [
-            (LoginIntent::Add, true, true),
-            (LoginIntent::Add, false, false),
-            (for_purpose(Purpose::History, None), false, true),
-            (for_purpose(Purpose::Recommendations, None), true, true),
-            (for_purpose(Purpose::Recommendations, None), false, false),
-            (LoginIntent::Refresh(uid), false, false),
-            (for_purpose(Purpose::History, Some(uid)), false, false),
-        ];
-        for (intent, first_account, offered) in cases {
-            assert_eq!(
-                intent.binds_guest_history(Identity::Guest, || first_account),
-                offered,
-            );
-            assert!(!intent.binds_guest_history(Identity::Saved(uid), || first_account));
-        }
     }
 }

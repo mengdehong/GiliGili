@@ -4,7 +4,7 @@ mod subpages;
 pub(crate) mod swipe;
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     rc::Rc,
 };
 
@@ -18,6 +18,8 @@ use crate::{
     preferences::NavigationPrefs,
     settings_view::Section as SettingsSection,
 };
+
+const MAX_VISITS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -293,6 +295,16 @@ impl Route {
         )
     }
 
+    fn destination(&self) -> Option<Destination> {
+        match self {
+            Self::List(page, _) => Some(page.destination()),
+            Self::Favorites { mine: Some(_), .. } => Some(Destination::Me),
+            Self::Live { .. } => Some(Destination::Live),
+            Self::Dynamics { .. } => Some(Destination::Dynamics),
+            _ => None,
+        }
+    }
+
     pub(crate) fn mine_tab(&self) -> Option<MineTab> {
         match self {
             Self::List(Page::Mine(tab), _) => Some(*tab),
@@ -303,9 +315,10 @@ impl Route {
 }
 
 pub struct History {
-    routes: Vec<Visit>,
+    routes: VecDeque<Visit>,
     current: usize,
     next_visit_id: u64,
+    previous_destination: Option<Destination>,
     retained_pages: HashMap<Page, Rc<crate::PageState>>,
 }
 
@@ -341,9 +354,10 @@ struct Visit {
 impl History {
     pub fn new(route: Route) -> Self {
         let mut history = Self {
-            routes: Vec::new(),
+            routes: VecDeque::new(),
             current: 0,
             next_visit_id: 0,
+            previous_destination: None,
             retained_pages: HashMap::new(),
         };
         history.push(route);
@@ -382,8 +396,8 @@ impl History {
     }
 
     pub(crate) fn home_depth(&self) -> Option<usize> {
-        self.routes[..=self.current]
-            .iter()
+        self.routes
+            .range(..=self.current)
             .rev()
             .position(|visit| matches!(visit.route, Route::List(Page::Home(_), _)))
     }
@@ -427,22 +441,11 @@ impl History {
     }
 
     pub fn destination(&self) -> Option<Destination> {
-        self.routes[..=self.current]
-            .iter()
+        self.routes
+            .range(..=self.current)
             .rev()
-            .find_map(|visit| match &visit.route {
-                Route::List(page, _) => Some(page.destination()),
-                Route::Favorites { mine: Some(_), .. } => Some(Destination::Me),
-                Route::Live { .. } => Some(Destination::Live),
-                Route::Dynamics { .. } => Some(Destination::Dynamics),
-                Route::Detail { .. }
-                | Route::Comments { .. }
-                | Route::Article { .. }
-                | Route::PgcReviews(_)
-                | Route::Space { .. }
-                | Route::Favorites { .. }
-                | Route::Archived(_) => None,
-            })
+            .find_map(|visit| visit.route.destination())
+            .or(self.previous_destination)
     }
 
     pub fn push(&mut self, route: Route) {
@@ -461,10 +464,15 @@ impl History {
             route => route,
         };
         self.routes.truncate(self.current + 1);
+        if self.routes.len() == MAX_VISITS
+            && let Some(oldest) = self.routes.pop_front()
+        {
+            self.previous_destination = oldest.route.destination().or(self.previous_destination);
+        }
         self.current = self.routes.len();
         let id = self.next_visit_id;
         self.next_visit_id = id.checked_add(1).expect("visit ID exhausted");
-        self.routes.push(Visit { id, route, subpage });
+        self.routes.push_back(Visit { id, route, subpage });
     }
 }
 
@@ -558,6 +566,37 @@ mod tests {
         assert!(Rc::ptr_eq(
             &state,
             history.home_page(HomeTab::Recommend).unwrap()
+        ));
+    }
+
+    #[test]
+    fn history_releases_old_views_and_keeps_recent_back_and_forward() {
+        let page = |destination| {
+            PageState::list(
+                Page::Section(destination),
+                ScrollHandle::new(),
+                PageContent::Plain,
+            )
+        };
+        let first = page(Destination::Search);
+        let Route::List(_, first_state) = &first else {
+            unreachable!();
+        };
+        let first_state = Rc::downgrade(first_state);
+        let mut history = History::new(first);
+        for _ in 0..MAX_VISITS {
+            history.push(page(Destination::Anime));
+        }
+        assert!(
+            first_state.upgrade().is_none(),
+            "oldest page is still retained"
+        );
+        let current = history.current().clone();
+        assert!(history.travel(-((MAX_VISITS - 1) as isize)));
+        assert!(!history.travel(-1));
+        assert!(history.travel((MAX_VISITS - 1) as isize));
+        assert!(matches!((history.current(), current),
+            (Route::List(_, a), Route::List(_, b)) if Rc::ptr_eq(a, &b)
         ));
     }
 

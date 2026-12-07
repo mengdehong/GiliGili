@@ -143,6 +143,7 @@ pub struct MetalRenderer {
     instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
     sprite_atlas: Arc<MetalAtlas>,
     core_video_texture_cache: Option<CFRetained<CVMetalTextureCache>>,
+    surface_sizes: Vec<[usize; 2]>,
     /// Offscreen render target reused across `render_scene` calls when
     /// rendering headlessly without reading pixels back.
     #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
@@ -409,6 +410,7 @@ impl MetalRenderer {
             instance_buffer_pool,
             sprite_atlas,
             core_video_texture_cache: None,
+            surface_sizes: Vec::new(),
             #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
             headless_render_target: None,
         })
@@ -515,6 +517,7 @@ impl MetalRenderer {
     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
         if scene.surfaces.is_empty() {
             self.core_video_texture_cache = None;
+            self.surface_sizes.clear();
         } else if self.core_video_texture_cache.is_none() {
             let mut cache = ptr::null_mut();
             let status = unsafe {
@@ -530,8 +533,24 @@ impl MetalRenderer {
                 status == kCVReturnSuccess,
                 "creating CoreVideo Metal texture cache: status {status}"
             );
-            let cache = ptr::NonNull::new(cache).context("retrieving CoreVideo Metal texture cache")?;
+            let cache =
+                ptr::NonNull::new(cache).context("retrieving CoreVideo Metal texture cache")?;
             self.core_video_texture_cache = Some(unsafe { CFRetained::from_raw(cache) });
+        }
+        if let Some(cache) = &self.core_video_texture_cache {
+            let sizes = scene.surfaces.iter().map(|surface| {
+                [
+                    CVPixelBufferGetWidth(&surface.image_buffer),
+                    CVPixelBufferGetHeight(&surface.image_buffer),
+                ]
+            });
+            if !self.surface_sizes.iter().copied().eq(sizes.clone()) {
+                if !self.surface_sizes.is_empty() {
+                    cache.flush(0);
+                }
+                self.surface_sizes.clear();
+                self.surface_sizes.extend(sizes);
+            }
         }
         let mut writer = InstanceBufferWriter::new(
             &self.device,

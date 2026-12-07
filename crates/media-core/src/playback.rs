@@ -323,10 +323,6 @@ mod tests {
 pub enum Command {
     TogglePause,
     SetPaused(bool),
-    Suspend,
-    Resume {
-        paused: bool,
-    },
     SetSpeed(f64),
     SetVolume(u16),
     SetSegmentMute(bool),

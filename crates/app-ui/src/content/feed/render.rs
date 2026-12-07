@@ -2,7 +2,7 @@ use std::{rc::Rc, time::Duration};
 
 use app_core::{
     feed::{Card, CardTarget, RankCategory, Source},
-    links::{LinkTarget, SpaceLink, VideoLink},
+    links::{LinkTarget, SpaceLink, VideoId, VideoLink},
     list::ListAction,
 };
 use chrono::{DateTime, Local};
@@ -537,7 +537,6 @@ impl MainView {
                                 view.feed_card(
                                     feed,
                                     &state.cards[index],
-                                    index,
                                     card,
                                     height - card.height_without_title(),
                                     palette,
@@ -691,7 +690,6 @@ impl MainView {
         &self,
         feed: Feed,
         card: &Card,
-        index: usize,
         layout: VideoTile,
         title_height: Pixels,
         palette: Palette,
@@ -838,8 +836,16 @@ impl MainView {
             .borrow()
             .active()
             == Some(&card.target);
+        let id = match &card.target {
+            CardTarget::Video(VideoId::Av(id)) => {
+                gpui_kit::ElementId::from(("feed-card-av", id.get()))
+            }
+            CardTarget::Video(VideoId::Bv(id)) => format!("feed-card-{id}").into(),
+            CardTarget::Season(url) => format!("feed-card-season-{url}").into(),
+            CardTarget::Dynamic(url) => format!("feed-card-dynamic-{url}").into(),
+        };
         let element = div()
-            .id(("feed-card", index))
+            .id(id)
             .relative()
             .w_full()
             .min_w_0()

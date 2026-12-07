@@ -241,12 +241,7 @@ impl DetailView {
             self.private_playback = true;
         }
         if self.sync_watched_context(Scope::read(self.private_playback, cx), cx) {
-            if matches!(self.playback, Playback::Active { .. })
-                && !matches!(
-                    self.return_playback,
-                    Some(super::ReturnPlayback::Buffered(_))
-                )
-            {
+            if matches!(self.playback, Playback::Active { .. }) {
                 self.bind_watched(cx);
             }
             cx.notify();

@@ -184,7 +184,9 @@ pub(crate) fn render_popover<T: 'static>(
     activation: MenuActivation<impl Fn(&mut T, &MenuEvent, &mut Window, &mut Context<T>) + 'static>,
     cx: &Context<T>,
 ) -> Stateful<Div> {
-    let container = div().id((ElementId::from("control-menu"), id));
+    let container = div()
+        .id((ElementId::from("control-menu"), id))
+        .key_context(super::input::CONTROL_POPOVER);
     let on_event = match activation {
         MenuActivation::Click => {
             return container.child(popover.children(

@@ -34,6 +34,12 @@ pub(crate) struct GridSelection<K> {
     card_focus: Vec<(K, FocusHandle)>,
 }
 
+pub(crate) struct GridPrefix<'a, K> {
+    pub first_remaining: &'a K,
+    pub removed: usize,
+    pub height: Pixels,
+}
+
 impl<K> Default for GridSelection<K> {
     fn default() -> Self {
         Self {
@@ -56,6 +62,30 @@ impl<K: Clone + Eq> GridSelection<K> {
 
     pub(crate) fn active(&self) -> Option<&K> {
         self.active.as_ref()
+    }
+
+    pub(crate) fn prefix_above(&self, keep: impl Fn(&K) -> bool) -> Option<GridPrefix<'_, K>> {
+        let first = self.segments.first()?;
+        let (start, _) = first.bounds(0)?;
+        let top = first.scroll.bounds().top();
+        for segment in &self.segments {
+            for row in 0..segment.rows.len() {
+                let (row_top, _) = segment.bounds(row)?;
+                if row_top > top {
+                    return None;
+                }
+                let index = segment.first + row * segment.columns;
+                let key = self.keys.get(index)?;
+                if keep(key) {
+                    return Some(GridPrefix {
+                        first_remaining: key,
+                        removed: index,
+                        height: row_top - start,
+                    });
+                }
+            }
+        }
+        None
     }
 
     pub(crate) fn has_items(&self) -> bool {
@@ -218,6 +248,38 @@ impl<K: Clone + Eq> GridSelection<K> {
 mod tests {
     use super::*;
     use gpui_kit::size;
+
+    #[test]
+    fn dropping_a_prefix_keeps_the_visible_row_and_offsets_the_removed_marker() {
+        let mut selection = GridSelection::default();
+        let scroll = ScrollHandle::new();
+        selection.layout(0..8);
+        for (first, top) in [(0, 0.), (4, 250.)] {
+            selection.track(KeyboardRows {
+                first,
+                count: 4,
+                columns: 2,
+                rows: [0., 117.]
+                    .map(|offset| GridRow {
+                        offset: px(offset),
+                        height: px(100.),
+                    })
+                    .into(),
+                bounds: Rc::new(Cell::new(Some(Bounds::new(
+                    point(px(0.), px(top)),
+                    size(px(200.), px(217.)),
+                )))),
+                scroll: scroll.clone(),
+            });
+        }
+        scroll.set_offset(point(px(0.), px(-310.)));
+        let prefix = selection.prefix_above(|&key| key >= 3).unwrap();
+        assert_eq!((*prefix.first_remaining, prefix.removed), (4, 4));
+        assert_eq!(scroll.offset().y + prefix.height, px(-60.));
+
+        scroll.set_offset(point(px(0.), px(-220.)));
+        assert!(selection.prefix_above(|&key| key >= 3).is_none());
+    }
 
     fn track(selection: &mut GridSelection<usize>, first: usize, count: usize, columns: usize) {
         let height = px(100.);

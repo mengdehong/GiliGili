@@ -69,7 +69,7 @@ impl PgcBrowse {
         self.mode
     }
 
-    pub(crate) fn select_mode(&mut self, mode: Mode) {
+    fn select_mode(&mut self, mode: Mode) {
         if self.mode != mode {
             self.mode = mode;
             self.keyboard.get_mut().clear();
@@ -85,7 +85,7 @@ impl PgcBrowse {
         }
     }
 
-    pub(crate) fn select_film_tab(&mut self, tab: FilmTab) {
+    fn select_film_tab(&mut self, tab: FilmTab) {
         let list = match tab {
             FilmTab::Featured => CardList::Recommendations,
             FilmTab::Following => CardList::Follows,
@@ -351,8 +351,25 @@ impl MainView {
         self.current_page().expect("pgc browse page is active")
     }
 
-    pub(crate) fn enter_pgc(&mut self, kind: BrowseKind, cx: &mut Context<Self>) {
+    pub(crate) fn enter_anime(&mut self, mode: Mode, cx: &mut Context<Self>) {
         let page = self.pgc_page();
+        if page.pgc().borrow().mode() != mode {
+            page.pgc().borrow_mut().select_mode(mode);
+            page.reset_scroll();
+        }
+        Self::enter_pgc(page, BrowseKind::Anime, cx);
+    }
+
+    pub(crate) fn enter_film(&mut self, tab: FilmTab, cx: &mut Context<Self>) {
+        let page = self.pgc_page();
+        if page.pgc().borrow().film_tab() != tab {
+            page.pgc().borrow_mut().select_film_tab(tab);
+            page.reset_scroll();
+        }
+        Self::enter_pgc(page, BrowseKind::Film, cx);
+    }
+
+    fn enter_pgc(page: &Rc<PageState>, kind: BrowseKind, cx: &mut Context<Self>) {
         let mode = page.pgc().borrow().mode;
         match mode {
             Mode::Cards(CardList::Index)

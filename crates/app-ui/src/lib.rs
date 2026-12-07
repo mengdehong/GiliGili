@@ -47,7 +47,7 @@ use std::{
     path::PathBuf,
     rc::Rc,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use gpui_kit::{
@@ -96,7 +96,7 @@ use navigation::{
     swipe::{HistorySwipe, SwipeCue},
 };
 use offline_view::CachePage;
-use pgc_browse::{BrowseKind, PgcBrowse};
+use pgc_browse::PgcBrowse;
 use pgc_reviews::PgcReviews;
 use preferences::AppearanceMode;
 pub use preferences::Settings;
@@ -367,15 +367,6 @@ struct WindowStartup {
     route: StartupRoute,
 }
 
-const DETAIL_BUFFER_GRACE: Duration = Duration::from_secs(25);
-
-struct BufferedDetail {
-    visit_id: u64,
-    view: WeakEntity<DetailView>,
-    expires_at: Instant,
-    _expiry: Task<()>,
-}
-
 struct MainView {
     focus: FocusHandle,
     grid_focus: FocusHandle,
@@ -388,7 +379,6 @@ struct MainView {
     dynamics_feed: Option<Route>,
     history_swipe: HistorySwipe,
     swipe_cue: Entity<SwipeCue>,
-    buffered_detail: Option<BufferedDetail>,
     background_playback: Option<BackgroundPlayback>,
     last_home_tab: HomeTab,
     home_feeds: HomeFeeds,
@@ -533,7 +523,6 @@ impl MainView {
         let account_events =
             cx.observe_global_in::<account_view::AccountChanges>(window, |view, window, cx| {
                 view.stop_feed_preview(window, cx);
-                view.release_buffered_detail(Some(window), cx);
                 view.home_accounts_changed(cx);
                 view.refresh_blacklist_account(window, cx);
                 view.refresh_pgc_account(cx);
@@ -589,13 +578,12 @@ impl MainView {
                     }
                     _ => {}
                 }
-                if let Some(subpage @ Subpage::Space(_)) = view.history.subpage() {
-                    view.restore_subpage(subpage, window, cx);
+                if let Some(Subpage::Space(subpage)) = view.history.subpage() {
+                    view.restore_space_subpage(subpage, window, cx);
                 }
             });
         let quit = cx.on_app_quit(|view, cx| {
             view.close_gallery(None, cx);
-            view.release_buffered_detail(None, cx);
             view.stop_background_playback(None, cx);
             match view.history.current() {
                 Route::Detail { view, .. } => view.update(cx, |view, cx| view.stop(None, cx)),
@@ -634,7 +622,6 @@ impl MainView {
             dynamics_feed,
             history_swipe: HistorySwipe::default(),
             swipe_cue: cx.new(|_| SwipeCue::default()),
-            buffered_detail: None,
             background_playback: None,
             last_home_tab: startup.home_tab,
             home_feeds: startup.home_feeds,
@@ -1594,7 +1581,6 @@ impl MainView {
     }
 
     fn leave_current_for_playback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.release_buffered_detail(Some(window), cx);
         self.leave_current_for(Departure::Playback, window, cx);
         self.stop_background_playback(Some(window), cx);
     }
@@ -1626,18 +1612,12 @@ impl MainView {
                 if let Some(sample) = view.read(cx).cdn_sample() {
                     self.cdn_settings.sample(sample);
                 }
-                match view.update(cx, |view, cx| view.deactivate(departure, window, cx)) {
-                    detail::Deactivation::Continued(presentation) => Some(presentation),
-                    detail::Deactivation::Buffered => {
-                        let buffered = view.downgrade();
-                        self.buffer_detail(visit_id, buffered, window, cx);
-                        None
-                    }
-                    detail::Deactivation::Stopped => {
-                        self.archive_detail(visit_id, view, cx);
-                        None
-                    }
+                let presentation =
+                    view.update(cx, |view, cx| view.deactivate(departure, window, cx));
+                if presentation.is_none() {
+                    self.archive_detail(visit_id, view, cx);
                 }
+                presentation
             }
             Route::Live { view, .. } => {
                 view.update(cx, |view, cx| view.deactivate(departure, window, cx))
@@ -1650,7 +1630,6 @@ impl MainView {
             _ => None,
         };
         if let Some(presentation) = background {
-            self.release_buffered_detail(Some(window), cx);
             self.stop_background_playback(Some(window), cx);
             self.background_playback = Some(BackgroundPlayback::new(
                 visit_id,
@@ -1694,53 +1673,7 @@ impl MainView {
         }
     }
 
-    fn buffer_detail(
-        &mut self,
-        visit_id: u64,
-        view: WeakEntity<DetailView>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.release_buffered_detail(Some(window), cx);
-        let expires_at = Instant::now() + DETAIL_BUFFER_GRACE;
-        let expiry = cx.spawn_in(window, async move |owner, cx| {
-            cx.background_executor()
-                .timer(expires_at.saturating_duration_since(Instant::now()))
-                .await;
-            let _ = playback::update_in_owner_window(&owner, cx, |owner, window, cx| {
-                if owner.buffered_detail.as_ref().is_some_and(|buffered| {
-                    buffered.visit_id == visit_id && buffered.expires_at == expires_at
-                }) {
-                    owner.release_buffered_detail(Some(window), cx);
-                }
-            });
-        });
-        self.buffered_detail = Some(BufferedDetail {
-            visit_id,
-            view,
-            expires_at,
-            _expiry: expiry,
-        });
-    }
-
-    fn release_buffered_detail(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        if let Some(buffered) = self.buffered_detail.take()
-            && let Some(view) = buffered.view.upgrade()
-        {
-            view.update(cx, |view, cx| view.release_buffer(window, cx));
-            self.archive_detail(buffered.visit_id, &view, cx);
-        }
-    }
-
     fn enter_playback_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(buffered) = self.buffered_detail.as_ref()
-            && self.history.current_visit_id() == buffered.visit_id
-            && Instant::now() < buffered.expires_at
-        {
-            self.buffered_detail.take();
-        } else {
-            self.release_buffered_detail(Some(window), cx);
-        }
         if self.history.home_depth().is_some_and(|depth| depth >= 2) {
             ui::release_home_covers(window, cx);
         }
@@ -1790,7 +1723,6 @@ impl MainView {
     pub(crate) fn prepare_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_feed_preview(window, cx);
         self.leave_current(window, cx);
-        self.release_buffered_detail(Some(window), cx);
         self.stop_background_playback(Some(window), cx);
     }
 
@@ -1961,9 +1893,6 @@ impl MainView {
             self.history.replace_current(route);
         }
         let subpage = self.history.subpage();
-        if let Some(tab @ (Subpage::Browse(_) | Subpage::Dynamics(_))) = &subpage {
-            self.restore_subpage(tab.clone(), window, cx);
-        }
         if let Some(background) = &self.background_playback {
             match (self.history.current(), &background.route) {
                 (Route::Detail { view, .. }, Route::Detail { view: retained, .. })
@@ -1987,12 +1916,16 @@ impl MainView {
                 let page = *page;
                 if let Page::Home(tab) = page {
                     self.last_home_tab = tab;
-                    self.enter_home_tab(tab, cx);
                 }
+                self.enter_browse_subpage(
+                    match &subpage {
+                        Some(Subpage::Browse(tab)) => Some(*tab),
+                        _ => None,
+                    },
+                    cx,
+                );
                 match page {
-                    Page::Section(Destination::Anime) => self.enter_pgc(BrowseKind::Anime, cx),
-                    Page::Home(HomeTab::Film) => self.enter_pgc(BrowseKind::Film, cx),
-                    Page::Section(Destination::Live) => self.enter_live_browse(cx),
+                    Page::Home(HomeTab::Recommend) => self.enter_recommendations(cx),
                     Page::Mine(MineTab::Library(Library::Offline)) => {
                         downloads::global(cx).update(cx, |queue, cx| queue.check_media(cx));
                     }
@@ -2037,6 +1970,11 @@ impl MainView {
                 } else {
                     window.focus(self.page_focus(), cx);
                 }
+                match subpage {
+                    Some(Subpage::Mine(tab)) => self.restore_mine_subpage(tab, window, cx),
+                    Some(Subpage::Space(tab)) => self.restore_space_subpage(tab, window, cx),
+                    _ => {}
+                }
             }
             Route::Detail { view: detail, .. } => detail.update(cx, |detail, cx| {
                 detail.set_danmaku_preferences(self.settings.danmaku.clone(), None, cx);
@@ -2062,22 +2000,26 @@ impl MainView {
             }
             Route::Dynamics { view, .. } => {
                 window.focus(&self.focus, cx);
-                view.update(cx, |dynamics, cx| dynamics.activate(cx));
+                let target = match subpage {
+                    Some(Subpage::Dynamics(tab)) => Some(tab),
+                    _ => None,
+                };
+                view.update(cx, |dynamics, cx| dynamics.enter(target, cx));
             }
             Route::Space { view, .. } => {
                 window.focus(&self.focus, cx);
-                view.update(cx, |space, cx| space.activate(window, cx));
+                view.update(cx, |space, cx| {
+                    space.activate(window, cx);
+                    if let Some(Subpage::Space(tab)) = subpage {
+                        space.restore_subpage(tab, window, cx);
+                    }
+                });
             }
             Route::Favorites { view, .. } => {
                 window.focus(&self.focus, cx);
                 view.update(cx, |favorites, cx| favorites.activate(cx));
             }
             Route::Archived(_) => unreachable!(),
-        }
-        if let Some(subpage) =
-            subpage.filter(|subpage| !matches!(subpage, Subpage::Browse(_) | Subpage::Dynamics(_)))
-        {
-            self.restore_subpage(subpage, window, cx);
         }
         self.remember_current_subpage(cx);
         cx.notify();

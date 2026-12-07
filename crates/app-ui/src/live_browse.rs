@@ -138,6 +138,12 @@ struct RoomList {
     load: AppendPage,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum InitialLoad {
+    Areas,
+    Rooms,
+}
+
 impl LiveBrowse {
     pub(crate) fn new(cx: &gpui_kit::App) -> Self {
         Self {
@@ -150,9 +156,9 @@ impl LiveBrowse {
         self.tab
     }
 
-    pub(crate) fn select_tab(&mut self, tab: LiveTab) {
+    pub(crate) fn select_tab(&mut self, tab: LiveTab) -> bool {
         if self.tab == tab {
-            return;
+            return false;
         }
         self.tab = tab;
         self.list = RoomList::default();
@@ -162,6 +168,7 @@ impl LiveBrowse {
         {
             self.areas = Read::Idle;
         }
+        true
     }
 
     fn scope(&self) -> Option<Scope> {
@@ -169,6 +176,18 @@ impl LiveBrowse {
             LiveTab::Hot => Some(Scope::Hot),
             LiveTab::Following => Some(Scope::Following),
             LiveTab::Area => self.area.map(Scope::Area),
+        }
+    }
+
+    fn initial_load(&self) -> Option<InitialLoad> {
+        if self.tab == LiveTab::Area && matches!(self.areas, Read::Idle) {
+            Some(InitialLoad::Areas)
+        } else if self.scope().is_some()
+            && matches!(self.list.load, AppendPage::Available(NonZeroU32::MIN))
+        {
+            Some(InitialLoad::Rooms)
+        } else {
+            None
         }
     }
 }
@@ -200,16 +219,16 @@ impl MainView {
         })
     }
 
-    pub(crate) fn enter_live_browse(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn enter_live_browse(&mut self, tab: LiveTab, cx: &mut Context<Self>) {
         let page = self.live_page();
-        let state = page.live().borrow();
-        let load_areas = state.tab == LiveTab::Area && matches!(state.areas, Read::Idle);
-        let load_rooms = matches!(state.list.load, AppendPage::Available(NonZeroU32::MIN));
-        drop(state);
-        if load_areas {
-            Self::load_live_areas(page, cx);
-        } else if load_rooms {
-            Self::load_live_rooms(page, cx);
+        if page.live().borrow_mut().select_tab(tab) {
+            page.reset_scroll();
+        }
+        let load = page.live().borrow().initial_load();
+        match load {
+            Some(InitialLoad::Areas) => Self::load_live_areas(page, cx),
+            Some(InitialLoad::Rooms) => Self::load_live_rooms(page, cx),
+            None => {}
         }
     }
 
@@ -824,5 +843,26 @@ impl MainView {
                             .child(details),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entering_the_saved_live_tab_only_loads_when_its_list_is_missing() {
+        let mut page = LiveBrowse::default();
+        assert_eq!(page.initial_load(), Some(InitialLoad::Areas));
+
+        assert!(page.select_tab(LiveTab::Following));
+        assert_eq!(page.initial_load(), Some(InitialLoad::Rooms));
+        page.list.load = AppendPage::Finished;
+
+        assert!(!page.select_tab(LiveTab::Following));
+        assert_eq!(page.initial_load(), None);
+
+        assert!(page.select_tab(LiveTab::Hot));
+        assert_eq!(page.initial_load(), Some(InitialLoad::Rooms));
     }
 }

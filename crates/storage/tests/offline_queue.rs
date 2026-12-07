@@ -1,10 +1,12 @@
 use std::{fs, io, num::NonZeroU64, sync::atomic::Ordering};
 
 use app_core::{
+    accounts::Identity,
     download::Episode,
     links::Bvid,
-    offline::{MediaAvailability, OfflineFiles, Options, QueueStore, Scheduler, State},
+    offline::{Entry, MediaAvailability, OfflineFiles, Options, QueueStore, Scheduler, State},
 };
+use serde_json::json;
 use storage::offline::{LocalFiles, Queue};
 use tempfile::tempdir;
 
@@ -24,6 +26,35 @@ fn episode(cid: u64) -> Episode {
 }
 
 #[test]
+fn reloaded_download_keeps_its_account() {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    let mut queue = Queue::open(root).unwrap();
+    let account = Identity::Saved(NonZeroU64::new(42).unwrap());
+    queue
+        .enqueue(
+            vec![episode(1)],
+            Options::Audio { audio_quality: 80 },
+            account,
+            root,
+        )
+        .unwrap();
+    drop(queue);
+
+    let mut queue = Queue::open(root).unwrap();
+    let mut scheduler = Scheduler::default();
+    let (scheduled, _) = scheduler.start(&mut queue).unwrap().unwrap();
+    let mut stored = serde_json::to_value(&scheduled).unwrap();
+    assert_eq!(stored["account"], json!({"saved": 42}));
+    stored.as_object_mut().unwrap().remove("account");
+    let legacy: Entry = serde_json::from_value(stored).unwrap();
+    queue.replace(legacy).unwrap();
+    drop(queue);
+    let queue = Queue::open(root).unwrap();
+    assert!(serde_json::to_value(&queue.entries()[0]).unwrap()["account"].is_null());
+}
+
+#[test]
 fn missing_cached_media_can_be_restored_without_losing_position() {
     let directory = tempdir().unwrap();
     let root = directory.path();
@@ -33,7 +64,9 @@ fn missing_cached_media_can_be_restored_without_losing_position() {
         audio: None,
         play_info: false,
     };
-    queue.enqueue(vec![episode(1)], options, root).unwrap();
+    queue
+        .enqueue(vec![episode(1)], options, Identity::Guest, root)
+        .unwrap();
     let mut entry = queue.entries()[0].clone();
     entry.state = State::Complete;
     entry.position_ms = 750;
@@ -113,8 +146,14 @@ fn paused_work_and_active_removal_survive_reopen() -> Result<(), String> {
     let episodes = [episode(1), episode(2)];
     let options = Options::Audio { audio_quality: 80 };
     let mut queue: Box<dyn QueueStore> = Box::new(Queue::open(root)?);
-    assert_eq!(queue.enqueue(episodes.to_vec(), options, root)?, 2);
-    assert_eq!(queue.enqueue(episodes.to_vec(), options, root)?, 0);
+    assert_eq!(
+        queue.enqueue(episodes.to_vec(), options, Identity::Guest, root)?,
+        2
+    );
+    assert_eq!(
+        queue.enqueue(episodes.to_vec(), options, Identity::Guest, root)?,
+        0
+    );
     let first = queue.entries()[0].key();
     let second = queue.entries()[1].key();
     let mut scheduler = Scheduler::default();

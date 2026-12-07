@@ -1,9 +1,11 @@
 use std::collections::{BTreeSet, HashSet};
 
-use app_core::offline::{Kind, Options};
 use app_core::{
-    RequestError, comments,
+    RequestError,
+    accounts::Identity,
+    comments,
     download::{Catalog, EpisodeIndex, Picker, Quality, Source, Streams},
+    offline::{Kind, Options},
 };
 use gpui_kit::{
     App, Context, Div, ElementId, Entity, FocusHandle, Hsla, MouseButton, ScrollHandle,
@@ -34,9 +36,14 @@ const EPISODE_COLUMNS: usize = 3;
 struct Selection {
     picker: Picker,
     reference: EpisodeIndex,
-    streams: Read<Streams>,
+    streams: Read<AvailableStreams>,
     video: Option<u32>,
     audio: Option<u32>,
+}
+
+struct AvailableStreams {
+    account: Identity,
+    streams: Streams,
 }
 
 impl Selection {
@@ -178,6 +185,7 @@ impl DownloadPanel {
                 .await
             {
                 Ok(account) => {
+                    let identity = account.uid.map_or(Identity::Guest, Identity::Saved);
                     let mut result = Err(RequestError::Unavailable(
                         "所选分集没有可缓存的视频流。".into(),
                     ));
@@ -195,16 +203,19 @@ impl DownloadPanel {
                             break;
                         }
                     }
-                    result
+                    result.map(|streams| AvailableStreams {
+                        account: identity,
+                        streams,
+                    })
                 }
                 Err(error) => Err(error),
             };
             let _ = this.update(cx, |panel, cx| {
                 if let Read::Ready(selection) = &mut panel.selection {
-                    if let Ok(streams) = &result {
+                    if let Ok(available) = &result {
                         selection.reference = selected;
-                        selection.video = choice(&streams.video, selection.video);
-                        selection.audio = choice(&streams.audio, selection.audio);
+                        selection.video = choice(&available.streams.video, selection.video);
+                        selection.audio = choice(&available.streams.audio, selection.audio);
                     } else {
                         selection.video = None;
                         selection.audio = None;
@@ -270,6 +281,10 @@ impl DownloadPanel {
         let Read::Ready(selection) = &mut self.selection else {
             return;
         };
+        let Read::Ready(streams) = &selection.streams else {
+            return;
+        };
+        let account = streams.account;
         let Some(options) = selection.options(self.kind, self.play_info) else {
             return;
         };
@@ -288,7 +303,9 @@ impl DownloadPanel {
             return;
         }
         self.notice = None;
-        match downloads::global(cx).update(cx, |queue, cx| queue.enqueue(episodes, options, cx)) {
+        match downloads::global(cx).update(cx, |queue, cx| {
+            queue.enqueue(episodes, options, account, cx)
+        }) {
             Ok(0) => window.push_notification("所选分集已在离线缓存中。", cx),
             Ok(count) => {
                 selection.picker.clear();
@@ -413,11 +430,11 @@ impl DownloadPanel {
                     text_button("reload-cache-formats", "重试")
                         .on_click(cx.listener(|panel, _, _, cx| panel.load_qualities(cx))),
                 ),
-            Read::Ready(streams) => row
+            Read::Ready(available) => row
                 .when(self.kind == Kind::Video, |row| {
-                    row.child(self.quality(Kind::Video, selection, streams, palette, cx))
+                    row.child(self.quality(Kind::Video, selection, &available.streams, palette, cx))
                 })
-                .child(self.quality(Kind::Audio, selection, streams, palette, cx)),
+                .child(self.quality(Kind::Audio, selection, &available.streams, palette, cx)),
         };
         row.child(
             text_button("view-offline-cache", "离线缓存")

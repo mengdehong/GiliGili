@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use app_core::{
+    accounts::Identity,
     download::Episode,
     offline::{
         Entry, FetchContext, Key, MediaAvailability, Options, QueueStore, RefreshChange, Scheduler,
@@ -233,11 +234,12 @@ impl Downloads {
         &mut self,
         episodes: Vec<Episode>,
         options: Options,
+        account: Identity,
         cx: &mut Context<Self>,
     ) -> Result<usize, String> {
         let root = self.root.as_ref().map_err(String::clone)?;
         let queue = self.queue.as_mut().map_err(str::to_owned)?;
-        let added = queue.enqueue(episodes, options, root)?;
+        let added = queue.enqueue(episodes, options, account, root)?;
         self.start_next(cx);
         cx.notify();
         Ok(added)
@@ -331,21 +333,9 @@ impl Downloads {
         let sponsor_server = cx.global::<CurrentSettings>().0.segments.configured_server();
         cx.background_executor()
             .spawn(async move {
-                let result = api
-                    .playback_account()
-                    .map_err(|error| error.to_string())
-                    .and_then(|account| {
-                        api.download_offline(
-                            &entry,
-                            FetchContext {
-                                cookie: account.cookie.as_ref(),
-                                sponsor_server: sponsor_server.as_ref(),
-                            },
-                            &cancelled,
-                            |progress| {
-                                let _ = sender.try_send(TransferEvent::Progress(progress));
-                            },
-                        )
+                let result =
+                    api.download_offline(&entry, sponsor_server.as_ref(), &cancelled, |progress| {
+                        let _ = sender.try_send(TransferEvent::Progress(progress));
                     });
                 let _ = sender.try_send(TransferEvent::Finished(result));
             })

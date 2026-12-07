@@ -391,10 +391,7 @@ impl LiveView {
         self.chat.reset(window.as_deref_mut(), cx);
         #[cfg(target_os = "linux")]
         self.media_notification.take();
-        if let Some(window) = window {
-            self.frame
-                .update(cx, |frame, cx| frame.replace(None, window, cx));
-        }
+        self.frame.update(cx, |frame, cx| frame.clear(window, cx));
     }
 
     pub fn pause_for_timer(&mut self, cx: &mut Context<Self>) {

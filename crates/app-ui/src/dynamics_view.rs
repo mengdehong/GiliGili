@@ -617,6 +617,15 @@ impl DynamicsView {
         allows_post(&self.prefs, &self.blocked_authors, post)
     }
 
+    pub(crate) fn enter(&mut self, target: Option<FeedTab>, cx: &mut Context<Self>) {
+        if let Some(tab) = target
+            && self.feed_tab() != Some(tab)
+        {
+            self.change_feed_tab(tab);
+        }
+        self.activate(cx);
+    }
+
     pub fn activate(&mut self, cx: &mut Context<Self>) {
         self.refresh_local_blocks(cx);
         if self.account_revision != AccountChanges::revision(cx, Purpose::Main) {
@@ -837,12 +846,6 @@ impl DynamicsView {
         match &self.body {
             Body::Feed(feed) => Some(feed.tab),
             _ => None,
-        }
-    }
-
-    pub(crate) fn restore_feed_tab(&mut self, tab: FeedTab) {
-        if self.feed_tab() != Some(tab) {
-            self.change_feed_tab(tab);
         }
     }
 

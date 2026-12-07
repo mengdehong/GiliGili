@@ -294,7 +294,8 @@ impl ImageCache {
         if freed_slot {
             Self::wake_waiting(cx);
         }
-        if freed_pixels && !std::mem::replace(&mut cx.global_mut::<Self>().collect_scheduled, true) {
+        if freed_pixels && !std::mem::replace(&mut cx.global_mut::<Self>().collect_scheduled, true)
+        {
             cx.defer(|cx| {
                 cx.global_mut::<Self>().collect_scheduled = false;
                 memory_allocator::collect();

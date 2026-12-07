@@ -14,7 +14,7 @@ use media_core::{
 use crate::{Incognito, shutdown, ui::Load};
 
 use super::{
-    DetailSource, DetailView, Playback, RestartPlayback, ReturnPlayback,
+    DetailSource, DetailView, Playback, RestartPlayback,
     episodes::{EpisodeQueue, EpisodeQueueVisit},
 };
 
@@ -114,12 +114,12 @@ impl DetailView {
             ),
         };
         view.media.audio_only = visit.audio_only;
-        view.return_playback = visit.restart.map(ReturnPlayback::Restart);
+        view.return_playback = visit.restart;
         view
     }
 
     pub(super) fn restart_if_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(ReturnPlayback::Restart(resume)) = self.return_playback else {
+        let Some(resume) = self.return_playback else {
             return false;
         };
         if self.source.video_link().is_some() && !matches!(self.detail, Load::Ready(_)) {
@@ -147,13 +147,11 @@ impl DetailView {
     }
 
     pub(super) fn restart_is_private(&self) -> bool {
-        matches!(self.return_playback, Some(ReturnPlayback::Restart(restart)) if restart.private)
+        self.return_playback.is_some_and(|restart| restart.private)
     }
 
     pub(super) fn restart_playback(&self, cx: &App) -> Option<RestartPlayback> {
-        if let Some(ReturnPlayback::Buffered(restart) | ReturnPlayback::Restart(restart)) =
-            self.return_playback
-        {
+        if let Some(restart) = self.return_playback {
             return Some(restart);
         }
         let selection = match &self.detail {

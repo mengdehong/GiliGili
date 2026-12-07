@@ -2,14 +2,14 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{
     Along, Axis, Context, Pixels, Point, ScrollDelta, ScrollEvent, ScrollSource, Task, TouchPhase,
-    Window, component::WindowExt, px,
+    Window, px,
 };
 use media_core::playback::NORMAL_RATE;
 
 use crate::{
     shortcuts::{MovePlayerPane, SeekInPlayerList, Shortcut, ShortcutBindings, release_key},
     ui::player::{
-        input::{ScrollAction, X11_RELEASE_DELAY, editing_input, playback_space},
+        input::{ScrollAction, X11_RELEASE_DELAY, editing_input},
         volume::{STEP, VolumeAction},
     },
 };
@@ -207,17 +207,14 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.player_window.in_pip() || !playback_space(&event.keystroke, window) {
-            return;
-        }
-        if !window.has_active_dialog(cx)
-            && ShortcutBindings::resolve(&event.keystroke, cx) == Some(Shortcut::PlayPause)
-            && self.pressed_keys.accept(event, Shortcut::PlayPause, cx)
-        {
+        if self.pressed_keys.capture_playback_space_down(
+            event,
+            self.player_window.in_pip(),
+            window,
+            cx,
+        ) {
             self.playback_key(Shortcut::PlayPause, event, window, cx);
         }
-        window.prevent_default();
-        cx.stop_propagation();
     }
 
     pub(super) fn capture_space_up(
@@ -226,11 +223,8 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.player_window.in_pip() && playback_space(&event.keystroke, window) {
-            self.pressed_keys.release(event);
-            window.prevent_default();
-            cx.stop_propagation();
-        }
+        self.pressed_keys
+            .capture_playback_space_up(event, self.player_window.in_pip(), window, cx);
     }
 
     pub(super) fn on_key_down(

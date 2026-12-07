@@ -91,16 +91,12 @@ impl PlayerMute {
 #[derive(Default)]
 struct PlaybackPause {
     paused: bool,
-    suspended: bool,
     waiting_for_audio: bool,
 }
 
 impl PlaybackPause {
     fn apply(&self, mpv: &Mpv) -> libmpv2::Result<()> {
-        mpv.set_property(
-            "pause",
-            self.paused || self.suspended || self.waiting_for_audio,
-        )
+        mpv.set_property("pause", self.paused || self.waiting_for_audio)
     }
 
     fn set_startup_hold(&mut self, mpv: &Mpv, held: bool) -> libmpv2::Result<()> {
@@ -614,7 +610,7 @@ fn play_url(
     if split_audio.is_some() {
         pause.set_startup_hold(mpv, true).map_err(stream_error)?;
     }
-    let mut started = Instant::now();
+    let started = Instant::now();
     mpv.command(
         "loadfile",
         &[&candidate.url, "replace", "-1", &file_options],
@@ -632,7 +628,6 @@ fn play_url(
         trace.mark(StartupStage::LoadfileSent);
     }
     let mut status = Status::default();
-    let mut suspended_at = pause.suspended.then_some(started);
     let mut next_status = started;
     let mut next_position = started;
     let mut position_sample = PositionSample::default();
@@ -647,12 +642,10 @@ fn play_url(
     let mut last_frame_at = started;
     while !reporter.is_closed() {
         let mut status_changed = false;
-        let mut just_suspended = false;
-        let mut resumed = false;
         #[cfg(target_os = "macos")]
         let mut redraw = false;
         #[cfg(target_os = "macos")]
-        let deadline = (!pause.suspended).then(|| {
+        let deadline = {
             let mut deadline = if stream.ready() {
                 let deadline = next_position.min(next_status);
                 if renderer.is_some() && status.phase == Phase::Playing {
@@ -667,10 +660,10 @@ fn play_url(
                 deadline = deadline.min(retry);
             }
             deadline
-        });
+        };
         #[cfg(not(target_os = "macos"))]
-        let deadline = (!pause.suspended).then(|| Instant::now() + FRAME_INTERVAL);
-        let command = wake.wait(commands, deadline, || {
+        let deadline = Instant::now() + FRAME_INTERVAL;
+        let command = wake.wait(commands, Some(deadline), || {
             reporter.is_closed() || mute.desired() != mute.applied
         });
         if reporter.is_closed() {
@@ -724,24 +717,6 @@ fn play_url(
                     }
                     status_changed = true;
                 }
-                Command::Suspend => {
-                    if !pause.suspended {
-                        control(mpv, Command::Suspend, mute, pause).map_err(stream_error)?;
-                        suspended_at = Some(Instant::now());
-                        just_suspended = true;
-                    }
-                }
-                Command::Resume { paused } => {
-                    control(mpv, Command::Resume { paused }, mute, pause).map_err(stream_error)?;
-                    if let Some(at) = suspended_at.take() {
-                        started += at.elapsed();
-                    }
-                    status_changed = true;
-                    resumed = true;
-                    if let Some(renderer) = renderer {
-                        renderer.redraw();
-                    }
-                }
                 command => {
                     stream.command(&command);
                     if matches!(command, Command::SeekTo { .. } | Command::Replay { .. }) {
@@ -773,10 +748,10 @@ fn play_url(
         mute.update(mpv).map_err(stream_error)?;
 
         stream.begin_poll();
-        let mut reconfigured = resumed;
+        let mut reconfigured = false;
         #[cfg(target_os = "macos")]
-        let render_requested = !pause.suspended && wake.take_render();
-        let read_events = wake.take_events() || !cfg!(target_os = "macos") && !pause.suspended;
+        let render_requested = wake.take_render();
+        let read_events = wake.take_events() || !cfg!(target_os = "macos");
         while let Some(event) = read_events.then(|| mpv.wait_event(0.0)).flatten() {
             let event = event.map_err(|error| {
                 if matches!(error, MpvError::Raw(mpv_error::LoadingFailed)) {
@@ -819,13 +794,7 @@ fn play_url(
         }
 
         let now = Instant::now();
-        if pause.suspended && !just_suspended {
-            continue;
-        }
-        if !pause.suspended
-            && stream.loaded()
-            && (reconfigured || status_changed || now >= next_status)
-        {
+        if stream.loaded() && (reconfigured || status_changed || now >= next_status) {
             let size = dimensions(mpv, "dwidth", "dheight");
             let angle = mpv
                 .get_property::<i64>("video-out-params/rotate")
@@ -838,15 +807,14 @@ fn play_url(
             rotation = angle;
         }
         #[cfg(target_os = "macos")]
-        let render_due = !pause.suspended
-            && stream.loaded()
+        let render_due = stream.loaded()
             && (render_requested
                 || reconfigured
                 || redraw
                 || render_retry.is_some_and(|retry| now >= retry || status_changed)
                 || renderer.as_ref().is_some_and(Renderer::import_failed));
         #[cfg(not(target_os = "macos"))]
-        let render_due = !pause.suspended;
+        let render_due = true;
         let mut frame = if render_due && let Some(renderer) = renderer {
             let frame = renderer
                 .frame(display_size, rotation, geometry.viewport, geometry.mirrored)
@@ -891,9 +859,7 @@ fn play_url(
                 mpv.get_property::<i64>("aid").is_ok_and(|track| track >= 1)
             }
         };
-        if !pause.suspended
-            && let Some(command) = &mut audio_add
-        {
+        if let Some(command) = &mut audio_add {
             match command.poll() {
                 Some(attached) => {
                     audio_add = None;
@@ -909,9 +875,7 @@ fn play_url(
                 None => {}
             }
         }
-        let prepared = if pause.suspended {
-            Ok(false)
-        } else if audio_add.is_some() {
+        let prepared = if audio_add.is_some() {
             Err(StreamError::Timeout)
         } else {
             stream.prepare(elapsed, pending_frame.is_some(), audio_available)
@@ -951,7 +915,7 @@ fn play_url(
                 return Err(error.to_string().into());
             }
         };
-        if !pause.suspended && stream.ready() && (reconfigured || became_ready || info.is_none()) {
+        if stream.ready() && (reconfigured || became_ready || info.is_none()) {
             info = Some(Arc::new(playback_info(mpv, online.then_some(candidate))));
         }
         #[cfg(target_os = "macos")]
@@ -959,8 +923,7 @@ fn play_url(
             measurements.frame();
             reporter.publish(None, frame.take());
         }
-        let refresh_status =
-            just_suspended || became_ready || status_changed || reconfigured || now >= next_status;
+        let refresh_status = became_ready || status_changed || reconfigured || now >= next_status;
         let status_update = if stream.should_report(refresh_status || now >= next_position) {
             next_position = now + POSITION_INTERVAL;
             let mut current = status.clone();
@@ -1077,15 +1040,6 @@ fn control(
             pause.apply(mpv)
         }
         Command::SetPaused(paused) => {
-            pause.paused = paused;
-            pause.apply(mpv)
-        }
-        Command::Suspend => {
-            pause.suspended = true;
-            pause.apply(mpv)
-        }
-        Command::Resume { paused } => {
-            pause.suspended = false;
             pause.paused = paused;
             pause.apply(mpv)
         }

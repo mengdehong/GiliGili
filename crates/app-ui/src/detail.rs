@@ -151,17 +151,6 @@ struct RestartPlayback {
     private: bool,
 }
 
-pub(crate) enum Deactivation {
-    Continued(Presentation),
-    Buffered,
-    Stopped,
-}
-
-enum ReturnPlayback {
-    Buffered(RestartPlayback),
-    Restart(RestartPlayback),
-}
-
 impl PlaybackStart {
     fn resolve(
         detail: &VideoDetail,
@@ -446,7 +435,7 @@ pub struct DetailView {
     episode_queue: EpisodeQueue,
     sidebar_tab: Option<SidebarTab>,
     play_on_load: bool,
-    return_playback: Option<ReturnPlayback>,
+    return_playback: Option<RestartPlayback>,
     playback: Playback,
     watch: Option<watch::Tracking>,
     watched: WatchedPlayback,
@@ -906,9 +895,7 @@ impl DetailView {
                         view.end_startup(StartupStage::PlaybackFailed);
                     }
                     cx.notify();
-                    ready
-                        && (view.play_on_load
-                            || matches!(view.return_playback, Some(ReturnPlayback::Restart(_))))
+                    ready && (view.play_on_load || view.return_playback.is_some())
                 })
                 .unwrap_or(false);
             if autoplay {
@@ -1405,9 +1392,6 @@ impl DetailView {
                                 return;
                             }
                         }
-                        let _ = update_in_owner_window(&view, cx, |view, window, cx| {
-                            view.release_buffer(Some(window), cx);
-                        });
                     }),
                 }
             }
@@ -1509,11 +1493,6 @@ impl DetailView {
         }
     }
 
-    pub(crate) fn has_buffered_player(&self) -> bool {
-        matches!(self.return_playback, Some(ReturnPlayback::Buffered(_)))
-            && matches!(&self.playback, Playback::Active { player, .. } if player.is_running())
-    }
-
     pub(crate) fn has_external_presentation(&self) -> bool {
         self.player_window.in_pip()
             || self.media.audio_only
@@ -1525,16 +1504,11 @@ impl DetailView {
     }
 
     pub fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.has_buffered_player() {
-            self.release_buffer(Some(window), cx);
-        }
         self.surface = PlaybackSurface::Page;
         self.refresh_settings(cx);
         self.refresh_options(cx);
-        if !matches!(self.return_playback, Some(ReturnPlayback::Buffered(_))) {
-            self.refresh_video_relation(cx);
-            self.refresh_season_follow(false, cx);
-        }
+        self.refresh_video_relation(cx);
+        self.refresh_season_follow(false, cx);
         if let Some(comments) = &self.comments {
             comments.update(cx, |comments, cx| comments.activate(cx));
         }
@@ -1546,23 +1520,7 @@ impl DetailView {
         if !self.danmaku_composer_focused(window, cx) {
             window.focus(&self.focus, cx);
         }
-        if let Some(ReturnPlayback::Buffered(resume)) = self.return_playback {
-            self.return_playback = None;
-            if let Playback::Active {
-                player,
-                media_track,
-                ..
-            } = &mut self.playback
-            {
-                self.private_playback |= cx.global::<Incognito>().is_enabled();
-                media_track.resume(window, cx);
-                player.send(Command::Resume {
-                    paused: resume.start.paused,
-                });
-            }
-        } else {
-            self.restart_if_ready(window, cx);
-        }
+        self.restart_if_ready(window, cx);
         self.sync_menu_controls(window, cx);
         if window.is_window_active() {
             self.focus_player(window, cx);
@@ -1575,7 +1533,7 @@ impl DetailView {
         departure: Departure,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Deactivation {
+    ) -> Option<Presentation> {
         let embeddable = match &self.playback {
             Playback::Resolving(_) => true,
             Playback::Active { status, .. } => {
@@ -1600,46 +1558,16 @@ impl DetailView {
             if presentation == Presentation::Embedded {
                 self.end_cast(cx);
             }
-            return Deactivation::Continued(presentation);
+            return Some(presentation);
         }
         let restart = self.restart_playback(cx);
-        if departure != Departure::Playback
-            && self.cached.is_none()
-            && !self.previewing_segment()
-            && let Some(restart) = restart
-            && let Playback::Active {
-                player,
-                media_track,
-                checkpoint,
-                status,
-                ..
-            } = &mut self.playback
-            && status.phase != Phase::Loading
-            && player.is_running()
-        {
-            let position = checkpoint.latest;
-            self.watched.break_continuity();
-            player.send(Command::Suspend);
-            media_track.suspend();
-            self.return_playback = Some(ReturnPlayback::Buffered(restart));
-            self.detach_player_surface(Some(window), cx);
-            if let Some(position) = position
-                && let Some(error) = self.save_position(position, cx)
-            {
-                eprintln!("{error}");
-            }
-            if let Some(watch) = &mut self.watch {
-                watch.flush(cx);
-            }
-            return Deactivation::Buffered;
-        }
-        self.return_playback = restart.map(ReturnPlayback::Restart);
+        self.return_playback = restart;
         if restart.is_some() {
             self.stop_for_restart(Some(window), cx);
         } else {
             self.stop(Some(window), cx);
         }
-        Deactivation::Stopped
+        None
     }
 
     fn detach_player_surface(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
@@ -1654,13 +1582,6 @@ impl DetailView {
         self.hint.clear();
         self.clear_screenshot(cx);
         self.close_control_panel();
-    }
-
-    pub(crate) fn release_buffer(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        if let Some(ReturnPlayback::Buffered(restart)) = self.return_playback {
-            self.return_playback = Some(ReturnPlayback::Restart(restart));
-            self.stop_for_restart(window, cx);
-        }
     }
 
     pub(crate) fn stop_background(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
@@ -1778,15 +1699,6 @@ impl DetailView {
     }
 
     fn receive(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.return_playback, Some(ReturnPlayback::Buffered(_))) {
-            if update
-                .status
-                .is_some_and(|status| matches!(status.phase, Phase::Ended | Phase::Failed(_)))
-            {
-                self.release_buffer(Some(window), cx);
-            }
-            return;
-        }
         let previewing = self.previewing_segment();
         let trial = self.media.is_preview();
         let retry = update
