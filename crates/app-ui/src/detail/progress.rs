@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use gpui_kit::{
     App, Context, Entity, FocusHandle, Window,
     base::slider::{Slider, SliderIndicator, SliderState, SliderThumb, SliderTrack},
@@ -5,11 +7,11 @@ use gpui_kit::{
     prelude::*,
     px, relative, rgb, white,
 };
-use media_core::playback::{ProgressStyle, Status};
+use media_core::playback::{Phase, ProgressStyle, Status};
 
 use crate::ui::{player::vod, tabular_numbers, theme::player as player_color};
 
-use super::{DetailView, Playback, Progress, timeline::WatchedLayer};
+use super::{DetailView, Load, Playback, Progress, timeline::WatchedLayer};
 
 pub(super) const STRIP_INSET: f32 = 12.;
 
@@ -22,6 +24,41 @@ struct Sample {
 }
 
 impl Sample {
+    fn for_playback(
+        playback: &Playback,
+        resume_position: Option<Duration>,
+        part_duration: impl FnOnce() -> Option<Duration>,
+    ) -> Self {
+        let (position, duration) = match playback {
+            Playback::Active {
+                status,
+                progress,
+                initial,
+                ..
+            } => {
+                if status.phase != Phase::Loading || initial.position.is_none() {
+                    return Self::from((status, progress));
+                }
+                (initial.position, status.duration)
+            }
+            Playback::Idle => (resume_position, 0.),
+            Playback::Resolving(start) => (start.position, 0.),
+            Playback::Failed { .. } => return Self::default(),
+        };
+        let Some(position) = position else {
+            return Self::default();
+        };
+        Self {
+            position: position.as_secs_f64(),
+            duration: if duration > 0. {
+                duration
+            } else {
+                part_duration().unwrap_or_default().as_secs_f64()
+            },
+            ..Self::default()
+        }
+    }
+
     fn fraction(self) -> f32 {
         if self.duration > 0. {
             (self.position / self.duration).clamp(0., 1.) as f32
@@ -367,12 +404,18 @@ impl DetailView {
         {
             return;
         }
-        let sample = match &self.playback {
-            Playback::Active {
-                status, progress, ..
-            } => Sample::from((status, progress)),
-            _ => Sample::default(),
-        };
+        let sample = Sample::for_playback(
+            &self.playback,
+            self.return_playback
+                .and_then(|resume| resume.start.position),
+            || {
+                let Load::Ready(video) = &self.detail else {
+                    return None;
+                };
+                let start = video.start.as_ref().ok()?;
+                video.detail.part(Some(start.part)).ok()?.duration
+            },
+        );
         let force = force
             || !matches!(&self.playback, Playback::Active { status, progress: Progress::Following, .. } if status.phase == super::Phase::Playing);
         let scale = window.scale_factor();
@@ -423,7 +466,34 @@ impl DetailView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Paint, Sample, TimeLabel};
+    use super::{Duration, Paint, Playback, Sample, TimeLabel};
+    use media_core::playback::Start;
+
+    #[test]
+    fn cold_history_progress_is_visible_before_and_during_resolution() {
+        let start = Start {
+            position: Some(Duration::from_secs(29)),
+            paused: true,
+        };
+        let duration = || Some(Duration::from_secs(212));
+        let mut time = TimeLabel::default();
+        for (playback, resume_position) in [
+            (Playback::Idle, start.position),
+            (Playback::Resolving(start), None),
+        ] {
+            let sample = Sample::for_playback(&playback, resume_position, duration);
+            time.update(sample);
+            assert_eq!((time.position, time.duration), (29, 212));
+            assert!(!sample.seekable);
+        }
+    }
+
+    #[test]
+    fn idle_player_without_a_pending_resume_stays_at_zero() {
+        let sample = Sample::for_playback(&Playback::Idle, None, || Some(Duration::from_secs(212)));
+        assert_eq!((sample.position, sample.duration), (0., 0.));
+        assert!(!sample.seekable);
+    }
 
     #[test]
     fn hidden_progress_keeps_its_visual_position_until_revealed() {
