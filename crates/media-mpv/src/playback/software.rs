@@ -23,7 +23,6 @@ impl<'mpv> SoftwareRenderer<'mpv> {
         })
     }
 
-    #[cfg(target_os = "macos")]
     pub(super) fn context_mut(&mut self) -> &mut RenderContext<'mpv> {
         &mut self.context
     }

@@ -17,7 +17,6 @@ use media_core::playback::Command;
 pub(super) struct Wake {
     worker: Thread,
     events: AtomicBool,
-    #[cfg(target_os = "macos")]
     render: AtomicBool,
 }
 
@@ -26,7 +25,6 @@ impl Wake {
         Arc::new(Self {
             worker: thread::current(),
             events: AtomicBool::default(),
-            #[cfg(target_os = "macos")]
             render: AtomicBool::default(),
         })
     }
@@ -39,12 +37,10 @@ impl Wake {
         self.events.swap(false, Ordering::AcqRel)
     }
 
-    #[cfg(target_os = "macos")]
     pub(super) fn request_render(&self) {
         self.notify(&self.render);
     }
 
-    #[cfg(target_os = "macos")]
     pub(super) fn take_render(&self) -> bool {
         self.render.swap(false, Ordering::AcqRel)
     }
@@ -63,12 +59,8 @@ impl Wake {
             }
             if needs_maintenance()
                 || (deadline.is_none() || cfg!(target_os = "macos"))
-                    && self.events.load(Ordering::Acquire)
+                    && (self.events.load(Ordering::Acquire) || self.render.load(Ordering::Acquire))
             {
-                return Ok(None);
-            }
-            #[cfg(target_os = "macos")]
-            if deadline.is_some() && self.render.load(Ordering::Acquire) {
                 return Ok(None);
             }
             if let Some(deadline) = deadline {
@@ -93,7 +85,6 @@ impl Wake {
         Arc::as_ptr(self).cast_mut().cast()
     }
 
-    #[cfg(target_os = "macos")]
     pub(super) unsafe extern "C" fn on_render(context: *mut c_void) {
         let wake = unsafe { &*context.cast::<Self>() };
         wake.request_render();

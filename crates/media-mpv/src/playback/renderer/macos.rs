@@ -169,6 +169,14 @@ impl<'mpv> CglRenderer<'mpv> {
         self.redraw = true;
     }
 
+    pub(super) fn trim(&mut self) {
+        self.submission = Submission::Idle;
+        if let Some(shared) = &mut self.shared {
+            shared.trim();
+        }
+        self.framebuffer.trim();
+    }
+
     pub(super) fn frame(
         &mut self,
         mut size: [u32; 2],
@@ -289,6 +297,13 @@ impl SharedOutput {
         }
     }
 
+    fn trim(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            unsafe { self.gl.delete_sync(pending.fence) };
+        }
+        self.slots = None;
+    }
+
     fn poll(&mut self, layout: FrameLayout) -> Result<Option<Frame>, String> {
         let Some(pending) = &self.pending else {
             return Ok(None);
@@ -348,9 +363,7 @@ impl SharedOutput {
 
 impl Drop for SharedOutput {
     fn drop(&mut self) {
-        if let Some(pending) = self.pending.take() {
-            unsafe { self.gl.delete_sync(pending.fence) };
-        }
+        self.trim();
     }
 }
 
@@ -501,6 +514,18 @@ impl Framebuffer {
             pixels,
             pixel_size: None,
         })
+    }
+
+    fn trim(&mut self) {
+        if self.pixel_size.take().is_some() {
+            unsafe {
+                self.gl
+                    .bind_renderbuffer(glow::RENDERBUFFER, Some(self.pixels));
+                self.gl
+                    .renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, 0, 0);
+                self.gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+            }
+        }
     }
 
     fn render_pixels(

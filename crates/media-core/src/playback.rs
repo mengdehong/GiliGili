@@ -228,6 +228,11 @@ impl Reporter {
         let _ = self.changed.try_send(());
     }
 
+    pub fn discard_frame(&self) {
+        let frame = self.latest.lock().unwrap().update.frame.take();
+        drop(frame);
+    }
+
     pub fn publish(&self, status: Option<Status>, frame: Option<Frame>) {
         if status.is_none() && frame.is_none() {
             return;
@@ -323,6 +328,10 @@ mod tests {
 pub enum Command {
     TogglePause,
     SetPaused(bool),
+    Suspend,
+    Resume {
+        paused: bool,
+    },
     SetSpeed(f64),
     SetVolume(u16),
     SetSegmentMute(bool),

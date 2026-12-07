@@ -11,6 +11,7 @@ use std::{
     ffi::{CStr, c_void},
     marker::PhantomData,
     ptr::{self, NonNull},
+    sync::Arc,
 };
 
 use libmpv2::{Error as MpvError, Mpv, mpv_error};
@@ -20,7 +21,6 @@ use media_core::playback::{
 };
 
 use super::software::SoftwareRenderer;
-#[cfg(target_os = "macos")]
 use super::wake::Wake;
 #[cfg(target_os = "linux")]
 use gpu::GpuRenderer as NativeRenderer;
@@ -166,11 +166,30 @@ impl<'mpv> Renderer<'mpv> {
         Ok(Some(Frame::Pixels(BgraImage::from_bgra(image))))
     }
 
-    #[cfg(target_os = "macos")]
-    pub(super) fn enable_wake(&mut self, wake: std::sync::Arc<Wake>) {
+    pub(super) fn set_wake(&mut self, wake: Option<Arc<Wake>>) {
+        self.context_mut().set_wake(wake);
+    }
+
+    pub(super) fn trim(&mut self) {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        if let Output::Gpu(renderer) = &mut self.output {
+            renderer.trim();
+        }
+    }
+
+    pub(super) fn discard_frame(&mut self) -> Result<(), String> {
+        let context = self.context_mut();
+        if context.has_frame() {
+            context.skip_frame()?;
+        }
+        Ok(())
+    }
+
+    fn context_mut(&mut self) -> &mut RenderContext<'mpv> {
         match &mut self.output {
-            Output::Gpu(renderer) => renderer.context_mut().enable_wake(wake),
-            Output::Software(renderer) => renderer.context_mut().enable_wake(wake),
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            Output::Gpu(renderer) => renderer.context_mut(),
+            Output::Software(renderer) => renderer.context_mut(),
         }
     }
 
@@ -272,8 +291,7 @@ pub(super) fn render_image(
 pub(super) struct RenderContext<'mpv> {
     context: NonNull<sys::mpv_render_context>,
     mpv: PhantomData<&'mpv Mpv>,
-    #[cfg(target_os = "macos")]
-    wake: Option<std::sync::Arc<Wake>>,
+    wake: Option<Arc<Wake>>,
 }
 
 impl<'mpv> RenderContext<'mpv> {
@@ -296,26 +314,38 @@ impl<'mpv> RenderContext<'mpv> {
         Ok(Self {
             context: NonNull::new(context).ok_or("播放器未返回渲染上下文")?,
             mpv: PhantomData,
-            #[cfg(target_os = "macos")]
             wake: None,
         })
     }
 
-    #[cfg(target_os = "macos")]
-    pub(super) fn enable_wake(&mut self, wake: std::sync::Arc<Wake>) {
+    fn set_wake(&mut self, wake: Option<Arc<Wake>>) {
+        let callback = wake.as_ref().map(|_| Wake::on_render as _);
+        let context = wake.as_ref().map_or(ptr::null_mut(), Wake::context);
         unsafe {
-            sys::mpv_render_context_set_update_callback(
-                self.context.as_ptr(),
-                Some(Wake::on_render),
-                wake.context(),
-            );
+            sys::mpv_render_context_set_update_callback(self.context.as_ptr(), callback, context);
         }
-        self.wake = Some(wake);
+        self.wake = wake;
     }
 
     pub(super) fn has_frame(&self) -> bool {
         let flags = unsafe { sys::mpv_render_context_update(self.context.as_ptr()) };
         flags & u64::from(sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME) != 0
+    }
+
+    pub(super) fn skip_frame(&self) -> Result<(), String> {
+        let mut skip = 1_i32;
+        let mut block = 0_i32;
+        self.render(&mut [
+            param(
+                sys::mpv_render_param_type_MPV_RENDER_PARAM_SKIP_RENDERING,
+                ptr::from_mut(&mut skip).cast(),
+            ),
+            param(
+                sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                ptr::from_mut(&mut block).cast(),
+            ),
+            end_param(),
+        ])
     }
 
     pub(super) fn render(&self, params: &mut [sys::mpv_render_param]) -> Result<(), String> {
@@ -325,15 +355,8 @@ impl<'mpv> RenderContext<'mpv> {
 
 impl Drop for RenderContext<'_> {
     fn drop(&mut self) {
-        #[cfg(target_os = "macos")]
         if self.wake.is_some() {
-            unsafe {
-                sys::mpv_render_context_set_update_callback(
-                    self.context.as_ptr(),
-                    None,
-                    ptr::null_mut(),
-                );
-            }
+            self.set_wake(None);
         }
         unsafe { sys::mpv_render_context_free(self.context.as_ptr()) };
     }

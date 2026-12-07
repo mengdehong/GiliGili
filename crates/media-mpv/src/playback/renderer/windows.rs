@@ -135,6 +135,17 @@ impl<'mpv> D3d11Renderer<'mpv> {
         self.redraw = true;
     }
 
+    pub(super) fn context_mut(&mut self) -> &mut RenderContext<'mpv> {
+        &mut self.render
+    }
+
+    pub(super) fn trim(&mut self) {
+        match &mut self.output {
+            Output::Shared(shared) => shared.slots.retain(|slot| Arc::strong_count(slot) > 1),
+            Output::Pixels(pixels) => *pixels = None,
+        }
+    }
+
     pub(super) fn frame(
         &mut self,
         size: [u32; 2],

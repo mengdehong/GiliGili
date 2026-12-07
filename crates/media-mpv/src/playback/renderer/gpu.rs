@@ -226,6 +226,23 @@ impl<'mpv> GpuRenderer<'mpv> {
         self.redraw = true;
     }
 
+    pub(super) fn context_mut(&mut self) -> &mut RenderContext<'mpv> {
+        &mut self.context
+    }
+
+    pub(super) fn trim(&mut self) {
+        match &mut self.output {
+            Output::Shared(pool) => pool.slots.retain(Slot::is_leased),
+            Output::Pixels {
+                framebuffer,
+                retired,
+            } => {
+                retired.retain(Slot::is_leased);
+                framebuffer.trim();
+            }
+        }
+    }
+
     pub(super) fn frame(
         &mut self,
         size: [u32; 2],
@@ -262,7 +279,7 @@ impl<'mpv> GpuRenderer<'mpv> {
                     }
                     Ok(None) => {
                         if has_frame {
-                            skip(&self.context)?;
+                            self.context.skip_frame()?;
                             self.redraw = true;
                         }
                         return Ok(None);
@@ -332,22 +349,6 @@ fn draw(
     ])
 }
 
-fn skip(context: &RenderContext<'_>) -> Result<(), String> {
-    let mut skip = 1_i32;
-    let mut block = 0_i32;
-    context.render(&mut [
-        param(
-            sys::mpv_render_param_type_MPV_RENDER_PARAM_SKIP_RENDERING,
-            ptr::from_mut(&mut skip).cast(),
-        ),
-        param(
-            sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
-            ptr::from_mut(&mut block).cast(),
-        ),
-        end_param(),
-    ])
-}
-
 fn read_pixels(
     gl: &glow::Context,
     fbo: glow::NativeFramebuffer,
@@ -394,6 +395,19 @@ impl Framebuffer {
                 color,
                 size: [0, 0],
             })
+        }
+    }
+
+    fn trim(&mut self) {
+        if self.size != [0, 0] {
+            unsafe {
+                self.gl
+                    .bind_renderbuffer(glow::RENDERBUFFER, Some(self.color));
+                self.gl
+                    .renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, 0, 0);
+                self.gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+            }
+            self.size = [0, 0];
         }
     }
 
