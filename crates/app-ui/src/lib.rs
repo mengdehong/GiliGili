@@ -150,6 +150,8 @@ fn video_card_preview(
         owner: owner.to_owned(),
         owner_id,
         cover: cover.map(str::to_owned),
+        duration: None,
+        views: None,
     })
 }
 

@@ -44,7 +44,7 @@ use crate::{
 
 use super::{
     ActionSite, Change, DetailView, OpenRelated, VideoIdentity, actions::Reaction, button_row,
-    fade_in, video_icon,
+    fade_in, finished::MAX_FINISHED_RECOMMENDATIONS, video_icon,
 };
 use crate::detail::{Playback, Progress, episodes::SidebarRow, timestamp};
 
@@ -96,7 +96,6 @@ pub(super) struct Share {
 
 const ACTION_POPOVER_GAP: Pixels = px(6.);
 const FOLDER_SEARCH_THRESHOLD: usize = 6;
-const MAX_FINISHED_RECOMMENDATIONS: usize = 3;
 const FINISHED_RECOMMENDATIONS_WARMUP_SECONDS: f64 = 25.;
 
 impl Share {
@@ -590,82 +589,6 @@ impl DetailView {
                 )
                 .child(content),
         )
-    }
-
-    pub(in crate::detail) fn playback_finished(&self, size: [f32; 2], cx: &Context<Self>) -> Div {
-        let [width, height] = size;
-        let count =
-            (((width - 40.) / 180.).floor() as usize).clamp(1, MAX_FINISHED_RECOMMENDATIONS);
-        let recommendations = match &self.tools.related {
-            Some(Load::Ready(cards)) if !cards.is_empty() && height >= 210. => {
-                let card_width =
-                    ((width - 40. - (count - 1) as f32 * 12.) / count as f32).clamp(1., 206.);
-                let cover_height = (card_width * 9. / 16.).min(height * 0.44);
-                Some(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(div().text_sm().child("相关推荐"))
-                        .child(div().flex().gap_3().children(cards.iter().take(count).map(
-                            |card| {
-                                let target = card.clone();
-                                div()
-                                    .id(format!("after-play-{}", card.bvid))
-                                    .w(px(card_width))
-                                    .p_1()
-                                    .rounded_md()
-                                    .cursor_pointer()
-                                    .focusable()
-                                    .tab_stop(true)
-                                    .role(gpui_kit::accesskit::Role::Button)
-                                    .aria_label(format!("播放 {}", card.title))
-                                    .hover(|row| row.bg(gpui_kit::white().opacity(0.12)))
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .h(px(cover_height))
-                                            .rounded_md()
-                                            .overflow_hidden()
-                                            .child(ui::finished_recommendation_cover(
-                                                card.cover.as_ref(),
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .mt_1()
-                                            .text_sm()
-                                            .line_clamp(2)
-                                            .child(card.title.clone()),
-                                    )
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(OpenRelated {
-                                            card: target.clone(),
-                                            play_now: true,
-                                        });
-                                    }))
-                            },
-                        ))),
-                )
-            }
-            _ => None,
-        };
-        div()
-            .absolute()
-            .inset_0()
-            .bg(gpui_kit::black().opacity(0.78))
-            .text_color(gpui_kit::white())
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child(
-                ui::button("playback-replay", "重播", true)
-                    .icon(IconName::RotateCcw)
-                    .on_click(cx.listener(|view, _, window, cx| view.toggle(window, cx))),
-            )
-            .children(recommendations)
     }
 
     pub(crate) fn hide_blocked_related_creator(

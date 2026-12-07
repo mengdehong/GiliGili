@@ -1,4 +1,4 @@
-use std::{collections::HashSet, num::NonZeroU64};
+use std::{collections::HashSet, num::NonZeroU64, time::Duration};
 
 use chrono::NaiveDate;
 use http::HeaderValue;
@@ -89,6 +89,8 @@ impl Card {
             owner: self.owner.clone(),
             owner_id: self.owner_id,
             cover: self.cover.clone(),
+            duration: self.duration.map(Duration::from_secs),
+            views: self.views,
         })
     }
 }

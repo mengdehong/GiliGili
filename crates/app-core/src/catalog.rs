@@ -17,6 +17,8 @@ pub struct VideoCard {
     pub owner: String,
     pub owner_id: Option<NonZeroU64>,
     pub cover: Option<String>,
+    pub duration: Option<Duration>,
+    pub views: Option<u64>,
 }
 
 #[derive(Clone)]

@@ -1,5 +1,6 @@
 use gpui_kit::component::button::Button;
 mod actions;
+mod finished;
 mod panels;
 
 use std::{

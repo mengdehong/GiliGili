@@ -37,8 +37,8 @@ use std::{
 
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, MouseButton,
-    ObjectFit, ScrollAnchor, ScrollEvent, ScrollHandle, Subscription, Task, Window,
-    WindowVisibility,
+    ObjectFit, Pixels, ScrollAnchor, ScrollEvent, ScrollHandle, Size, Subscription,
+    Task, Window, WindowVisibility,
     base::{SelectableText, TextSelection},
     component::{
         WindowExt,
@@ -2741,6 +2741,33 @@ impl DetailView {
         }
     }
 
+    fn positioned_frame(
+        &self,
+        player: &dyn Player,
+        status: &Status,
+        size: [f32; 2],
+        window: &Window,
+    ) -> (Div, Size<Pixels>) {
+        let (frame, picture) = render_frame(
+            player,
+            self.video_options().fit,
+            status.display_size,
+            &self.frame,
+            size,
+            FrameOutput::Window(window),
+        );
+        (
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(frame),
+            picture,
+        )
+    }
+
     fn player(
         &self,
         start: Option<PlaybackStart>,
@@ -2855,15 +2882,24 @@ impl DetailView {
                 }))
                 .into_any_element(),
             Playback::Active {
-                status, progress, ..
+                player,
+                status,
+                progress,
+                ..
             } if status.phase == Phase::Ended
                 && matches!(progress, Progress::Following)
                 && !self.media.audio_only
                 && !self.interaction_waiting()
                 && !self.previewing_segment() =>
             {
+                let frame = if self.frame.read(cx).current.is_some() {
+                    self.positioned_frame(player.as_ref(), status, size, window)
+                        .0
+                } else {
+                    self.player_poster(cover)
+                };
                 stage
-                    .children(cover.map(|cover| self.player_poster(Some(cover))))
+                    .child(frame)
                     .child(self.playback_finished(size, cx))
                     .into_any_element()
             }
@@ -2896,21 +2932,7 @@ impl DetailView {
                     Phase::Buffering => Some("正在缓冲…"),
                     _ => None,
                 };
-                let (frame, picture) = render_frame(
-                    player.as_ref(),
-                    self.video_options().fit,
-                    status.display_size,
-                    &self.frame,
-                    size,
-                    FrameOutput::Window(window),
-                );
-                let video = div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(frame);
+                let (video, picture) = self.positioned_frame(player.as_ref(), status, size, window);
                 let danmaku = self
                     .danmaku_overlay(
                         status,

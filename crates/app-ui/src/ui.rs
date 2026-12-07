@@ -422,8 +422,17 @@ pub(crate) fn video_cover(url: Option<&String>) -> Div {
     outline_cover(cover(url, ObjectFit::Cover))
 }
 
-pub(crate) fn finished_recommendation_cover(url: Option<&String>) -> Div {
-    outline_cover(cover_with_related_preview(url, CoverVariant::Thumbnail))
+pub(crate) fn finished_recommendation_cover(
+    url: Option<&String>,
+    duration: Option<std::time::Duration>,
+    palette: Palette,
+) -> Div {
+    page::thumbnail(
+        cover_with_related_preview(url, CoverVariant::Thumbnail),
+        duration,
+        None,
+        palette,
+    )
 }
 
 pub(crate) fn warm_finished_recommendation_cover(url: &str, cx: &mut App) {
