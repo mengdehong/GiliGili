@@ -110,6 +110,31 @@ enum ToolPage {
     Share,
 }
 
+#[derive(Clone, Copy)]
+enum VisibleStatusPanel {
+    None,
+    Lines,
+    Info,
+}
+
+impl VisibleStatusPanel {
+    fn changed(self, previous: &Status, current: &Status, audio_only: bool) -> bool {
+        if previous.phase != current.phase
+            || (!audio_only && previous.display_size != current.display_size)
+        {
+            return true;
+        }
+        match self {
+            Self::None => false,
+            Self::Lines => {
+                crate::ui::cdn::playing_cdn(previous, audio_only)
+                    != crate::ui::cdn::playing_cdn(current, audio_only)
+            }
+            Self::Info => crate::ui::player::statistics::changed(previous, current),
+        }
+    }
+}
+
 pub struct LiveView {
     room: NonZeroU64,
     surface: PlaybackSurface,
@@ -719,6 +744,20 @@ impl LiveView {
         }
     }
 
+    fn visible_status_panel(&self) -> VisibleStatusPanel {
+        if self.surface != PlaybackSurface::Page
+            || self.controls_locked
+            || self.player_window.shows_placeholder()
+        {
+            return VisibleStatusPanel::None;
+        }
+        match self.control_menu.active() {
+            Some(Panel::Lines) => VisibleStatusPanel::Lines,
+            Some(Panel::Tools(ToolPage::Info)) => VisibleStatusPanel::Info,
+            _ => VisibleStatusPanel::None,
+        }
+    }
+
     fn update_playback(
         &mut self,
         update: Update,
@@ -726,7 +765,6 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let level = self.player_volume().level;
         if self.active().is_none() {
             return false;
         }
@@ -735,10 +773,16 @@ impl LiveView {
             self.frame
                 .update(cx, |entity, cx| entity.replace(Some(frame), window, cx));
         }
+        if update.status.is_none() && !first_frame {
+            return true;
+        }
+        let panel = self.visible_status_panel();
+        let level = self.player_volume().level;
         let pip = self.menu_pip(window, cx);
         let State::Active(active) = &mut self.state else {
             return false;
         };
+        let mut changed = first_frame;
         if let Some(status) = update.status {
             let error = match &status.phase {
                 Phase::Failed(message) => Some(message.clone()),
@@ -750,6 +794,7 @@ impl LiveView {
                 self.failed(RequestError::Retryable(error), paused, retry, window, cx);
                 return false;
             }
+            changed |= panel.changed(&active.status, &status, self.audio_only);
             active.media_track.publish(
                 &status,
                 None,
@@ -765,12 +810,14 @@ impl LiveView {
             );
             active.status = status;
             self.sync_trace(window, cx);
-        } else if first_frame {
+        } else {
             active
                 .media_track
                 .update_menu_controls(|controls| controls.pip = pip);
         }
-        cx.notify();
+        if changed {
+            cx.notify();
+        }
         true
     }
 
@@ -791,5 +838,65 @@ impl LiveView {
             self.state = State::Failed(error);
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use media_core::playback::{CdnEndpoint, PlaybackInfo, PlaybackStats, VideoStreamInfo};
+
+    use super::*;
+
+    #[test]
+    fn only_visible_live_status_changes_require_redraw() {
+        let previous = Status {
+            phase: Phase::Playing,
+            display_size: Some([1920, 1080]),
+            info: Some(Arc::new(PlaybackInfo {
+                video: Some(VideoStreamInfo::default()),
+                video_cdn: Some(CdnEndpoint {
+                    host: "media.example".into(),
+                    url: "https://media.example/initial".into(),
+                }),
+                ..PlaybackInfo::default()
+            })),
+            stats: PlaybackStats {
+                render_fps: Some(59.91),
+                ..PlaybackStats::default()
+            },
+            ..Status::default()
+        };
+        let mut current = previous.clone();
+        current.position = 1.;
+        current.stats.render_fps = Some(59.92);
+        let mut info = previous.info.as_deref().unwrap().clone();
+        let endpoint = info.video_cdn.as_mut().unwrap();
+        endpoint.url = "https://media.example/new-url".into();
+        current.info = Some(Arc::new(info.clone()));
+        for panel in [
+            VisibleStatusPanel::None,
+            VisibleStatusPanel::Lines,
+            VisibleStatusPanel::Info,
+        ] {
+            assert!(!panel.changed(&previous, &current, false));
+        }
+
+        current.stats.render_fps = Some(59.99);
+        assert!(VisibleStatusPanel::Info.changed(&previous, &current, false));
+        assert!(!VisibleStatusPanel::None.changed(&previous, &current, false));
+
+        info.video_cdn.as_mut().unwrap().host = "other.example".into();
+        current.info = Some(Arc::new(info));
+        assert!(VisibleStatusPanel::Lines.changed(&previous, &current, false));
+        assert!(!VisibleStatusPanel::None.changed(&previous, &current, false));
+
+        current.display_size = Some([1280, 720]);
+        assert!(VisibleStatusPanel::None.changed(&previous, &current, false));
+        assert!(!VisibleStatusPanel::None.changed(&previous, &current, true));
+
+        current.phase = Phase::Buffering;
+        assert!(VisibleStatusPanel::None.changed(&previous, &current, true));
     }
 }

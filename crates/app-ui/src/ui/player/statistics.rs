@@ -36,6 +36,10 @@ pub(crate) fn body(status: Option<&Status>, media_id: Option<String>, palette: P
     }
 }
 
+pub(crate) fn changed(previous: &Status, current: &Status) -> bool {
+    report(Some(previous), None) != report(Some(current), None)
+}
+
 pub(crate) fn copy_text(status: &Status, media_id: Option<String>) -> Option<String> {
     let groups = report(Some(status), media_id)?;
     let info = status.info.as_deref()?;
@@ -167,6 +171,7 @@ fn report(status: Option<&Status>, media_id: Option<String>) -> Option<[Vec<Row>
     Some([video, audio, source])
 }
 
+#[derive(PartialEq, Eq)]
 struct Row {
     key: &'static str,
     value: String,
@@ -218,6 +223,7 @@ impl Row {
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct Drops {
     count: u64,
     label: String,
