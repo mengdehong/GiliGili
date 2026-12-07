@@ -1,13 +1,16 @@
 use std::time::Duration;
 
 use gpui_kit::{
-    Context, Div, FocusHandle, Task, Window, WindowVisibility, component::Sizable, div, prelude::*,
-    rgba,
+    Context, Div, FocusHandle, Task, Window, WindowVisibility,
+    component::{Sizable, button::Button},
+    div,
+    prelude::*,
+    px, rgba,
 };
 
 use media_core::playback::{HoldRate, ProgressStyle};
 
-use crate::ui::{self, player as chrome, theme::player as color};
+use crate::ui::{player as chrome, theme::player as color};
 use media_core::playback::{Command, Phase};
 
 use super::{DetailView, FullscreenMode, Playback, StartPosition, video::ActionSite};
@@ -347,16 +350,20 @@ impl DetailView {
     }
 
     fn interaction_buttons(&self, cx: &Context<Self>) -> Div {
+        let height = px(28.);
+        let action_button =
+            move |button: Button| button.small().h(height).min_h(height).flex_none();
         div()
             .flex()
             .flex_wrap()
+            .items_center()
             .gap_2()
             .children(self.reaction_buttons(ActionSite::Fullscreen, false, cx))
             .children(self.dislike_button(cx))
-            .children(self.collection_subscription(cx))
+            .children(self.collection_subscription(cx).map(action_button))
             .child(
-                ui::button("fullscreen-comments", "查看评论", false).on_click(cx.listener(
-                    |view, _, window, cx| {
+                action_button(Button::new("fullscreen-comments").label("查看评论")).on_click(
+                    cx.listener(|view, _, window, cx| {
                         view.toggle_fullscreen(window, cx);
                         let view = cx.weak_entity();
                         window.on_next_frame(move |window, cx| {
@@ -374,15 +381,15 @@ impl DetailView {
                                 }
                             });
                         });
-                    },
-                )),
+                    }),
+                ),
             )
             .children(self.source.video_link().map(|link| {
                 crate::ui::feedback::copy_button(
                     "fullscreen-copy-link",
                     "复制链接",
                     link.to_url().to_string(),
-                    |button| button.small(),
+                    action_button,
                 )
             }))
     }
