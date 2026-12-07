@@ -113,28 +113,17 @@ impl MainView {
         BrowseSubpage::selected_in(self.history.current())
     }
 
-    pub(crate) fn restore_browse_subpage(&mut self, tab: BrowseSubpage, cx: &mut Context<Self>) {
-        let Route::List(page, state) = self.history.current() else {
-            return;
-        };
-        if *page != tab.page() {
-            return;
+    pub(crate) fn enter_browse_subpage(
+        &mut self,
+        target: Option<BrowseSubpage>,
+        cx: &mut Context<Self>,
+    ) {
+        match target.or_else(|| self.browse_subpage()) {
+            Some(BrowseSubpage::Live(tab)) => self.enter_live_browse(tab, cx),
+            Some(BrowseSubpage::Anime(mode)) => self.enter_anime(mode, cx),
+            Some(BrowseSubpage::Film(tab)) => self.enter_film(tab, cx),
+            Some(BrowseSubpage::Popular(tab)) => self.enter_popular(tab, cx),
+            None => {}
         }
-        match (tab, &state.content) {
-            (BrowseSubpage::Live(tab), PageContent::Live(state)) => {
-                state.borrow_mut().select_tab(tab);
-            }
-            (BrowseSubpage::Anime(mode), PageContent::Pgc(state)) => {
-                state.borrow_mut().select_mode(mode);
-            }
-            (BrowseSubpage::Film(tab), PageContent::Pgc(state)) => {
-                state.borrow_mut().select_film_tab(tab);
-            }
-            (BrowseSubpage::Popular(tab), PageContent::HomeFeed(state)) => {
-                state.borrow_mut().select_popular_tab(tab);
-            }
-            _ => return,
-        }
-        cx.notify();
     }
 }

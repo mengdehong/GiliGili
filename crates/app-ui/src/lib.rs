@@ -95,7 +95,7 @@ use navigation::{
     swipe::{HistorySwipe, SwipeCue},
 };
 use offline_view::CachePage;
-use pgc_browse::{BrowseKind, PgcBrowse};
+use pgc_browse::PgcBrowse;
 use pgc_reviews::PgcReviews;
 use preferences::AppearanceMode;
 pub use preferences::Settings;
@@ -578,8 +578,8 @@ impl MainView {
                     }
                     _ => {}
                 }
-                if let Some(subpage @ Subpage::Space(_)) = view.history.subpage() {
-                    view.restore_subpage(subpage, window, cx);
+                if let Some(Subpage::Space(subpage)) = view.history.subpage() {
+                    view.restore_space_subpage(subpage, window, cx);
                 }
             });
         let quit = cx.on_app_quit(|view, cx| {
@@ -1799,9 +1799,6 @@ impl MainView {
 
     fn show_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let subpage = self.history.subpage();
-        if let Some(tab @ (Subpage::Browse(_) | Subpage::Dynamics(_))) = &subpage {
-            self.restore_subpage(tab.clone(), window, cx);
-        }
         if let Some(background) = &self.background_playback {
             match (self.history.current(), &background.route) {
                 (Route::Detail { view, .. }, Route::Detail { view: retained, .. })
@@ -1825,12 +1822,16 @@ impl MainView {
                 let page = *page;
                 if let Page::Home(tab) = page {
                     self.last_home_tab = tab;
-                    self.enter_home_tab(tab, cx);
                 }
+                self.enter_browse_subpage(
+                    match &subpage {
+                        Some(Subpage::Browse(tab)) => Some(*tab),
+                        _ => None,
+                    },
+                    cx,
+                );
                 match page {
-                    Page::Section(Destination::Anime) => self.enter_pgc(BrowseKind::Anime, cx),
-                    Page::Home(HomeTab::Film) => self.enter_pgc(BrowseKind::Film, cx),
-                    Page::Section(Destination::Live) => self.enter_live_browse(cx),
+                    Page::Home(HomeTab::Recommend) => self.enter_recommendations(cx),
                     Page::Mine(MineTab::Library(Library::Offline)) => {
                         downloads::global(cx).update(cx, |queue, cx| queue.check_media(cx));
                     }
@@ -1875,6 +1876,11 @@ impl MainView {
                 } else {
                     window.focus(self.page_focus(), cx);
                 }
+                match subpage {
+                    Some(Subpage::Mine(tab)) => self.restore_mine_subpage(tab, window, cx),
+                    Some(Subpage::Space(tab)) => self.restore_space_subpage(tab, window, cx),
+                    _ => {}
+                }
             }
             Route::Detail { view: detail, .. } => detail.update(cx, |detail, cx| {
                 detail.set_danmaku_preferences(self.settings.danmaku.clone(), None, cx);
@@ -1900,21 +1906,25 @@ impl MainView {
             }
             Route::Dynamics { view, .. } => {
                 window.focus(&self.focus, cx);
-                view.update(cx, |dynamics, cx| dynamics.activate(cx));
+                let target = match subpage {
+                    Some(Subpage::Dynamics(tab)) => Some(tab),
+                    _ => None,
+                };
+                view.update(cx, |dynamics, cx| dynamics.enter(target, cx));
             }
             Route::Space { view, .. } => {
                 window.focus(&self.focus, cx);
-                view.update(cx, |space, cx| space.activate(window, cx));
+                view.update(cx, |space, cx| {
+                    space.activate(window, cx);
+                    if let Some(Subpage::Space(tab)) = subpage {
+                        space.restore_subpage(tab, window, cx);
+                    }
+                });
             }
             Route::Favorites { view, .. } => {
                 window.focus(&self.focus, cx);
                 view.update(cx, |favorites, cx| favorites.activate(cx));
             }
-        }
-        if let Some(subpage) =
-            subpage.filter(|subpage| !matches!(subpage, Subpage::Browse(_) | Subpage::Dynamics(_)))
-        {
-            self.restore_subpage(subpage, window, cx);
         }
         self.remember_current_subpage(cx);
         cx.notify();
@@ -1924,6 +1934,9 @@ impl MainView {
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         ui::begin_feed_cover_frame(window, cx);
+        if std::mem::take(&mut self.trim_page_images) {
+            ui::trim_page_images(cx);
+        }
         let viewport = f32::from(window.viewport_size().width);
         let (player_fullscreen, theater) = match self.history.current() {
             Route::Detail { view, .. } => {
@@ -1934,9 +1947,6 @@ impl Render for MainView {
                 )
             }
             Route::Live { view, .. } => (view.read(cx).is_player_fullscreen(window), false),
-        if std::mem::take(&mut self.trim_page_images) {
-            ui::trim_page_images(cx);
-        }
             _ => (false, false),
         };
         self.cancel_unavailable_history_swipe(window, cx);

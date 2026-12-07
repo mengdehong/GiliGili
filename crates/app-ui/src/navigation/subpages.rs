@@ -1,6 +1,6 @@
 use gpui_kit::{Context, Window};
 
-use crate::MainView;
+use crate::{MainView, space_view::SpaceSubpage};
 
 use super::{MineTab, Page, Route, Subpage};
 
@@ -45,36 +45,18 @@ impl MainView {
         }
     }
 
-    pub(crate) fn restore_subpage(
+    pub(crate) fn restore_space_subpage(
         &mut self,
-        subpage: Subpage,
+        subpage: SpaceSubpage,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match subpage {
-            Subpage::Browse(tab) => {
-                if self.browse_subpage() != Some(tab) {
-                    if let Some(page) = self.current_page() {
-                        page.reset_scroll();
-                    }
-                    self.restore_browse_subpage(tab, cx);
-                }
-            }
-            Subpage::Mine(tab) => self.restore_mine_subpage(tab, window, cx),
-            Subpage::Dynamics(tab) => {
-                if let Route::Dynamics { view, .. } = self.history.current() {
-                    view.update(cx, |view, _| view.restore_feed_tab(tab));
-                }
-            }
-            Subpage::Space(tab) => {
-                let space = match self.history.current() {
-                    Route::Space { view, .. } => Some(view.clone()),
-                    _ => self.mine_profile(),
-                };
-                if let Some(space) = space {
-                    space.update(cx, |view, cx| view.restore_subpage(tab, window, cx));
-                }
-            }
+        let space = match self.history.current() {
+            Route::Space { view, .. } => Some(view.clone()),
+            _ => self.mine_profile(),
+        };
+        if let Some(space) = space {
+            space.update(cx, |view, cx| view.restore_subpage(subpage, window, cx));
         }
     }
 }

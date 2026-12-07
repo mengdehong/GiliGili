@@ -8,7 +8,7 @@ mod weekly;
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     num::NonZeroU64,
     ops::Range,
     rc::Rc,
@@ -21,7 +21,7 @@ use app_core::{
     feed::{Card, CardTarget, Page as CardPage, PageRequest, RankCategory, Source, WeeklyIssue},
     links::{Bvid, VideoId, VideoLink},
 };
-use gpui_kit::{Context, FocusHandle, Task, Window};
+use gpui_kit::{Context, FocusHandle, ScrollHandle, Task, Window, point};
 
 use crate::{
     LocalHistory, MainView, PageContent, PageState,
@@ -41,6 +41,9 @@ pub(crate) use account::platform_blocks;
 use actions::CardActions;
 
 const RECOMMENDATION_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
+const MAX_FEED_CARDS: usize = 384;
+const MAX_CACHED_FEEDS: usize = 8;
+const MAX_RECENT_CURSORS: usize = 256;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Feed {
@@ -138,11 +141,12 @@ struct FeedState {
     keyboard: RefCell<super::GridSelection<CardTarget>>,
     cards: Vec<Card>,
     next: Option<u32>,
-    loaded_cursors: HashSet<u32>,
+    loaded_cursors: VecDeque<u32>,
     retained: Option<Range<usize>>,
     selected: Option<VideoId>,
     status: Status,
     request_started: Instant,
+    last_used: Instant,
     last_prefetch_card_count: Option<usize>,
     refreshed_unchanged: Option<gpui_kit::Entity<Feedback>>,
 }
@@ -168,7 +172,10 @@ impl FeedState {
     fn accept(&mut self, page: CardPage, operation: LoadKind, retain: bool) {
         match operation {
             LoadKind::More(cursor) => {
-                self.loaded_cursors.insert(cursor);
+                if self.loaded_cursors.len() == MAX_RECENT_CURSORS {
+                    self.loaded_cursors.pop_front();
+                }
+                self.loaded_cursors.push_back(cursor);
             }
             _ => {
                 self.loaded_cursors.clear();
@@ -192,7 +199,12 @@ impl FeedState {
                 let mut fresh: Vec<_> = page.cards.into_iter().filter(&mut unique).collect();
                 if !fresh.is_empty() {
                     let boundary = fresh.len();
-                    fresh.extend(self.cards.drain(..).filter(unique));
+                    fresh.extend(
+                        self.cards
+                            .drain(..)
+                            .filter(unique)
+                            .take(MAX_FEED_CARDS.saturating_sub(boundary)),
+                    );
                     self.retained = (fresh.len() > boundary).then_some(boundary..fresh.len());
                     self.cards = fresh;
                 }
@@ -202,6 +214,45 @@ impl FeedState {
                 self.retained = None;
                 self.selected = None;
             }
+        }
+    }
+
+    fn trim_appended_cards(&mut self, scroll: &ScrollHandle) {
+        let excess = self.cards.len().saturating_sub(MAX_FEED_CARDS);
+        if excess == 0 {
+            return;
+        }
+        let keyboard = self.keyboard.borrow();
+        let (removed, visible_removed, height) = if keyboard.has_items() {
+            let remaining: HashSet<_> = self.cards[excess..]
+                .iter()
+                .map(|card| &card.target)
+                .collect();
+            let Some(prefix) = keyboard.prefix_above(|key| remaining.contains(key)) else {
+                return;
+            };
+            let Some(index) = self
+                .cards
+                .iter()
+                .position(|card| &card.target == prefix.first_remaining)
+            else {
+                return;
+            };
+            (index, prefix.removed, prefix.height)
+        } else {
+            (excess, 0, gpui_kit::px(0.))
+        };
+        drop(keyboard);
+        let offset = scroll.offset();
+        scroll.set_offset(point(offset.x, offset.y + height));
+        self.cards.drain(..removed);
+        self.retained = self.retained.take().and_then(|range| {
+            let start = range.start.saturating_sub(removed);
+            let end = range.end.saturating_sub(removed);
+            (start < end).then_some(start..end)
+        });
+        if let Some(count) = &mut self.last_prefetch_card_count {
+            *count = count.saturating_sub(visible_removed);
         }
     }
 }
@@ -290,10 +341,6 @@ impl HomeFeed {
         self.popular
     }
 
-    pub(crate) fn select_popular_tab(&mut self, tab: Popular) {
-        self.popular = tab;
-    }
-
     fn current(&self, tab: HomeTab) -> Option<Feed> {
         match tab {
             HomeTab::Recommend => Some(Feed::Recommended(self.source)),
@@ -310,6 +357,17 @@ impl HomeFeed {
             },
             _ => None,
         }
+    }
+
+    fn prune_focus(&mut self) {
+        let targets: HashSet<_> = self
+            .lists
+            .values()
+            .flat_map(|list| list.cards.iter().map(|card| &card.target))
+            .collect();
+        self.focus
+            .get_mut()
+            .retain(|target, _| targets.contains(target));
     }
 }
 
@@ -445,16 +503,26 @@ impl MainView {
         cx.notify();
     }
 
-    pub fn enter_home_tab(&mut self, tab: HomeTab, cx: &mut Context<Self>) {
-        if tab.has_feed() {
-            self.refresh_local_blocks(cx);
-            self.refresh_platform_blocks(cx);
-            if tab == HomeTab::Recommend {
-                self.sync_recommendations(false, cx);
-            } else {
-                Self::ensure_home_feed(self.feed_page(), tab, cx);
-            }
+    pub(crate) fn enter_popular(&mut self, tab: Popular, cx: &mut Context<Self>) {
+        let page = self.feed_page();
+        let mut feed = page.feed().borrow_mut();
+        if feed.popular != tab {
+            feed.popular = tab;
+            page.reset_scroll();
         }
+        drop(feed);
+        self.refresh_home_blocks(cx);
+        Self::ensure_home_feed(self.feed_page(), HomeTab::Popular, cx);
+    }
+
+    pub(crate) fn enter_recommendations(&mut self, cx: &mut Context<Self>) {
+        self.refresh_home_blocks(cx);
+        self.sync_recommendations(false, cx);
+    }
+
+    fn refresh_home_blocks(&mut self, cx: &mut Context<Self>) {
+        self.refresh_local_blocks(cx);
+        self.refresh_platform_blocks(cx);
     }
 
     pub fn refresh_local_blocks(&mut self, cx: &mut Context<Self>) {
@@ -466,13 +534,18 @@ impl MainView {
     }
 
     fn ensure_home_feed(page: &Rc<PageState>, tab: HomeTab, cx: &mut Context<Self>) {
-        let state = page.feed().borrow();
+        let mut state = page.feed().borrow_mut();
         let load_weekly = tab == HomeTab::Popular
             && state.popular == Popular::Weekly
             && matches!(state.weekly, Read::Idle);
-        let feed = state
-            .current(tab)
-            .filter(|feed| !state.lists.contains_key(feed));
+        let feed = state.current(tab).filter(|feed| {
+            if let Some(list) = state.lists.get_mut(feed) {
+                list.last_used = Instant::now();
+                false
+            } else {
+                true
+            }
+        });
         drop(state);
         if load_weekly {
             Self::load_weekly_issues(page, cx);
@@ -679,8 +752,10 @@ impl MainView {
                 return;
             };
             let _ = view.update(cx, |view, cx| {
-                let mut state = target.feed().borrow_mut();
-                let Some(state) = state.lists.get_mut(&feed) else {
+                let mut home = target.feed().borrow_mut();
+                let current = matches!(view.history.current(), Route::List(Page::Home(tab), page)
+                    if Rc::ptr_eq(page, &target) && home.current(*tab) == Some(feed));
+                let Some(state) = home.lists.get_mut(&feed) else {
                     return;
                 };
                 if !matches!(state.status, Status::Loading { id: active, .. } if active == id) {
@@ -696,6 +771,10 @@ impl MainView {
                             state.refreshed_unchanged = Some(Feedback::pulse(cx));
                         }
                         state.accept(page, operation, retain);
+                        if current && matches!(operation, LoadKind::More(_)) {
+                            state.trim_appended_cards(&target.scroll);
+                        }
+                        home.prune_focus();
                     }
                     Err(error) => state.status = Status::Failed(operation, error),
                 }
@@ -737,19 +816,28 @@ impl MainView {
         if let Some(state) = state.lists.get_mut(&feed) {
             state.status = status;
             state.request_started = request_started;
+            state.last_used = request_started;
             state.refreshed_unchanged = None;
         } else {
+            if state.lists.len() >= MAX_CACHED_FEEDS
+                && let Some((&oldest, _)) =
+                    state.lists.iter().min_by_key(|(_, list)| list.last_used)
+            {
+                state.lists.remove(&oldest);
+                state.prune_focus();
+            }
             state.lists.insert(
                 feed,
                 FeedState {
                     keyboard: RefCell::default(),
                     cards: Vec::new(),
                     next: None,
-                    loaded_cursors: HashSet::new(),
+                    loaded_cursors: VecDeque::new(),
                     retained: None,
                     selected: None,
                     status,
                     request_started,
+                    last_used: request_started,
                     last_prefetch_card_count: None,
                     refreshed_unchanged: None,
                 },
@@ -967,14 +1055,59 @@ mod tests {
             keyboard: RefCell::default(),
             cards: Vec::new(),
             next: None,
-            loaded_cursors: HashSet::new(),
+            loaded_cursors: VecDeque::new(),
             retained: None,
             selected: None,
             status: Status::Ready,
             request_started: Instant::now(),
+            last_used: Instant::now(),
             last_prefetch_card_count: None,
             refreshed_unchanged: None,
         }
+    }
+
+    fn card(id: usize) -> Card {
+        Card {
+            target: CardTarget::Video(VideoId::Av(NonZeroU64::new(id as u64).unwrap())),
+            title: String::new(),
+            cover: None,
+            owner: String::new(),
+            owner_id: None,
+            aid: None,
+            cid: None,
+            duration: None,
+            views: None,
+            danmaku: None,
+            likes: None,
+            published: None,
+            category: None,
+            reason: None,
+            badge: None,
+            followed: false,
+            app_feedback: None,
+        }
+    }
+
+    #[test]
+    fn refresh_retains_the_front_of_the_old_batch_below_new_cards() {
+        let mut state = ready_feed();
+        state.cards.extend((2..=MAX_FEED_CARDS + 4).map(card));
+        state.accept(
+            CardPage {
+                cards: vec![card(1), card(2)],
+                next: Some(5),
+            },
+            LoadKind::Refresh(4),
+            true,
+        );
+        assert_eq!(state.cards.len(), MAX_FEED_CARDS);
+        assert_eq!(state.retained, Some(2..MAX_FEED_CARDS));
+        assert_eq!(state.cards[2].target, card(3).target);
+        assert_eq!(
+            state.cards.last().unwrap().target,
+            card(MAX_FEED_CARDS).target
+        );
+        assert_eq!(state.ready_cursor(), Some(5));
     }
 
     #[test]
