@@ -28,9 +28,9 @@ use crate::{
     WindowVisibility, point, prelude::*, px, rems, size, transparent_black,
 };
 
-use crate::RenderScope;
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
 use crate::interactive::TouchEvent;
+use crate::{ActivityGuard, RenderScope};
 use anyhow::{Context as _, Result, anyhow};
 use collections::{FxHashMap, FxHashSet};
 use derive_more::{Deref, DerefMut};
@@ -2720,6 +2720,11 @@ impl Window {
     /// visible here.
     pub fn is_visible(&self) -> bool {
         self.visibility.is_visible()
+    }
+
+    #[expect(missing_docs)]
+    pub fn prevent_idle_while_visible(&self) -> Option<ActivityGuard> {
+        self.platform_window.prevent_idle_while_visible()
     }
 
     /// Registers a callback to be invoked when the window's visibility changes.
