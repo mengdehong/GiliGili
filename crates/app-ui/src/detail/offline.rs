@@ -44,6 +44,23 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut view = Self::build_offline(playlist, timer, window, cx);
+        view.load_cached(cx);
+        view.play_on_load = true;
+        cx.defer_in(window, |view, window, cx| {
+            if std::mem::take(&mut view.play_on_load) {
+                view.play(window, cx);
+            }
+        });
+        view
+    }
+
+    pub(super) fn build_offline(
+        playlist: Playlist<Key>,
+        timer: Entity<crate::shutdown::Timer>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let link = VideoLink {
             id: VideoId::Bv(playlist.current().bvid.clone()),
             part: None,
@@ -96,13 +113,6 @@ impl DetailView {
             _events: [refreshed, observed],
         });
         view.media.audio_only = view.cached_audio();
-        view.load_cached(cx);
-        view.play_on_load = true;
-        cx.defer_in(window, |view, window, cx| {
-            if std::mem::take(&mut view.play_on_load) {
-                view.play(window, cx);
-            }
-        });
         view
     }
 
@@ -140,7 +150,7 @@ impl DetailView {
                 cx,
                 app_core::accounts::Purpose::History,
             ),
-            detail,
+            detail: std::sync::Arc::new(detail),
             start,
             saved: Ok(position),
         });
@@ -154,7 +164,7 @@ impl DetailView {
     }
 
     pub(super) fn read_cached_position(&self, cx: &Context<Self>) -> Option<ResumePoint> {
-        if cx.global::<crate::Incognito>().is_enabled() {
+        if self.restart_is_private() || cx.global::<crate::Incognito>().is_enabled() {
             return None;
         }
         let entry = self.cached_entry(cx)?;
@@ -189,6 +199,8 @@ impl DetailView {
         if index == cached.playlist.current_index() {
             return;
         }
+        self.history_pending = false;
+        self.return_playback = None;
         self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
         self.stop(Some(window), cx);
         if let Some(cached) = &mut self.cached {

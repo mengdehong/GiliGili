@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use gpui_kit::{
     Context, Div, FocusHandle, Task, Window, WindowVisibility, component::Sizable, div, prelude::*,
-    px, relative, rgb, rgba,
+    rgba,
 };
 
 use media_core::playback::{HoldRate, ProgressStyle};
@@ -119,6 +119,12 @@ impl DetailView {
         if self.options.exit_fullscreen && self.is_player_fullscreen(window) {
             self.toggle_fullscreen(window, cx);
         }
+    }
+
+    pub(super) fn fullscreen_controls_shown(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        !window.is_fullscreen_transitioning()
+            && !self.fullscreen.locked
+            && (self.fullscreen.visible || self.keep_controls(window, cx))
     }
 
     fn keep_controls(&self, window: &Window, cx: &gpui_kit::App) -> bool {
@@ -272,13 +278,10 @@ impl DetailView {
     pub(super) fn fullscreen_overlay(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let viewport = window.viewport_size();
         let active = match &self.playback {
-            Playback::Active {
-                status, progress, ..
-            } => Some((status, progress)),
+            Playback::Active { status, .. } => Some(status),
             _ => None,
         };
-        let show =
-            !self.fullscreen.locked && (self.fullscreen.visible || self.keep_controls(window, cx));
+        let show = self.fullscreen_controls_shown(window, cx);
         let keyboard = window.last_input_was_keyboard()
             && window.focused(cx).is_some_and(|focus| focus != self.focus);
         let presence = chrome::fullscreen_presence("vod-controls", show, keyboard, window, cx);
@@ -287,7 +290,7 @@ impl DetailView {
             .bottom_0()
             .left_0()
             .right_0()
-            .children(active.and_then(|(status, _)| self.subtitle_overlay(status, window, cx)));
+            .children(active.and_then(|status| self.subtitle_overlay(status, window, cx)));
         if window.is_fullscreen_transitioning() {
             return overlay;
         }
@@ -325,7 +328,7 @@ impl DetailView {
                             )
                         },
                     )
-                    .child(self.controls(active, f32::from(viewport.width), true, window, cx)),
+                    .child(self.fullscreen_controls.clone()),
             );
         } else if self.fullscreen.locked {
             overlay = overlay.child(div().flex().justify_end().p_2().child(
@@ -336,23 +339,9 @@ impl DetailView {
         }
         if !presence.should_render()
             && self.options.progress_style != ProgressStyle::Hidden
-            && let Some((status, progress)) = active
-            && status.duration > 0.
+            && active.is_some_and(|status| status.duration > 0.)
         {
-            let fraction = (progress.position(status.position) / status.duration).clamp(0., 1.);
-            let height = if self.options.progress_style == ProgressStyle::Thin {
-                2.
-            } else {
-                4.
-            };
-            overlay = overlay.child(
-                div().w_full().h(px(height)).bg(rgb(color::TRACK)).child(
-                    div()
-                        .h_full()
-                        .w(relative(fraction as f32))
-                        .bg(rgb(color::INK)),
-                ),
-            );
+            overlay = overlay.child(self.progress_meter.clone());
         }
         overlay
     }

@@ -2351,7 +2351,7 @@ impl App {
                 if self.pending_effects.is_empty() {
                     for window in self.windows.values().filter_map(|window| window.as_deref()) {
                         if window.invalidator.is_dirty()
-                            || window.needs_present.get()
+                            || window.has_drawn_frame_to_present()
                             || !window.next_frame_callbacks.borrow().is_empty()
                         {
                             window.platform_window.schedule_frame();
@@ -3303,6 +3303,28 @@ impl App {
         self.asset_entry::<A>(source).get()
     }
 
+    #[allow(missing_docs)]
+    pub fn peek_asset<A: Asset>(&self, source: &A::Source) -> Option<A::Output> {
+        self.loading_assets
+            .get(&(TypeId::of::<A>(), hash(source)))?
+            .downcast_ref::<CachedLoad<A::Output>>()?
+            .get()
+    }
+
+    #[allow(missing_docs)]
+    pub fn load_asset_with_completion<A: Asset>(
+        &mut self,
+        source: &A::Source,
+        on_completion: impl FnOnce(&A::Output, &mut App) + 'static,
+    ) {
+        let asset_id = (TypeId::of::<A>(), hash(source));
+        if !self.loading_assets.contains_key(&asset_id) {
+            let future = A::load(source.clone(), self);
+            let entry = CachedLoad::with_completion(future, Some(on_completion), self);
+            self.loading_assets.insert(asset_id, Box::new(entry));
+        }
+    }
+
     pub(crate) fn asset_entry<A: Asset>(&mut self, source: &A::Source) -> &CachedLoad<A::Output> {
         let asset_id = (TypeId::of::<A>(), hash(source));
         if !self.loading_assets.contains_key(&asset_id) {
@@ -3369,6 +3391,32 @@ impl App {
     /// Returns `true` if the platform file picker supports selecting a mix of files and directories.
     pub fn can_select_mixed_files_and_dirs(&self) -> bool {
         self.platform.can_select_mixed_files_and_dirs()
+    }
+
+    #[allow(missing_docs)]
+    pub fn present_video_image(
+        &mut self,
+        previous: &RenderImage,
+        next: &RenderImage,
+        window: &mut Window,
+    ) -> bool {
+        if self.window_update_stack.len() > 1
+            || previous.video_frame().is_none()
+            || next.video_frame().is_none()
+            || previous.size(0) != next.size(0)
+        {
+            return false;
+        }
+        let Ok(mut changed) = window.replace_video_image(previous, next) else {
+            return false;
+        };
+        for other in self.windows.values_mut().flatten() {
+            match other.replace_video_image(previous, next) {
+                Ok(replaced) => changed |= replaced,
+                Err(_) => return false,
+            }
+        }
+        changed
     }
 
     /// Removes an image from the sprite atlas on all windows.

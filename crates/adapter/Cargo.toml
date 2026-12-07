@@ -16,6 +16,7 @@ chrono.workspace = true
 crc32fast.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
+hickory-resolver.workspace = true
 hmac.workspace = true
 html5ever.workspace = true
 http.workspace = true

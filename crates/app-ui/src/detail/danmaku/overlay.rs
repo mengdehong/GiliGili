@@ -13,9 +13,9 @@ use app_core::danmaku::{
     mask::{Coverage, Segment},
 };
 use gpui_kit::{
-    App, Bounds, ContentMask, Entity, EntityId, Font, FontWeight, Hsla, IntoElement, LineLayout,
-    ParentElement, Pixels, Point, Rgba, Size, Styled, TextRun, View, WeakEntity, Window, canvas,
-    div, point, px, quad, rgb, size,
+    App, Bounds, ContentMask, Context, Entity, EntityId, Font, FontWeight, Hsla, IntoElement,
+    LineLayout, ParentElement, Pixels, Point, Rgba, Size, Styled, TextRun, View, WeakEntity,
+    Window, canvas, div, point, px, quad, rgb, size,
 };
 use media_core::danmaku::Clock;
 use smallvec::SmallVec;
@@ -58,6 +58,8 @@ pub(crate) struct Overlay {
 
 #[derive(Default)]
 struct State {
+    clock: Clock,
+    next_paint: Option<f64>,
     seek_revision: u64,
     layout: Option<Layout>,
     interaction: Interaction,
@@ -65,7 +67,6 @@ struct State {
 
 pub(crate) enum Timeline {
     Video {
-        clock: Clock,
         seek_revision: u64,
         interaction: Option<WeakEntity<DetailView>>,
         mask: Option<VideoMask>,
@@ -150,6 +151,19 @@ impl VisibleMask<'_> {
 }
 
 impl Overlay {
+    pub(super) fn set_video_clock(&self, clock: Clock, cx: &mut Context<Self>) {
+        let mut state = self.state.borrow_mut();
+        state.clock = clock;
+        if state.next_paint.is_some_and(|next| {
+            clock
+                .position(Instant::now())
+                .is_some_and(|(position, _)| position >= next)
+        }) {
+            state.next_paint = None;
+            cx.notify();
+        }
+    }
+
     pub(super) fn clear_hover(&self) {
         self.state.borrow_mut().interaction.clear();
     }
@@ -188,6 +202,8 @@ impl Overlay {
             move |bounds, hitbox, window, cx| {
                 let mut frame = state.borrow_mut();
                 let State {
+                    clock,
+                    next_paint,
                     seek_revision: current_revision,
                     layout,
                     interaction,
@@ -210,7 +226,6 @@ impl Overlay {
                         false,
                     ),
                     Timeline::Video {
-                        clock,
                         seek_revision,
                         ref mask,
                         ..
@@ -285,6 +300,10 @@ impl Overlay {
                     }
                 });
                 let animate = moving && layout.has_animation();
+                *next_paint = match timeline {
+                    Timeline::Video { .. } if !animate => layout.next_visual_change(),
+                    _ => None,
+                };
                 let changed = hitbox.is_some_and(|hitbox| {
                     interaction.finish_frame(hover, held.is_some(), hitbox, window)
                 });
@@ -469,6 +488,16 @@ impl Layout {
                 })
             });
         regular.chain(advanced)
+    }
+
+    fn next_visual_change(&self) -> Option<f64> {
+        self.cues
+            .get(self.next)
+            .map(|cue| cue.position)
+            .into_iter()
+            .chain(self.active.iter().map(|item| item.motion.end))
+            .filter(|next| *next > self.position)
+            .reduce(f64::min)
     }
 
     fn has_animation(&self) -> bool {

@@ -65,10 +65,22 @@ pub(super) struct VideoTools {
     error: Option<String>,
     related: Option<Load<Vec<crate::VideoCard>>>,
     related_request: Option<Task<()>>,
+    finished_recommendations_warmed: bool,
     actions: ActionState,
 }
 
 impl VideoTools {
+    pub(super) fn history_related(&self) -> Option<Vec<crate::VideoCard>> {
+        match &self.related {
+            Some(Load::Ready(cards)) => Some(cards.clone()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn set_history_related(&mut self, cards: Vec<crate::VideoCard>) {
+        self.related = Some(Load::Ready(cards));
+    }
+
     pub(super) fn panel_open(&self) -> bool {
         self.panel.is_some()
     }

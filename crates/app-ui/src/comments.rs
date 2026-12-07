@@ -1,9 +1,10 @@
 mod compose;
 mod export;
+mod feed;
 mod format;
 pub(crate) mod inline;
 mod keyboard;
-mod pictures;
+pub(crate) mod pictures;
 mod render;
 mod sent;
 mod thread;
@@ -34,11 +35,86 @@ use crate::{
 };
 use compose::Composer;
 use keyboard::KeyboardList;
-pub(crate) use pictures::{clear_picture_cache, trim_picture_cache};
 use sent::Sent;
 use thread::{Thread, ThreadMode, ThreadTarget};
 
 type Id = NonZeroU64;
+
+const HISTORY_COMMENT_LIMIT: usize = 50;
+const HISTORY_COMMENT_LEAD: usize = 8;
+
+pub(crate) struct HistoryComments {
+    subject: Subject,
+    reader: Option<Id>,
+    sort: Sort,
+    page: Page,
+    selected: Option<Id>,
+    expanded: Vec<Id>,
+    anchor: Option<(Id, f32)>,
+    truncated: bool,
+}
+
+impl HistoryComments {
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.expanded.len() * std::mem::size_of::<Id>()
+            + self.page.next.as_ref().map_or(0, String::len)
+            + self
+                .page
+                .items
+                .iter()
+                .map(history_comment_bytes)
+                .sum::<usize>()
+    }
+}
+
+fn history_comment_bytes(comment: &Comment) -> usize {
+    std::mem::size_of::<Comment>()
+        + comment.message.len()
+        + comment.author.name.len()
+        + comment.author.avatar.as_ref().map_or(0, String::len)
+        + comment
+            .pictures
+            .iter()
+            .map(|picture| {
+                std::mem::size_of_val(picture)
+                    + picture.url.len()
+                    + picture.motion.as_ref().map_or(0, |url| url.as_str().len())
+            })
+            .sum::<usize>()
+        + comment
+            .emotes
+            .iter()
+            .map(|(token, emote)| {
+                std::mem::size_of::<String>()
+                    + token.len()
+                    + std::mem::size_of_val(emote)
+                    + emote.token.len()
+                    + emote.url.len()
+                    + emote.label.len()
+            })
+            .sum::<usize>()
+        + comment
+            .mentions
+            .iter()
+            .map(|(name, id)| {
+                std::mem::size_of::<String>() + name.len() + std::mem::size_of_val(id)
+            })
+            .sum::<usize>()
+        + comment
+            .links
+            .iter()
+            .map(|(token, url)| 2 * std::mem::size_of::<String>() + token.len() + url.len())
+            .sum::<usize>()
+}
+
+fn history_comment_range(len: usize, anchor: Option<usize>) -> std::ops::Range<usize> {
+    let start = anchor
+        .unwrap_or(0)
+        .saturating_sub(HISTORY_COMMENT_LEAD)
+        .min(len.saturating_sub(HISTORY_COMMENT_LIMIT));
+    start..len.min(start + HISTORY_COMMENT_LIMIT)
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum CommentCountChange {
@@ -114,6 +190,7 @@ type SectionHeading = Box<dyn Fn(&App) -> Option<AnyElement>>;
 pub struct CommentsView {
     keyboard_focus: FocusHandle,
     keyboard: KeyboardList,
+    feed_layout: feed::FeedLayout,
     player_pane: bool,
     api: Application,
     source: Option<Source>,
@@ -128,6 +205,9 @@ pub struct CommentsView {
     opening: Option<CommentAnchor>,
     selected: Option<Id>,
     scroll_to_selected: bool,
+    history_anchor: Option<(Id, f32)>,
+    history_pending: bool,
+    history_truncated: bool,
     scroll: ScrollHandle,
     top: ScrollAnchor,
     selected_anchor: ScrollAnchor,
@@ -162,7 +242,16 @@ impl CommentsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(None, url, Load::Ready(content), anchor, scroll, window, cx)
+        Self::new(
+            None,
+            url,
+            Load::Ready(content),
+            anchor,
+            scroll,
+            None,
+            window,
+            cx,
+        )
     }
 
     pub fn page(source: Source, url: Url, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -173,6 +262,7 @@ impl CommentsView {
             Load::Loading,
             anchor,
             ScrollHandle::new(),
+            None,
             window,
             cx,
         )
@@ -191,9 +281,71 @@ impl CommentsView {
             Load::Ready(content),
             anchor,
             ScrollHandle::new(),
+            None,
             window,
             cx,
         )
+    }
+
+    pub(crate) fn inline_history(
+        content: Content,
+        url: Url,
+        anchor: Option<CommentAnchor>,
+        scroll: ScrollHandle,
+        history: &HistoryComments,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new(
+            None,
+            url,
+            Load::Ready(content),
+            anchor,
+            scroll,
+            Some(history),
+            window,
+            cx,
+        )
+    }
+
+    pub(crate) fn history_snapshot(&self) -> Option<HistoryComments> {
+        let Load::Ready(page) = &self.page else {
+            return None;
+        };
+        let rows = self.displayed_feed();
+        let anchor = self
+            .history_anchor
+            .or_else(|| self.feed_layout.history_anchor(&rows, self.scroll.bounds()));
+        let index = anchor.and_then(|(id, _)| rows.iter().position(|row| row.id == id));
+        let range = history_comment_range(rows.len(), index);
+        let truncated = self.history_truncated || range.start > 0 || range.end < rows.len();
+        let next = (range.end == rows.len())
+            .then(|| page.next.clone())
+            .flatten();
+        let items = rows[range]
+            .iter()
+            .map(|row| (*row).clone())
+            .collect::<Vec<_>>();
+        Some(HistoryComments {
+            subject: self.subject()?,
+            reader: self.uid(),
+            sort: self.sort,
+            expanded: items
+                .iter()
+                .filter(|row| self.expanded.contains(&row.id))
+                .map(|row| row.id)
+                .collect(),
+            selected: self
+                .selected
+                .filter(|id| items.iter().any(|row| row.id == *id)),
+            page: Page {
+                items,
+                next,
+                total: page.total,
+            },
+            anchor,
+            truncated,
+        })
     }
 
     fn new(
@@ -202,12 +354,14 @@ impl CommentsView {
         content: Load<Content>,
         anchor: Option<CommentAnchor>,
         scroll: ScrollHandle,
+        history: Option<&HistoryComments>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let keyboard_focus = cx.focus_handle().tab_stop(true);
         let mut view = Self {
             keyboard: KeyboardList::new(&keyboard_focus, window, cx),
+            feed_layout: feed::FeedLayout::default(),
             keyboard_focus,
             player_pane: false,
             api: crate::application(cx),
@@ -223,6 +377,9 @@ impl CommentsView {
             opening: anchor,
             selected: None,
             scroll_to_selected: false,
+            history_anchor: None,
+            history_pending: history.is_some(),
+            history_truncated: false,
             top: ScrollAnchor::for_handle(scroll.clone()),
             selected_anchor: ScrollAnchor::for_handle(scroll.clone()),
             thread_buttons: ThreadButtons {
@@ -250,7 +407,19 @@ impl CommentsView {
             interactions: InteractionPrefs::default(),
         };
         view.load_blocked(cx);
-        view.start(cx);
+        if let Some(history) = history {
+            if view.uid() == history.reader && view.subject() == Some(history.subject) {
+                view.sort = history.sort;
+                view.page = Load::Ready(history.page.clone());
+                view.history_anchor = history.anchor;
+                view.history_truncated = history.truncated;
+                view.selected = history.selected;
+                view.expanded.extend(history.expanded.iter().copied());
+                view.opening = None;
+            }
+        } else {
+            view.start(cx);
+        }
         view
     }
 
@@ -293,11 +462,15 @@ impl CommentsView {
 
     pub fn activate(&mut self, cx: &mut Context<Self>) {
         self.load_blocked(cx);
-        self.sync_reader(cx);
+        let pending = std::mem::take(&mut self.history_pending);
+        if !self.sync_reader(cx) && pending && !matches!(self.page, Load::Ready(_)) {
+            self.start(cx);
+        }
         cx.notify();
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
+        self.history_pending = false;
         if let Some(source) = self.source
             && !matches!(self.content, Load::Ready(_))
         {
@@ -358,6 +531,8 @@ impl CommentsView {
             self.sent = Sent::Idle;
             self.panel = Panel::Comments;
             self.page = Load::Loading;
+            self.history_anchor = None;
+            self.history_truncated = false;
             self.selected = None;
             self.keyboard.reset();
             self.row_notice = None;
@@ -459,6 +634,7 @@ impl CommentsView {
                         current.total = page.total.or(current.total);
                     }
                     (Ok(page), _) => {
+                        view.history_truncated = false;
                         view.page = Load::Ready(page);
                         view.keyboard.request_reveal();
                     }
@@ -973,5 +1149,18 @@ fn guest_visible(
             return Ok(false);
         };
         page = next;
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn cached_comments_keep_the_current_row_and_at_most_fifty_rows() {
+        assert_eq!(history_comment_range(24, None), 0..24);
+        assert_eq!(history_comment_range(110, None), 0..50);
+        assert_eq!(history_comment_range(110, Some(64)), 56..106);
+        assert_eq!(history_comment_range(110, Some(105)), 60..110);
     }
 }

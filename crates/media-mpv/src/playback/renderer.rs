@@ -11,15 +11,17 @@ use std::{
     ffi::{CStr, c_void},
     marker::PhantomData,
     ptr::{self, NonNull},
+    sync::Arc,
 };
 
-use libmpv2::Mpv;
+use libmpv2::{Error as MpvError, Mpv, mpv_error};
 use libmpv2_sys as sys;
 use media_core::playback::{
     BgraImage, Frame, HardwareDecode, SharedFrame, SuperResolution, Target,
 };
 
 use super::software::SoftwareRenderer;
+use super::wake::Wake;
 #[cfg(target_os = "linux")]
 use gpu::GpuRenderer as NativeRenderer;
 #[cfg(target_os = "macos")]
@@ -58,6 +60,10 @@ impl<'mpv> Renderer<'mpv> {
         _super_resolution: SuperResolution,
         _target: Option<&Target>,
     ) -> Result<Self, String> {
+        match mpv.set_property("options/hwdec-threads", 1_i64) {
+            Ok(()) | Err(MpvError::Raw(mpv_error::PropertyNotFound)) => {}
+            Err(error) => return Err(error.to_string()),
+        }
         #[cfg(target_os = "linux")]
         let native = NativeRenderer::new(
             mpv,
@@ -100,6 +106,10 @@ impl<'mpv> Renderer<'mpv> {
     pub fn set_super_resolution(&mut self, _mode: SuperResolution) -> Result<(), String> {
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         if let Output::Gpu(renderer) = &mut self.output {
+            #[cfg(target_os = "macos")]
+            self.mpv
+                .set_property("options/gpu-dumb-mode", macos_render_mode(_mode))
+                .map_err(|error| error.to_string())?;
             return renderer.set_super_resolution(_mode);
         }
         Ok(())
@@ -115,6 +125,14 @@ impl<'mpv> Renderer<'mpv> {
             return renderer.super_resolution();
         }
         SuperResolution::Off
+    }
+
+    pub(super) fn redraw(&mut self) {
+        match &mut self.output {
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            Output::Gpu(renderer) => renderer.redraw(),
+            Output::Software(renderer) => renderer.redraw(),
+        }
     }
 
     pub fn frame(
@@ -148,19 +166,57 @@ impl<'mpv> Renderer<'mpv> {
         Ok(Some(Frame::Pixels(BgraImage::from_bgra(image))))
     }
 
-    pub fn request_redraw(&mut self) {
-        match &mut self.output {
-            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-            Output::Gpu(renderer) => renderer.request_redraw(),
-            Output::Software(renderer) => renderer.request_redraw(),
+    pub(super) fn set_wake(&mut self, wake: Option<Arc<Wake>>) {
+        self.context_mut().set_wake(wake);
+    }
+
+    pub(super) fn trim(&mut self) {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        if let Output::Gpu(renderer) = &mut self.output {
+            renderer.trim();
         }
     }
 
-    pub fn idle(&mut self, trim: bool) -> Result<(), String> {
+    pub(super) fn discard_frame(&mut self) -> Result<(), String> {
+        let context = self.context_mut();
+        if context.has_frame() {
+            context.skip_frame()?;
+        }
+        Ok(())
+    }
+
+    fn context_mut(&mut self) -> &mut RenderContext<'mpv> {
         match &mut self.output {
             #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-            Output::Gpu(renderer) => renderer.idle(trim),
-            Output::Software(renderer) => renderer.idle(),
+            Output::Gpu(renderer) => renderer.context_mut(),
+            Output::Software(renderer) => renderer.context_mut(),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn needs_retry(&self) -> bool {
+        matches!(&self.output, Output::Gpu(renderer) if renderer.needs_retry())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn has_deferred_submission(&self) -> bool {
+        matches!(&self.output, Output::Gpu(renderer) if renderer.has_deferred_submission())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn submission_blocked(&self) -> bool {
+        matches!(&self.output, Output::Gpu(renderer) if renderer.submission_blocked())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn import_failed(&self) -> bool {
+        matches!(&self.output, Output::Gpu(renderer) if renderer.import_failed())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn discard_pending_frame(&mut self) {
+        if let Output::Gpu(renderer) = &mut self.output {
+            renderer.discard_pending_frame();
         }
     }
 
@@ -182,6 +238,14 @@ impl<'mpv> Renderer<'mpv> {
             }
             Output::Software(_) => Err("视频画面不可用".into()),
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn macos_render_mode(super_resolution: SuperResolution) -> &'static str {
+    match super_resolution {
+        SuperResolution::Off => "yes",
+        SuperResolution::Efficiency | SuperResolution::Quality => "auto",
     }
 }
 
@@ -227,6 +291,7 @@ pub(super) fn render_image(
 pub(super) struct RenderContext<'mpv> {
     context: NonNull<sys::mpv_render_context>,
     mpv: PhantomData<&'mpv Mpv>,
+    wake: Option<Arc<Wake>>,
 }
 
 impl<'mpv> RenderContext<'mpv> {
@@ -249,7 +314,17 @@ impl<'mpv> RenderContext<'mpv> {
         Ok(Self {
             context: NonNull::new(context).ok_or("播放器未返回渲染上下文")?,
             mpv: PhantomData,
+            wake: None,
         })
+    }
+
+    fn set_wake(&mut self, wake: Option<Arc<Wake>>) {
+        let callback = wake.as_ref().map(|_| Wake::on_render as _);
+        let context = wake.as_ref().map_or(ptr::null_mut(), Wake::context);
+        unsafe {
+            sys::mpv_render_context_set_update_callback(self.context.as_ptr(), callback, context);
+        }
+        self.wake = wake;
     }
 
     pub(super) fn has_frame(&self) -> bool {
@@ -257,10 +332,7 @@ impl<'mpv> RenderContext<'mpv> {
         flags & u64::from(sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME) != 0
     }
 
-    pub(super) fn discard_frame(&self) -> Result<bool, String> {
-        if !self.has_frame() {
-            return Ok(false);
-        }
+    pub(super) fn skip_frame(&self) -> Result<(), String> {
         let mut skip = 1_i32;
         let mut block = 0_i32;
         self.render(&mut [
@@ -273,8 +345,7 @@ impl<'mpv> RenderContext<'mpv> {
                 ptr::from_mut(&mut block).cast(),
             ),
             end_param(),
-        ])?;
-        Ok(true)
+        ])
     }
 
     pub(super) fn render(&self, params: &mut [sys::mpv_render_param]) -> Result<(), String> {
@@ -284,6 +355,9 @@ impl<'mpv> RenderContext<'mpv> {
 
 impl Drop for RenderContext<'_> {
     fn drop(&mut self) {
+        if self.wake.is_some() {
+            self.set_wake(None);
+        }
         unsafe { sys::mpv_render_context_free(self.context.as_ptr()) };
     }
 }

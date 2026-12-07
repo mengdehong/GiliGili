@@ -18,8 +18,8 @@ use app_core::{
     video::VideoAccount,
 };
 use gpui_kit::{
-    AnyElement, Context, Entity, EventEmitter, PathPromptOptions, ScrollHandle, Subscription, Task,
-    Window,
+    AnyElement, App, Context, Entity, EventEmitter, PathPromptOptions, ScrollHandle, Subscription,
+    Task, Window,
     base::input::{InputEvent, InputState, TextareaState},
     component::WindowExt,
     prelude::*,
@@ -54,6 +54,26 @@ pub(crate) enum DetailOrigin {
     Folder,
     Subscription,
     Member(NonZeroU64),
+}
+
+#[derive(Clone)]
+pub(crate) struct FavoritesVisit {
+    pub location: Location,
+    options: FavoriteOptions,
+}
+
+#[derive(Clone)]
+struct FavoriteOptions {
+    tab: FavoritesTab,
+    follow: FollowStatus,
+    notes: NoteKind,
+    page: u64,
+    last_page: Option<u64>,
+    reverse: bool,
+    order: FavoriteOrder,
+    keyword: String,
+    input: String,
+    revision: u64,
 }
 
 impl Location {
@@ -371,11 +391,45 @@ impl EventEmitter<Event> for FavoritesView {}
 
 impl FavoritesView {
     fn new(location: Location, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let reverse = matches!(
+            location,
+            Location::Detail {
+                id: SubscriptionId::Season(_),
+                ..
+            }
+        );
+        Self::restore(
+            FavoritesVisit {
+                location,
+                options: FavoriteOptions {
+                    tab: FavoritesTab::default(),
+                    follow: FollowStatus::Watching,
+                    notes: NoteKind::Private,
+                    page: 1,
+                    last_page: None,
+                    reverse,
+                    order: FavoriteOrder::Added,
+                    keyword: String::new(),
+                    input: String::new(),
+                    revision: AccountChanges::revision(cx, Purpose::Main),
+                },
+            },
+            window,
+            cx,
+        )
+    }
+
+    fn restore(visit: FavoritesVisit, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let FavoritesVisit { location, options } = visit;
+        let revision = AccountChanges::revision(cx, Purpose::Main);
+        let same_account = revision == options.revision;
         let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(match location {
-                Location::Favorites => "搜索全部视频收藏",
-                _ => "搜索此收藏夹",
-            })
+            InputState::new(window, cx)
+                .placeholder(match location {
+                    Location::Favorites => "搜索全部视频收藏",
+                    _ => "搜索此收藏夹",
+                })
+                .default_value(options.input)
         });
         let input_event = cx.subscribe(&input, |view, _, event, cx| match event {
             InputEvent::PressEnter { .. } => view.search(cx),
@@ -388,30 +442,27 @@ impl FavoritesView {
             }
             _ => {}
         });
-        let reverse = matches!(
-            location,
-            Location::Detail {
-                id: SubscriptionId::Season(_),
-                ..
-            }
-        );
         let mut view = Self {
             location,
-            tab: FavoritesTab::default(),
-            follow: FollowStatus::Watching,
-            notes: NoteKind::Private,
-            page: 1,
-            last_page: None,
-            reverse,
-            order: FavoriteOrder::Added,
-            keyword: String::new(),
+            tab: options.tab,
+            follow: options.follow,
+            notes: options.notes,
+            page: if same_account { options.page } else { 1 },
+            last_page: if same_account {
+                options.last_page
+            } else {
+                None
+            },
+            reverse: options.reverse,
+            order: options.order,
+            keyword: options.keyword,
             input,
             _input_event: input_event,
             folders: Vec::new(),
             selected: Vec::new(),
             selected_notes: BTreeSet::new(),
             uid: None,
-            revision: AccountChanges::revision(cx, Purpose::Main),
+            revision,
             work: None,
             data: Read::Idle,
             panel: None,
@@ -423,6 +474,24 @@ impl FavoritesView {
         };
         view.load(cx);
         view
+    }
+
+    pub(crate) fn visit(&self, cx: &App) -> FavoritesVisit {
+        FavoritesVisit {
+            location: self.location.clone(),
+            options: FavoriteOptions {
+                tab: self.tab,
+                follow: self.follow,
+                notes: self.notes,
+                page: self.page,
+                last_page: self.last_page,
+                reverse: self.reverse,
+                order: self.order,
+                keyword: self.keyword.clone(),
+                input: self.input.read(cx).value().to_string(),
+                revision: self.revision,
+            },
+        }
     }
 
     fn set_layout(
@@ -1132,6 +1201,23 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> (Entity<FavoritesView>, Subscription) {
         let favorites = cx.new(|cx| FavoritesView::new(location, window, cx));
+        Self::subscribe_favorites(favorites, window, cx)
+    }
+
+    pub(crate) fn restore_favorites(
+        visit: FavoritesVisit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<FavoritesView>, Subscription) {
+        let favorites = cx.new(|cx| FavoritesView::restore(visit, window, cx));
+        Self::subscribe_favorites(favorites, window, cx)
+    }
+
+    fn subscribe_favorites(
+        favorites: Entity<FavoritesView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<FavoritesView>, Subscription) {
         let events = cx.subscribe_in(
             &favorites,
             window,

@@ -1,5 +1,3 @@
-mod suspended;
-
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui_kit::{
@@ -11,6 +9,7 @@ use media_core::playback::{
 };
 use smallvec::smallvec;
 
+mod suspended;
 pub(crate) use suspended::{ResumeScope, SuspendedPlayback};
 
 pub(crate) fn update_in_owner_window<T: 'static, R>(
@@ -46,12 +45,35 @@ impl RenderedFrame {
         &self,
         player: Option<&dyn Player>,
     ) -> impl Future<Output = Result<BgraImage, String>> + Send + use<> {
+        self.capture_within(player, None)
+    }
+
+    pub(crate) fn capture_within(
+        &self,
+        player: Option<&dyn Player>,
+        bounds: Option<[u32; 2]>,
+    ) -> impl Future<Output = Result<BgraImage, String>> + Send + use<> {
+        #[cfg(target_os = "macos")]
+        let core_video = self.shared.clone();
+        #[cfg(not(target_os = "macos"))]
         let capture = self
             .shared
             .as_ref()
             .map(|frame| Ok::<_, &str>(player.ok_or("播放器已关闭。")?.capture(frame.clone())));
+        #[cfg(target_os = "macos")]
+        let _ = player;
+        #[cfg(not(target_os = "macos"))]
+        let _ = bounds;
         let image = self.image.clone();
         async move {
+            #[cfg(target_os = "macos")]
+            if let Some(SharedFrame::CoreVideo(frame)) = core_video {
+                return match bounds {
+                    Some(bounds) => frame.capture_within(bounds),
+                    None => frame.capture(),
+                };
+            }
+            #[cfg(not(target_os = "macos"))]
             if let Some(capture) = capture {
                 return capture?.await;
             }
@@ -87,10 +109,38 @@ impl VideoFrame {
             self.clear(Some(window), cx);
             return;
         }
-        if let Some(old) = std::mem::replace(&mut self.current, frame.map(RenderedFrame::new)) {
+        let new = frame.map(RenderedFrame::new);
+        let presented = self.first_paint.is_none()
+            && self
+                .current
+                .as_ref()
+                .zip(new.as_ref())
+                .is_some_and(|(old, new)| cx.present_video_image(&old.image, &new.image, window));
+        self.swap_image(new, window, cx);
+        if !presented {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn replace_for_layout(
+        &mut self,
+        frame: Frame,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.swap_image(Some(RenderedFrame::new(frame)), window, cx);
+        cx.notify();
+    }
+
+    fn swap_image(
+        &mut self,
+        new: Option<RenderedFrame>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(old) = std::mem::replace(&mut self.current, new) {
             cx.drop_image(old.image, Some(window));
         }
-        cx.notify();
     }
 
     pub(crate) fn clear(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {

@@ -1,0 +1,46 @@
+pub use mimalloc::MiMalloc;
+
+pub fn collect() {
+    unsafe { libmimalloc_sys::mi_collect(true) };
+
+    #[cfg(target_os = "macos")]
+    unsafe {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> std::ffi::c_int;
+        }
+        malloc_trim(0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::alloc::{GlobalAlloc, Layout, System, handle_alloc_error};
+
+    use super::{MiMalloc, collect};
+
+    #[test]
+    fn native_and_rust_allocations_use_separate_heaps() {
+        let layout = Layout::new::<u64>();
+        unsafe {
+            let rust = MiMalloc.alloc(layout);
+            let native = System.alloc(layout);
+            if rust.is_null() || native.is_null() {
+                handle_alloc_error(layout);
+            }
+            collect();
+            let rust_is_mimalloc = libmimalloc_sys::mi_is_in_heap_region(rust.cast());
+            let native_is_mimalloc = libmimalloc_sys::mi_is_in_heap_region(native.cast());
+            MiMalloc.dealloc(rust, layout);
+            System.dealloc(native, layout);
+            assert!(rust_is_mimalloc);
+            assert!(!native_is_mimalloc);
+        }
+    }
+}

@@ -1,0 +1,460 @@
+use gpui_kit::{
+    App, Context, Entity, FocusHandle, Window,
+    base::slider::{Slider, SliderIndicator, SliderState, SliderThumb, SliderTrack},
+    div,
+    prelude::*,
+    px, relative, rgb, white,
+};
+use media_core::playback::{ProgressStyle, Status};
+
+use crate::ui::{player::vod, tabular_numbers, theme::player as player_color};
+
+use super::{DetailView, Playback, Progress, timeline::WatchedLayer};
+
+pub(super) const STRIP_INSET: f32 = 12.;
+
+#[derive(Clone, Copy, Default)]
+struct Sample {
+    position: f64,
+    duration: f64,
+    seekable: bool,
+    dragging: bool,
+}
+
+impl Sample {
+    fn fraction(self) -> f32 {
+        if self.duration > 0. {
+            (self.position / self.duration).clamp(0., 1.) as f32
+        } else {
+            0.
+        }
+    }
+}
+
+impl From<(&Status, &Progress)> for Sample {
+    fn from((status, progress): (&Status, &Progress)) -> Self {
+        Self {
+            position: progress.position(status.position),
+            duration: status.duration,
+            seekable: super::seek::can_seek(status),
+            dragging: matches!(progress, Progress::Dragging(_)),
+        }
+    }
+}
+
+pub(super) struct ProgressViews {
+    pub(super) track: Entity<ProgressTrack>,
+    pub(super) time: Entity<ProgressTime>,
+    pub(super) watched: Entity<WatchedLayer>,
+    latest: Sample,
+    visible: bool,
+    accent: u32,
+}
+
+impl ProgressViews {
+    pub(super) fn new(slider: &Entity<SliderState>, focus: &FocusHandle, cx: &mut App) -> Self {
+        Self {
+            track: cx.new(|_| ProgressTrack {
+                slider: slider.clone(),
+                focus: focus.clone(),
+                paint: Paint::default(),
+                accent: player_color::INK,
+                seekable: false,
+                hovered: false,
+            }),
+            time: cx.new(|_| ProgressTime::default()),
+            watched: cx.new(|_| WatchedLayer::default()),
+            latest: Sample::default(),
+            visible: false,
+            accent: player_color::INK,
+        }
+    }
+
+    pub(super) fn set_hovered(&self, hovered: bool, cx: &mut App) {
+        if self.track.read(cx).hovered != hovered {
+            self.track.update(cx, |track, cx| {
+                track.hovered = hovered;
+                cx.notify();
+            });
+        }
+    }
+
+    pub(super) fn set_compact(&self, compact: bool, cx: &mut App) {
+        if self.time.read(cx).compact != compact {
+            self.time.update(cx, |time, cx| {
+                time.compact = compact;
+                cx.notify();
+            });
+        }
+    }
+
+    pub(super) fn sync_watched(&self, detail: &DetailView, window: &Window, cx: &mut App) {
+        if !self.visible {
+            return;
+        }
+        let track = self.track.read(cx);
+        let width = f32::from(track.slider.read(cx).bounds().size.width) * window.scale_factor();
+        let duration = self.latest.duration;
+        let seconds_per_pixel = if width > 0. {
+            duration / f64::from(width)
+        } else {
+            0.
+        };
+        self.watched.update(cx, |layer, cx| {
+            layer.sync(
+                &detail.timeline,
+                detail.watched_ranges(cx),
+                duration,
+                self.accent,
+                seconds_per_pixel,
+                cx,
+            );
+        });
+    }
+
+    fn sync(
+        &mut self,
+        sample: Sample,
+        visible: bool,
+        force: bool,
+        accent: u32,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.latest = sample;
+        let was_visible = std::mem::replace(&mut self.visible, visible);
+        let accent_changed = std::mem::replace(&mut self.accent, accent) != accent;
+        if !was_visible && !visible && !force && !accent_changed {
+            return;
+        }
+        self.refresh(force, window, cx);
+    }
+
+    fn refresh(&self, force: bool, window: &mut Window, cx: &mut App) {
+        let sample = self.latest;
+        let visible = self.visible;
+        let accent = self.accent;
+        self.track.update(cx, |track, cx| {
+            let width =
+                f32::from(track.slider.read(cx).bounds().size.width) * window.scale_factor();
+            let changed = track.paint.update(sample.fraction(), width, visible, force);
+            if track.seekable != sample.seekable || track.accent != accent || changed {
+                track.seekable = sample.seekable;
+                track.accent = accent;
+                cx.notify();
+            }
+            if (visible || force) && !sample.dragging {
+                let fraction = track.paint.fraction;
+                if track.slider.read(cx).percentage().end != fraction {
+                    track
+                        .slider
+                        .update(cx, |slider, cx| slider.set_value(fraction, window, cx));
+                }
+            }
+        });
+        self.time.update(cx, |time, cx| {
+            if (visible || force) && time.label.update(sample) {
+                cx.notify();
+            }
+        });
+    }
+}
+
+#[derive(Default)]
+struct Paint {
+    active: bool,
+    fraction: f32,
+}
+
+impl Paint {
+    fn update(&mut self, fraction: f32, width: f32, active: bool, force: bool) -> bool {
+        let revealed = active && !self.active;
+        self.active = active;
+        let moved = (fraction - self.fraction).abs() * width >= 1.;
+        if (force || revealed || active && moved) && self.fraction != fraction {
+            self.fraction = fraction;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+pub(super) struct ProgressTrack {
+    slider: Entity<SliderState>,
+    focus: FocusHandle,
+    paint: Paint,
+    accent: u32,
+    seekable: bool,
+    hovered: bool,
+}
+
+impl Render for ProgressTrack {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let accent = rgb(self.accent);
+        let disabled = !self.seekable;
+        let percent = self.slider.read(cx).percentage().end.clamp(0., 1.);
+        let focused = self.focus.is_focused(window);
+        let thumb_outline = 1.5;
+        let thumb_diameter = if self.hovered { 11. } else { 8. };
+        let thumb_size = thumb_diameter + 2. * thumb_outline;
+        Slider::new(&self.slider)
+            .accessibility_label("播放进度")
+            .track_focus(&self.focus.clone().tab_stop(!disabled || focused))
+            .disabled(disabled)
+            .h(px(vod::TIMELINE_HEIGHT))
+            .w_full()
+            .child(
+                SliderTrack::new(&self.slider)
+                    .disabled(disabled)
+                    .relative()
+                    .size_full()
+                    .child(
+                        SliderIndicator::new(&self.slider)
+                            .absolute()
+                            .top(px(vod::RAIL_TOP))
+                            .w_full()
+                            .h(px(vod::RAIL_HEIGHT))
+                            .rounded(px(vod::RAIL_HEIGHT / 2.))
+                            .bg(rgb(player_color::TRACK))
+                            .child(
+                                div()
+                                    .w(relative(percent))
+                                    .h_full()
+                                    .rounded(px(vod::RAIL_HEIGHT / 2.))
+                                    .bg(accent),
+                            )
+                            .when(!disabled, |track| {
+                                track.child(
+                                    SliderThumb::new(&self.slider)
+                                        .absolute()
+                                        .left(relative(percent))
+                                        .top(px((vod::RAIL_HEIGHT - thumb_size) / 2.))
+                                        .ml(px(-thumb_size / 2.))
+                                        .size(px(thumb_size))
+                                        .rounded_full()
+                                        .bg(rgb(player_color::STRIP))
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .inset(px(thumb_outline))
+                                                .rounded_full()
+                                                .bg(accent),
+                                        )
+                                        .when(focused, |thumb| {
+                                            thumb.child(
+                                                div()
+                                                    .absolute()
+                                                    .inset(px(-3.))
+                                                    .rounded_full()
+                                                    .border_1()
+                                                    .border_color(rgb(player_color::INK)),
+                                            )
+                                        }),
+                                )
+                            }),
+                    ),
+            )
+    }
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct TimeLabel {
+    position: u64,
+    duration: u64,
+}
+
+impl TimeLabel {
+    fn update(&mut self, sample: Sample) -> bool {
+        let current = Self {
+            position: sample.position as u64,
+            duration: sample.duration as u64,
+        };
+        if *self == current {
+            return false;
+        }
+        *self = current;
+        true
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ProgressTime {
+    label: TimeLabel,
+    compact: bool,
+}
+
+impl Render for ProgressTime {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let hours = self.label.duration >= 3600;
+        let position = display_time(self.label.position, hours);
+        let duration = display_time(self.label.duration, hours);
+        div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .text_size(px(11.))
+            .font_features(tabular_numbers())
+            .line_height(px(16.))
+            .whitespace_nowrap()
+            .child(div().text_color(white().opacity(0.92)).child(position))
+            .when(!self.compact, |time| {
+                time.child(div().text_color(white().opacity(0.30)).child("/"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(white().opacity(0.55))
+                            .child(duration),
+                    )
+            })
+    }
+}
+
+fn display_time(seconds: u64, hours: bool) -> String {
+    if hours {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    } else {
+        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+pub(super) struct ProgressMeter {
+    paint: Paint,
+    style: ProgressStyle,
+}
+
+impl Default for ProgressMeter {
+    fn default() -> Self {
+        Self {
+            paint: Paint::default(),
+            style: ProgressStyle::Hidden,
+        }
+    }
+}
+
+impl Render for ProgressMeter {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let height = if self.style == ProgressStyle::Thin {
+            2.
+        } else {
+            4.
+        };
+        div()
+            .w_full()
+            .h(px(height))
+            .bg(rgb(player_color::TRACK))
+            .child(
+                div()
+                    .h_full()
+                    .w(relative(self.paint.fraction))
+                    .bg(rgb(player_color::INK)),
+            )
+    }
+}
+
+impl DetailView {
+    pub(super) fn sync_progress(&self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.surface != super::PlaybackSurface::Page
+            || self.player_window.shows_placeholder()
+            || !window.visibility().is_visible()
+        {
+            return;
+        }
+        let sample = match &self.playback {
+            Playback::Active {
+                status, progress, ..
+            } => Sample::from((status, progress)),
+            _ => Sample::default(),
+        };
+        let force = force
+            || !matches!(&self.playback, Playback::Active { status, progress: Progress::Following, .. } if status.phase == super::Phase::Playing);
+        let scale = window.scale_factor();
+        let accent = self.palette.player().accent;
+        if self.is_player_fullscreen(window) {
+            let width = f32::from(window.viewport_size().width);
+            let bars = self.fullscreen_controls_shown(window, cx);
+            let style = self.options.progress_style;
+            let meter = !bars && style != ProgressStyle::Hidden && sample.duration > 0.;
+            self.fullscreen_controls.update(cx, |controls, cx| {
+                controls
+                    .progress
+                    .sync(sample, bars, bars && force, accent, window, cx);
+                controls.progress.sync_watched(self, window, cx);
+            });
+            self.progress_meter.update(cx, |meter_view, cx| {
+                let moved = meter_view.paint.update(
+                    sample.fraction(),
+                    width * scale,
+                    meter,
+                    meter && force,
+                );
+                if moved || meter_view.style != style {
+                    meter_view.style = style;
+                    cx.notify();
+                }
+            });
+        } else {
+            let visible = !matches!(&self.playback, Playback::Active { status, .. } if status.phase == super::Phase::Playing)
+                || sample.dragging
+                || window.is_window_active() && self.inline_player_hovered
+                || self.progress_focus.is_focused(window)
+                || window.last_input_was_keyboard() && self.focus.contains_focused(window, cx)
+                || self.control_menu.active().is_some()
+                || self.tools.panel_open();
+            self.inline_controls.update(cx, |controls, cx| {
+                controls
+                    .progress
+                    .sync(sample, visible, force, accent, window, cx);
+                controls.progress.sync_watched(self, window, cx);
+                if std::mem::replace(&mut controls.visible, visible) != visible {
+                    cx.notify();
+                }
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Paint, Sample, TimeLabel};
+
+    #[test]
+    fn hidden_progress_keeps_its_visual_position_until_revealed() {
+        let mut paint = Paint::default();
+        assert!(paint.update(0.25, 128., true, false));
+        assert!(!paint.update(0.5, 128., false, false));
+        assert_eq!(paint.fraction, 0.25);
+        assert!(paint.update(0.5, 128., true, false));
+        assert_eq!(paint.fraction, 0.5);
+    }
+
+    #[test]
+    fn routine_motion_repaints_after_one_physical_pixel() {
+        let mut paint = Paint::default();
+        assert!(paint.update(0.5, 128., true, false));
+        assert!(!paint.update(0.5 + 1. / 256., 128., true, false));
+        assert!(paint.update(0.5 + 1. / 128., 128., true, false));
+    }
+
+    #[test]
+    fn routine_time_updates_only_when_the_displayed_second_changes() {
+        let mut time = TimeLabel::default();
+        let mut sample = Sample {
+            position: 42.1,
+            duration: 100.,
+            ..Sample::default()
+        };
+        assert!(time.update(sample));
+        sample.position = 42.9;
+        assert!(!time.update(sample));
+        sample.position = 43.;
+        assert!(time.update(sample));
+    }
+}

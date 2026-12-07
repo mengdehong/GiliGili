@@ -1,7 +1,7 @@
 pub(crate) mod export;
 
 use std::{
-    num::NonZeroU32,
+    num::{NonZeroU16, NonZeroU32},
     ops::Range,
     sync::{Arc, LazyLock},
 };
@@ -22,9 +22,10 @@ use gpui_kit::{
     prelude::*,
     px, rgb,
 };
+use image::{DynamicImage, imageops::FilterType};
 use smallvec::smallvec;
 
-use app_core::RequestError;
+use app_core::{CoverSize, RequestError};
 
 mod auth_gate;
 pub(crate) mod browse;
@@ -43,10 +44,12 @@ pub(crate) mod split;
 pub(crate) mod theme;
 pub(crate) mod tick_slider;
 pub(crate) use auth_gate::AuthGateEmptyState;
-pub(crate) use feed_cover::{begin_feed_cover_frame, feed_cover};
+pub(crate) use feed_cover::{
+    FeedCoverFrame, begin_feed_cover_frame, feed_cover, release_home_covers,
+};
+use image_cache::{ImageCache, ImageKey, PageImage};
+pub(crate) use image_cache::{begin_image_cache_frame, release_visit_images};
 pub use theme::Palette;
-
-use image_cache::{ImageAsset, ImageCache};
 
 pub(crate) const INLINE_OBJECT: char = '\u{fffc}';
 
@@ -298,21 +301,42 @@ pub(crate) fn append_loading(cx: &App) -> Div {
 struct CoverImage;
 
 #[derive(Clone, Hash, PartialEq, Eq)]
-enum CoverSource {
-    Thumbnail(String),
-    Original(String),
+pub(crate) struct CoverSource {
+    url: Arc<str>,
+    variant: CoverVariant,
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum CoverVariant {
+    Thumbnail,
+    RelatedTile(CoverSize),
+    CommentAvatar(CoverSize),
+    Original,
+}
+
+impl CoverVariant {
+    fn source(self, url: &str) -> CoverSource {
+        CoverSource {
+            url: url.into(),
+            variant: self,
+        }
+    }
+}
+
+impl PageImage for CoverImage {
+    fn key(source: &CoverSource) -> ImageKey {
+        ImageKey::Cover(source.clone())
+    }
+
+    fn image(output: &Option<Arc<RenderImage>>) -> Option<&Arc<RenderImage>> {
+        output.as_ref()
+    }
 }
 
 pub(crate) fn clear_cover_assets(window: &mut Window, cx: &mut App) {
     feed_cover::clear(window, cx);
-    ImageCache::<CoverImage>::clear(window, cx);
-    crate::comments::clear_picture_cache(window, cx);
+    ImageCache::clear(window, cx);
     cx.refresh_windows();
-}
-
-pub(crate) fn trim_page_images(cx: &mut App) {
-    ImageCache::<CoverImage>::schedule_trim(cx);
-    crate::comments::trim_picture_cache(cx);
 }
 
 impl Asset for CoverImage {
@@ -325,23 +349,49 @@ impl Asset for CoverImage {
     ) -> impl Future<Output = Self::Output> + Send + 'static {
         let app = crate::application(cx);
         async move {
-            let bytes = match source {
-                CoverSource::Thumbnail(url) => app.catalog().cover(&url),
-                CoverSource::Original(url) => app.catalog().original_cover(&url),
-            }
-            .ok()?;
-            Some(render_cover(image::load_from_memory(&bytes).ok()?))
+            let catalog = app.catalog();
+            let decode =
+                |result: Result<Vec<u8>, RequestError>| image::load_from_memory(&result.ok()?).ok();
+            let picture = match source.variant {
+                CoverVariant::Thumbnail => decode(catalog.cover(&source.url)),
+                CoverVariant::RelatedTile(size) => decode(catalog.sized_cover(&source.url, size))
+                    .map(|picture| fit_cover(picture, size)),
+                CoverVariant::CommentAvatar(size) => decode(catalog.sized_cover(&source.url, size))
+                    .or_else(|| decode(catalog.original_cover(&source.url)))
+                    .map(|picture| fit_cover(picture, size)),
+                CoverVariant::Original => decode(catalog.original_cover(&source.url)),
+            }?;
+            Some(render_cover(picture))
         }
     }
 }
 
-impl ImageAsset for CoverImage {
-    fn image(output: &Self::Output) -> Option<&Arc<RenderImage>> {
-        output.as_ref()
+fn fit_cover(picture: DynamicImage, size: CoverSize) -> DynamicImage {
+    let (width, height) = (picture.width(), picture.height());
+    let target_width = u32::from(size.width.get());
+    let target_height = u32::from(size.height.get());
+    if width <= target_width && height <= target_height {
+        return picture;
+    }
+    let scale = (f64::from(target_width) / f64::from(width))
+        .max(f64::from(target_height) / f64::from(height))
+        .min(1.);
+    let crop_width = ((f64::from(target_width) / scale).round() as u32).min(width);
+    let crop_height = ((f64::from(target_height) / scale).round() as u32).min(height);
+    let crop = picture.crop_imm(
+        (width - crop_width) / 2,
+        (height - crop_height) / 2,
+        crop_width,
+        crop_height,
+    );
+    if scale < 1. {
+        crop.resize_exact(target_width, target_height, FilterType::Triangle)
+    } else {
+        crop
     }
 }
 
-fn render_cover(picture: image::DynamicImage) -> Arc<RenderImage> {
+pub(crate) fn render_cover(picture: DynamicImage) -> Arc<RenderImage> {
     let mut picture = picture.into_rgba8();
     for pixel in picture.pixels_mut() {
         pixel.0.swap(0, 2);
@@ -369,9 +419,47 @@ impl RenderOnce for CoverOutline {
 }
 
 pub(crate) fn video_cover(url: Option<&String>) -> Div {
-    cover(url, ObjectFit::Cover)
-        .relative()
-        .child(CoverOutline(COVER_RADIUS))
+    outline_cover(cover(url, ObjectFit::Cover))
+}
+
+pub(crate) fn finished_recommendation_cover(url: Option<&String>) -> Div {
+    outline_cover(cover_with_related_preview(url, CoverVariant::Thumbnail))
+}
+
+pub(crate) fn warm_finished_recommendation_cover(url: &str, cx: &mut App) {
+    let source = CoverVariant::Thumbnail.source(url);
+    ImageCache::warm::<CoverImage>(&source, cx);
+}
+
+pub(crate) fn related_cover(url: Option<&String>, window: &Window) -> Div {
+    let width = px(96.);
+    let height = px(54.);
+    let size = cover_size(width, height, window.scale_factor());
+    div()
+        .w(width)
+        .h(height)
+        .flex_none()
+        .rounded_md()
+        .overflow_hidden()
+        .child(outline_cover(cover_image(
+            url.map(|url| CoverVariant::RelatedTile(size).source(url)),
+            ObjectFit::Cover,
+            COVER_RADIUS,
+        )))
+}
+
+pub(crate) fn cover_size(width: Pixels, height: Pixels, scale: f32) -> CoverSize {
+    let physical = |value: Pixels| {
+        NonZeroU16::new((f32::from(value) * scale).ceil() as u16).unwrap_or(NonZeroU16::MIN)
+    };
+    CoverSize {
+        width: physical(width),
+        height: physical(height),
+    }
+}
+
+fn outline_cover(cover: Div) -> Div {
+    cover.relative().child(CoverOutline(COVER_RADIUS))
 }
 
 pub fn cover(url: Option<&String>, fit: ObjectFit) -> Div {
@@ -379,7 +467,25 @@ pub fn cover(url: Option<&String>, fit: ObjectFit) -> Div {
 }
 
 pub(crate) fn cover_with_radius(url: Option<&String>, fit: ObjectFit, radius: Pixels) -> Div {
-    cover_image(url.cloned().map(CoverSource::Thumbnail), fit, radius)
+    cover_image(
+        url.map(|url| CoverVariant::Thumbnail.source(url)),
+        fit,
+        radius,
+    )
+}
+
+pub(crate) fn player_cover(url: Option<&String>) -> Div {
+    cover_with_related_preview(url, CoverVariant::Thumbnail)
+}
+
+fn cover_with_related_preview(url: Option<&String>, variant: CoverVariant) -> Div {
+    Cover {
+        source: url.map(|url| variant.source(url)),
+        fit: ObjectFit::Cover,
+        radius: COVER_RADIUS,
+        reuse_related: true,
+    }
+    .container()
 }
 
 pub(crate) fn load_original_image(
@@ -387,17 +493,25 @@ pub(crate) fn load_original_image(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
-    let source = CoverSource::Original(url.to_owned());
-    ImageCache::<CoverImage>::load(&source, window, cx).flatten()
+    ImageCache::use_image::<CoverImage>(&CoverVariant::Original.source(url), window, cx).flatten()
 }
 
 pub(crate) fn original_image(url: &str, fit: ObjectFit) -> Div {
-    cover_image(Some(CoverSource::Original(url.to_owned())), fit, px(0.))
+    cover_image(Some(CoverVariant::Original.source(url)), fit, px(0.))
 }
 
 pub(crate) fn avatar(url: Option<&String>) -> Div {
     cover_image(
-        url.cloned().map(CoverSource::Thumbnail),
+        url.map(|url| CoverVariant::Thumbnail.source(url)),
+        ObjectFit::Cover,
+        px(64.),
+    )
+}
+
+pub(crate) fn comment_avatar(url: Option<&String>, diameter: Pixels, window: &Window) -> Div {
+    let size = cover_size(diameter, diameter, window.scale_factor());
+    cover_image(
+        url.map(|url| CoverVariant::CommentAvatar(size).source(url)),
         ObjectFit::Cover,
         px(64.),
     )
@@ -405,18 +519,20 @@ pub(crate) fn avatar(url: Option<&String>) -> Div {
 
 pub(crate) fn original_avatar(url: Option<&String>) -> Div {
     cover_image(
-        url.cloned().map(CoverSource::Original),
+        url.map(|url| CoverVariant::Original.source(url)),
         ObjectFit::Contain,
         px(64.),
     )
 }
 
 fn cover_image(source: Option<CoverSource>, fit: ObjectFit, radius: gpui_kit::Pixels) -> Div {
-    div().size_full().overflow_hidden().child(Cover {
+    Cover {
         source,
         fit,
         radius,
-    })
+        reuse_related: false,
+    }
+    .container()
 }
 
 #[derive(IntoElement)]
@@ -424,6 +540,13 @@ struct Cover {
     source: Option<CoverSource>,
     fit: ObjectFit,
     radius: gpui_kit::Pixels,
+    reuse_related: bool,
+}
+
+impl Cover {
+    fn container(self) -> Div {
+        div().size_full().overflow_hidden().child(self)
+    }
 }
 
 impl RenderOnce for Cover {
@@ -434,8 +557,15 @@ impl RenderOnce for Cover {
             .rounded(self.radius)
             .children(self.source.map(move |source| {
                 img(ImageSource::Custom(Arc::new(move |window, cx| {
-                    ImageCache::<CoverImage>::load(&source, window, cx)
+                    ImageCache::use_image::<CoverImage>(&source, window, cx)
                         .flatten()
+                        .or_else(|| {
+                            if self.reuse_related {
+                                ImageCache::related_preview(&source, window, cx)
+                            } else {
+                                None
+                            }
+                        })
                         .map(Ok)
                 })))
                 .size_full()
@@ -629,4 +759,23 @@ pub(crate) fn after_next_draw(
     callback: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
     window.on_next_frame(move |window, _| window.on_next_frame(callback));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comment_avatar_decode_bounds_follow_display_scale() {
+        let root = cover_size(px(32.), px(32.), 2.);
+        assert_eq!((root.width.get(), root.height.get()), (64, 64));
+        let reply = cover_size(px(24.), px(24.), 2.);
+        assert_eq!((reply.width.get(), reply.height.get()), (48, 48));
+        let fractional = cover_size(px(24.), px(24.), 1.3);
+        assert_eq!((fractional.width.get(), fractional.height.get()), (32, 32));
+
+        let image = fit_cover(DynamicImage::new_rgba8(512, 512), root);
+        assert_eq!((image.width(), image.height()), (64, 64));
+        assert_eq!(19 * image.as_bytes().len(), 311_296);
+    }
 }

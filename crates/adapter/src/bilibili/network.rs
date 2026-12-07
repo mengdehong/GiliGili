@@ -1,3 +1,5 @@
+mod dns;
+
 pub(crate) use app_core::network::*;
 use std::{
     collections::HashMap,
@@ -185,7 +187,8 @@ impl Transport {
                 .timeout(REQUEST_TIMEOUT)
                 .redirect(redirect)
                 .referer(false)
-                .retry(reqwest::retry::never());
+                .retry(reqwest::retry::never())
+                .dns_resolver(Arc::new(dns::BilibiliDns::new(prefs.proxy.is_none())));
             if !http2 {
                 builder = builder.http1_only();
             }

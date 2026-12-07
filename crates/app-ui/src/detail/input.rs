@@ -439,7 +439,7 @@ impl DetailView {
             let position =
                 (index as f64 / crate::shortcuts::PERCENT_KEYS.len() as f64) * status.duration;
             self.seek_to(position);
-            self.sync_progress_slider(window, cx);
+            self.sync_progress(true, window, cx);
             cx.notify();
         }
         true
@@ -498,7 +498,7 @@ impl DetailView {
             ScrollDispatch::Action(ScrollAction::Seek(seconds)) if !self.interaction_waiting() => {
                 let previous = self.playback_scroll.seek_origin.take();
                 if let Some(jump) = self.seek_relative(seconds, cx) {
-                    self.sync_progress_slider(window, cx);
+                    self.sync_progress(true, window, cx);
                     if !self.player_window.in_pip() {
                         let hint = self
                             .playback_scroll
@@ -692,7 +692,7 @@ impl DetailView {
             comments.update(cx, |comments, cx| comments.refresh(cx));
         }
         match &self.playback {
-            Playback::Active { .. } | Playback::Resolving => self.reload_video(window, cx),
+            Playback::Active { .. } | Playback::Resolving(_) => self.reload_video(window, cx),
             Playback::Failed { error, .. } if error.can_retry() => self.play(window, cx),
             Playback::Idle | Playback::Failed { .. } => {}
         }

@@ -222,11 +222,15 @@ impl<'mpv> GpuRenderer<'mpv> {
         self.super_resolution.effective()
     }
 
-    pub(super) fn request_redraw(&mut self) {
-        self.redraw |= self.layout.is_some();
+    pub(super) fn redraw(&mut self) {
+        self.redraw = true;
     }
 
-    pub(super) fn idle(&mut self, trim: bool) -> Result<(), String> {
+    pub(super) fn context_mut(&mut self) -> &mut RenderContext<'mpv> {
+        &mut self.context
+    }
+
+    pub(super) fn trim(&mut self) {
         match &mut self.output {
             Output::Shared(pool) => pool.slots.retain(Slot::is_leased),
             Output::Pixels {
@@ -234,13 +238,9 @@ impl<'mpv> GpuRenderer<'mpv> {
                 retired,
             } => {
                 retired.retain(Slot::is_leased);
-                if trim {
-                    framebuffer.trim();
-                }
+                framebuffer.trim();
             }
         }
-        self.redraw |= self.context.discard_frame()?;
-        Ok(())
     }
 
     pub(super) fn frame(
@@ -279,7 +279,7 @@ impl<'mpv> GpuRenderer<'mpv> {
                     }
                     Ok(None) => {
                         if has_frame {
-                            skip(&self.context)?;
+                            self.context.skip_frame()?;
                             self.redraw = true;
                         }
                         return Ok(None);
@@ -340,22 +340,6 @@ fn draw(
         param(
             sys::mpv_render_param_type_MPV_RENDER_PARAM_OPENGL_FBO,
             ptr::from_mut(&mut fbo).cast(),
-        ),
-        param(
-            sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
-            ptr::from_mut(&mut block).cast(),
-        ),
-        end_param(),
-    ])
-}
-
-fn skip(context: &RenderContext<'_>) -> Result<(), String> {
-    let mut skip = 1_i32;
-    let mut block = 0_i32;
-    context.render(&mut [
-        param(
-            sys::mpv_render_param_type_MPV_RENDER_PARAM_SKIP_RENDERING,
-            ptr::from_mut(&mut skip).cast(),
         ),
         param(
             sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,

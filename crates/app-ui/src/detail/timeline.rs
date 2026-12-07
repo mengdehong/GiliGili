@@ -4,16 +4,14 @@ use std::{io::Cursor, num::NonZeroU64, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     Bounds, Context, Corners, DispatchPhase, Div, HitboxBehavior, IntoElement, MouseExitEvent,
-    MouseMoveEvent, Pixels, RenderImage, Window,
-    base::slider::{Slider, SliderIndicator, SliderThumb, SliderTrack},
-    canvas,
+    MouseMoveEvent, Pixels, RenderImage, Window, canvas,
     component::{
         button::Button,
         menu::{DropdownMenu, PopupMenuItem},
     },
     div, fill, point,
     prelude::*,
-    px, relative, rgb, size,
+    px, rgb, size,
 };
 use image::{ImageReader, Limits, imageops::FilterType};
 use smallvec::smallvec;
@@ -23,11 +21,12 @@ use app_core::{
     Application,
     links::Bvid,
     segments::Behavior,
-    timeline::{Chapter, Heatmap, SpriteFrame, SpriteGrid, Storyboard},
+    timeline::{Chapter, Heatmap, SpriteFrame, SpriteGrid, Storyboard, TimeRange},
 };
 
 use media_core::playback::Status;
 
+use super::progress::ProgressViews;
 use heat::HeatLayer;
 
 use crate::ui::{player::vod, theme::player as color};
@@ -42,6 +41,95 @@ pub(super) struct Timeline {
     preview: Option<Preview>,
     hover: Option<Hover>,
     requests: Vec<gpui_kit::Task<()>>,
+}
+
+#[derive(Default)]
+pub(super) struct WatchedLayer {
+    duration: f64,
+    wave: Option<Rc<HeatLayer>>,
+    ranges: Rc<[TimeRange]>,
+    accent: u32,
+}
+
+impl WatchedLayer {
+    pub(super) fn sync(
+        &mut self,
+        timeline: &Timeline,
+        ranges: &[TimeRange],
+        duration: f64,
+        accent: u32,
+        seconds_per_pixel: f64,
+        cx: &mut Context<Self>,
+    ) {
+        let same_wave = match (&self.wave, &timeline.heat) {
+            (Some(current), Some(next)) => Rc::ptr_eq(current, next),
+            (None, None) => true,
+            _ => false,
+        };
+        if same_wave
+            && self.duration == duration
+            && self.accent == accent
+            && !ranges_moved(&self.ranges, ranges, seconds_per_pixel)
+        {
+            return;
+        }
+        self.duration = duration;
+        self.wave = timeline.heat.clone();
+        if self.ranges.as_ref() != ranges {
+            self.ranges = Rc::from(ranges);
+        }
+        self.accent = accent;
+        cx.notify();
+    }
+}
+
+impl Render for WatchedLayer {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let duration = self.duration;
+        div()
+            .absolute()
+            .w_full()
+            .when(duration.is_finite() && duration > 0., |layer| {
+                let wave = self.wave.clone();
+                let ranges = self.ranges.clone();
+                let accent = rgb(self.accent);
+                let (top, height) = if wave.is_some() {
+                    (vod::WAVE_TOP, vod::WAVE_HEIGHT)
+                } else {
+                    (vod::WATCHED_TOP, vod::WATCHED_HEIGHT)
+                };
+                layer.top(px(top)).h(px(height)).child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, (), window, _| match &wave {
+                            Some(wave) => wave.paint(bounds, duration, &ranges, accent, window),
+                            None => heat::paint_flat(bounds, duration, &ranges, accent, window),
+                        },
+                    )
+                    .size_full(),
+                )
+            })
+    }
+}
+
+fn ranges_moved(previous: &[TimeRange], next: &[TimeRange], seconds_per_pixel: f64) -> bool {
+    let edge_moved = |a: f64, b: f64| a != b && (a - b).abs() >= seconds_per_pixel;
+    previous.len() != next.len()
+        || previous
+            .iter()
+            .zip(next)
+            .any(|(a, b)| edge_moved(a.start(), b.start()) || edge_moved(a.end(), b.end()))
+}
+
+#[cfg(test)]
+#[test]
+fn watched_layers_accumulate_changes_until_an_edge_moves_one_pixel() {
+    let previous = [TimeRange::new(10., 20.).unwrap()];
+    let subpixel = [TimeRange::new(10., 20.75).unwrap()];
+    let pixel = [TimeRange::new(10., 21.).unwrap()];
+    assert!(!ranges_moved(&previous, &subpixel, 1.));
+    assert!(ranges_moved(&previous, &pixel, 1.));
+    assert!(ranges_moved(&previous, &[], 1.));
 }
 
 enum Metadata {
@@ -220,97 +308,17 @@ impl DetailView {
         }));
     }
 
-    pub(super) fn timeline(&self, status: &Status, window: &Window, cx: &Context<Self>) -> Div {
+    pub(super) fn timeline(
+        &self,
+        status: &Status,
+        progress: &ProgressViews,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let duration = status.duration;
-        let accent = rgb(self.palette.player().accent);
+        progress.set_hovered(self.timeline.hover.is_some(), cx);
+        progress.sync_watched(self, window, cx);
         let has_duration = duration.is_finite() && duration > 0.;
-        let disabled = !has_duration || !status.seekable;
-        let percent = self.slider.read(cx).percentage().end.clamp(0., 1.);
-        let watched_layer = has_duration.then(|| {
-            let wave = self.timeline.heat.clone();
-            let (top, height) = if wave.is_some() {
-                (vod::WAVE_TOP, vod::WAVE_HEIGHT)
-            } else {
-                (vod::WATCHED_TOP, vod::WATCHED_HEIGHT)
-            };
-            let watched = self.watched_ranges(cx).to_vec();
-            canvas(
-                |_, _, _| {},
-                move |bounds, (), window, _| match wave {
-                    Some(wave) => wave.paint(bounds, duration, &watched, accent, window),
-                    None => heat::paint_flat(bounds, duration, &watched, accent, window),
-                },
-            )
-            .absolute()
-            .top(px(top))
-            .w_full()
-            .h(px(height))
-        });
-        let focused = self.progress_focus.is_focused(window);
-        let thumb_outline = 1.5;
-        let thumb_diameter = if self.timeline.hover.is_some() {
-            11.
-        } else {
-            8.
-        };
-        let thumb_size = thumb_diameter + 2. * thumb_outline;
-        let slider = Slider::new(&self.slider)
-            .accessibility_label("播放进度")
-            .track_focus(&self.progress_focus.clone().tab_stop(!disabled || focused))
-            .disabled(disabled)
-            .h(px(vod::TIMELINE_HEIGHT))
-            .w_full()
-            .child(
-                SliderTrack::new(&self.slider)
-                    .disabled(disabled)
-                    .relative()
-                    .size_full()
-                    .child(
-                        SliderIndicator::new(&self.slider)
-                            .absolute()
-                            .top(px(vod::RAIL_TOP))
-                            .w_full()
-                            .h(px(vod::RAIL_HEIGHT))
-                            .rounded(px(vod::RAIL_HEIGHT / 2.))
-                            .bg(rgb(color::TRACK))
-                            .child(
-                                div()
-                                    .w(relative(percent))
-                                    .h_full()
-                                    .rounded(px(vod::RAIL_HEIGHT / 2.))
-                                    .bg(accent),
-                            )
-                            .when(!disabled, |track| {
-                                track.child(
-                                    SliderThumb::new(&self.slider)
-                                        .absolute()
-                                        .left(relative(percent))
-                                        .top(px((vod::RAIL_HEIGHT - thumb_size) / 2.))
-                                        .ml(px(-thumb_size / 2.))
-                                        .size(px(thumb_size))
-                                        .rounded_full()
-                                        .bg(rgb(color::STRIP))
-                                        .child(
-                                            div()
-                                                .absolute()
-                                                .inset(px(thumb_outline))
-                                                .rounded_full()
-                                                .bg(accent),
-                                        )
-                                        .when(focused, |thumb| {
-                                            thumb.child(
-                                                div()
-                                                    .absolute()
-                                                    .inset(px(-3.))
-                                                    .rounded_full()
-                                                    .border_1()
-                                                    .border_color(rgb(color::INK)),
-                                            )
-                                        }),
-                                )
-                            }),
-                    ),
-            );
         let view = cx.weak_entity();
         let cursor = canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -356,7 +364,7 @@ impl DetailView {
             .flex()
             .flex_col()
             .child(cursor)
-            .children(watched_layer)
+            .child(progress.watched.clone())
             .when(
                 has_duration && (!chapters.is_empty() || !segments.is_empty()),
                 move |bar| {
@@ -409,7 +417,7 @@ impl DetailView {
                     )
                 },
             )
-            .child(slider)
+            .child(progress.track.clone())
             .children(
                 self.control_menu
                     .active()

@@ -1,4 +1,5 @@
 use media_core::playlist::{EndBehavior, Order, Playlist};
+use std::sync::Arc;
 use std::{num::NonZeroU64, time::Duration};
 
 use app_core::{
@@ -45,7 +46,7 @@ pub(crate) enum SeasonEvent {
 }
 
 pub(crate) struct SeasonPlayback {
-    pub(super) work: Season,
+    pub(super) work: Arc<Season>,
     pub(super) section: usize,
     pub(super) shown_section: usize,
     pub(super) queue: Playlist<usize>,
@@ -64,14 +65,24 @@ struct Follow {
 impl SeasonPlayback {
     pub(crate) fn new(work: Season) -> Option<(Self, VideoLink)> {
         let (section, index) = work.selected?;
+        Self::restore(Arc::new(work), section, index, section, Order::Forward)
+    }
+
+    pub(super) fn restore(
+        work: Arc<Season>,
+        section: usize,
+        index: usize,
+        shown_section: usize,
+        order: Order,
+    ) -> Option<(Self, VideoLink)> {
         let episode = work.sections.get(section)?.episodes.get(index)?;
         let link = episode.video_link()?;
-        let queue = Self::queue(&work, section, index, Order::Forward)?;
+        let queue = Self::queue(&work, section, index, order)?;
         Some((
             Self {
                 work,
                 section,
-                shown_section: section,
+                shown_section,
                 queue,
                 scroll: ScrollHandle::new(),
                 follow: Follow::default(),
@@ -119,7 +130,7 @@ impl DetailView {
         let Some(link) = self.source.video_link() else {
             return;
         };
-        self.detail = Load::Ready(ReadyVideo::new(detail, link, cx));
+        self.detail = Load::Ready(ReadyVideo::new(detail, link, self.restart_is_private(), cx));
         self.refresh_options(cx);
         self.refresh_video_relation(cx);
     }
@@ -152,6 +163,8 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.history_pending = false;
+        self.return_playback = None;
         let mut link = self
             .season
             .as_ref()

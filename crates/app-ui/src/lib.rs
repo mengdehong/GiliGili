@@ -53,7 +53,7 @@ use std::{
 use gpui_kit::{
     AnyWindowHandle, Context, DispatchPhase, Entity, ExternalPaths, FocusHandle, Global,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, NavigationDirection, PinchEvent, QuitMode,
-    ScrollEvent, ScrollHandle, Subscription, Task, Window, WindowVisibility, actions,
+    ScrollEvent, ScrollHandle, Subscription, Task, WeakEntity, Window, WindowVisibility, actions,
     base::input::{InputEvent, InputState},
     canvas,
     component::WindowExt,
@@ -89,7 +89,8 @@ use library_view::LibraryView;
 use live_view::LiveView;
 use messages_view::{MessageEvent, MessagesView};
 use navigation::{
-    Destination, History, HomeTab, Library, MessageTab, MineTab, Page, Route, Subpage,
+    ArchivedRoute, CommentsVisit, Destination, History, HomeTab, Library, MessageTab, MineTab,
+    Page, Route, Subpage,
     chrome::Sidebar,
     links::{LinkPlayback, PlaybackLink},
     swipe::{HistorySwipe, SwipeCue},
@@ -376,8 +377,7 @@ struct MainView {
     account_view: Entity<account_view::AccountView>,
     bottom_navigation_focus: FocusHandle,
     history: History,
-    trim_page_images: bool,
-    dynamics_feed: Option<Route>,
+    playback_return: navigation::PlaybackReturn,
     history_swipe: HistorySwipe,
     swipe_cue: Entity<SwipeCue>,
     background_playback: Option<BackgroundPlayback>,
@@ -524,6 +524,8 @@ impl MainView {
         let account_events =
             cx.observe_global_in::<account_view::AccountChanges>(window, |view, window, cx| {
                 SuspendedPlayback::release_for_account_change(cx);
+                navigation::PageSnapshotCache::clear(cx);
+                view.invalidate_quiet_playback(window, cx);
                 view.stop_feed_preview(window, cx);
                 view.home_accounts_changed(cx);
                 view.refresh_blacklist_account(window, cx);
@@ -555,17 +557,15 @@ impl MainView {
                 if let Some(favorites) = view.current_favorites() {
                     favorites.update(cx, |favorites, cx| favorites.refresh_account(cx));
                 }
-                if let Some(Route::Dynamics { view: feed, .. }) = &view.dynamics_feed
-                    && !matches!(view.history.current(), Route::Dynamics { view, .. } if view == feed)
-                {
-                    feed.update(cx, |feed, cx| feed.account_changed(false, cx));
-                }
+                let quiet = view.history_activation_pending(cx);
                 match view.history.current() {
-                    Route::Comments(view) => view.update(cx, |comments, cx| comments.activate(cx)),
-                    Route::Detail { view, .. } => {
+                    Route::Comments { view, .. } => {
+                        view.update(cx, |comments, cx| comments.activate(cx))
+                    }
+                    Route::Detail { view, .. } if !quiet => {
                         view.update(cx, |detail, cx| detail.video_account_changed(window, cx))
                     }
-                    Route::Live { view, .. } => {
+                    Route::Live { view, .. } if !quiet => {
                         view.update(cx, |live, cx| live.accounts_changed(window, cx))
                     }
                     Route::PgcReviews(view) => view.update(cx, |reviews, cx| reviews.activate(cx)),
@@ -585,8 +585,8 @@ impl MainView {
                 }
             });
         let quit = cx.on_app_quit(|view, cx| {
-            view.close_gallery(None, cx);
             SuspendedPlayback::release(cx);
+            view.close_gallery(None, cx);
             view.stop_background_playback(None, cx);
             match view.history.current() {
                 Route::Detail { view, .. } => view.update(cx, |view, cx| view.stop(None, cx)),
@@ -607,12 +607,6 @@ impl MainView {
                 Self::list_route(page, &settings, &account_view, window, cx)
             }
         };
-        let dynamics_feed = match &initial_route {
-            Route::Dynamics { view, .. } if view.read(cx).feed_tab().is_some() => {
-                Some(initial_route.clone())
-            }
-            _ => None,
-        };
         let mut view = Self {
             focus,
             grid_focus: cx.focus_handle().tab_stop(true),
@@ -622,8 +616,7 @@ impl MainView {
             account_view,
             bottom_navigation_focus: cx.focus_handle(),
             history: History::new(initial_route),
-            trim_page_images: false,
-            dynamics_feed,
+            playback_return: navigation::PlaybackReturn::default(),
             history_swipe: HistorySwipe::default(),
             swipe_cue: cx.new(|_| SwipeCue::default()),
             background_playback: None,
@@ -913,11 +906,18 @@ impl MainView {
             _ => None,
         });
         let departure = Departure::to_page(page, self.settings.media.home_mini_player);
-        self.leave_current_for(departure, window, cx);
         let cached = match (page, self.history.current()) {
             (Page::Settings(_), Route::List(Page::Settings(_), state)) => Some(state.clone()),
             _ => self.history.retained_page(page).cloned(),
         };
+        let departure = if matches!((self.history.current(), &cached),
+            (Route::List(_, active), Some(state)) if Rc::ptr_eq(active, state))
+        {
+            Departure::SameView
+        } else {
+            departure
+        };
+        self.leave_current_for(departure, window, cx);
         let route = match cached {
             Some(state) => Route::List(page, state),
             None => Self::list_route(page, &self.settings, &self.account_view, window, cx),
@@ -1095,7 +1095,7 @@ impl MainView {
             return;
         }
         let route = Route::List(Page::Messages(tab), state.clone());
-        self.leave_current(window, cx);
+        self.leave_current_for(Departure::SameView, window, cx);
         self.history.push(route);
         self.show_current(window, cx);
     }
@@ -1108,17 +1108,31 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         self.leave_current(window, cx);
+        self.history
+            .push(Self::article_route(source, anchor, window, cx));
+        self.show_current(window, cx);
+    }
+
+    fn article_route(
+        source: ArticleSource,
+        anchor: Option<CommentAnchor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Route {
         let article = cx.new(|cx| ArticleView::new(source, anchor, cx));
         let events = cx.subscribe_in(&article, window, |view, article, event: &ArticleEvent, window, cx| {
             if !matches!(view.history.current(), Route::Article { view: current, .. } if current == article) {
                 return;
             }
             match event {
-                ArticleEvent::Comments(content, url) => {
+                ArticleEvent::Comments(source, content, url) => {
                     view.leave_current(window, cx);
-                    let comments = cx.new(|cx| CommentsView::page_with_content(content.clone(), url.clone(), window, cx));
-                    article.update(cx, |article, cx| article.track_comments(&comments, cx));
-                    view.history.push(Route::Comments(comments));
+                    let route = Self::comments_route(Rc::new(CommentsVisit {
+                        source: *source,
+                        url: url.clone(),
+                        article: Some(article.downgrade()),
+                    }), Some(content.clone()), window, cx);
+                    view.history.push(route);
                     view.show_current(window, cx);
                 }
                 ArticleEvent::Dynamic(id) => {
@@ -1129,11 +1143,10 @@ impl MainView {
                 }
             }
         });
-        self.history.push(Route::Article {
+        Route::Article {
             view: article,
             _events: Rc::new(events),
-        });
-        self.show_current(window, cx);
+        }
     }
 
     fn open_comments(
@@ -1154,9 +1167,38 @@ impl MainView {
             return;
         }
         self.leave_current(window, cx);
-        let page = cx.new(|cx| CommentsView::page(source, url, window, cx));
-        self.history.push(Route::Comments(page));
+        let route = Self::comments_route(
+            Rc::new(CommentsVisit {
+                source,
+                url,
+                article: None,
+            }),
+            None,
+            window,
+            cx,
+        );
+        self.history.push(route);
         self.show_current(window, cx);
+    }
+
+    fn comments_route(
+        visit: Rc<CommentsVisit>,
+        content: Option<app_core::comments::Content>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Route {
+        let article = visit.article.as_ref().and_then(WeakEntity::upgrade);
+        let content = content.or_else(|| article.as_ref()?.read(cx).comment_content());
+        let view = cx.new(|cx| match content {
+            Some(content) => {
+                CommentsView::page_with_content(content, visit.url.clone(), window, cx)
+            }
+            None => CommentsView::page(visit.source, visit.url.clone(), window, cx),
+        });
+        if let Some(article) = article {
+            article.update(cx, |article, cx| article.track_comments(&view, cx));
+        }
+        Route::Comments { view, visit }
     }
 
     fn open_dynamics(
@@ -1170,14 +1212,13 @@ impl MainView {
             return;
         }
         self.leave_current(window, cx);
-        let route = if matches!(screen, DynamicsScreen::Feed) {
-            self.dynamics_feed
-                .get_or_insert_with(|| Self::dynamics_route(screen, window, cx))
-                .clone()
+        let subpage = if matches!(screen, DynamicsScreen::Feed) {
+            self.history.dynamics_tab()
         } else {
-            Self::dynamics_route(screen, window, cx)
+            None
         };
-        self.history.push(route);
+        self.history
+            .push_at(Self::dynamics_route(screen, window, cx), subpage);
         self.show_current(window, cx);
     }
 
@@ -1290,7 +1331,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.leave_current(window, cx);
+        self.leave_current_for_playback(window, cx);
         let detail = cx.new(|cx| {
             let mut detail = DetailView::new(
                 link,
@@ -1321,7 +1362,7 @@ impl MainView {
             cx.notify();
             return;
         };
-        self.leave_current(window, cx);
+        self.leave_current_for_playback(window, cx);
         let detail = cx.new(|cx| {
             let mut detail = DetailView::season(playback, start, self.timer.clone(), window, cx);
             detail.set_danmaku_preferences(self.settings.danmaku.clone(), None, cx);
@@ -1335,11 +1376,23 @@ impl MainView {
     }
 
     fn open_live(&mut self, room: NonZeroU64, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_current(window, cx);
-        self.stop_background_playback(Some(window), cx);
+        self.leave_current_for_playback(window, cx);
+        let route = self.live_route(room, None, window, cx);
+        self.history.push(route);
+        self.show_current(window, cx);
+    }
+
+    fn live_route(
+        &self,
+        room: NonZeroU64,
+        snapshot: Option<&live_view::LiveSnapshot>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Route {
         let live = cx.new(|cx| {
-            LiveView::new(
+            LiveView::restore_with_snapshot(
                 room,
+                snapshot,
                 self.settings.media.clone(),
                 self.timer.clone(),
                 window,
@@ -1358,11 +1411,10 @@ impl MainView {
                 }
             }
         });
-        self.history.push(Route::Live {
+        Route::Live {
             view: live,
             _volume: Rc::new(volume),
-        });
-        self.show_current(window, cx);
+        }
     }
 
     fn open_local_video(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -1370,7 +1422,7 @@ impl MainView {
             window.push_notification(format!("无法打开本地视频：{error}"), cx);
             return;
         }
-        self.leave_current(window, cx);
+        self.leave_current_for_playback(window, cx);
         let detail = cx.new(|cx| DetailView::local(path, self.timer.clone(), window, cx));
         self.push_detail(detail, window, cx);
     }
@@ -1397,7 +1449,7 @@ impl MainView {
         else {
             return;
         };
-        self.leave_current(window, cx);
+        self.leave_current_for_playback(window, cx);
         let detail = cx.new(|cx| {
             let mut detail = DetailView::offline(playlist, self.timer.clone(), window, cx);
             detail.set_danmaku_preferences(self.settings.danmaku.clone(), None, cx);
@@ -1412,7 +1464,19 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.stop_background_playback(Some(window), cx);
+        let route = self.detail_route(detail, window, cx);
+        self.history.push(route);
+        self.prune_history_snapshots(window, cx);
+        self.enter_playback_history(window, cx);
+        cx.notify();
+    }
+
+    fn detail_route(
+        &mut self,
+        detail: Entity<DetailView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Route {
         detail.update(cx, |detail, cx| {
             detail.set_accounts(self.account_view.clone(), cx);
             detail.set_related_filters(&self.settings.feed.filters);
@@ -1516,7 +1580,16 @@ impl MainView {
                 ),
             }
         });
-        self.history.push(Route::Detail {
+        let presentation = cx.observe_in(&detail, window, |owner, detail, window, cx| {
+            if owner.background_playback.as_ref().is_some_and(|background| {
+                background.is_external()
+                    && matches!(&background.route, Route::Detail { view, .. } if *view == detail)
+            }) && !detail.read(cx).has_external_presentation() {
+                owner.stop_background_playback(Some(window), cx);
+                cx.notify();
+            }
+        });
+        Route::Detail {
             view: detail,
             _subscriptions: Rc::new([
                 search_text,
@@ -1524,13 +1597,19 @@ impl MainView {
                 related,
                 media,
                 season_event,
+                presentation,
             ]),
-        });
-        cx.notify();
+        }
     }
 
     fn leave_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_current_for(Departure::Other, window, cx);
+    }
+
+    fn leave_current_for_playback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        SuspendedPlayback::release(cx);
+        self.leave_current_for(Departure::Playback, window, cx);
+        self.stop_background_playback(Some(window), cx);
     }
 
     fn leave_current_for(
@@ -1539,7 +1618,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.trim_page_images = true;
+        self.playback_return.cancel();
         self.remember_current_subpage(cx);
         self.shortcut_editor.cancel_capture();
         self.settings.scale = cx.global::<CurrentSettings>().0.scale;
@@ -1554,42 +1633,57 @@ impl MainView {
         }
         self.cancel_pending_link(cx);
         self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
-        let route = self.history.current();
-        let background = match route {
+        let visit_id = self.history.current_visit_id();
+        let route = self.history.current().clone();
+        let background = match &route {
             Route::Detail { view, .. } => {
                 if let Some(sample) = view.read(cx).cdn_sample() {
                     self.cdn_settings.sample(sample);
                 }
-                let can_suspend =
-                    departure != Departure::Closing && SuspendedPlayback::can_retain(cx);
+                self.archive_detail(visit_id, view, window, cx);
+                let can_suspend = departure.allows_suspend() && SuspendedPlayback::can_retain(cx);
                 match view.update(cx, |view, cx| {
                     view.deactivate(departure, can_suspend, window, cx)
                 }) {
                     detail::Deactivation::Continued(presentation) => Some(presentation),
                     detail::Deactivation::Suspended => {
-                        SuspendedPlayback::retain(view, window.window_handle(), cx);
+                        SuspendedPlayback::retain(
+                            navigation::VisitKey::new(window, visit_id),
+                            route.clone(),
+                            cx,
+                        );
                         None
                     }
                     detail::Deactivation::Stopped => None,
                 }
             }
             Route::Live { view, .. } => {
+                self.archive_live(visit_id, view, window, cx);
                 view.update(cx, |view, cx| view.deactivate(departure, window, cx))
             }
-            _ => None,
+            Route::Comments { visit, .. } => {
+                self.history
+                    .archive(visit_id, ArchivedRoute::Comments(visit.clone()));
+                None
+            }
+            _ => {
+                if departure != Departure::SameView {
+                    self.history.archive_inactive(&route, cx);
+                }
+                None
+            }
         };
         if let Some(presentation) = background {
-            let route = self.history.current().clone();
             self.stop_background_playback(Some(window), cx);
-            self.background_playback =
-                Some(BackgroundPlayback::new(route, presentation, window, cx));
+            self.background_playback = Some(BackgroundPlayback::new(
+                visit_id,
+                route.clone(),
+                presentation,
+                window,
+                cx,
+            ));
         }
-        if window.is_fullscreen()
-            && matches!(
-                self.history.current(),
-                Route::Detail { .. } | Route::Live { .. }
-            )
-        {
+        if window.is_fullscreen() && route.is_playback() {
             window.toggle_fullscreen();
         }
     }
@@ -1604,15 +1698,33 @@ impl MainView {
         }
     }
 
-    fn stop_background_playback(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    fn stop_background_playback(
+        &mut self,
+        mut window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(playback) = self.background_playback.take() {
             match playback.route {
                 Route::Detail { view, .. } => {
-                    view.update(cx, |view, cx| view.stop_background(window, cx))
+                    if let Some(window) = window.as_deref_mut() {
+                        self.archive_detail(playback.visit_id, &view, window, cx);
+                    }
+                    view.update(cx, |view, cx| view.stop_background(window, cx));
                 }
-                Route::Live { view, .. } => view.update(cx, |view, cx| view.stop(window, cx)),
+                Route::Live { view, .. } => {
+                    if let Some(window) = window.as_deref_mut() {
+                        self.archive_live(playback.visit_id, &view, window, cx);
+                    }
+                    view.update(cx, |view, cx| view.stop(window, cx));
+                }
                 _ => unreachable!(),
             }
+        }
+    }
+
+    fn enter_playback_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history.home_depth().is_some_and(|depth| depth >= 2) {
+            ui::release_home_covers(window, cx);
         }
     }
 
@@ -1660,8 +1772,10 @@ impl MainView {
     pub(crate) fn prepare_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_feed_preview(window, cx);
         self.leave_current_for(Departure::Closing, window, cx);
-        SuspendedPlayback::release_for_window(window.window_handle(), cx);
         self.stop_background_playback(Some(window), cx);
+        let id = window.window_handle().window_id();
+        SuspendedPlayback::release_for_window(id, cx);
+        navigation::PageSnapshotCache::retain_for_window(id, |_| false, cx);
     }
 
     pub(crate) fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1769,16 +1883,18 @@ impl MainView {
         let Some(target) = self.history.route_at_offset(direction) else {
             return;
         };
-        let departure = match target {
-            Route::List(page, _) => Departure::to_page(*page, self.settings.media.home_mini_player),
-            _ => Departure::Other,
+        let departure = if target.is_playback() {
+            Departure::Playback
+        } else if target.same_view(self.history.current()) {
+            Departure::SameView
+        } else if let Some(page) = target.list_page() {
+            Departure::to_page(page, self.settings.media.home_mini_player)
+        } else {
+            Departure::Other
         };
-        if let Route::Detail { view, .. } = target {
-            SuspendedPlayback::returning_to(view, cx);
-        }
         self.leave_current_for(departure, window, cx);
         self.history.travel(direction);
-        self.show_current(window, cx);
+        self.show_current_on_entry(true, window, cx);
     }
 
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1800,7 +1916,9 @@ impl MainView {
                 view.update(cx, |view, cx| view.dismiss_player(window, cx))
             }
             Route::Live { view, .. } => view.update(cx, |view, cx| view.dismiss_player(window, cx)),
-            Route::Comments(view) => view.update(cx, |view, cx| view.dismiss_panel(window, cx)),
+            Route::Comments { view, .. } => {
+                view.update(cx, |view, cx| view.dismiss_panel(window, cx))
+            }
             _ => self
                 .current_favorites()
                 .is_some_and(|view| view.update(cx, FavoritesView::dismiss_panel)),
@@ -1816,25 +1934,100 @@ impl MainView {
     }
 
     fn show_current(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let subpage = self.history.subpage();
-        if let Some(background) = &self.background_playback {
-            match (self.history.current(), &background.route) {
-                (Route::Detail { view, .. }, Route::Detail { view: retained, .. })
-                    if view == retained =>
-                {
-                    self.background_playback = None;
+        self.show_current_on_entry(false, window, cx);
+    }
+
+    fn show_current_on_entry(
+        &mut self,
+        from_history: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prune_history_snapshots(window, cx);
+        let key = navigation::VisitKey::new(window, self.history.current_visit_id());
+        let mut delayed = false;
+        if self.history.current().is_playback() {
+            self.enter_playback_history(window, cx);
+            if self.background_playback.as_ref().is_some_and(|playback| {
+                playback.visit_id == key.id || playback.route.same_player(self.history.current())
+            }) {
+                let playback = self.background_playback.take().unwrap();
+                self.history.replace_current(playback.route);
+            } else {
+                self.stop_background_playback(Some(window), cx);
+            }
+            if let Route::Archived(ArchivedRoute::Detail(_)) = self.history.current() {
+                if let Some(route) = SuspendedPlayback::take(key, cx) {
+                    if let Route::Detail { view, .. } = &route {
+                        let snapshot = navigation::PageSnapshotCache::get(key, cx);
+                        view.update(cx, |view, cx| {
+                            if let Some(navigation::PageSnapshot::Detail(snapshot)) =
+                                snapshot.as_deref()
+                            {
+                                view.seed_history_poster(snapshot);
+                            }
+                            view.resume_suspended(window, cx);
+                        });
+                    }
+                    self.history.replace_current(route);
                 }
-                (Route::Live { view, .. }, Route::Live { view: retained, .. })
-                    if view == retained =>
-                {
-                    self.background_playback = None;
-                }
-                (Route::Detail { .. } | Route::Live { .. }, _) => {
-                    self.stop_background_playback(Some(window), cx);
-                }
-                _ => {}
+            } else {
+                SuspendedPlayback::release(cx);
             }
         }
+        if let Route::Archived(route) = self.history.current().clone() {
+            let snapshot = navigation::PageSnapshotCache::get(key, cx);
+            let route = match route {
+                ArchivedRoute::Detail(visit) => {
+                    let snapshot = match snapshot.as_deref() {
+                        Some(navigation::PageSnapshot::Detail(snapshot)) => Some(snapshot.as_ref()),
+                        _ => None,
+                    };
+                    delayed = from_history;
+                    let detail = cx.new(|cx| {
+                        DetailView::restore_with_snapshot(
+                            &visit,
+                            snapshot,
+                            self.timer.clone(),
+                            window,
+                            cx,
+                        )
+                    });
+                    self.detail_route(detail, window, cx)
+                }
+                ArchivedRoute::Live(room) => {
+                    let snapshot = match snapshot.as_deref() {
+                        Some(navigation::PageSnapshot::Live(snapshot)) => Some(snapshot.as_ref()),
+                        _ => None,
+                    };
+                    delayed = from_history;
+                    self.live_route(room, snapshot, window, cx)
+                }
+                ArchivedRoute::Comments(visit) => Self::comments_route(visit, None, window, cx),
+                ArchivedRoute::Inactive(visit) => {
+                    if let Some(page) = visit.page()
+                        && let Some(home) = self.history.retained_page(page)
+                    {
+                        Route::List(page, home.clone())
+                    } else {
+                        self.restore_inactive((*visit).clone(), window, cx)
+                    }
+                }
+            };
+            self.history.replace_current(route);
+        }
+        if delayed {
+            if let Route::Detail { view, .. } = self.history.current() {
+                let focus = view.read(cx).keyboard_focus().clone();
+                window.focus(&focus, cx);
+            } else {
+                window.focus(&self.focus, cx);
+            }
+            self.schedule_history_activation(window, cx);
+            cx.notify();
+            return;
+        }
+        let subpage = self.history.subpage();
         match self.history.current() {
             Route::List(page, _) => {
                 let page = *page;
@@ -1910,7 +2103,7 @@ impl MainView {
             Route::Live { view, .. } => view.update(cx, |live, cx| {
                 live.activate(self.settings.media.clone(), window, cx)
             }),
-            Route::Comments(comments) => {
+            Route::Comments { view: comments, .. } => {
                 window.focus(&self.focus, cx);
                 comments.update(cx, |comments, cx| comments.activate(cx));
             }
@@ -1943,6 +2136,7 @@ impl MainView {
                 window.focus(&self.focus, cx);
                 view.update(cx, |favorites, cx| favorites.activate(cx));
             }
+            Route::Archived(_) => unreachable!(),
         }
         self.remember_current_subpage(cx);
         cx.notify();
@@ -1951,10 +2145,20 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        ui::begin_feed_cover_frame(window, cx);
-        if std::mem::take(&mut self.trim_page_images) {
-            ui::trim_page_images(cx);
-        }
+        ui::begin_image_cache_frame(window, self.history.current_visit_id(), cx);
+        let feed_cover_frame = match self.history.current() {
+            Route::List(Page::Home(_), _) => ui::FeedCoverFrame::Home,
+            Route::Detail { .. } | Route::Live { .. }
+                if matches!(
+                    self.history.route_at_offset(-1).and_then(Route::list_page),
+                    Some(Page::Home(_))
+                ) =>
+            {
+                ui::FeedCoverFrame::AdjacentToHome
+            }
+            _ => ui::FeedCoverFrame::Other,
+        };
+        ui::begin_feed_cover_frame(window, feed_cover_frame, cx);
         let viewport = f32::from(window.viewport_size().width);
         let (player_fullscreen, theater) = match self.history.current() {
             Route::Detail { view, .. } => {
@@ -2055,7 +2259,7 @@ impl Render for MainView {
                 view.update(cx, |live, cx| live.set_layout(width, height, palette, cx));
                 view.into_any_element()
             }
-            Route::Comments(comments) => {
+            Route::Comments { view: comments, .. } => {
                 comments.update(cx, |comments, cx| {
                     comments.set_layout(
                         width,
@@ -2111,6 +2315,7 @@ impl Render for MainView {
             Route::Favorites { view, .. } => {
                 self.favorites_surface(view, width, palette, window, cx)
             }
+            Route::Archived(_) => unreachable!(),
         };
         let content = match mine {
             Some(layout) => self
@@ -2527,8 +2732,8 @@ pub fn run(
             playback_backend: Arc::new(playback_backend),
         });
         media_session::init(settings.media.window_audio, cx);
-        SuspendedPlayback::init(cx);
         cx.set_global(Incognito::from_settings(&settings));
+        SuspendedPlayback::init(cx);
         let offline_root = downloads::cache_path(settings.offline_cache_path.as_ref(), cx);
         ui::theme::reduce_motion(settings.reduce_motion, cx);
         let window_prefs = settings.window;

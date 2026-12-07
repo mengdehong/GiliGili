@@ -35,7 +35,7 @@ use crate::{
     shortcuts::GridCommand,
     ui::Palette,
 };
-use filters::SearchFilters;
+use filters::{FilterVisit, SearchFilters};
 use hints::BrowseHints;
 
 const PLACEHOLDER: &str = "搜索视频、番剧、UP主...";
@@ -59,6 +59,14 @@ pub(crate) enum OpenContent {
 }
 
 pub(crate) struct SetFiltersOpen(pub(crate) bool);
+
+#[derive(Clone)]
+pub(crate) struct SearchVisit {
+    input: String,
+    category: Category,
+    filters: FilterVisit,
+    results: Option<(String, NonZeroU32, SearchAccount)>,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SearchAccount {
@@ -263,6 +271,41 @@ impl EventEmitter<OpenContent> for SearchView {}
 impl EventEmitter<SetFiltersOpen> for SearchView {}
 
 impl SearchView {
+    pub(crate) fn visit(&self, cx: &App) -> SearchVisit {
+        SearchVisit {
+            input: self.input.read(cx).value().to_string(),
+            category: self.category,
+            filters: self.filters.visit(cx),
+            results: self.results.as_ref().map(|results| {
+                (
+                    results.key.keyword.clone(),
+                    results.key.page,
+                    results.key.account,
+                )
+            }),
+        }
+    }
+
+    pub(crate) fn restore_visit(
+        &mut self,
+        visit: SearchVisit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.category = visit.category;
+        self.filters.restore(visit.filters, window, cx);
+        self.input
+            .update(cx, |input, cx| input.set_value(visit.input, window, cx));
+        if let Some((keyword, page, account)) = visit.results {
+            let page = if account == SearchAccount::current(cx) {
+                page
+            } else {
+                NonZeroU32::MIN
+            };
+            self.load_page(keyword, page, cx);
+        }
+    }
+
     pub(crate) fn new(window: &mut Window, settings: &Settings, cx: &mut Context<Self>) -> Self {
         let (input, browse_hints) = BrowseHints::input(PLACEHOLDER, window, cx);
         let block_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入 UID"));

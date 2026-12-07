@@ -16,8 +16,8 @@ use app_core::{
     messages::ShareCard,
 };
 use gpui_kit::{
-    AppContext, Context, Entity, EventEmitter, Global, ScrollAnchor, ScrollHandle, Subscription,
-    Task, Window,
+    App, AppContext, Context, Entity, EventEmitter, Global, ScrollAnchor, ScrollHandle,
+    Subscription, Task, Window,
     base::input::{InputEvent, InputState},
     component::WindowExt,
 };
@@ -43,7 +43,7 @@ pub enum Screen {
     Feed,
     User(Person),
     Post(DetailTarget),
-    Topics,
+    Topics(String),
     Topic(Topic),
     FoldedTopic { topic: Topic, sort: Option<i32> },
 }
@@ -413,8 +413,12 @@ impl DynamicsView {
                 Body::User(person, Listing::new(Source::User(id)))
             }
             Screen::Post(target) => Body::Post(target, Load::Loading, Discussion::default()),
-            Screen::Topics => {
-                let query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索动态话题…"));
+            Screen::Topics(text) => {
+                let query = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder("搜索动态话题…")
+                        .default_value(text)
+                });
                 cx.subscribe(&query, |view, _, event, cx| match event {
                     InputEvent::Change => view.search_topics(TOPIC_SEARCH_DELAY, cx),
                     InputEvent::PressEnter { .. } => view.search_topics(Duration::ZERO, cx),
@@ -470,9 +474,26 @@ impl DynamicsView {
         }
     }
 
+    pub(crate) fn screen(&self, cx: &App) -> Screen {
+        match &self.body {
+            Body::Feed(_) => Screen::Feed,
+            Body::User(person, _) => Screen::User(person.clone()),
+            Body::Post(target, ..) => Screen::Post(*target),
+            Body::Topics { query, .. } => Screen::Topics(query.read(cx).value().to_string()),
+            Body::Topic { topic, .. } => Screen::Topic(topic.clone()),
+            Body::Folded(topic, listing) => Screen::FoldedTopic {
+                topic: topic.clone(),
+                sort: match listing.source {
+                    Source::FoldedTopic { sort, .. } => sort,
+                    _ => unreachable!(),
+                },
+            },
+        }
+    }
+
     pub fn is_screen(&self, screen: &Screen) -> bool {
         match (&self.body, screen) {
-            (Body::Feed(_), Screen::Feed) | (Body::Topics { .. }, Screen::Topics) => true,
+            (Body::Feed(_), Screen::Feed) | (Body::Topics { .. }, Screen::Topics(_)) => true,
             (Body::Post(target, ..), Screen::Post(next)) => target == next,
             (Body::User(person, _), Screen::User(next)) => person.id == next.id,
             (Body::Topic { topic, .. }, Screen::Topic(next)) => topic.id == next.id,

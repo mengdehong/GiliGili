@@ -37,7 +37,29 @@ struct Prompt {
     waiting: bool,
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) struct PromptPresentation {
+    question: usize,
+    waiting: bool,
+    remaining: Option<u64>,
+}
+
+fn remaining_seconds(deadline: f64, position: f64) -> u64 {
+    (deadline - position).max(0.).ceil() as u64
+}
+
 impl InteractiveState {
+    pub(super) fn presentation(&self, position: f64) -> Option<PromptPresentation> {
+        let prompt = self.current.as_ref()?.prompt.as_ref()?;
+        Some(PromptPresentation {
+            question: prompt.question,
+            waiting: prompt.waiting,
+            remaining: prompt
+                .deadline
+                .map(|deadline| remaining_seconds(deadline, position)),
+        })
+    }
+
     pub(super) fn active_cid(&self) -> Option<NonZeroU64> {
         self.current.as_ref().map(|current| current.cid)
     }
@@ -110,7 +132,7 @@ impl DetailView {
                 .and_then(|start| start.position.time()),
             _ => None,
         };
-        self.playback = Playback::Resolving;
+        self.playback = Playback::Resolving(Start::default());
         window.focus(&self.focus, cx);
         let api = self.api.clone();
         self.interaction.request = Some(cx.spawn_in(window, async move |view, cx| {
@@ -316,7 +338,7 @@ impl DetailView {
         };
         let countdown = match (&self.playback, prompt.deadline) {
             (Playback::Active { status, .. }, Some(deadline)) if current.failure.is_none() => Some(
-                format!("剩余 {} 秒", (deadline - status.position).max(0.).ceil()),
+                format!("剩余 {} 秒", remaining_seconds(deadline, status.position)),
             ),
             _ => None,
         };

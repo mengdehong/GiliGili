@@ -32,6 +32,7 @@ use gpui_kit::{
     prelude::*,
     px, rgb,
 };
+use media_core::playback::{Phase, Status};
 use qrcode::QrCode;
 
 use crate::{
@@ -45,7 +46,7 @@ use super::{
     ActionSite, Change, DetailView, OpenRelated, VideoIdentity, actions::Reaction, button_row,
     fade_in, video_icon,
 };
-use crate::detail::{episodes::SidebarRow, timestamp};
+use crate::detail::{Playback, Progress, episodes::SidebarRow, timestamp};
 
 pub(super) enum Panel {
     Details,
@@ -95,6 +96,8 @@ pub(super) struct Share {
 
 const ACTION_POPOVER_GAP: Pixels = px(6.);
 const FOLDER_SEARCH_THRESHOLD: usize = 6;
+const MAX_FINISHED_RECOMMENDATIONS: usize = 3;
+const FINISHED_RECOMMENDATIONS_WARMUP_SECONDS: f64 = 25.;
 
 impl Share {
     fn new(link: VideoLink) -> Self {
@@ -516,9 +519,42 @@ impl DetailView {
             let _ = view.update(cx, |view, cx| {
                 view.tools.related_request.take();
                 view.tools.related = Some(data.into());
+                view.warm_finished_recommendations(cx);
                 cx.notify();
             });
         }));
+    }
+
+    pub(in crate::detail) fn reset_related_videos(&mut self) {
+        self.tools.related_request = None;
+        self.tools.related = None;
+        self.tools.finished_recommendations_warmed = false;
+    }
+
+    pub(in crate::detail) fn warm_finished_recommendations(&mut self, cx: &mut Context<Self>) {
+        if self.tools.finished_recommendations_warmed || self.season.is_some() {
+            return;
+        }
+        let Playback::Active {
+            status, progress, ..
+        } = &self.playback
+        else {
+            return;
+        };
+        if !near_playback_end(status, progress) {
+            return;
+        }
+        let Some(Load::Ready(cards)) = &self.tools.related else {
+            return;
+        };
+        for url in cards
+            .iter()
+            .take(MAX_FINISHED_RECOMMENDATIONS)
+            .filter_map(|card| card.cover.as_deref())
+        {
+            ui::warm_finished_recommendation_cover(url, cx);
+        }
+        self.tools.finished_recommendations_warmed = true;
     }
 
     pub(in crate::detail) fn related_cards(&self) -> &[VideoCard] {
@@ -558,7 +594,8 @@ impl DetailView {
 
     pub(in crate::detail) fn playback_finished(&self, size: [f32; 2], cx: &Context<Self>) -> Div {
         let [width, height] = size;
-        let count = ((width - 40.) / 180.).floor().clamp(1., 3.) as usize;
+        let count =
+            (((width - 40.) / 180.).floor() as usize).clamp(1, MAX_FINISHED_RECOMMENDATIONS);
         let recommendations = match &self.tools.related {
             Some(Load::Ready(cards)) if !cards.is_empty() && height >= 210. => {
                 let card_width =
@@ -590,7 +627,9 @@ impl DetailView {
                                             .h(px(cover_height))
                                             .rounded_md()
                                             .overflow_hidden()
-                                            .child(ui::video_cover(card.cover.as_ref())),
+                                            .child(ui::finished_recommendation_cover(
+                                                card.cover.as_ref(),
+                                            )),
                                     )
                                     .child(
                                         div()
@@ -636,6 +675,8 @@ impl DetailView {
     ) {
         if let Some(Load::Ready(cards)) = &mut self.tools.related {
             cards.retain(|card| card.owner_id != Some(creator));
+            self.tools.finished_recommendations_warmed = false;
+            self.warm_finished_recommendations(cx);
             cx.notify();
         }
     }
@@ -725,15 +766,7 @@ impl DetailView {
                     .when(selected == Some(index), |row| {
                         row.border_color(accent).bg(accent.opacity(0.12))
                     })
-                    .child(
-                        div()
-                            .w(px(96.))
-                            .h(px(54.))
-                            .flex_none()
-                            .rounded_md()
-                            .overflow_hidden()
-                            .child(ui::video_cover(card.cover.as_ref())),
-                    )
+                    .child(ui::related_cover(card.cover.as_ref(), window))
                     .child(
                         div()
                             .flex()
@@ -1905,6 +1938,29 @@ impl DetailView {
     }
 }
 
+fn near_playback_end(status: &Status, progress: &Progress) -> bool {
+    let duration = status.duration;
+    if !duration.is_finite() || duration <= 0. {
+        return false;
+    }
+    let position = match *progress {
+        Progress::Following
+            if status.confirmed_position.is_some()
+                && matches!(
+                    status.phase,
+                    Phase::Playing | Phase::Paused | Phase::Buffering | Phase::Ended
+                ) =>
+        {
+            status.position
+        }
+        Progress::Dragging(position) | Progress::Seeking { position, .. } => position,
+        Progress::Following => return false,
+    };
+    position.is_finite()
+        && (0. ..=duration).contains(&position)
+        && duration - position <= FINISHED_RECOMMENDATIONS_WARMUP_SECONDS
+}
+
 fn page_choices(
     page: NonZeroU32,
     has_more: bool,
@@ -1920,6 +1976,33 @@ fn page_choices(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recommendation_warmup_requires_known_remaining_time() {
+        let mut status = Status {
+            phase: Phase::Playing,
+            position: 75.,
+            duration: 100.,
+            ..Status::default()
+        };
+        assert!(!near_playback_end(&status, &Progress::Following));
+        status.confirmed_position = Some(Duration::from_secs(75));
+        assert!(near_playback_end(&status, &Progress::Following));
+        status.position = 74.99;
+        assert!(!near_playback_end(&status, &Progress::Following));
+        assert!(near_playback_end(&status, &Progress::Dragging(95.)));
+        assert!(near_playback_end(
+            &status,
+            &Progress::Seeking {
+                position: 100.,
+                revision: 1,
+            },
+        ));
+        assert!(!near_playback_end(&status, &Progress::Dragging(101.)));
+        assert!(!near_playback_end(&status, &Progress::Dragging(f64::NAN)));
+        status.duration = f64::INFINITY;
+        assert!(!near_playback_end(&status, &Progress::Dragging(95.)));
+    }
 
     #[test]
     fn coin_cards_distinguish_quota_from_fractional_balance() {

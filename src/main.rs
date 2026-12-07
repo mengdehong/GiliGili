@@ -3,7 +3,11 @@
 use std::sync::Arc;
 
 use app_core::Application;
+use memory_allocator::MiMalloc;
 use storage::{backup::WebDav, cache::MemoryCache, offline::LocalFiles};
+
+#[global_allocator]
+static ALLOCATOR: MiMalloc = MiMalloc;
 
 fn main() {
     #[cfg(target_os = "macos")]

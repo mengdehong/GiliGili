@@ -1,5 +1,6 @@
 use gpui_kit::{
-    Anchor, Bounds, Context, Div, KeyDownEvent, Pixels, ScrollHandle, SharedString, Window,
+    Anchor, App, Bounds, Context, Div, FocusHandle, KeyDownEvent, Pixels, ScrollHandle,
+    SharedString, WeakEntity, Window,
     base::{ElementExt, actions::Cancel},
     component::{
         Disableable, Icon, Selectable,
@@ -24,19 +25,21 @@ use crate::{
             vod,
             volume::{MENU_WIDTH, VolumeMenu},
         },
-        tabular_numbers,
         theme::player as player_color,
     },
 };
 
-use super::{DetailView, Progress};
+use super::{
+    DetailView, Playback,
+    progress::{ProgressViews, STRIP_INSET},
+};
 
 mod speed;
 mod tools;
 
 pub(super) use speed::SpeedWheel;
 
-const CONTENT_INSET: Pixels = px(12.);
+const CONTENT_INSET: Pixels = px(STRIP_INSET);
 const CONTROL_ROW_INSET: Pixels = px(4.);
 const DANMAKU_POPOVER_WIDTH: Pixels = px(316.);
 const DANMAKU_POPOVER_INSET: Pixels = px(12.);
@@ -155,6 +158,55 @@ impl ControlPanel {
     }
 }
 
+pub(super) struct ControlStrip {
+    owner: WeakEntity<DetailView>,
+    fullscreen: bool,
+    pub(super) width: f32,
+    pub(super) visible: bool,
+    pub(super) progress: ProgressViews,
+}
+
+impl ControlStrip {
+    pub(super) fn new(
+        owner: WeakEntity<DetailView>,
+        fullscreen: bool,
+        slider: &gpui_kit::Entity<gpui_kit::base::slider::SliderState>,
+        focus: &FocusHandle,
+        cx: &mut App,
+    ) -> Self {
+        Self {
+            owner,
+            fullscreen,
+            width: 0.,
+            visible: true,
+            progress: ProgressViews::new(slider, focus, cx),
+        }
+    }
+}
+
+impl Render for ControlStrip {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.owner
+            .update(cx, |detail, cx| {
+                let active = match &detail.playback {
+                    Playback::Active { status, .. } => Some(status),
+                    _ => None,
+                };
+                detail
+                    .controls(
+                        active,
+                        &self.progress,
+                        self.width,
+                        self.fullscreen,
+                        window,
+                        cx,
+                    )
+                    .when(!self.fullscreen && !self.visible, |strip| strip.opacity(0.))
+            })
+            .unwrap_or_else(|_| div())
+    }
+}
+
 impl DetailView {
     pub(super) fn poster_play(&self, hint: Option<String>, cx: &Context<Self>) -> Div {
         let label = hint.as_deref().unwrap_or("播放视频").to_owned();
@@ -214,19 +266,18 @@ impl DetailView {
         !self.media.audio_only && self.source.video_link().is_some()
     }
 
-    pub(super) fn controls(
+    fn controls(
         &self,
-        active: Option<(&Status, &Progress)>,
+        active: Option<&Status>,
+        progress: &ProgressViews,
         width: f32,
         fullscreen: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let idle = Status::default();
-        let (status, position) = active.map_or((&idle, 0.), |(status, progress)| {
-            (status, progress.position(status.position))
-        });
-        let (icon, label) = match active.map(|(status, _)| &status.phase) {
+        let status = active.unwrap_or(&idle);
+        let (icon, label) = match active.map(|status| &status.phase) {
             Some(Phase::Loading | Phase::Playing | Phase::Buffering) => ("pause", "暂停"),
             Some(Phase::Ended) => ("play", "重播"),
             _ => ("play", "播放"),
@@ -236,6 +287,7 @@ impl DetailView {
         let popup_width = (width - 40.).max(1.);
         let layout = ControlLayout::at_width(width);
         let compact = layout == ControlLayout::Compact;
+        progress.set_compact(compact, cx);
         let danmaku_open = self.control_menu.active() == Some(ControlPanel::DanmakuSettings);
         let strip_bounds = (self.has_danmaku_toolbar() && !compact)
             .then(|| window.use_keyed_state(("danmaku-strip", cx.entity_id()), cx, |_, _| None));
@@ -256,7 +308,7 @@ impl DetailView {
             .child(
                 div()
                     .px(CONTENT_INSET)
-                    .child(self.timeline(status, window, cx)),
+                    .child(self.timeline(status, progress, window, cx)),
             )
             .child(
                 player::control_row()
@@ -276,7 +328,7 @@ impl DetailView {
                                     Some(Shortcut::PlayPause),
                                     cx,
                                 )
-                                .disabled(matches!(self.playback, super::Playback::Resolving))
+                                .disabled(matches!(self.playback, super::Playback::Resolving(_)))
                                 .on_click(cx.listener(
                                     |view, event, window, cx| {
                                         focus_after_pointer(event, &view.focus, window, cx);
@@ -284,37 +336,7 @@ impl DetailView {
                                     },
                                 )),
                             )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .text_size(px(11.))
-                                    .font_features(tabular_numbers())
-                                    .line_height(px(16.))
-                                    .whitespace_nowrap()
-                                    .child(
-                                        div()
-                                            .text_color(white().opacity(0.92))
-                                            .child(display_time(position, status.duration)),
-                                    )
-                                    .when(!compact, |time| {
-                                        time.child(
-                                            div().text_color(white().opacity(0.30)).child("/"),
-                                        )
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_color(white().opacity(0.55))
-                                                .child(display_time(
-                                                    status.duration,
-                                                    status.duration,
-                                                )),
-                                        )
-                                    }),
-                            ),
+                            .child(progress.time.clone()),
                     )
                     .children(danmaku)
                     .child(
@@ -341,7 +363,7 @@ impl DetailView {
                             })
                             .child(self.volume_menu(popup_width, cx))
                             .child(self.tools_menu(
-                                active.map(|(status, _)| status),
+                                active,
                                 fullscreen,
                                 popup_width,
                                 layout,
@@ -768,20 +790,6 @@ impl DetailView {
             shortcut.and_then(|shortcut| self.shortcut_label(shortcut, cx)),
             |button, key| button.child(Kbd::label(key)),
         )
-    }
-}
-
-fn display_time(seconds: f64, duration: f64) -> String {
-    let seconds = seconds.max(0.) as u64;
-    if duration >= 3600. {
-        format!(
-            "{}:{:02}:{:02}",
-            seconds / 3600,
-            seconds / 60 % 60,
-            seconds % 60
-        )
-    } else {
-        format!("{:02}:{:02}", seconds / 60, seconds % 60)
     }
 }
 

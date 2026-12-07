@@ -156,7 +156,26 @@ pub(super) struct SearchFilters {
     _dates_subscription: Subscription,
 }
 
+#[derive(Clone)]
+pub(super) struct FilterVisit {
+    selected: [Choice; FILTERS.len()],
+    dates: Date,
+}
+
 impl SearchFilters {
+    pub(super) fn visit(&self, cx: &App) -> FilterVisit {
+        FilterVisit {
+            selected: self.selected,
+            dates: self.dates.read(cx).date(),
+        }
+    }
+
+    pub(super) fn restore(&mut self, visit: FilterVisit, window: &mut Window, cx: &mut App) {
+        self.selected = visit.selected;
+        self.dates
+            .update(cx, |dates, cx| dates.set_date(visit.dates, window, cx));
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<SearchView>) -> Self {
         let dates = cx.new(|cx| DatePickerState::range(window, cx));
         let dates_subscription = cx.subscribe_in(

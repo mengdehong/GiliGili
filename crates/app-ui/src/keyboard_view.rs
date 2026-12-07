@@ -114,7 +114,7 @@ impl MainView {
             Route::Dynamics { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
             Route::Detail { view, .. } => view.update(cx, |view, cx| view.refresh_page(window, cx)),
             Route::Live { view, .. } => view.update(cx, |view, cx| view.refresh_page(window, cx)),
-            Route::Comments(view) => view.update(cx, |view, cx| view.refresh(cx)),
+            Route::Comments { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
             Route::PgcReviews(view) => view.update(cx, |view, cx| view.refresh(cx)),
             _ => cx.propagate(),
         }
@@ -172,7 +172,7 @@ impl MainView {
                 ) | Route::Dynamics { .. }
                     | Route::Detail { .. }
                     | Route::Live { .. }
-                    | Route::Comments(_)
+                    | Route::Comments { .. }
                     | Route::PgcReviews(_)
             ),
             _ => true,

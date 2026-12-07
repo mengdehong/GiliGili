@@ -19,6 +19,7 @@ pub struct VideoCard {
     pub cover: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct VideoDetail {
     pub bvid: Bvid,
     pub aid: Option<NonZeroU64>,
@@ -39,6 +40,7 @@ pub struct VideoDetail {
     pub playback: Result<(), &'static str>,
 }
 
+#[derive(Clone)]
 pub struct VideoPart {
     pub number: NonZeroU32,
     pub cid: NonZeroU64,
@@ -63,6 +65,7 @@ impl Episode {
     }
 }
 
+#[derive(Clone)]
 pub struct Collection {
     pub id: Option<NonZeroU64>,
     pub owner: Option<NonZeroU64>,
@@ -185,6 +188,7 @@ pub struct CoverSize {
 pub trait Assets {
     fn cover(&self, url: &str) -> Result<Vec<u8>, RequestError>;
     fn sized_cover(&self, url: &str, size: CoverSize) -> Result<Vec<u8>, RequestError>;
+    fn width_cover(&self, url: &str, width: NonZeroU16) -> Result<Vec<u8>, RequestError>;
     fn original_cover(&self, url: &str) -> Result<Vec<u8>, RequestError>;
     fn write_live_photo(
         &self,

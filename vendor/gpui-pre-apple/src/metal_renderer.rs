@@ -142,7 +142,7 @@ pub struct MetalRenderer {
     depth_texture: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
     instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
     sprite_atlas: Arc<MetalAtlas>,
-    core_video_texture_cache: CFRetained<CVMetalTextureCache>,
+    core_video_texture_cache: Option<CFRetained<CVMetalTextureCache>>,
     surface_sizes: Vec<[usize; 2]>,
     /// Offscreen render target reused across `render_scene` calls when
     /// rendering headlessly without reading pixels back.
@@ -384,19 +384,6 @@ impl MetalRenderer {
             reason = "PlatformWindow::sprite_atlas requires Arc, not Send or Sync"
         )]
         let sprite_atlas = Arc::new(MetalAtlas::new(device.clone(), supports_shared_storage));
-        let mut cache = ptr::null_mut();
-        // SAFETY: The output pointer is writable and both optional attribute dictionaries are absent.
-        let status = unsafe {
-            CVMetalTextureCache::create(None, None, &device, None, ptr::NonNull::from(&mut cache))
-        };
-        anyhow::ensure!(
-            status == kCVReturnSuccess,
-            "creating CoreVideo Metal texture cache: status {status}"
-        );
-        let cache = ptr::NonNull::new(cache).context("retrieving CoreVideo Metal texture cache")?;
-        // SAFETY: The successful create call transfers ownership of this non-null cache.
-        let core_video_texture_cache = unsafe { CFRetained::from_raw(cache) };
-
         Ok(Self {
             device,
             layer,
@@ -422,7 +409,7 @@ impl MetalRenderer {
             depth_texture: None,
             instance_buffer_pool,
             sprite_atlas,
-            core_video_texture_cache,
+            core_video_texture_cache: None,
             surface_sizes: Vec::new(),
             #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
             headless_render_target: None,
@@ -528,18 +515,42 @@ impl MetalRenderer {
         texture: &ProtocolObject<dyn MTLTexture>,
         viewport_size: Size<DevicePixels>,
     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
-        let sizes = scene.surfaces.iter().map(|surface| {
-            [
-                CVPixelBufferGetWidth(&surface.image_buffer),
-                CVPixelBufferGetHeight(&surface.image_buffer),
-            ]
-        });
-        if !self.surface_sizes.iter().copied().eq(sizes.clone()) {
-            if !self.surface_sizes.is_empty() {
-                self.core_video_texture_cache.flush(0);
-            }
+        if scene.surfaces.is_empty() {
+            self.core_video_texture_cache = None;
             self.surface_sizes.clear();
-            self.surface_sizes.extend(sizes);
+        } else if self.core_video_texture_cache.is_none() {
+            let mut cache = ptr::null_mut();
+            let status = unsafe {
+                CVMetalTextureCache::create(
+                    None,
+                    None,
+                    &self.device,
+                    None,
+                    ptr::NonNull::from(&mut cache),
+                )
+            };
+            anyhow::ensure!(
+                status == kCVReturnSuccess,
+                "creating CoreVideo Metal texture cache: status {status}"
+            );
+            let cache =
+                ptr::NonNull::new(cache).context("retrieving CoreVideo Metal texture cache")?;
+            self.core_video_texture_cache = Some(unsafe { CFRetained::from_raw(cache) });
+        }
+        if let Some(cache) = &self.core_video_texture_cache {
+            let sizes = scene.surfaces.iter().map(|surface| {
+                [
+                    CVPixelBufferGetWidth(&surface.image_buffer),
+                    CVPixelBufferGetHeight(&surface.image_buffer),
+                ]
+            });
+            if !self.surface_sizes.iter().copied().eq(sizes.clone()) {
+                if !self.surface_sizes.is_empty() {
+                    cache.flush(0);
+                }
+                self.surface_sizes.clear();
+                self.surface_sizes.extend(sizes);
+            }
         }
         let mut writer = InstanceBufferWriter::new(
             &self.device,
@@ -568,9 +579,19 @@ impl MetalRenderer {
         )?;
 
         let instance_buffer_pool = self.instance_buffer_pool.clone();
+        #[cfg(target_os = "macos")]
+        let surface_frames = Cell::new(
+            scene
+                .surfaces
+                .iter()
+                .filter_map(|surface| surface.video_frame.clone())
+                .collect::<Vec<_>>(),
+        );
         let frame_resources = Cell::new(Some((writer.finish(), surface_textures)));
         let block = RcBlock::new(
             move |_: ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                #[cfg(target_os = "macos")]
+                drop(surface_frames.take());
                 if let Some((instance_buffer, _surface_textures)) = frame_resources.take() {
                     instance_buffer_pool.lock().release(instance_buffer);
                 }
@@ -1208,9 +1229,10 @@ impl MetalRenderer {
         command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
         surface_textures: &mut Vec<CFRetained<CVMetalTexture>>,
     ) -> Result<()> {
-        if surfaces.is_empty() {
-            return Ok(());
-        }
+        let cache = self
+            .core_video_texture_cache
+            .as_deref()
+            .context("retrieving CoreVideo Metal texture cache")?;
 
         // SAFETY: The SurfaceBounds instances match the shader layout and slot.
         // Metal retains the buffers, and writer.finish publishes CPU writes before submission.
@@ -1232,7 +1254,7 @@ impl MetalRenderer {
             let pixel_format = CVPixelBufferGetPixelFormatType(image_buffer);
             #[cfg(target_os = "macos")]
             if pixel_format == kCVPixelFormatType_32BGRA {
-                let (texture, metal) = match self.import_bgra_surface(image_buffer) {
+                let (texture, metal) = match Self::import_bgra_surface(cache, image_buffer) {
                     Ok(texture) => texture,
                     Err(error) => {
                         if let Some(frame) = &surface.video_frame {
@@ -1279,7 +1301,7 @@ impl MetalRenderer {
                 let status = unsafe {
                     CVMetalTextureCache::create_texture_from_image(
                         None,
-                        &self.core_video_texture_cache,
+                        cache,
                         image_buffer,
                         None,
                         format,
@@ -1340,7 +1362,7 @@ impl MetalRenderer {
 
     #[cfg(target_os = "macos")]
     fn import_bgra_surface(
-        &self,
+        cache: &CVMetalTextureCache,
         image: &CVPixelBuffer,
     ) -> Result<(
         CFRetained<CVMetalTexture>,
@@ -1350,7 +1372,7 @@ impl MetalRenderer {
         let status = unsafe {
             CVMetalTextureCache::create_texture_from_image(
                 None,
-                &self.core_video_texture_cache,
+                cache,
                 image,
                 None,
                 MTLPixelFormat::BGRA8Unorm,

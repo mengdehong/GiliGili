@@ -1,6 +1,6 @@
 use gpui_kit::{Context, Window};
 
-use crate::{MainView, space_view::SpaceSubpage};
+use crate::{MainView, background_playback::Departure, space_view::SpaceSubpage};
 
 use super::{MineTab, Page, Route, Subpage};
 
@@ -19,7 +19,7 @@ impl MainView {
             return;
         }
         let route = self.history.current().clone();
-        self.leave_current(window, cx);
+        self.leave_current_for(Departure::SameView, window, cx);
         self.history.push_at(route, Some(subpage));
         self.show_current(window, cx);
     }

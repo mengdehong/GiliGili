@@ -9,9 +9,10 @@ use app_core::{
     links::{CommentAnchor, SpaceLink},
 };
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, HighlightStyle, KeyContext, ObjectFit, Stateful, Window,
+    AnyElement, Context, Div, FontWeight, HighlightStyle, KeyContext, MouseButton, ObjectFit,
+    Stateful, Window,
     assets::IconName,
-    base::{SelectableText, TextSelection},
+    base::{Button as RowButton, GlobalState, SelectableText, TextSelection},
     component::{
         Disableable, Icon, Selectable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
@@ -489,35 +490,21 @@ impl CommentsView {
                     .filter(|thread| visible.iter().all(|row| row.id != thread.root))
                     .map(|thread| self.thread_view(thread, window, cx)),
             )
-            .children(visible.into_iter().enumerate().map(|(index, row)| {
-                let active = thread.filter(|thread| thread.root == row.id);
-                div()
-                    .relative()
-                    .child(self.card(row, 0, false, window, cx))
-                    .children(active.map(|thread| {
-                        div()
-                            .id(("inline-replies", thread.root.get()))
-                            .ml(px(REPLY_INDENT))
-                            .mb_3()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(rgb(self.palette.border))
-                            .px_3()
-                            .py_2()
-                            .bg(rgb(self.palette.surface))
-                            .child(self.thread_view(thread, window, cx))
-                    }))
-                    .when(active.is_some(), |item| item.child(self.thread_guide(cx)))
-                    .when(index + 1 < count, |item| {
-                        item.child(
-                            div()
-                                .ml(px(REPLY_INDENT))
-                                .h(px(1.))
-                                .bg(rgb(self.palette.border)),
-                        )
-                    })
-            }))
+            .children(self.feed_elements(visible, window, cx))
             .children(status)
+            .when(self.history_truncated, |rows| {
+                rows.child(self.more_button(
+                    "reload-cached-comments",
+                    "重新加载评论",
+                    self.request.is_some(),
+                    |view, cx| {
+                        if !view.sync_reader(cx) {
+                            view.load_page(true, cx);
+                        }
+                    },
+                    cx,
+                ))
+            })
             .when(
                 matches!(&self.page, Load::Ready(page) if page.next.is_some()),
                 |rows| {
@@ -534,6 +521,43 @@ impl CommentsView {
                     ))
                 },
             )
+            .into_any_element()
+    }
+
+    pub(super) fn feed_row(
+        &self,
+        row: &Comment,
+        separated: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let active = self.inline_thread().filter(|thread| thread.root == row.id);
+        div()
+            .w_full()
+            .relative()
+            .child(self.card(row, 0, false, window, cx))
+            .children(active.map(|thread| {
+                div()
+                    .id(("inline-replies", thread.root.get()))
+                    .ml(px(REPLY_INDENT))
+                    .mb_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(self.palette.border))
+                    .px_3()
+                    .py_2()
+                    .bg(rgb(self.palette.surface))
+                    .child(self.thread_view(thread, window, cx))
+            }))
+            .when(active.is_some(), |item| item.child(self.thread_guide(cx)))
+            .when(separated, |item| {
+                item.child(
+                    div()
+                        .ml(px(REPLY_INDENT))
+                        .h(px(1.))
+                        .bg(rgb(self.palette.border)),
+                )
+            })
             .into_any_element()
     }
 
@@ -769,15 +793,19 @@ impl CommentsView {
                     .flex_none()
                     .rounded_full()
                     .overflow_hidden()
-                    .child(ui::avatar(row.author.avatar.as_ref())),
+                    .child(ui::comment_avatar(
+                        row.author.avatar.as_ref(),
+                        px(avatar),
+                        window,
+                    )),
             );
         let name = match author {
-            Some(uid) => Button::new(("comment-author", id.get() as usize))
-                .ghost()
-                .small()
+            Some(uid) => self
+                .row_button(("comment-author", id.get() as usize))
                 .px_0()
                 .font_weight(FontWeight::SEMIBOLD)
-                .label(row.author.name.clone())
+                .accessibility_label(row.author.name.clone())
+                .child(row.author.name.clone())
                 .on_click(move |_, window, cx| {
                     window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(uid))), cx);
                 })
@@ -881,6 +909,7 @@ impl CommentsView {
             let previous = row.vote;
             let active = previous == target;
             self.action_icon(key, icon, label, active)
+                .when(target == Vote::Dislike, |button| button.w_6().px_0())
                 .when(target == Vote::Like, |button| {
                     button.child(
                         div()
@@ -929,9 +958,11 @@ impl CommentsView {
             )
             .when(long || row.folded, |bar| {
                 bar.child(
-                    Button::new("expand-comment")
-                        .ghost()
-                        .label(if expanded {
+                    self.row_button("expand-comment")
+                        .h_8()
+                        .px_2p5()
+                        .text_sm()
+                        .child(if expanded {
                             "收起正文"
                         } else {
                             "展开正文"
@@ -946,9 +977,11 @@ impl CommentsView {
             });
         if branch && let Panel::Thread(thread) = &self.panel {
             operations = operations.child(
-                Button::new("expand-branch")
-                    .ghost()
-                    .label(if thread.open_branches.contains(&id) {
+                self.row_button("expand-branch")
+                    .h_8()
+                    .px_2p5()
+                    .text_sm()
+                    .child(if thread.open_branches.contains(&id) {
                         "折叠子线程"
                     } else {
                         "展开子线程"
@@ -1080,12 +1113,10 @@ impl CommentsView {
                                     .group_hover("comment-card", |bar| bar.opacity(1.))
                                     .when(row.parent.is_some() && row.parent != row.root, |bar| {
                                         bar.child(
-                                            Button::new("open-reply-context")
-                                                .ghost()
-                                                .small()
+                                            self.row_button("open-reply-context")
                                                 .text_xs()
                                                 .text_color(muted)
-                                                .label("上下文")
+                                                .child("上下文")
                                                 .accessibility_label("对话上下文")
                                                 .disabled(busy)
                                                 .on_click(cx.listener(move |view, _, _, cx| {
@@ -1110,14 +1141,12 @@ impl CommentsView {
                     let accent = rgb(palette.accent);
                     body.child(
                         div().flex().child(
-                            Button::new("open-comment-thread")
-                                .ghost()
-                                .small()
+                            self.row_button("open-comment-thread")
                                 .px_1()
                                 .text_xs()
                                 .text_color(accent.opacity(0.9))
-                                .icon(Icon::new(IconName::CornerDownRight).size(px(13.)))
-                                .label(if expanded_thread {
+                                .child(Icon::new(IconName::CornerDownRight).size(px(13.)))
+                                .child(if expanded_thread {
                                     "收起回复".to_owned()
                                 } else {
                                     format!("查看 {} 条回复", ui::grouped_count(row.reply_count))
@@ -1156,32 +1185,64 @@ impl CommentsView {
         .context_menu(menu)
     }
 
-    fn action_icon(&self, id: &'static str, icon: &str, label: &str, active: bool) -> Button {
-        ui::chip(id, "", active, self.palette)
-            .when(!active, |button| button.text_color(rgb(self.palette.muted)))
-            .icon(
+    fn row_button(&self, id: impl Into<gpui_kit::ElementId>) -> RowButton {
+        let hover = rgb(self.palette.hover);
+        let accent = rgb(self.palette.accent);
+        RowButton::new(id)
+            .h_6()
+            .px_2()
+            .gap_1()
+            .flex_shrink_0()
+            .rounded_md()
+            .text_sm()
+            .line_height(gpui_kit::relative(1.25))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                GlobalState::suppress_text_selection(cx);
+            })
+            .hover(move |button| button.bg(hover))
+            .active(move |button| button.bg(accent.opacity(0.18)))
+            .focus_visible(move |button| {
+                button.shadow(vec![
+                    gpui_kit::BoxShadow::new(px(0.), px(0.), accent.into()).spread_radius(px(1.)),
+                ])
+            })
+            .styles(|styles| styles.disabled(|button| button.opacity(0.5).cursor_default()))
+    }
+
+    fn action_icon(&self, id: &'static str, icon: &str, label: &str, active: bool) -> RowButton {
+        let label: gpui_kit::SharedString = label.to_owned().into();
+        let accent = rgb(self.palette.accent);
+        self.row_button(id)
+            .text_color(rgb(self.palette.muted))
+            .when(active, |button| {
+                button.bg(accent.opacity(0.15)).text_color(accent)
+            })
+            .child(
                 Icon::empty()
                     .path(format!("iconoir/{icon}.svg"))
                     .size(px(15.)),
             )
-            .tooltip(label.to_owned())
-            .accessibility_label(label.to_owned())
+            .tooltip({
+                let label = label.clone();
+                move |window, cx| Tooltip::new(label.clone()).build(window, cx)
+            })
+            .accessibility_label(label)
     }
 
-    fn link_chip(&self, label: String, url: Url) -> Button {
+    fn link_chip(&self, label: String, url: Url) -> RowButton {
         let palette = self.palette;
-        Button::new(format!("comment-link-{url}"))
-            .ghost()
-            .small()
+        let tooltip: gpui_kit::SharedString = url.as_str().to_owned().into();
+        self.row_button(format!("comment-link-{url}"))
             .max_w_full()
-            .rounded_md()
             .border_1()
             .border_color(rgb(palette.border))
             .bg(rgb(palette.hover).opacity(0.40))
             .text_color(rgb(palette.muted))
             .accessibility_label(label.clone())
-            .tooltip(url.as_str().to_owned())
-            .icon(Icon::new(IconName::Link2).size(px(14.)))
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .child(Icon::new(IconName::Link2).size(px(14.)))
             .child(div().min_w_0().truncate().child(label))
             .on_click(move |_, window, cx| {
                 window.dispatch_action(Box::new(OpenContentLink(url.clone())), cx);
@@ -1592,9 +1653,11 @@ impl CommentsView {
                 }))
                 .children(mentions.iter().map(|(name, uid)| {
                     let uid = *uid;
-                    Button::new(format!("comment-mention-{name}"))
-                        .ghost()
-                        .label(format!("@{name}"))
+                    self.row_button(format!("comment-mention-{name}"))
+                        .h_8()
+                        .px_2p5()
+                        .text_sm()
+                        .child(format!("@{name}"))
                         .on_click(move |_, window, cx| {
                             window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(uid))), cx);
                         })

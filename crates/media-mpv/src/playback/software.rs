@@ -23,13 +23,12 @@ impl<'mpv> SoftwareRenderer<'mpv> {
         })
     }
 
-    pub(super) fn request_redraw(&mut self) {
-        self.redraw |= self.layout.is_some();
+    pub(super) fn context_mut(&mut self) -> &mut RenderContext<'mpv> {
+        &mut self.context
     }
 
-    pub fn idle(&mut self) -> Result<(), String> {
-        self.redraw |= self.context.discard_frame()?;
-        Ok(())
+    pub(super) fn redraw(&mut self) {
+        self.redraw = true;
     }
 
     pub fn frame(
@@ -40,8 +39,9 @@ impl<'mpv> SoftwareRenderer<'mpv> {
     ) -> Result<Option<BgraImage>, String> {
         let layout = (size, rotation, mirrored);
         if !self.context.has_frame()
-            && !self.redraw
-            && self.layout.is_none_or(|previous| previous == layout)
+            && self
+                .layout
+                .is_none_or(|previous| previous == layout && !self.redraw)
         {
             return Ok(None);
         }

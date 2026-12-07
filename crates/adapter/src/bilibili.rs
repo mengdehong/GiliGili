@@ -348,6 +348,14 @@ impl app_core::Assets for Api {
         )
     }
 
+    fn width_cover(&self, url: &str, width: std::num::NonZeroU16) -> Result<Vec<u8>, RequestError> {
+        let url = original_image_url(url);
+        self.fetch_cover(
+            url.map(|url| resize_cover_url(url, &format!("{width}w"))),
+            4 * 1024 * 1024,
+        )
+    }
+
     fn original_cover(&self, url: &str) -> Result<Vec<u8>, RequestError> {
         self.fetch_cover(original_image_url(url), 32 * 1024 * 1024)
     }
@@ -741,16 +749,22 @@ fn cover_url(url: &str) -> Option<Url> {
 }
 
 fn sized_cover_url(url: &str, width: u16, height: u16) -> Option<Url> {
-    let mut url = image_url(url)?;
+    Some(resize_cover_url(
+        image_url(url)?,
+        &format!("{width}w_{height}h_1c"),
+    ))
+}
+
+fn resize_cover_url(mut url: Url, resize: &str) -> Url {
     let path = url.path();
     let is_image = path.ends_with(".jpg")
         || path.ends_with(".jpeg")
         || path.ends_with(".png")
         || path.ends_with(".webp");
     if bili_image_host(&url) && is_image && !path.contains('@') && url.query().is_none() {
-        url.set_path(&format!("{path}@{width}w_{height}h_1c.webp"));
+        url.set_path(&format!("{path}@{resize}.webp"));
     }
-    Some(url)
+    url
 }
 
 fn http_error(error: HttpError) -> RequestError {

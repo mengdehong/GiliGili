@@ -16,7 +16,9 @@ use resize::{INSET, Resize, Size};
 pub(crate) enum Departure {
     Other,
     HomeMiniPlayer,
+    Playback,
     Closing,
+    SameView,
 }
 
 impl Departure {
@@ -29,7 +31,7 @@ impl Departure {
     }
 
     pub(crate) fn presentation(self, external: bool, can_embed: bool) -> Option<Presentation> {
-        if self == Self::Closing {
+        if matches!(self, Self::Playback | Self::Closing) {
             None
         } else if external {
             Some(Presentation::External)
@@ -38,6 +40,10 @@ impl Departure {
         } else {
             None
         }
+    }
+
+    pub(crate) fn allows_suspend(self) -> bool {
+        matches!(self, Self::Other | Self::HomeMiniPlayer)
     }
 }
 
@@ -69,12 +75,14 @@ enum BackgroundSurface {
 }
 
 pub(crate) struct BackgroundPlayback {
+    pub(crate) visit_id: u64,
     pub(crate) route: Route,
     surface: BackgroundSurface,
 }
 
 impl BackgroundPlayback {
     pub(crate) fn new(
+        visit_id: u64,
         route: Route,
         presentation: Presentation,
         window: &mut Window,
@@ -87,7 +95,15 @@ impl BackgroundPlayback {
                 resize: Resize::new(window, cx),
             },
         };
-        Self { route, surface }
+        Self {
+            visit_id,
+            route,
+            surface,
+        }
+    }
+
+    pub(crate) fn is_external(&self) -> bool {
+        matches!(self.surface, BackgroundSurface::External)
     }
 
     fn embedded_focus(&self) -> Option<&FocusHandle> {
@@ -133,13 +149,16 @@ impl MainView {
     }
 
     fn restore_embedded_player(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(route) = self
+        let Some((visit_id, route)) = self
             .embedded_player()
-            .map(|playback| playback.route.clone())
+            .map(|playback| (playback.visit_id, playback.route.clone()))
         else {
             return;
         };
         self.leave_current(window, cx);
+        if let Route::Detail { view, .. } = &route {
+            self.archive_detail(visit_id, view, window, cx);
+        }
         self.history.push(route);
         self.show_current(window, cx);
     }
@@ -301,6 +320,11 @@ mod tests {
             Departure::to_page(home, true).presentation(false, false),
             None
         );
+    }
+
+    #[test]
+    fn opening_another_player_does_not_keep_the_previous_presentation() {
+        assert_eq!(Departure::Playback.presentation(true, true), None);
     }
 
     #[test]

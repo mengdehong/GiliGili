@@ -356,6 +356,9 @@ enum Feedback {
 
 impl DetailView {
     pub(crate) fn video_account_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history_pending {
+            return;
+        }
         self.refresh_season_follow(false, cx);
         if self.tools.actions.account_revision != AccountChanges::revision(cx, Purpose::Main) {
             self.cancel_triple_hold(cx);
@@ -617,7 +620,8 @@ impl DetailView {
                         if let Some(after) = receipt.relation {
                             if let Some(before) = previous
                                 && let Load::Ready(video) = &mut view.detail
-                                && let Some(stats) = video.detail.stats.as_mut()
+                                && let Some(stats) =
+                                    std::sync::Arc::make_mut(&mut video.detail).stats.as_mut()
                             {
                                 apply_stats(stats, before, after);
                             }

@@ -1130,6 +1130,35 @@ fn episode_order(entry: &Entry) -> (u32, u32) {
     )
 }
 
+pub(crate) fn restore_cached_playlist(
+    key: &Key,
+    order: media_core::playlist::Order,
+    cx: &gpui_kit::App,
+) -> Option<media_core::playlist::Playlist<Key>> {
+    let queue = downloads::global(cx).read(cx);
+    let group = group_key(queue.get(key)?);
+    let mut entries = queue
+        .entries()
+        .ok()?
+        .iter()
+        .filter(|entry| {
+            OfflineTab::Cached.includes(entry)
+                && entry.options.kind() == key.kind
+                && group_key(entry) == group
+        })
+        .filter(|entry| {
+            matches!(
+                queue.media_availability(&entry.key()),
+                Some(MediaAvailability::Available { .. })
+            )
+        })
+        .collect::<Vec<_>>();
+    entries.sort_by_key(|entry| episode_order(entry));
+    let index = entries.iter().position(|entry| entry.has_key(key))?;
+    let keys = entries.into_iter().map(Entry::key).collect();
+    media_core::playlist::Playlist::new(keys, index, order)
+}
+
 fn cache_folder_label() -> &'static str {
     if cfg!(target_os = "macos") {
         "在访达中打开"

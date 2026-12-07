@@ -10,7 +10,7 @@ use app_core::{
     list::{Cursor, HistoryCategory, List, ListItem, ListKey, ListPage, Progress, WatchLaterQuery},
 };
 use gpui_kit::{
-    Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
+    App, Context, Entity, EventEmitter, ScrollHandle, Subscription, Task, Window,
     base::input::{InputEvent, InputState},
     prelude::*,
 };
@@ -29,6 +29,15 @@ use crate::{
 pub enum LibraryList {
     History,
     WatchLater,
+}
+
+#[derive(Clone)]
+pub(crate) struct LibraryVisit {
+    list: LibraryList,
+    input: String,
+    keyword: String,
+    watch_later: WatchLaterQuery,
+    history: Option<(NonZeroU64, HistoryCategory)>,
 }
 
 impl LibraryList {
@@ -145,10 +154,20 @@ pub struct LibraryView {
 impl EventEmitter<LibraryEvent> for LibraryView {}
 
 impl LibraryView {
-    fn new(list: LibraryList, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn restore(visit: LibraryVisit, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let LibraryVisit {
+            list,
+            input,
+            keyword,
+            watch_later,
+            history,
+        } = visit;
         let (search, _search_events) = {
-            let input = cx
-                .new(|cx| InputState::new(window, cx).placeholder(format!("搜索{}", list.label())));
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(format!("搜索{}", list.label()))
+                    .default_value(input)
+            });
             let events = cx.subscribe(&input, |view, _, event, cx| {
                 if matches!(event, InputEvent::PressEnter { .. })
                     || (matches!(event, InputEvent::Change)
@@ -165,6 +184,7 @@ impl LibraryView {
             watch_sync::refresh(false, cx);
             cx.observe(&sync, |_, _, cx| cx.notify())
         });
+        let previous = history.as_ref().map(|(uid, _)| *uid);
         let mut view = Self {
             account_revision: AccountChanges::revision(cx, list.purpose()),
             history_watermark: 0,
@@ -172,9 +192,9 @@ impl LibraryView {
             search,
             _search_events,
             _watch_sync_events,
-            keyword: String::new(),
-            watch_later: WatchLaterQuery::default(),
-            history_category: None,
+            keyword,
+            watch_later,
+            history_category: history.map(|(_, category)| category),
             history_categories: Vec::new(),
             account: None,
             contents: Read::Idle,
@@ -184,8 +204,22 @@ impl LibraryView {
             palette: Palette::LIGHT,
             width: 720.,
         };
-        view.first_page(&[], cx);
+        view.load_first_page(&[], previous, cx);
         view
+    }
+
+    pub(crate) fn visit(&self, cx: &App) -> LibraryVisit {
+        LibraryVisit {
+            list: self.list,
+            input: self.search.read(cx).value().to_string(),
+            keyword: self.keyword.clone(),
+            watch_later: self.watch_later,
+            history: self
+                .account
+                .as_ref()
+                .zip(self.history_category.clone())
+                .map(|(account, category)| (account.uid, category)),
+        }
     }
 
     pub fn set_layout(&mut self, width: f32, palette: Palette, cx: &mut Context<Self>) {
@@ -224,12 +258,21 @@ impl LibraryView {
     }
 
     fn first_page(&mut self, removed: &[NonZeroU64], cx: &mut Context<Self>) {
+        let previous = self.account.as_ref().map(|account| account.uid);
+        self.load_first_page(removed, previous, cx);
+    }
+
+    fn load_first_page(
+        &mut self,
+        removed: &[NonZeroU64],
+        previous: Option<NonZeroU64>,
+        cx: &mut Context<Self>,
+    ) {
         let list = self.list;
         if matches!(list, LibraryList::History) {
             self.history_watermark = watch_sync::history_watermark(cx);
         }
         let revision = AccountChanges::revision(cx, list.purpose());
-        let previous = self.account.as_ref().map(|account| account.uid);
         if revision != self.account_revision {
             self.account = None;
             self.selection = None;
@@ -396,8 +439,26 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PageContent {
-        let history = matches!(list, LibraryList::History);
-        let library = cx.new(|cx| LibraryView::new(list, window, cx));
+        Self::restore_library_content(
+            LibraryVisit {
+                list,
+                input: String::new(),
+                keyword: String::new(),
+                watch_later: WatchLaterQuery::default(),
+                history: None,
+            },
+            window,
+            cx,
+        )
+    }
+
+    pub(crate) fn restore_library_content(
+        visit: LibraryVisit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PageContent {
+        let history = matches!(visit.list, LibraryList::History);
+        let library = cx.new(|cx| LibraryView::restore(visit, window, cx));
         let events = cx.subscribe_in(&library, window, move |view, library, event, window, cx| {
             if !matches!(view.current_page().map(|page| &page.content), Some(PageContent::Library { view: current, .. }) if current == library) {
                 return;

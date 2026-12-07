@@ -5,9 +5,10 @@ mod messages;
 #[cfg(target_os = "linux")]
 mod notification;
 mod render;
+mod snapshot;
 
 use app_core::accounts::PlaybackAccount;
-use std::{num::NonZeroU64, time::Duration};
+use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
 use app_core::{
     RequestError,
@@ -43,6 +44,7 @@ use crate::{
 use media_core::playback::{Command, Phase, Player, Status, Update};
 
 use self::{anchor::Anchor, chat::Chat, messages::Messages};
+pub(crate) use snapshot::LiveSnapshot;
 
 const RECONNECT_LIMIT: u8 = 2;
 
@@ -72,7 +74,22 @@ struct Active {
     media_track: media_session::Track,
     status: Status,
     paused: bool,
+    startup_frames: StartupFrames,
     _updates: Task<()>,
+}
+
+struct StartupFrames(u8);
+
+impl StartupFrames {
+    fn new() -> Self {
+        Self(2)
+    }
+
+    fn take_layout(&mut self) -> bool {
+        let needs_layout = self.0 != 0;
+        self.0 = self.0.saturating_sub(1);
+        needs_layout
+    }
 }
 
 struct AvailableStreams {
@@ -110,10 +127,35 @@ enum ToolPage {
     Share,
 }
 
+#[derive(Clone, Copy)]
+enum VisibleStatusPanel {
+    None,
+    Lines,
+    Info,
+}
+
+impl VisibleStatusPanel {
+    fn changed(self, previous: &Status, current: &Status, audio_only: bool) -> bool {
+        if previous.phase != current.phase
+            || (!audio_only && previous.display_size != current.display_size)
+        {
+            return true;
+        }
+        match self {
+            Self::None => false,
+            Self::Lines => {
+                crate::ui::cdn::playing_cdn(previous, audio_only)
+                    != crate::ui::cdn::playing_cdn(current, audio_only)
+            }
+            Self::Info => crate::ui::player::statistics::changed(previous, current),
+        }
+    }
+}
+
 pub struct LiveView {
     room: NonZeroU64,
     surface: PlaybackSurface,
-    info: Option<LiveRoomInfo>,
+    info: Option<Arc<LiveRoomInfo>>,
     anchor: Option<Anchor>,
     state: State,
     focus: FocusHandle,
@@ -175,8 +217,9 @@ impl LiveAccounts {
 impl EventEmitter<MediaChange> for LiveView {}
 
 impl LiveView {
-    pub fn new(
+    pub(crate) fn restore_with_snapshot(
         room: NonZeroU64,
+        snapshot: Option<&LiveSnapshot>,
         prefs: MediaPrefs,
         timer: Entity<shutdown::Timer>,
         window: &mut Window,
@@ -194,11 +237,27 @@ impl LiveView {
             }),
             cx.observe_window_bounds(window, |view, window, cx| view.sync_pip_menu(window, cx)),
         ];
+        let chat = Chat::new(window, cx);
+        let snapshot = snapshot.filter(|snapshot| snapshot.room == room);
+        let (info, anchor, messages) = if let Some(snapshot) = snapshot {
+            let info = &snapshot.info;
+            if !snapshot.chat_rows.is_empty() {
+                chat.follow_tail();
+            }
+            (
+                Some(info.clone()),
+                info.anchor
+                    .map(|uid| Anchor::new(uid, snapshot.anchor.clone())),
+                Messages::restore(info.id, &snapshot.chat_rows),
+            )
+        } else {
+            (None, None, Messages::default())
+        };
         Self {
             room,
             surface: PlaybackSurface::Hidden,
-            info: None,
-            anchor: None,
+            info,
+            anchor,
             state: State::Idle,
             focus,
             interaction_focus: cx.focus_handle().tab_stop(true),
@@ -224,8 +283,8 @@ impl LiveView {
             cdn: CdnChoice::Preferred,
             audio_only: false,
             control_menu: ControlMenu::default(),
-            messages: Messages::default(),
-            chat: Chat::new(window, cx),
+            messages,
+            chat,
             #[cfg(target_os = "linux")]
             media_notification: None,
             prefs,
@@ -244,6 +303,10 @@ impl LiveView {
         if !self.player_window.in_pip() {
             self.pressed_keys.clear();
         }
+    }
+
+    pub(crate) fn awaits_history_activation(&self) -> bool {
+        self.surface == PlaybackSurface::Hidden
     }
 
     pub fn activate(&mut self, prefs: MediaPrefs, window: &mut Window, cx: &mut Context<Self>) {
@@ -294,6 +357,9 @@ impl LiveView {
     pub fn accounts_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = LiveAccounts::current(cx);
         let previous = std::mem::replace(&mut self.accounts, next);
+        if self.waiting_for_activation() {
+            return;
+        }
         let room = self.info.as_ref().map(|info| info.id);
         if previous.main != next.main {
             self.refresh_anchor_follow(cx);
@@ -308,7 +374,7 @@ impl LiveView {
             }
         }
         if previous.playback != next.playback {
-            self.messages = Messages::default();
+            self.messages.stop_events(room);
             self.load(window, cx);
         }
         cx.notify();
@@ -535,10 +601,21 @@ impl LiveView {
     }
 
     pub(crate) fn refresh_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.awaits_history_activation() {
+            self.activate(self.prefs.clone(), window, cx);
+            return;
+        }
         self.load(window, cx);
     }
 
+    fn waiting_for_activation(&self) -> bool {
+        self.surface == PlaybackSurface::Hidden && matches!(self.state, State::Idle)
+    }
+
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.waiting_for_activation() {
+            return;
+        }
         let paused = match &self.state {
             State::Active(active) => active.paused,
             State::Loading { paused, .. } => *paused,
@@ -606,7 +683,7 @@ impl LiveView {
         cx: &mut Context<Self>,
     ) -> Result<(), RequestError> {
         let id = room.info.id;
-        self.info = Some(room.info);
+        self.info = Some(Arc::new(room.info));
         self.sync_anchor(cx);
         self.start_chat(id, window, cx);
         let Some(mut stream) = room.stream else {
@@ -615,7 +692,7 @@ impl LiveView {
             if self.control_menu.is_open_for(Panel::Stream) {
                 self.dismiss_control_menu(window, cx);
             }
-            self.messages = Messages::default();
+            self.messages.stop_events(Some(id));
             return Ok(());
         };
         self.streams = Some(AvailableStreams {
@@ -670,6 +747,7 @@ impl LiveView {
             media_track,
             status: Status::default(),
             paused,
+            startup_frames: StartupFrames::new(),
             _updates: cx.spawn_in(window, async move |view, cx| {
                 while let Some(update) = updates.next().await {
                     let advanced = update_in_owner_window(&view, cx, |view, window, cx| {
@@ -716,6 +794,20 @@ impl LiveView {
         }
     }
 
+    fn visible_status_panel(&self) -> VisibleStatusPanel {
+        if self.surface != PlaybackSurface::Page
+            || self.controls_locked
+            || self.player_window.shows_placeholder()
+        {
+            return VisibleStatusPanel::None;
+        }
+        match self.control_menu.active() {
+            Some(Panel::Lines) => VisibleStatusPanel::Lines,
+            Some(Panel::Tools(ToolPage::Info)) => VisibleStatusPanel::Info,
+            _ => VisibleStatusPanel::None,
+        }
+    }
+
     fn update_playback(
         &mut self,
         update: Update,
@@ -723,19 +815,30 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let level = self.player_volume().level;
-        if self.active().is_none() {
+        let State::Active(active) = &mut self.state else {
             return false;
-        }
+        };
         let first_frame = self.frame.read(cx).current.is_none() && update.frame.is_some();
         if let Some(frame) = update.frame {
-            self.frame
-                .update(cx, |entity, cx| entity.replace(Some(frame), window, cx));
+            let needs_layout = active.startup_frames.take_layout();
+            self.frame.update(cx, |entity, cx| {
+                if needs_layout {
+                    entity.replace_for_layout(frame, window, cx);
+                } else {
+                    entity.replace(Some(frame), window, cx);
+                }
+            });
         }
+        if update.status.is_none() && !first_frame {
+            return true;
+        }
+        let panel = self.visible_status_panel();
+        let level = self.player_volume().level;
         let pip = self.menu_pip(window, cx);
         let State::Active(active) = &mut self.state else {
             return false;
         };
+        let mut changed = first_frame;
         if let Some(status) = update.status {
             let error = match &status.phase {
                 Phase::Failed(message) => Some(message.clone()),
@@ -747,6 +850,7 @@ impl LiveView {
                 self.failed(RequestError::Retryable(error), paused, retry, window, cx);
                 return false;
             }
+            changed |= panel.changed(&active.status, &status, self.audio_only);
             active.media_track.publish(
                 &status,
                 None,
@@ -762,12 +866,14 @@ impl LiveView {
             );
             active.status = status;
             self.sync_trace(window, cx);
-        } else if first_frame {
+        } else {
             active
                 .media_track
                 .update_menu_controls(|controls| controls.pip = pip);
         }
-        cx.notify();
+        if changed {
+            cx.notify();
+        }
         true
     }
 
@@ -788,5 +894,79 @@ impl LiveView {
             self.state = State::Failed(error);
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use media_core::playback::{CdnEndpoint, PlaybackInfo, PlaybackStats, VideoStreamInfo};
+
+    use super::*;
+
+    #[test]
+    fn each_live_start_requires_layout_for_its_first_two_frames() {
+        let mut startup_frames = super::StartupFrames::new();
+        assert!(startup_frames.take_layout());
+        assert!(startup_frames.take_layout());
+        assert!(!startup_frames.take_layout());
+        assert!(!startup_frames.take_layout());
+
+        let mut restarted = super::StartupFrames::new();
+        assert!(restarted.take_layout());
+        assert!(restarted.take_layout());
+        assert!(!restarted.take_layout());
+    }
+
+    #[test]
+    fn only_visible_live_status_changes_require_redraw() {
+        let previous = Status {
+            phase: Phase::Playing,
+            display_size: Some([1920, 1080]),
+            info: Some(Arc::new(PlaybackInfo {
+                video: Some(VideoStreamInfo::default()),
+                video_cdn: Some(CdnEndpoint {
+                    host: "media.example".into(),
+                    url: "https://media.example/initial".into(),
+                }),
+                ..PlaybackInfo::default()
+            })),
+            stats: PlaybackStats {
+                render_fps: Some(59.91),
+                ..PlaybackStats::default()
+            },
+            ..Status::default()
+        };
+        let mut current = previous.clone();
+        current.position = 1.;
+        current.stats.render_fps = Some(59.92);
+        let mut info = previous.info.as_deref().unwrap().clone();
+        let endpoint = info.video_cdn.as_mut().unwrap();
+        endpoint.url = "https://media.example/new-url".into();
+        current.info = Some(Arc::new(info.clone()));
+        for panel in [
+            VisibleStatusPanel::None,
+            VisibleStatusPanel::Lines,
+            VisibleStatusPanel::Info,
+        ] {
+            assert!(!panel.changed(&previous, &current, false));
+        }
+
+        current.stats.render_fps = Some(59.99);
+        assert!(VisibleStatusPanel::Info.changed(&previous, &current, false));
+        assert!(!VisibleStatusPanel::None.changed(&previous, &current, false));
+
+        info.video_cdn.as_mut().unwrap().host = "other.example".into();
+        current.info = Some(Arc::new(info));
+        assert!(VisibleStatusPanel::Lines.changed(&previous, &current, false));
+        assert!(!VisibleStatusPanel::None.changed(&previous, &current, false));
+
+        current.display_size = Some([1280, 720]);
+        assert!(VisibleStatusPanel::None.changed(&previous, &current, false));
+        assert!(!VisibleStatusPanel::None.changed(&previous, &current, true));
+
+        current.phase = Phase::Buffering;
+        assert!(VisibleStatusPanel::None.changed(&previous, &current, true));
     }
 }
