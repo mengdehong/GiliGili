@@ -12,7 +12,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use libmpv2::{Error as MpvError, Mpv, events::Event, mpv_end_file_reason, mpv_error};
+use libmpv2::{
+    Error as MpvError, Mpv, MpvInitializer, events::Event, mpv_end_file_reason, mpv_error,
+};
 use media_core::{
     playback::{
         AudioGate, Backend, Command, Mode, Options, Phase, Player, Reporter, StartupStage,
@@ -259,7 +261,7 @@ fn run(
     if let Some(trace) = startup_trace {
         trace.mark(StartupStage::MpvConfigStarted);
     }
-    let mpv = Mpv::with_initializer(|init| {
+    let mpv = initialize_mpv(|init| {
         init.set_property("config", "no")?;
         if audio_only {
             init.set_option("vid", "no")?;
@@ -418,6 +420,18 @@ fn run(
                             while candidates
                                 .next_if(|next| next.url == candidate.url)
                                 .is_some()
+fn initialize_mpv(
+    configure: impl FnOnce(MpvInitializer) -> libmpv2::Result<()>,
+) -> libmpv2::Result<Mpv> {
+    let mut configured = Ok(());
+    let mpv = Mpv::with_initializer(|init| {
+        configured = configure(init);
+        Ok(())
+    });
+    configured?;
+    mpv
+}
+
                             {}
                         }
                         Retry::NextCandidate => {}
