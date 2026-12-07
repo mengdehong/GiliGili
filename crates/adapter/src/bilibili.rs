@@ -673,6 +673,10 @@ impl SeasonEpisode {
             .as_ref()
             .and_then(|page| page.page)
             .and_then(NonZeroU32::new);
+        let cid = page
+            .as_ref()
+            .map_or(self.cid, |page| page.cid)
+            .and_then(NonZeroU64::new);
         let duration = page
             .and_then(|page| page.duration)
             .or_else(|| self.arc.as_ref().and_then(|arc| arc.duration))
@@ -687,6 +691,7 @@ impl SeasonEpisode {
                 VideoId::Av(aid) => format!("av{aid}"),
             });
         Some(Episode {
+            cid,
             link: VideoLink {
                 id,
                 part,

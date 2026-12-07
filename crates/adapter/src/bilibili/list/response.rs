@@ -1,8 +1,9 @@
 use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
 
+use app_core::history::{RemotePlaybackActivity, WatchProgress};
 use app_core::list::{HistoryCategory, HistoryKey, HistoryPosition, ListItem, ListKey, Progress};
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use url::Url;
 
@@ -149,11 +150,26 @@ impl History {
         })
     }
 
+    pub(super) fn next_after(&self, after: Option<HistoryPosition>) -> Option<HistoryPosition> {
+        self.has_more()
+            .then(|| self.next_position())
+            .flatten()
+            .filter(|next| Some(*next) != after)
+    }
+
     pub(super) fn into_items(self) -> Vec<ListItem> {
         self.list
             .into_iter()
             .flatten()
             .filter_map(HistoryEntry::into_item)
+            .collect()
+    }
+
+    pub(super) fn into_watch_activity(self) -> Vec<RemotePlaybackActivity> {
+        self.list
+            .into_iter()
+            .flatten()
+            .filter_map(HistoryEntry::into_watch_activity)
             .collect()
     }
 }
@@ -185,6 +201,29 @@ struct HistoryContent {
 }
 
 impl HistoryEntry {
+    fn into_watch_activity(self) -> Option<RemotePlaybackActivity> {
+        let history = self.history?;
+        let LinkTarget::Video(link) = history.target()? else {
+            return None;
+        };
+        let bvid = match link.id {
+            VideoId::Bv(bvid) => bvid,
+            VideoId::Av(aid) => Bvid::from_aid(aid)?,
+        };
+        let progress = match progress(self.progress)? {
+            Progress::Completed => WatchProgress::Completed,
+            Progress::Elapsed(time) if !time.is_zero() => WatchProgress::At(time),
+            Progress::Elapsed(_) => return None,
+        };
+        Some(RemotePlaybackActivity {
+            bvid,
+            part: link.part,
+            cid: history.cid.and_then(NonZeroU64::new),
+            watched_at: viewed_at(self.view_at)?,
+            progress,
+        })
+    }
+
     fn into_item(self) -> Option<ListItem> {
         let progress = progress(self.progress);
         let key = self.history.as_ref().and_then(|history| {
@@ -220,14 +259,15 @@ impl HistoryEntry {
             key,
             progress,
             duration: self.duration.map(Duration::from_secs),
-            viewed_at: self
-                .view_at
-                .and_then(NonZeroU64::new)
-                .and_then(|seconds| i64::try_from(seconds.get()).ok())
-                .and_then(|seconds| DateTime::from_timestamp(seconds, 0)),
+            viewed_at: viewed_at(self.view_at),
             queueable: false,
         })
     }
+}
+
+fn viewed_at(seconds: Option<u64>) -> Option<DateTime<Utc>> {
+    let seconds = NonZeroU64::new(seconds?)?;
+    DateTime::from_timestamp(i64::try_from(seconds.get()).ok()?, 0)
 }
 
 impl HistoryContent {
@@ -332,6 +372,41 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn recent_video_history_keeps_the_watched_part_and_completion() {
+        let history: History = serde_json::from_value(json!({
+            "list": [
+                {"view_at": 150, "progress": -1, "history": {
+                    "business": "archive", "bvid": "BV1xx411c7mD", "page": 2, "cid": 22
+                }},
+                {"view_at": 140, "progress": 16, "history": {
+                    "business": "archive", "bvid": "BV1Q541167Qg", "page": 1, "cid": 33
+                }},
+                {"view_at": 130, "progress": 0, "history": {
+                    "business": "archive", "bvid": "BV1xx411c7mD", "page": 1, "cid": 11
+                }},
+                {"view_at": 120, "progress": -1, "history": {
+                    "business": "pgc", "bvid": "BV1xx411c7mD", "epid": 42
+                }},
+                {"view_at": 0, "progress": -1, "history": {
+                    "business": "archive", "bvid": "BV1xx411c7mD", "page": 1, "cid": 11
+                }}
+            ]
+        }))
+        .unwrap();
+        let entries = history.into_watch_activity();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].bvid, Bvid::parse("BV1xx411c7mD").unwrap());
+        assert_eq!(entries[0].cid, NonZeroU64::new(22));
+        assert_eq!(entries[0].part, NonZeroU32::new(2));
+        assert_eq!(entries[0].watched_at.timestamp(), 150);
+        assert_eq!(entries[0].progress, WatchProgress::Completed);
+        assert_eq!(
+            entries[1].progress,
+            WatchProgress::At(Duration::from_secs(16))
+        );
+    }
 
     #[test]
     fn history_categories_are_read_from_the_response_even_when_the_list_is_empty() {

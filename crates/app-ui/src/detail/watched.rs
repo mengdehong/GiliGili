@@ -230,6 +230,7 @@ impl WatchedPlayback {
 
 impl DetailView {
     pub(super) fn watched_context_changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh_collection_history(cx);
         if cx.global::<Incognito>().is_enabled()
             && matches!(
                 self.playback,

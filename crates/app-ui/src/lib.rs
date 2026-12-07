@@ -65,6 +65,7 @@ use gpui_kit::{
 use app_core::history::{History as HistoryRepository, ResumePoint};
 use app_core::{
     Application, Episode, VideoCard,
+    accounts::Identity,
     article::ArticleSource,
     comments::Source as CommentSource,
     dynamics::{DetailTarget, DynamicId},
@@ -273,16 +274,25 @@ impl LocalHistory {
         self.0.as_deref().map_err(String::clone)
     }
 
+    fn playback_identity(api: &Application) -> Identity {
+        api.watch_sync_uid()
+            .ok()
+            .flatten()
+            .map_or(Identity::Guest, Identity::Saved)
+    }
+
     fn recent_playback(cx: &gpui_kit::App) -> impl Fn(&Bvid) -> Option<(i64, ResumePoint)> + '_ {
         let store = (!cx.global::<Incognito>().is_enabled())
             .then(|| cx.global::<LocalHistory>().store().ok())
             .flatten();
-        let account = store.and_then(|_| application(cx).watch_sync_uid().ok().flatten());
+        let identity = store.map_or(Identity::Guest, |_| {
+            Self::playback_identity(&application(cx))
+        });
         move |bvid| {
             let store = store?;
-            match account {
-                Some(uid) => store.resume_for_account(uid, bvid),
-                None => store.resume_with_recency(bvid),
+            match identity {
+                Identity::Saved(uid) => store.resume_for_account(uid, bvid),
+                Identity::Guest => store.resume_with_recency(bvid),
             }
             .ok()
             .flatten()

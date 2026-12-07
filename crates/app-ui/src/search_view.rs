@@ -160,6 +160,7 @@ impl ReadyResults {
             Some((
                 row,
                 Episode {
+                    cid: None,
                     link: link.clone(),
                     title: item.title.clone(),
                     duration: item.video.as_ref().and_then(|video| video.duration),

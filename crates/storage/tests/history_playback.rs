@@ -2,12 +2,16 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
 
 use app_core::{
+    Episode,
+    accounts::Identity,
     history::{
-        AccountResume, HistoryResult, LocalWatch, PlaybackHistory, PlaybackSettings, ResumePoint,
-        WatchPoint, WatchProgress,
+        AccountResume, HistoryResult, LocalWatch, PlaybackActivity, PlaybackHistory,
+        PlaybackSettings, RemotePlaybackActivity, ResumePoint, WatchPoint, WatchProgress,
     },
-    links::Bvid,
+    links::{Bvid, VideoId, VideoLink},
+    list::{EpisodeHistory, EpisodeWatchStatus},
 };
+use chrono::{DateTime, TimeDelta};
 use rusqlite::{Connection, Error};
 use serde_json::json;
 use storage::history::{HistoryPreferences, HistoryStore};
@@ -166,6 +170,11 @@ fn playback_migrates_legacy_rows_without_changing_recency() -> HistoryResult<()>
         store.resume_with_recency(&second)?,
         Some((12, resume_point(30, 2, 2_345)))
     );
+    let activity = store.playback_activity(Identity::Guest, &[first.clone(), second.clone()])?;
+    assert_eq!(activity[&first][0].recency, 4);
+    assert_eq!(activity[&first][0].cid, NonZeroU64::new(20));
+    assert_eq!(activity[&first][0].watched_at, None);
+    assert_eq!(activity[&second][0].recency, 12);
     assert_eq!(
         store.account_resume(NonZeroU64::MIN, &first)?,
         AccountResume::default()
@@ -184,6 +193,345 @@ fn playback_migrates_legacy_rows_without_changing_recency() -> HistoryResult<()>
     assert!(recency > 12);
     assert_eq!(saved, resume_point(40, 3, 3_456));
     assert_eq!(reopened.resume_with_recency(&second)?.unwrap().0, 12);
+    Ok(())
+}
+
+#[test]
+fn playback_activity_migrates_existing_part_history() -> HistoryResult<()> {
+    let directory = tempdir()?;
+    let path = directory.path().join("history.sqlite");
+    let video = Bvid::parse("BV1xx411c7mD").unwrap();
+    let uid = NonZeroU64::MIN;
+    let single_row = Bvid::parse("BV1Q541167Qg").unwrap();
+    Connection::open(&path)?.execute_batch(
+        "CREATE TABLE playback_activity (
+            recency INTEGER PRIMARY KEY,
+            account_uid TEXT NOT NULL,
+            bvid TEXT NOT NULL,
+            part INTEGER NOT NULL CHECK (part > 0),
+            position_ms INTEGER NOT NULL CHECK (position_ms >= -1 AND position_ms <> 0),
+            UNIQUE (account_uid, bvid, part)
+        ) STRICT;
+        INSERT INTO playback_activity VALUES
+            (7, '1', 'BV1xx411c7mD', 2, -1),
+            (10, '1', 'BV1xx411c7mD', 3, 2000),
+            (5, '1', 'BV1Q541167Qg', 1, -1);",
+    )?;
+
+    let store = HistoryStore::open(&path)?;
+    let identity = Identity::Saved(uid);
+    let activity = store.playback_activity(identity, std::slice::from_ref(&video))?;
+    assert_eq!(activity[&video][0].recency, 10);
+    assert_eq!(activity[&video][1].recency, 7);
+    assert_eq!(activity[&video][1].progress, WatchProgress::Completed);
+    assert!(
+        activity[&video]
+            .iter()
+            .all(|event| event.watched_at.is_none() && event.cid.is_none())
+    );
+
+    let episodes = [
+        collection_episode(VideoId::Bv(video.clone()), Some(3), None),
+        collection_episode(VideoId::Bv(video.clone()), Some(2), None),
+        collection_episode(VideoId::Bv(video), None, Some(50)),
+        collection_episode(VideoId::Bv(single_row), None, Some(60)),
+    ];
+    let history = EpisodeHistory::load(&episodes, identity, &store, &[])?;
+    assert_eq!(history.latest(), Some(0));
+    assert_eq!(history.status(1), Some(EpisodeWatchStatus::Completed));
+    assert_eq!(history.status(2), None);
+    assert_eq!(history.status(3), Some(EpisodeWatchStatus::Completed));
+    Ok(())
+}
+
+#[test]
+fn playback_activity_persists_parts_independently_of_scoped_resume() -> HistoryResult<()> {
+    let directory = tempdir()?;
+    let path = directory.path().join("history.sqlite");
+    let video = Bvid::parse("BV1xx411c7mD").unwrap();
+    let synced_only = Bvid::parse("BV1Q541167Qg").unwrap();
+    let at_start = Bvid::parse("BV1gx411c7mD").unwrap();
+    let uid = NonZeroU64::MIN;
+    let account = Identity::Saved(uid);
+    let guest = Identity::Guest;
+    let first = resume_point(20, 1, 1_234);
+    let second = resume_point(30, 2, 2_345);
+
+    drop(HistoryStore::open(&path)?);
+    Connection::open(&path)?.execute_batch(
+        "DROP TABLE playback_activity;
+         INSERT INTO playback_resume
+             (rowid, account_uid, bvid, cid, part, position_ms, last_synced_cid, last_synced_ms)
+         VALUES
+             (4, '0', 'BV1xx411c7mD', 20, 1, 1234, NULL, NULL),
+             (12, '1', 'BV1xx411c7mD', 30, 2, -1, NULL, NULL),
+             (13, '1', 'BV1Q541167Qg', NULL, NULL, NULL, 40, -1),
+             (14, '1', 'BV1gx411c7mD', 50, 1, 0, 50, -1);",
+    )?;
+
+    let targets = [video.clone(), synced_only, at_start, video.clone()];
+    let store = HistoryStore::open(&path)?;
+    let account_activity = store.playback_activity(account, &targets)?;
+    assert_eq!(account_activity.len(), 1);
+    assert_eq!(
+        account_activity[&video],
+        [PlaybackActivity {
+            part: second.part,
+            cid: Some(second.cid),
+            recency: 12,
+            watched_at: None,
+            progress: WatchProgress::Completed,
+        }]
+    );
+    assert!(
+        store
+            .playback_activity(Identity::Saved(NonZeroU64::MAX), &targets)?
+            .is_empty()
+    );
+    assert!(store.playback_activity(guest, &targets[1..3])?.is_empty());
+    assert!(store.playback_activity(guest, &[])?.is_empty());
+
+    store.save_resume(&video, second)?;
+    store.save_guest_completion(&video, first.cid, first.part)?;
+    assert_eq!(store.resume(&video)?, Some(second));
+    let guest_activity = store.playback_activity(guest, &targets)?;
+    let [completed, in_progress] = guest_activity[&video].as_slice() else {
+        panic!("expected one activity per part");
+    };
+    assert_eq!(completed.part, first.part);
+    assert_eq!(completed.cid, Some(first.cid));
+    assert!(completed.watched_at.is_some());
+    assert_eq!(completed.progress, WatchProgress::Completed);
+    assert_eq!(in_progress.part, second.part);
+    assert_eq!(in_progress.cid, Some(second.cid));
+    assert!(in_progress.watched_at.is_some());
+    assert_eq!(in_progress.progress, WatchProgress::At(second.position));
+    assert!(completed.recency > in_progress.recency);
+    assert!(in_progress.recency > 12);
+
+    store.save_resume(&video, resume_point(20, 1, 0))?;
+    store.save_account_resume(
+        uid,
+        &video,
+        LocalWatch {
+            part: second.part,
+            point: WatchPoint {
+                cid: second.cid,
+                progress: WatchProgress::At(Duration::ZERO),
+            },
+        },
+    )?;
+    assert_eq!(store.playback_activity(guest, &targets)?, guest_activity);
+    assert_eq!(
+        store.playback_activity(account, &targets)?,
+        account_activity
+    );
+    store.save_guest_completion(&video, second.cid, second.part)?;
+    assert_eq!(store.resume(&video)?, None);
+    drop(store);
+
+    let reopened = HistoryStore::open(&path)?;
+    let activity = reopened.playback_activity(guest, &targets)?;
+    assert_eq!(
+        activity[&video]
+            .iter()
+            .map(|event| event.part)
+            .collect::<Vec<_>>(),
+        [second.part, first.part]
+    );
+    assert!(
+        activity[&video]
+            .iter()
+            .all(|event| event.progress == WatchProgress::Completed)
+    );
+    assert!(activity[&video][0].recency > completed.recency);
+    assert_eq!(
+        reopened.playback_activity(account, &targets)?,
+        account_activity
+    );
+
+    reopened.save_resume(&video, first)?;
+    let activity = reopened.playback_activity(guest, &targets)?;
+    assert_eq!(activity[&video][0].part, first.part);
+    assert_eq!(
+        activity[&video][0].progress,
+        WatchProgress::At(first.position)
+    );
+    assert!(activity[&video][0].recency > activity[&video][1].recency);
+    Ok(())
+}
+
+#[test]
+fn long_collection_locates_latest_watch_independently_of_the_opened_episode() -> HistoryResult<()> {
+    let directory = tempdir()?;
+    let store = HistoryStore::open(directory.path().join("history.sqlite"))?;
+    let mut episodes: Vec<_> = (1..=808)
+        .map(|aid| Episode {
+            link: VideoLink {
+                id: VideoId::Av(NonZeroU64::new(aid).unwrap()),
+                part: None,
+                start: None,
+            },
+            cid: None,
+            title: aid.to_string(),
+            duration: None,
+        })
+        .collect();
+    let previous = Bvid::from_aid(NonZeroU64::new(28).unwrap()).unwrap();
+    let last = Bvid::from_aid(NonZeroU64::new(736).unwrap()).unwrap();
+    let current = 401;
+    let resume = resume_point(42, 2, 1_234);
+    episodes[734].link.id = VideoId::Bv(last.clone());
+    episodes[735].link.part = Some(resume.part);
+
+    store.save_guest_completion(&previous, resume.cid, NonZeroU32::MIN)?;
+    store.save_resume(&last, resume)?;
+    store.save_resume(&Bvid::parse("BV1Q541167Qg").unwrap(), resume)?;
+
+    let history = EpisodeHistory::load(&episodes, Identity::Guest, &store, &[])?;
+    assert_eq!(history.latest(), Some(735));
+    assert_eq!(history.status(735), Some(EpisodeWatchStatus::Watched));
+    assert_eq!(history.status(27), Some(EpisodeWatchStatus::Completed));
+    assert_eq!(history.status(current), None);
+    Ok(())
+}
+
+fn collection_episode(id: VideoId, part: Option<u32>, cid: Option<u64>) -> Episode {
+    Episode {
+        link: VideoLink {
+            id,
+            part: part.and_then(NonZeroU32::new),
+            start: None,
+        },
+        cid: cid.and_then(NonZeroU64::new),
+        title: String::new(),
+        duration: None,
+    }
+}
+
+#[test]
+fn collection_matches_cloud_activity_without_changing_the_opened_episode() -> HistoryResult<()> {
+    let directory = tempdir()?;
+    let store = HistoryStore::open(directory.path().join("history.sqlite"))?;
+    let aid = NonZeroU64::MIN;
+    let video = Bvid::from_aid(aid).unwrap();
+    let other_video = Bvid::from_aid(NonZeroU64::new(2).unwrap()).unwrap();
+    let opened = Bvid::from_aid(NonZeroU64::new(3).unwrap()).unwrap();
+    let episodes = [
+        collection_episode(VideoId::Av(aid), Some(2), Some(30)),
+        collection_episode(VideoId::Bv(video.clone()), Some(2), Some(40)),
+        collection_episode(VideoId::Bv(video.clone()), Some(3), None),
+        collection_episode(VideoId::Bv(video.clone()), None, None),
+        collection_episode(VideoId::Bv(opened), Some(1), None),
+        collection_episode(VideoId::Bv(other_video.clone()), Some(1), None),
+        collection_episode(VideoId::Bv(other_video.clone()), None, Some(50)),
+        collection_episode(VideoId::Bv(other_video.clone()), None, None),
+    ];
+    let watched_at = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    let watched = WatchProgress::At(Duration::from_secs(30));
+    let remote = [
+        RemotePlaybackActivity {
+            bvid: video.clone(),
+            part: NonZeroU32::new(3),
+            cid: None,
+            watched_at: watched_at - TimeDelta::seconds(1),
+            progress: watched,
+        },
+        RemotePlaybackActivity {
+            bvid: video,
+            part: NonZeroU32::new(2),
+            cid: NonZeroU64::new(30),
+            watched_at,
+            progress: WatchProgress::Completed,
+        },
+        RemotePlaybackActivity {
+            bvid: other_video,
+            part: None,
+            cid: None,
+            watched_at: watched_at - TimeDelta::seconds(2),
+            progress: watched,
+        },
+    ];
+    let history = EpisodeHistory::load(&episodes, Identity::Saved(aid), &store, &remote)?;
+    assert_eq!(history.latest(), Some(0));
+    assert_eq!(
+        (0..episodes.len())
+            .map(|index| history.status(index))
+            .collect::<Vec<_>>(),
+        [
+            Some(EpisodeWatchStatus::Completed),
+            None,
+            Some(EpisodeWatchStatus::Watched),
+            Some(EpisodeWatchStatus::Completed),
+            None,
+            None,
+            None,
+            Some(EpisodeWatchStatus::Watched),
+        ]
+    );
+    let guest = EpisodeHistory::load(&episodes, Identity::Guest, &store, &remote)?;
+    assert_eq!(guest.latest(), None);
+    Ok(())
+}
+
+#[test]
+fn collection_orders_local_and_cloud_replays_and_preserves_completion() -> HistoryResult<()> {
+    let directory = tempdir()?;
+    let store = HistoryStore::open(directory.path().join("history.sqlite"))?;
+    let uid = NonZeroU64::MIN;
+    let identity = Identity::Saved(uid);
+    let video = Bvid::from_aid(uid).unwrap();
+    let other_video = Bvid::from_aid(NonZeroU64::new(2).unwrap()).unwrap();
+    let episodes = [
+        collection_episode(VideoId::Bv(video.clone()), None, None),
+        collection_episode(VideoId::Bv(other_video.clone()), None, None),
+    ];
+    store.save_account_resume(
+        uid,
+        &video,
+        LocalWatch {
+            part: NonZeroU32::MIN,
+            point: WatchPoint {
+                cid: NonZeroU64::MIN,
+                progress: WatchProgress::Completed,
+            },
+        },
+    )?;
+    let targets = [video.clone(), other_video.clone()];
+    let activity = store.playback_activity(identity, &targets)?;
+    let local_time = activity[&video][0].watched_at.unwrap();
+    let watch = WatchProgress::At(Duration::from_secs(30));
+    let mut remote = vec![RemotePlaybackActivity {
+        bvid: other_video.clone(),
+        part: None,
+        cid: None,
+        watched_at: local_time - TimeDelta::seconds(1),
+        progress: watch,
+    }];
+
+    let history = EpisodeHistory::load(&episodes, identity, &store, &remote)?;
+    assert_eq!(history.latest(), Some(0));
+    assert_eq!(history.status(1), Some(EpisodeWatchStatus::Watched));
+
+    remote[0].watched_at = local_time + TimeDelta::seconds(1);
+    let history = EpisodeHistory::load(&episodes, identity, &store, &remote)?;
+    assert_eq!(history.latest(), Some(1));
+
+    remote.push(RemotePlaybackActivity {
+        bvid: video.clone(),
+        part: None,
+        cid: None,
+        watched_at: local_time + TimeDelta::seconds(2),
+        progress: watch,
+    });
+    let history = EpisodeHistory::load(&episodes, identity, &store, &remote)?;
+    assert_eq!(history.latest(), Some(0));
+    assert_eq!(history.status(0), Some(EpisodeWatchStatus::Completed));
+    assert_eq!(store.playback_activity(identity, &targets)?, activity);
+    assert_eq!(
+        store.account_resume(uid, &other_video)?,
+        AccountResume::default()
+    );
     Ok(())
 }
 

@@ -6,6 +6,7 @@ use app_core::list::{
     AddedOrder, Cursor, HistoryCategory, HistoryKey, HistoryPosition, Library, List, ListPage,
     WatchLaterCleanup, WatchLaterFilter, WatchLaterQuery, WatchLaterTransfer,
 };
+use app_core::watch_sync::RecentWatchPage;
 use http::HeaderValue;
 use serde::de::DeserializeOwned;
 
@@ -59,10 +60,41 @@ impl Api {
         position: Option<HistoryPosition>,
         cookie: &HeaderValue,
     ) -> Result<ListPage, RequestError> {
-        let mut data: History = self.list_get(
+        let mut data = self.history_response(category_name(category), position, cookie)?;
+        let next = data.next_after(position).map(Cursor::History);
+        Ok(ListPage {
+            categories: if category.is_none() && position.is_none() {
+                data.take_categories()
+            } else {
+                None
+            },
+            items: data.into_items(),
+            next,
+        })
+    }
+
+    pub(super) fn recent_video_history(
+        &self,
+        after: Option<HistoryPosition>,
+        cookie: &HeaderValue,
+    ) -> Result<RecentWatchPage, RequestError> {
+        let data = self.history_response("archive", after, cookie)?;
+        Ok(RecentWatchPage {
+            next: data.next_after(after),
+            entries: data.into_watch_activity(),
+        })
+    }
+
+    fn history_response(
+        &self,
+        category: &str,
+        position: Option<HistoryPosition>,
+        cookie: &HeaderValue,
+    ) -> Result<History, RequestError> {
+        self.list_get(
             "/x/web-interface/history/cursor",
             [
-                ("type", category_name(category).into()),
+                ("type", category.into()),
                 ("ps", PAGE_SIZE.to_string()),
                 (
                     "max",
@@ -76,22 +108,7 @@ impl Api {
                 ),
             ],
             cookie,
-        )?;
-        let next = data
-            .has_more()
-            .then(|| data.next_position())
-            .flatten()
-            .filter(|next| Some(*next) != position)
-            .map(Cursor::History);
-        Ok(ListPage {
-            categories: if category.is_none() && position.is_none() {
-                data.take_categories()
-            } else {
-                None
-            },
-            items: data.into_items(),
-            next,
-        })
+        )
     }
 
     fn search_history(

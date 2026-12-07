@@ -8,10 +8,9 @@ use std::{
 
 use app_core::{
     Application, VideoDetail,
-    accounts::Purpose,
+    accounts::{Identity, Purpose},
     history::{LocalWatch, ResumePoint, WatchPoint, WatchProgress},
     links::Bvid,
-    video::VideoTarget,
     watch_sync::{ResumeMerge, WatchReport, WatchSession, merge_resume},
 };
 use gpui_kit::{App, BackgroundExecutor};
@@ -25,7 +24,7 @@ const RESUME_TIMEOUT: Duration = Duration::from_millis(1200);
 
 pub(super) fn local_position(bvid: &Bvid, cx: &App) -> Result<Option<ResumePoint>, String> {
     let store = cx.global::<LocalHistory>().store()?;
-    if let Ok(Some(uid)) = crate::application(cx).watch_sync_uid() {
+    if let Identity::Saved(uid) = LocalHistory::playback_identity(&crate::application(cx)) {
         return store
             .resume_for_account(uid, bvid)
             .map(|point| point.map(|(_, point)| point))
@@ -53,7 +52,8 @@ struct Part {
 }
 
 pub(super) struct Plan {
-    target: VideoTarget,
+    bvid: Bvid,
+    aid: Option<NonZeroU64>,
     parts: Vec<Part>,
     cid: NonZeroU64,
     fixed_part: bool,
@@ -75,9 +75,10 @@ impl Plan {
         fixed_part: bool,
         resume: bool,
         cx: &App,
-    ) -> Option<Self> {
-        Some(Self {
-            target: video.target()?,
+    ) -> Self {
+        Self {
+            bvid: video.bvid.clone(),
+            aid: video.aid(),
             parts: video
                 .parts()
                 .iter()
@@ -92,7 +93,7 @@ impl Plan {
             resume,
             scope: watch_sync::scope(cx),
             revision: AccountChanges::revision(cx, Purpose::History),
-        })
+        }
     }
 
     pub(super) async fn resolve(
@@ -100,13 +101,15 @@ impl Plan {
         api: &Application,
         executor: &BackgroundExecutor,
     ) -> Option<Decision> {
-        let uid = api.watch_sync_uid().ok().flatten()?;
+        let Identity::Saved(uid) = LocalHistory::playback_identity(api) else {
+            return None;
+        };
         let mut resume = None;
         let mut conflict = false;
         let saved = api
             .history()
             .ok()
-            .and_then(|store| store.account_resume(uid, &self.target.bvid).ok())
+            .and_then(|store| store.account_resume(uid, &self.bvid).ok())
             .unwrap_or_default();
         if self.can_merge() {
             let local = saved
@@ -129,7 +132,8 @@ impl Plan {
         let part = self.parts.iter().find(|part| part.cid == active)?.number;
         let tracking = Tracking {
             uid,
-            target: self.target,
+            bvid: self.bvid,
+            aid: self.aid,
             cid: active,
             part,
             saved: saved
@@ -183,7 +187,7 @@ impl Plan {
         executor: &BackgroundExecutor,
     ) -> Option<WatchPoint> {
         let api = api.clone();
-        let bvid = self.target.bvid.clone();
+        let bvid = self.bvid.clone();
         let cid = self.cid;
         let mut request = pin!(
             executor.spawn(async move { api.read_watch_point(uid, &bvid, cid).ok().flatten() })
@@ -200,7 +204,8 @@ impl Plan {
 
 pub(super) struct Tracking {
     uid: NonZeroU64,
-    target: VideoTarget,
+    bvid: Bvid,
+    aid: Option<NonZeroU64>,
     cid: NonZeroU64,
     part: NonZeroU32,
     saved: Option<WatchProgress>,
@@ -227,7 +232,7 @@ impl Tracking {
         if self.saved != Some(progress) {
             history
                 .store()?
-                .save_account_resume(self.uid, &self.target.bvid, entry)
+                .save_account_resume(self.uid, &self.bvid, entry)
                 .map_err(|error| error.to_string())?;
             self.saved = Some(progress);
         }
@@ -257,13 +262,13 @@ impl Tracking {
     }
 
     fn enqueue(&self, progress: WatchProgress, cx: &mut App) {
-        if let Some(scope) = self.scope {
+        if let (Some(scope), Some(aid)) = (self.scope, self.aid) {
             watch_sync::enqueue(
                 scope,
                 self.uid,
                 WatchReport {
-                    bvid: self.target.bvid.clone(),
-                    aid: self.target.aid,
+                    bvid: self.bvid.clone(),
+                    aid,
                     point: self.point(progress),
                 },
                 cx,

@@ -23,6 +23,7 @@ impl DetailView {
             player,
             media_track,
             status,
+            checkpoint,
             progress: Progress::Following,
             quality_switch,
             ..
@@ -36,6 +37,7 @@ impl DetailView {
         {
             return false;
         }
+        let position = checkpoint.latest;
         media_track.suspend();
         *quality_switch = None;
         player.send(Command::Suspend);
@@ -47,6 +49,11 @@ impl DetailView {
         self.return_playback = Some(restart);
         if let Some(watch) = &mut self.watch {
             watch.flush(cx);
+        }
+        if let Some(position) = position
+            && let Some(error) = self.save_position(position, cx)
+        {
+            eprintln!("{error}");
         }
         true
     }

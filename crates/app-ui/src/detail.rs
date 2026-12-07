@@ -239,14 +239,16 @@ impl ReadyVideo {
         )
     }
 
-    fn save_position(&mut self, position: Duration, history: &LocalHistory) -> Option<String> {
+    fn save_position(&mut self, progress: WatchProgress, history: &LocalHistory) -> Option<String> {
         let Ok(start) = self.start else { return None };
+        let position = position_of(progress);
         let point = ResumePoint {
             cid: start.cid,
             part: start.part,
             position,
         };
-        if let Ok(saved) = self.saved
+        if progress != WatchProgress::Completed
+            && let Ok(saved) = self.saved
             && if position.is_zero() {
                 saved.is_none_or(|saved| saved.cid != point.cid)
             } else {
@@ -258,9 +260,13 @@ impl ReadyVideo {
         self.saved = history
             .store()
             .and_then(|store| {
-                store
-                    .save_resume(&self.detail.bvid, point)
-                    .map_err(|error| error.to_string())
+                match progress {
+                    WatchProgress::At(_) => store.save_resume(&self.detail.bvid, point),
+                    WatchProgress::Completed => {
+                        store.save_guest_completion(&self.detail.bvid, start.cid, start.part)
+                    }
+                }
+                .map_err(|error| error.to_string())
             })
             .map(|()| (!position.is_zero()).then_some(point))
             .map_err(|error| format!("无法保存本地播放进度。{error}"));
@@ -531,7 +537,7 @@ pub struct DetailView {
     palette: Palette,
     _slider_events: Subscription,
     _shutdown_events: Subscription,
-    _watched_events: [Subscription; 3],
+    _watched_events: [Subscription; 4],
     _sponsor: Subscription,
     _input_events: [Subscription; 6],
 }
@@ -696,10 +702,14 @@ impl DetailView {
         let volume = VolumeControl::new(media_prefs.volume, window, cx, Self::on_volume_action);
         let shutdown_events = cx.observe(&timer, |_, _, cx| cx.notify());
         let sponsor = cx.observe(&crate::sponsor::connection(cx), Self::sponsor_changed);
+        let cloud_history = crate::watch_sync::global(cx).clone();
         let watched_events = [
             cx.observe_global::<Incognito>(Self::watched_context_changed),
             cx.observe_global::<AccountChanges>(Self::watched_context_changed),
             cx.observe_global::<crate::WatchedCleared>(Self::watched_context_changed),
+            cx.observe(&cloud_history, |view, _, cx| {
+                view.collection_sync_changed(cx)
+            }),
         ];
         let scroll = ScrollHandle::new();
         let sidebar_scroll = ScrollHandle::new();
@@ -935,7 +945,7 @@ impl DetailView {
                                 });
                             }
                             view.detail = Load::Ready(video);
-                            view.update_lists();
+                            view.update_lists(cx);
                             view.refresh_video_relation(cx);
                         }
                         Err(error) => view.detail = Load::Failed(error),
@@ -1128,8 +1138,7 @@ impl DetailView {
                     merge_resume,
                     cx,
                 )
-            })
-            .flatten();
+            });
         let resume_online = retry.is_none()
             && cx.global::<Incognito>().is_enabled()
             && !video.detail.interactive
@@ -1330,7 +1339,7 @@ impl DetailView {
                                     .position
                                     .map_or(StartPosition::Beginning, StartPosition::Resume),
                             });
-                            view.update_lists();
+                            view.update_lists(cx);
                         }
                         if resolve_context {
                             view.load_playback_context(&bvid, aid, cid, episode.is_some(), cx);
@@ -1615,6 +1624,7 @@ impl DetailView {
         self.refresh_options(cx);
         self.refresh_video_relation(cx);
         self.refresh_season_follow(false, cx);
+        self.request_collection_history(cx);
         if let Some(comments) = &self.comments {
             comments.update(cx, |comments, cx| comments.activate(cx));
         }
@@ -1790,7 +1800,7 @@ impl DetailView {
             video.saved_revision = AccountChanges::revision(cx, Purpose::History);
             video.select_start(link);
             if self.season.is_none() && self.cached.is_none() {
-                self.update_lists();
+                self.update_lists(cx);
             }
         }
     }
@@ -1819,7 +1829,7 @@ impl DetailView {
         let Load::Ready(video) = &mut self.detail else {
             return None;
         };
-        if video.detail.interactive {
+        let error = if video.detail.interactive {
             None
         } else if let Some(watch) = &mut self.watch {
             video.saved = watch
@@ -1827,8 +1837,12 @@ impl DetailView {
                 .map_err(|error| format!("无法保存本地播放进度。{error}"));
             video.saved.as_ref().err().cloned()
         } else {
-            video.save_position(position_of(progress), cx.global::<LocalHistory>())
+            video.save_position(progress, cx.global::<LocalHistory>())
+        };
+        if error.is_none() {
+            self.refresh_collection_history(cx);
         }
+        error
     }
 
     fn receive(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {

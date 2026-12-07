@@ -355,7 +355,7 @@ impl DetailView {
         if let Some(snapshot) = snapshot {
             view.detail = Load::Ready(snapshot.video.clone());
             if view.season.is_none() && view.cached.is_none() {
-                view.update_lists();
+                view.update_lists(cx);
             }
             if let Some((filters, cards)) = &snapshot.related {
                 view.related_filters = filters.clone();
@@ -425,7 +425,7 @@ impl DetailView {
                 .is_ok_and(|part| part.cid == selection.cid)
             {
                 video.start = Ok(selection);
-                self.update_lists();
+                self.update_lists(cx);
             } else {
                 start.position = None;
             }

@@ -53,6 +53,7 @@ pub struct VideoPart {
 #[derive(Clone)]
 pub struct Episode {
     pub link: VideoLink,
+    pub cid: Option<NonZeroU64>,
     pub title: String,
     pub duration: Option<Duration>,
 }

@@ -944,6 +944,7 @@ impl MainView {
         let entries: Vec<_> = cards
             .iter()
             .map(|(card, id)| Episode {
+                cid: None,
                 link: VideoLink {
                     id: (*id).clone(),
                     part: None,
