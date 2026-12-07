@@ -99,11 +99,30 @@ impl VideoFrame {
                 .as_ref()
                 .zip(new.as_ref())
                 .is_some_and(|(old, new)| cx.present_video_image(&old.image, &new.image, window));
-        if let Some(old) = std::mem::replace(&mut self.current, new) {
-            cx.drop_image(old.image, Some(window));
-        }
+        self.swap_image(new, window, cx);
         if !presented {
             cx.notify();
+        }
+    }
+
+    pub(crate) fn replace_for_layout(
+        &mut self,
+        frame: Frame,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.swap_image(Some(RenderedFrame::new(frame)), window, cx);
+        cx.notify();
+    }
+
+    fn swap_image(
+        &mut self,
+        new: Option<RenderedFrame>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(old) = std::mem::replace(&mut self.current, new) {
+            cx.drop_image(old.image, Some(window));
         }
     }
 

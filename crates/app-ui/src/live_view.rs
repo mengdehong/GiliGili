@@ -72,7 +72,22 @@ struct Active {
     media_track: media_session::Track,
     status: Status,
     paused: bool,
+    startup_frames: StartupFrames,
     _updates: Task<()>,
+}
+
+struct StartupFrames(u8);
+
+impl StartupFrames {
+    fn new() -> Self {
+        Self(2)
+    }
+
+    fn take_layout(&mut self) -> bool {
+        let needs_layout = self.0 != 0;
+        self.0 = self.0.saturating_sub(1);
+        needs_layout
+    }
 }
 
 struct AvailableStreams {
@@ -698,6 +713,7 @@ impl LiveView {
             media_track,
             status: Status::default(),
             paused,
+            startup_frames: StartupFrames::new(),
             _updates: cx.spawn_in(window, async move |view, cx| {
                 while let Some(update) = updates.next().await {
                     let advanced = update_in_owner_window(&view, cx, |view, window, cx| {
@@ -765,13 +781,19 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.active().is_none() {
+        let State::Active(active) = &mut self.state else {
             return false;
-        }
+        };
         let first_frame = self.frame.read(cx).current.is_none() && update.frame.is_some();
         if let Some(frame) = update.frame {
-            self.frame
-                .update(cx, |entity, cx| entity.replace(Some(frame), window, cx));
+            let needs_layout = active.startup_frames.take_layout();
+            self.frame.update(cx, |entity, cx| {
+                if needs_layout {
+                    entity.replace_for_layout(frame, window, cx);
+                } else {
+                    entity.replace(Some(frame), window, cx);
+                }
+            });
         }
         if update.status.is_none() && !first_frame {
             return true;
@@ -848,6 +870,20 @@ mod tests {
     use media_core::playback::{CdnEndpoint, PlaybackInfo, PlaybackStats, VideoStreamInfo};
 
     use super::*;
+
+    #[test]
+    fn each_live_start_requires_layout_for_its_first_two_frames() {
+        let mut startup_frames = super::StartupFrames::new();
+        assert!(startup_frames.take_layout());
+        assert!(startup_frames.take_layout());
+        assert!(!startup_frames.take_layout());
+        assert!(!startup_frames.take_layout());
+
+        let mut restarted = super::StartupFrames::new();
+        assert!(restarted.take_layout());
+        assert!(restarted.take_layout());
+        assert!(!restarted.take_layout());
+    }
 
     #[test]
     fn only_visible_live_status_changes_require_redraw() {
