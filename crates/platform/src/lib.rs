@@ -8,6 +8,9 @@ pub mod notification;
 pub mod uninstall;
 pub mod updates;
 
+#[cfg(windows)]
+pub mod package;
+
 pub const APP_NAME: &str = "GiliGili";
 
 const APP_ID: &str = "giligili";

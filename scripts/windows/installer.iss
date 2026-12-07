@@ -31,9 +31,7 @@ RestartApplications=no
 SelectDirBrowseLabel=To choose a different installation folder, click Browse.
 
 [Files]
-Source: "{#MPV_DIR}\libmpv-2.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#VULKAN_DIR}\vulkan-1.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#APP_DIR}\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#APP_DIR}\*"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\{#APP_NAME}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"

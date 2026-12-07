@@ -107,11 +107,13 @@ mod association {
     const PROG_ID: &str = "GiliGili.Video";
 
     pub fn enabled() -> io::Result<bool> {
+        crate::package::require_unpacked()?;
         let user = RegKey::predef(HKEY_CURRENT_USER);
         present(user.open_subkey(format!(r"{CLASSES}\{PROG_ID}"))).map(|key| key.is_some())
     }
 
     pub fn set_enabled(enable: bool) -> io::Result<()> {
+        crate::package::require_unpacked()?;
         let user = RegKey::predef(HKEY_CURRENT_USER);
         let result = if enable {
             let registered = enabled()?;

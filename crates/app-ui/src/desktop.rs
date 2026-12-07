@@ -143,6 +143,13 @@ pub(crate) fn titlebar(window: &Window, cx: &App) -> Option<TitleBar> {
     Some(TitleBar::new().on_close_window(|_, window, cx| Desktop::close_window(window, cx)))
 }
 
+pub(crate) fn can_register_associations() -> bool {
+    #[cfg(windows)]
+    return matches!(platform::package::is_packaged(), Ok(false));
+    #[cfg(not(windows))]
+    true
+}
+
 pub(crate) fn register_link_protocol(window: &Window, cx: &App) {
     use gpui_kit::component::WindowExt;
 

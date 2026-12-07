@@ -69,6 +69,11 @@ fn write_windows_resources(out_dir: &Path, logo: &Tree, version: &str) {
         .encode_images(&frames)
         .expect("write Windows icon");
 
+    for size in [44, 50, 150] {
+        let path = out_dir.join(format!("msix-logo-{size}.png"));
+        fs::write(path, render_png(logo, size)).expect("write MSIX logo PNG");
+    }
+
     let [major, minor, patch] = [
         env!("CARGO_PKG_VERSION_MAJOR"),
         env!("CARGO_PKG_VERSION_MINOR"),

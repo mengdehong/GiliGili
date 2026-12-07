@@ -304,6 +304,14 @@ impl Card {
 impl MainView {
     pub(super) fn update_card(&self, cx: &Context<Self>) -> Div {
         let state = &cx.global::<AppUpdate>().0;
+        #[cfg(windows)]
+        if platform::package::is_packaged().unwrap_or(false) {
+            return Card {
+                action: Some(check_button().label("打开 Microsoft Store")),
+                ..Card::new("更新由 Microsoft Store 管理")
+            }
+            .render(false, cx);
+        }
         Card::for_state(state).render(matches!(state, State::Failed { .. }), cx)
     }
 }
@@ -323,6 +331,12 @@ fn check_button() -> Button {
 }
 
 pub(crate) fn check(cx: &mut App) {
+    #[cfg(windows)]
+    if platform::package::is_packaged().unwrap_or(false) {
+        cx.open_url("ms-windows-store://downloadsandupdates");
+        return;
+    }
+
     if !matches!(
         cx.global::<AppUpdate>().0,
         State::Idle | State::Checked { .. } | State::Failed { .. }

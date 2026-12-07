@@ -173,6 +173,7 @@ fn install(target: &Path, package: NamedTempFile) -> Result<Handoff, String> {
 fn installed_path() -> Option<PathBuf> {
     use winreg::{RegKey, enums::HKEY_CURRENT_USER};
 
+    crate::package::require_unpacked().ok()?;
     let uninstall = RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Uninstall")
         .ok()?;

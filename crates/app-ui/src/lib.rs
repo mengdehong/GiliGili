@@ -2069,7 +2069,9 @@ impl MainView {
                         self.recheck_sponsor_server(cx);
                     }
                     #[cfg(any(target_os = "linux", windows))]
-                    desktop::VideoAssociation::ensure_loaded(cx);
+                    if desktop::can_register_associations() {
+                        desktop::VideoAssociation::ensure_loaded(cx);
+                    }
                     self.refresh_local_blocks(cx);
                 }
                 if let Page::Messages(tab) = page

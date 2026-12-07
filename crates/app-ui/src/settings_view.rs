@@ -461,6 +461,7 @@ impl MainView {
         let custom_row = |card, title, description, controls| {
             row_with_layout(card, title, description, controls, RowLayout::Inline)
         };
+        let can_register_associations = crate::desktop::can_register_associations();
         let row = |card, title, description, controls| {
             custom_row(card, title, describe(description), controls)
         };
@@ -928,28 +929,38 @@ impl MainView {
                 },
             ),
             #[cfg(any(target_os = "linux", windows))]
-            row(
-                Card::WindowAndSystem,
-                "添加到系统打开方式",
-                "在系统菜单中用 GiliGili 打开常用视频文件",
-                self.video_association_control(palette, cx)
-                    .into_any_element(),
-            ),
-            row(
-                Card::WindowAndSystem,
-                "B 站深度链接",
-                if cfg!(target_os = "macos") {
-                    "从 GiliGili.app 启动后，可将 bilibili:// 链接交给 GiliGili 打开"
-                } else {
-                    "允许系统用 GiliGili 打开 bilibili:// 链接"
-                },
-                Button::new("register-bilibili-links")
-                    .secondary()
-                    .outline()
-                    .label("设为默认应用")
-                    .on_click(|_, window, cx| crate::desktop::register_link_protocol(window, cx))
-                    .into_any_element(),
-            ),
+            can_register_associations
+                .then(|| {
+                    row(
+                        Card::WindowAndSystem,
+                        "添加到系统打开方式",
+                        "在系统菜单中用 GiliGili 打开常用视频文件",
+                        self.video_association_control(palette, cx)
+                            .into_any_element(),
+                    )
+                })
+                .flatten(),
+            can_register_associations
+                .then(|| {
+                    row(
+                        Card::WindowAndSystem,
+                        "B 站深度链接",
+                        if cfg!(target_os = "macos") {
+                            "从 GiliGili.app 启动后，可将 bilibili:// 链接交给 GiliGili 打开"
+                        } else {
+                            "允许系统用 GiliGili 打开 bilibili:// 链接"
+                        },
+                        Button::new("register-bilibili-links")
+                            .secondary()
+                            .outline()
+                            .label("设为默认应用")
+                            .on_click(|_, window, cx| {
+                                crate::desktop::register_link_protocol(window, cx)
+                            })
+                            .into_any_element(),
+                    )
+                })
+                .flatten(),
             ["检查更新", "当前版本", crate::APP_NAME]
                 .into_iter()
                 .any(|title| matches(Card::AboutAndUpdates, title))

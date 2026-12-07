@@ -21,7 +21,8 @@ asset_destinations='{
     "giligili-bin-aur.tar.gz": "aur",
     "giligili-linux-x64.AppImage": "release",
     "giligili-macos-arm64.dmg": "release",
-    "giligili-windows-x64.exe": "release"
+    "giligili-windows-x64.exe": "release",
+    "giligili-windows-x64.msix": null
 }'
 
 run=$(
@@ -54,7 +55,7 @@ artifacts=$(
                   elif (.id | positive_integer) and (.size_in_bytes | positive_integer) and (.digest | sha256) then .
                   else error("Invalid artifact ID, size or digest: \(.name)") end)
             | if (map(.id) | unique | length) != length then error("Duplicate build artifact IDs")
-              else .[] | [.name, $destinations[.name], .id, .size_in_bytes, (.digest | ltrimstr("sha256:") | ascii_downcase)] | @tsv end
+              else .[] | select($destinations[.name] != null) | [.name, $destinations[.name], .id, .size_in_bytes, (.digest | ltrimstr("sha256:") | ascii_downcase)] | @tsv end
         '
 )
 
