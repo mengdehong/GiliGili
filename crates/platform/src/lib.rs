@@ -1,5 +1,7 @@
 pub mod desktop;
 pub mod media_session;
+#[cfg(target_os = "macos")]
+pub mod memory_pressure;
 #[cfg(target_os = "linux")]
 pub mod notification;
 #[cfg(target_os = "macos")]

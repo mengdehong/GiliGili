@@ -21,6 +21,7 @@ mod seek;
 mod segments;
 mod startup;
 mod subtitles;
+mod suspended;
 pub(crate) use subtitles::caption as subtitle_caption;
 mod timeline;
 mod video;
@@ -30,6 +31,7 @@ mod watched;
 use std::{
     num::{NonZeroU32, NonZeroU64},
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -44,7 +46,7 @@ use gpui_kit::{
         slider::{SliderEvent, SliderState, SliderValue},
         text::TextView,
     },
-    div,
+    div, img,
     prelude::*,
     px, relative, rgb,
 };
@@ -65,7 +67,7 @@ use crate::{
     Incognito, LocalHistory, OpenContentLink,
     account_view::AccountChanges,
     background_playback::{Departure, PlaybackSurface, Presentation},
-    comments::CommentsView,
+    comments::{CommentsView, HistoryComments},
     content_links,
     download_panel::DownloadPanel,
     media_session::{
@@ -96,8 +98,8 @@ use danmaku::DanmakuState;
 use episodes::{EpisodeQueue, SidebarRow, SidebarTab};
 use fullscreen::{Fullscreen, HoldTrigger, SpeedHold};
 use gestures::PendingStageClick;
-pub(crate) use history::DetailVisit;
-use history::SeasonVisit;
+pub(crate) use history::{DetailSnapshot, DetailVisit};
+use history::{HistoryPoster, SeasonVisit};
 use input::{HeldKey, PlaybackScroll, SeekJump};
 use interactive::InteractiveState;
 use media::{MediaState, ResolvedPlayback};
@@ -144,6 +146,12 @@ struct PlaybackStart {
     position: StartPosition,
 }
 
+pub(crate) enum Deactivation {
+    Continued(Presentation),
+    Suspended,
+    Stopped,
+}
+
 #[derive(Clone, Copy)]
 struct RestartPlayback {
     start: Start,
@@ -181,8 +189,9 @@ impl PlaybackStart {
     }
 }
 
+#[derive(Clone)]
 struct ReadyVideo {
-    detail: VideoDetail,
+    detail: Arc<VideoDetail>,
     start: Result<PlaybackStart, String>,
     saved: Result<Option<ResumePoint>, String>,
     saved_revision: u64,
@@ -197,7 +206,7 @@ impl ReadyVideo {
         };
         let start = PlaybackStart::resolve(&detail, link, saved.as_ref().ok().copied().flatten());
         Self {
-            detail,
+            detail: Arc::new(detail),
             start,
             saved,
             saved_revision: AccountChanges::revision(cx, Purpose::History),
@@ -436,6 +445,10 @@ pub struct DetailView {
     sidebar_tab: Option<SidebarTab>,
     play_on_load: bool,
     return_playback: Option<RestartPlayback>,
+    playback_scope: Option<crate::playback::ResumeScope>,
+    history_pending: bool,
+    history_poster: Option<HistoryPoster>,
+    history_comments: Option<Arc<HistoryComments>>,
     playback: Playback,
     watch: Option<watch::Tracking>,
     watched: WatchedPlayback,
@@ -687,6 +700,10 @@ impl DetailView {
             sidebar_tab: None,
             play_on_load: play_now,
             return_playback: None,
+            playback_scope: None,
+            history_pending: false,
+            history_poster: None,
+            history_comments: None,
             playback: Playback::Idle,
             watch: None,
             watched: WatchedPlayback::default(),
@@ -770,6 +787,7 @@ impl DetailView {
         let Some(link) = self.source.video_link().cloned() else {
             return;
         };
+        self.history_pending = false;
         self.detail = Load::Loading;
         self.prefetched_catalog = None;
         self.reset_session_controls();
@@ -914,6 +932,15 @@ impl DetailView {
     }
 
     fn play(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.history_pending {
+            if let Some(restart) = &mut self.return_playback {
+                restart.start.paused = false;
+            } else {
+                self.play_on_load = true;
+            }
+            self.activate(window, cx);
+            return;
+        }
         self.play_from(Start::default(), window, cx);
     }
 
@@ -924,6 +951,7 @@ impl DetailView {
         ) {
             return;
         }
+        self.playback_scope = Some(crate::playback::ResumeScope::read(cx));
         if matches!(self.playback, Playback::Failed { retry: None, .. }) && self.private_playback
             || matches!(&self.detail, Load::Ready(video)
                 if video.saved_revision != AccountChanges::revision(cx, Purpose::History))
@@ -1505,6 +1533,7 @@ impl DetailView {
 
     pub fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.surface = PlaybackSurface::Page;
+        let history = std::mem::take(&mut self.history_pending);
         self.refresh_settings(cx);
         self.refresh_options(cx);
         self.refresh_video_relation(cx);
@@ -1514,13 +1543,24 @@ impl DetailView {
         }
         if self.cached.is_some() && matches!(self.playback, Playback::Idle) {
             self.load_cached(cx);
-        } else if matches!(self.playback, Playback::Idle) {
+        } else if history
+            && self.source.video_link().is_some()
+            && matches!(self.detail, Load::Loading)
+        {
+            self.fetch_detail(window, cx);
+        } else if !history && matches!(self.playback, Playback::Idle) {
             self.refresh_position(cx);
         }
         if !self.danmaku_composer_focused(window, cx) {
             window.focus(&self.focus, cx);
         }
-        self.restart_if_ready(window, cx);
+        if !self.restart_if_ready(window, cx)
+            && history
+            && (self.source.video_link().is_none() || matches!(self.detail, Load::Ready(_)))
+            && std::mem::take(&mut self.play_on_load)
+        {
+            self.play(window, cx);
+        }
         self.sync_menu_controls(window, cx);
         if window.is_window_active() {
             self.focus_player(window, cx);
@@ -1531,9 +1571,10 @@ impl DetailView {
     pub(crate) fn deactivate(
         &mut self,
         departure: Departure,
+        can_suspend: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Presentation> {
+    ) -> Deactivation {
         let embeddable = match &self.playback {
             Playback::Resolving(_) => true,
             Playback::Active { status, .. } => {
@@ -1558,16 +1599,22 @@ impl DetailView {
             if presentation == Presentation::Embedded {
                 self.end_cast(cx);
             }
-            return Some(presentation);
+            return Deactivation::Continued(presentation);
         }
         let restart = self.restart_playback(cx);
+        if can_suspend
+            && let Some(restart) = restart
+            && self.suspend_for_history(restart, window, cx)
+        {
+            return Deactivation::Suspended;
+        }
         self.return_playback = restart;
         if restart.is_some() {
             self.stop_for_restart(Some(window), cx);
         } else {
             self.stop(Some(window), cx);
         }
-        None
+        Deactivation::Stopped
     }
 
     fn detach_player_surface(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
@@ -1601,8 +1648,9 @@ impl DetailView {
         self.stop_player(window, cx);
     }
 
-    fn stop_player(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    fn stop_player(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.detach_player_surface(window.as_deref(), cx);
+        self.clear_history_poster(window.as_deref_mut(), cx);
         self.episode_queue.cancel_related();
         self.interaction = InteractiveState::default();
         self.clear_timeline(cx);
@@ -1699,6 +1747,17 @@ impl DetailView {
     }
 
     fn receive(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
+        if self.waiting_in_hot_slot() {
+            if update
+                .status
+                .as_ref()
+                .is_some_and(|status| matches!(status.phase, Phase::Ended | Phase::Failed(_)))
+            {
+                crate::playback::SuspendedPlayback::forget(cx.entity_id(), cx);
+                self.stop_for_restart(Some(window), cx);
+            }
+            return;
+        }
         let previewing = self.previewing_segment();
         let trial = self.media.is_preview();
         let retry = update
@@ -1712,6 +1771,9 @@ impl DetailView {
         let mut first_frame = false;
         if let Some(frame) = update.frame {
             first_frame = self.frame.read(cx).current.is_none();
+            if first_frame {
+                self.clear_history_poster(Some(window), cx);
+            }
             let trace = self.end_startup(StartupStage::FirstFrameReceived);
             let owner = cx.entity_id();
             self.frame.update(cx, |surface, cx| {
@@ -2156,12 +2218,14 @@ impl DetailView {
 impl Render for DetailView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.prepare_inline_danmaku(window, cx);
-        if !self.starting_video(cx) || self.sidebar_tab == Some(SidebarTab::Recommendations) {
-            self.ensure_related_videos(cx);
+        if !self.history_pending {
+            if !self.starting_video(cx) || self.sidebar_tab == Some(SidebarTab::Recommendations) {
+                self.ensure_related_videos(cx);
+            }
+            self.warm_finished_recommendations(cx);
+            self.sync_online_viewers(window.visibility().is_visible(), cx);
         }
-        self.warm_finished_recommendations(cx);
         let fullscreen = self.is_player_fullscreen(window);
-        self.sync_online_viewers(window.visibility().is_visible(), cx);
         let root = div()
             .id("video-detail")
             .key_context("VideoPage")
@@ -2519,12 +2583,14 @@ impl DetailView {
             .as_ref()
             .is_none_or(|view| view.read(cx).subject() != Some(subject))
         {
-            if matches!(access, CommentsAccess::Automatic)
-                && anchor.is_none()
-                && self.starting_video(cx)
+            let automatic = matches!(access, CommentsAccess::Automatic);
+            if automatic
+                && self.history_comments.is_none()
+                && (self.history_pending || (anchor.is_none() && self.starting_video(cx)))
             {
                 return None;
             }
+            let history = self.history_comments.take();
             let content = Content {
                 subject,
                 title: video.detail.title.clone(),
@@ -2540,10 +2606,26 @@ impl DetailView {
             }
             .to_url();
             let view = cx.new(|cx| {
-                CommentsView::inline(content, url, anchor, self.scroll.clone(), window, cx)
-                    .as_player_pane()
+                let mut comments = match &history {
+                    Some(history) => CommentsView::inline_history(
+                        content,
+                        url,
+                        anchor,
+                        self.scroll.clone(),
+                        history,
+                        window,
+                        cx,
+                    ),
+                    None => {
+                        CommentsView::inline(content, url, anchor, self.scroll.clone(), window, cx)
+                    }
+                };
+                if history.is_some() && (!self.history_pending || !automatic) {
+                    comments.activate(cx);
+                }
+                comments.as_player_pane()
             });
-            if anchor.is_some() {
+            if anchor.is_some() && history.is_none() {
                 let view = view.downgrade();
                 window.on_next_frame(move |window, cx| {
                     let _ = view.update(cx, |comments, cx| comments.scroll_to_top(window, cx));
@@ -2642,6 +2724,13 @@ impl DetailView {
     }
 
     fn player_poster(&self, cover: Option<&String>) -> Div {
+        if let Some(poster) = &self.history_poster {
+            return div().absolute().inset_0().child(
+                img(poster.image.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            );
+        }
         player::poster(self.player_cover_image(cover))
     }
 
@@ -2755,7 +2844,10 @@ impl DetailView {
                     .into_any_element()
             }
             Playback::Resolving(_) => stage
-                .children(cover.map(|cover| self.player_poster(Some(cover))))
+                .children(
+                    (cover.is_some() || self.history_poster.is_some())
+                        .then(|| self.player_poster(cover)),
+                )
                 .child(ui::player::Waiting(if self.cached.is_some() {
                     "正在读取缓存媒体…"
                 } else {
@@ -2863,9 +2955,9 @@ impl DetailView {
                         }),
                     )
                     .children(
-                        cover
-                            .filter(|_| self.frame.read(cx).current.is_none())
-                            .map(|cover| self.player_poster(Some(cover))),
+                        (self.frame.read(cx).current.is_none()
+                            && (cover.is_some() || self.history_poster.is_some()))
+                        .then(|| self.player_poster(cover)),
                     )
                     .child(video)
                     .child(self.stage_clicks(cx))

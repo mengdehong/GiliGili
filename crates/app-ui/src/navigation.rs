@@ -1,23 +1,32 @@
 pub(crate) mod chrome;
+mod inactive;
 pub(crate) mod links;
+mod returning;
+mod snapshots;
 mod subpages;
 pub(crate) mod swipe;
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashSet, VecDeque},
+    num::NonZeroU64,
     rc::Rc,
 };
 
 use app_core::{comments::Source as CommentSource, messages::NoticeKind};
-use gpui_kit::{Entity, Subscription, WeakEntity, assets::IconName};
+use gpui_kit::{App, Entity, Subscription, WeakEntity, assets::IconName};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     article_view::ArticleView,
+    browse_nav::{BrowseSubpage, LiveTab},
     detail::{DetailView, DetailVisit},
     preferences::NavigationPrefs,
     settings_view::Section as SettingsSection,
 };
+
+pub(crate) use inactive::InactiveRoute;
+pub(crate) use returning::PlaybackReturn;
+pub(crate) use snapshots::{PageSnapshot, PageSnapshotCache, VisitKey};
 
 const MAX_VISITS: usize = 64;
 
@@ -278,7 +287,9 @@ pub enum Route {
 #[derive(Clone)]
 pub(crate) enum ArchivedRoute {
     Detail(Rc<DetailVisit>),
+    Live(NonZeroU64),
     Comments(Rc<CommentsVisit>),
+    Inactive(Rc<InactiveRoute>),
 }
 
 pub(crate) struct CommentsVisit {
@@ -288,10 +299,40 @@ pub(crate) struct CommentsVisit {
 }
 
 impl Route {
+    pub(crate) fn list_page(&self) -> Option<Page> {
+        match self {
+            Self::List(page, _) => Some(*page),
+            Self::Archived(ArchivedRoute::Inactive(route)) => route.page(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn same_view(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::List(_, a), Self::List(_, b)) => Rc::ptr_eq(a, b),
+            (Self::Article { view: a, .. }, Self::Article { view: b, .. }) => a == b,
+            (Self::PgcReviews(a), Self::PgcReviews(b)) => a == b,
+            (Self::Dynamics { view: a, .. }, Self::Dynamics { view: b, .. }) => a == b,
+            (Self::Space { view: a, .. }, Self::Space { view: b, .. }) => a == b,
+            (Self::Favorites { view: a, .. }, Self::Favorites { view: b, .. }) => a == b,
+            _ => self.same_player(other),
+        }
+    }
+
+    pub(crate) fn same_player(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Detail { view: a, .. }, Self::Detail { view: b, .. }) => a == b,
+            (Self::Live { view: a, .. }, Self::Live { view: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+
     pub(crate) fn is_playback(&self) -> bool {
         matches!(
             self,
-            Self::Detail { .. } | Self::Live { .. } | Self::Archived(ArchivedRoute::Detail(_))
+            Self::Detail { .. }
+                | Self::Live { .. }
+                | Self::Archived(ArchivedRoute::Detail(_) | ArchivedRoute::Live(_))
         )
     }
 
@@ -299,7 +340,8 @@ impl Route {
         match self {
             Self::List(page, _) => Some(page.destination()),
             Self::Favorites { mine: Some(_), .. } => Some(Destination::Me),
-            Self::Live { .. } => Some(Destination::Live),
+            Self::Live { .. } | Self::Archived(ArchivedRoute::Live(_)) => Some(Destination::Live),
+            Self::Archived(ArchivedRoute::Inactive(route)) => route.destination(),
             Self::Dynamics { .. } => Some(Destination::Dynamics),
             _ => None,
         }
@@ -309,6 +351,7 @@ impl Route {
         match self {
             Self::List(Page::Mine(tab), _) => Some(*tab),
             Self::Favorites { mine, .. } => *mine,
+            Self::Archived(ArchivedRoute::Inactive(route)) => route.mine_tab(),
             _ => None,
         }
     }
@@ -319,7 +362,9 @@ pub struct History {
     current: usize,
     next_visit_id: u64,
     previous_destination: Option<Destination>,
-    retained_pages: HashMap<Page, Rc<crate::PageState>>,
+    retained_home: Option<(Page, Rc<crate::PageState>)>,
+    live_tab: Option<LiveTab>,
+    dynamics_tab: Option<crate::dynamics_view::FeedTab>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -358,7 +403,9 @@ impl History {
             current: 0,
             next_visit_id: 0,
             previous_destination: None,
-            retained_pages: HashMap::new(),
+            retained_home: None,
+            live_tab: None,
+            dynamics_tab: None,
         };
         history.push(route);
         history
@@ -372,7 +419,14 @@ impl History {
         self.routes[self.current].id
     }
 
+    pub(crate) fn contains_visit(&self, id: u64) -> bool {
+        self.routes
+            .binary_search_by_key(&id, |visit| visit.id)
+            .is_ok()
+    }
+
     pub(crate) fn replace_current(&mut self, route: Route) {
+        let route = self.retain_home(route);
         self.routes[self.current].route = route;
     }
 
@@ -382,13 +436,33 @@ impl History {
         }
     }
 
+    pub(crate) fn archive_inactive(&mut self, current: &Route, cx: &App) {
+        for visit in &mut self.routes {
+            if visit.route.same_view(current)
+                && let Some(route) = InactiveRoute::capture(&visit.route, cx)
+            {
+                visit.route = Route::Archived(ArchivedRoute::Inactive(Rc::new(route)));
+            }
+        }
+    }
+
     pub(crate) fn subpage(&self) -> Option<Subpage> {
         self.routes[self.current].subpage.clone()
     }
 
     pub(crate) fn remember_subpage(&mut self, subpage: Subpage) {
         debug_assert!(subpage.belongs_to(self.current()));
+        if let Subpage::Browse(BrowseSubpage::Live(tab)) = &subpage {
+            self.live_tab = Some(*tab);
+        }
+        if let Subpage::Dynamics(tab) = &subpage {
+            self.dynamics_tab = Some(*tab);
+        }
         self.routes[self.current].subpage.get_or_insert(subpage);
+    }
+
+    pub(crate) fn dynamics_tab(&self) -> Option<Subpage> {
+        self.dynamics_tab.map(Subpage::Dynamics)
     }
 
     pub(crate) fn home_page(&self, tab: HomeTab) -> Option<&Rc<crate::PageState>> {
@@ -399,11 +473,14 @@ impl History {
         self.routes
             .range(..=self.current)
             .rev()
-            .position(|visit| matches!(visit.route, Route::List(Page::Home(_), _)))
+            .position(|visit| matches!(visit.route.list_page(), Some(Page::Home(_))))
     }
 
     pub(crate) fn retained_page(&self, page: Page) -> Option<&Rc<crate::PageState>> {
-        self.retained_pages.get(&page)
+        self.retained_home
+            .as_ref()
+            .filter(|(home, _)| *home == page)
+            .map(|(_, state)| state)
     }
 
     pub(crate) fn pages(&self) -> impl Iterator<Item = (Page, &crate::PageState)> {
@@ -412,7 +489,9 @@ impl History {
             .iter()
             .filter_map(move |visit| match &visit.route {
                 Route::List(page, state)
-                    if !self.retained_pages.contains_key(page)
+                    if self
+                        .retained_page(*page)
+                        .is_none_or(|home| !Rc::ptr_eq(home, state))
                         && seen.insert(Rc::as_ptr(state)) =>
                 {
                     Some((*page, state.as_ref()))
@@ -420,9 +499,9 @@ impl History {
                 _ => None,
             })
             .chain(
-                self.retained_pages
+                self.retained_home
                     .iter()
-                    .map(|(&page, state)| (page, state.as_ref())),
+                    .map(|(page, state)| (*page, state.as_ref())),
             )
     }
 
@@ -436,6 +515,7 @@ impl History {
         if self.route_at_offset(direction).is_none() {
             return false;
         }
+        self.remember_live_tab();
         self.current = self.current.saturating_add_signed(direction);
         true
     }
@@ -454,15 +534,17 @@ impl History {
 
     pub(crate) fn push_at(&mut self, route: Route, subpage: Option<Subpage>) {
         debug_assert!(subpage.as_ref().is_none_or(|tab| tab.belongs_to(&route)));
-        let route = match route {
-            Route::List(page @ (Page::Home(_) | Page::Section(Destination::Live)), state) => {
-                Route::List(
-                    page,
-                    self.retained_pages.entry(page).or_insert(state).clone(),
-                )
-            }
-            route => route,
-        };
+        if !self.routes.is_empty() {
+            self.remember_live_tab();
+        }
+        if subpage.is_none()
+            && let Some(tab) = self.live_tab
+            && let Route::List(Page::Section(Destination::Live), state) = &route
+            && let crate::PageContent::Live(browse) = &state.content
+        {
+            browse.borrow_mut().select_tab(tab);
+        }
+        let route = self.retain_home(route);
         self.routes.truncate(self.current + 1);
         if self.routes.len() == MAX_VISITS
             && let Some(oldest) = self.routes.pop_front()
@@ -473,6 +555,23 @@ impl History {
         let id = self.next_visit_id;
         self.next_visit_id = id.checked_add(1).expect("visit ID exhausted");
         self.routes.push_back(Visit { id, route, subpage });
+    }
+
+    fn remember_live_tab(&mut self) {
+        if let Some(BrowseSubpage::Live(tab)) = BrowseSubpage::selected_in(self.current()) {
+            self.live_tab = Some(tab);
+        }
+    }
+
+    fn retain_home(&mut self, route: Route) -> Route {
+        let Route::List(page @ Page::Home(_), state) = route else {
+            return route;
+        };
+        if let Some(cached) = self.retained_page(page) {
+            return Route::List(page, cached.clone());
+        }
+        self.retained_home = Some((page, state.clone()));
+        Route::List(page, state)
     }
 }
 

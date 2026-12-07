@@ -150,7 +150,7 @@ impl DetailView {
                 cx,
                 app_core::accounts::Purpose::History,
             ),
-            detail,
+            detail: std::sync::Arc::new(detail),
             start,
             saved: Ok(position),
         });
@@ -199,6 +199,8 @@ impl DetailView {
         if index == cached.playlist.current_index() {
             return;
         }
+        self.history_pending = false;
+        self.return_playback = None;
         self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
         self.stop(Some(window), cx);
         if let Some(cached) = &mut self.cached {

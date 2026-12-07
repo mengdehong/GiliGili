@@ -9,8 +9,8 @@ use app_core::{
     },
 };
 use gpui_kit::{
-    AnyElement, AppContext, Context, Div, Entity, FontWeight, ScrollHandle, Subscription, Task,
-    Window,
+    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, ScrollHandle, Subscription,
+    Task, Window,
     base::{
         SelectableText,
         input::{InputEvent, TextareaState},
@@ -33,10 +33,20 @@ use crate::{
     ui::{self, Load, Palette},
 };
 
+#[derive(Clone)]
 struct Draft {
     owner: NonZeroU64,
     action: ShortReviewAction,
     score: Option<ReviewScore>,
+}
+
+#[derive(Clone)]
+pub(crate) struct ReviewsVisit {
+    media_id: NonZeroU64,
+    title: String,
+    kind: ReviewKind,
+    sort: ReviewSort,
+    draft: Option<(Draft, String)>,
 }
 
 impl Draft {
@@ -73,29 +83,72 @@ impl PgcReviews {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::restore(
+            ReviewsVisit {
+                media_id,
+                title,
+                kind: ReviewKind::default(),
+                sort: ReviewSort::default(),
+                draft: None,
+            },
+            window,
+            cx,
+        )
+    }
+
+    pub(crate) fn visit(&self, cx: &App) -> ReviewsVisit {
+        ReviewsVisit {
+            media_id: self.media_id,
+            title: self.title.clone(),
+            kind: self.kind,
+            sort: self.sort,
+            draft: self
+                .draft
+                .clone()
+                .filter(|_| self.write.is_none())
+                .map(|draft| (draft, self.input.read(cx).value().to_string())),
+        }
+    }
+
+    pub(crate) fn restore(
+        visit: ReviewsVisit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let viewer = VideoIdentity::selected(&crate::application(cx));
+        let draft = visit.draft.filter(|(draft, _)| {
+            viewer
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .is_some_and(|viewer| draft.owner == viewer.mid())
+        });
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(3, 6)
                 .placeholder("写下你的观感")
         });
+        if let Some((_, text)) = &draft {
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
         let input_events = cx.subscribe(&input, |_, _, event, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
         });
         let mut view = Self {
-            media_id,
-            title,
-            kind: ReviewKind::default(),
-            sort: ReviewSort::default(),
+            media_id: visit.media_id,
+            title: visit.title,
+            kind: visit.kind,
+            sort: visit.sort,
             list: Load::Loading,
             list_request: None,
             list_error: None,
-            viewer: VideoIdentity::selected(&crate::application(cx)),
+            viewer,
             account_revision: AccountChanges::revision(cx, Purpose::Main),
             own: Load::Loading,
             own_request: None,
-            draft: None,
+            draft: draft.map(|(draft, _)| draft),
             input,
             write: None,
             notice: None,

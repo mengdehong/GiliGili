@@ -17,6 +17,8 @@ pub(crate) enum Departure {
     Other,
     HomeMiniPlayer,
     Playback,
+    Closing,
+    SameView,
 }
 
 impl Departure {
@@ -29,7 +31,7 @@ impl Departure {
     }
 
     pub(crate) fn presentation(self, external: bool, can_embed: bool) -> Option<Presentation> {
-        if self == Self::Playback {
+        if matches!(self, Self::Playback | Self::Closing) {
             None
         } else if external {
             Some(Presentation::External)
@@ -38,6 +40,10 @@ impl Departure {
         } else {
             None
         }
+    }
+
+    pub(crate) fn allows_suspend(self) -> bool {
+        matches!(self, Self::Other | Self::HomeMiniPlayer)
     }
 }
 
@@ -151,7 +157,7 @@ impl MainView {
         };
         self.leave_current(window, cx);
         if let Route::Detail { view, .. } = &route {
-            self.archive_detail(visit_id, view, cx);
+            self.archive_detail(visit_id, view, window, cx);
         }
         self.history.push(route);
         self.show_current(window, cx);

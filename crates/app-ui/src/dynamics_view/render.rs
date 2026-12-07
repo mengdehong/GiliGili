@@ -286,8 +286,9 @@ impl DynamicsView {
             ToolbarButton::icon(
                 MainView::icon_button("dynamic-topics", IconName::Hash, "话题", TOOLBAR_BUTTON)
                     .on_click(move |_, _, cx| {
-                        let _ =
-                            topics.update(cx, |_, cx| cx.emit(DynamicsEvent::Open(Screen::Topics)));
+                        let _ = topics.update(cx, |_, cx| {
+                            cx.emit(DynamicsEvent::Open(Screen::Topics(String::new())))
+                        });
                     }),
             ),
             ToolbarButton::icon(

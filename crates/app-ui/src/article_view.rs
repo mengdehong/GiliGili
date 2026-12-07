@@ -97,6 +97,10 @@ impl ArticleView {
         view
     }
 
+    pub(crate) fn location(&self) -> (ArticleSource, Option<CommentAnchor>) {
+        (self.source, self.opening)
+    }
+
     pub(crate) fn activate(&mut self, cx: &mut Context<Self>) {
         self.active = true;
         self.account_changed(cx);

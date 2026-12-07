@@ -47,8 +47,8 @@ pub(crate) use auth_gate::AuthGateEmptyState;
 pub(crate) use feed_cover::{
     FeedCoverFrame, begin_feed_cover_frame, feed_cover, release_home_covers,
 };
-pub(crate) use image_cache::begin_image_cache_frame;
 use image_cache::{ImageCache, ImageKey, PageImage};
+pub(crate) use image_cache::{begin_image_cache_frame, release_visit_images};
 pub use theme::Palette;
 
 pub(crate) const INLINE_OBJECT: char = '\u{fffc}';

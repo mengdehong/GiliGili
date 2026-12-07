@@ -123,10 +123,14 @@ pub(super) struct EpisodeQueue {
 }
 
 pub(super) struct EpisodeQueueVisit {
-    playlist: Option<Playlist<Episode>>,
     source: Option<EpisodeList>,
     autoplay: bool,
     order: GeneratedQueueOrder,
+}
+
+pub(super) struct EpisodeQueueSnapshot {
+    pub(super) playlist: Option<Playlist<Episode>>,
+    pub(super) related_seen: HashSet<Bvid>,
 }
 
 #[derive(Clone, Copy)]
@@ -146,7 +150,7 @@ mod tests {
         visit.autoplay = true;
         visit.order.collection = Order::Reverse;
 
-        let archived_again = EpisodeQueue::restore(&visit).visit();
+        let archived_again = EpisodeQueue::restore(&visit, None).visit();
 
         assert!(archived_again.source == Some(EpisodeList::Collection));
         assert!(archived_again.autoplay);
@@ -158,7 +162,6 @@ mod tests {
 impl EpisodeQueue {
     pub(super) fn visit(&self) -> EpisodeQueueVisit {
         EpisodeQueueVisit {
-            playlist: self.playlist.clone(),
             source: self.source,
             autoplay: self.autoplay,
             order: self.restored_order.unwrap_or_else(|| GeneratedQueueOrder {
@@ -171,12 +174,27 @@ impl EpisodeQueue {
         }
     }
 
-    pub(super) fn restore(visit: &EpisodeQueueVisit) -> Self {
+    pub(super) fn snapshot(&self) -> EpisodeQueueSnapshot {
+        EpisodeQueueSnapshot {
+            playlist: self.playlist.clone(),
+            related_seen: self.related_seen.clone(),
+        }
+    }
+
+    pub(super) fn restore(
+        visit: &EpisodeQueueVisit,
+        snapshot: Option<&EpisodeQueueSnapshot>,
+    ) -> Self {
         Self {
             source: visit.source,
             autoplay: visit.autoplay,
             restored_order: Some(visit.order),
-            ..Self::new(visit.playlist.clone(), false)
+            related_seen: snapshot
+                .map_or_else(HashSet::new, |snapshot| snapshot.related_seen.clone()),
+            ..Self::new(
+                snapshot.and_then(|snapshot| snapshot.playlist.clone()),
+                false,
+            )
         }
     }
 
@@ -235,7 +253,7 @@ impl DetailView {
         let Load::Ready(video) = &mut self.detail else {
             return;
         };
-        let detail = &mut video.detail;
+        let detail = &video.detail;
         let queue = &mut self.episode_queue;
         let order = queue.restored_order.take();
         if let Some(list) = &mut queue.parts
@@ -278,11 +296,11 @@ impl DetailView {
         {
             return;
         }
-        queue.collection = detail.collection.take().and_then(|collection| {
+        queue.collection = detail.collection.as_ref().and_then(|collection| {
             let index = episode_index(&collection.episodes, detail, number)?;
             let order = order.map_or(Order::Forward, |order| order.collection);
-            Playlist::new(collection.episodes, index, order).map(|list| CollectionQueue {
-                title: collection.title,
+            Playlist::new(collection.episodes.clone(), index, order).map(|list| CollectionQueue {
+                title: collection.title.clone(),
                 list,
                 id: collection.id,
                 owner: collection.owner.or(detail.owner_id),
@@ -314,6 +332,8 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.history_pending = false;
+        self.return_playback = None;
         let same_video = self.same_video(&link);
         let changing_episode = !self.is_current_episode(&link);
         let start = match &self.detail {

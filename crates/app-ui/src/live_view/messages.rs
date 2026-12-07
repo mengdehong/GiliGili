@@ -28,6 +28,7 @@ use crate::{
 use super::LiveView;
 
 const CHAT_ROWS: usize = 300;
+const RETAINED_CHAT_ROWS: usize = 40;
 const CHAT_BATCH_INTERVAL: Duration = Duration::from_millis(100);
 
 struct ChatRow {
@@ -83,12 +84,7 @@ impl LiveView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.messages.room != Some(room) {
-            self.messages = Messages {
-                room: Some(room),
-                ..Messages::default()
-            };
-        }
+        self.messages.set_room(room);
         if self.messages.listener.is_some() {
             return;
         }
@@ -392,6 +388,67 @@ impl LiveView {
 }
 
 impl Messages {
+    fn set_room(&mut self, room: NonZeroU64) {
+        if self.room != Some(room) {
+            *self = Self {
+                room: Some(room),
+                ..Self::default()
+            };
+        }
+    }
+
+    pub(super) fn retained_chat(&self, shields: Option<&Shields>) -> Vec<LiveDanmaku> {
+        let mut messages = self
+            .rows
+            .iter()
+            .rev()
+            .filter(|row| !blocked(&row.message, shields))
+            .take(RETAINED_CHAT_ROWS)
+            .map(|row| {
+                let mut message = row.message.clone();
+                message.report = None;
+                message
+            })
+            .collect::<Vec<_>>();
+        messages.reverse();
+        messages
+    }
+
+    pub(super) fn restore(room: NonZeroU64, messages: &[LiveDanmaku]) -> Self {
+        Self {
+            room: Some(room),
+            rows: messages
+                .iter()
+                .cloned()
+                .enumerate()
+                .map(|(id, message)| ChatRow {
+                    id,
+                    message,
+                    position: None,
+                })
+                .collect(),
+            next_id: messages.len(),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn stop_events(&mut self, room: Option<NonZeroU64>) {
+        if self.room != room {
+            *self = Self::default();
+            return;
+        }
+        let mut rows = std::mem::take(&mut self.rows);
+        for row in &mut rows {
+            row.position = None;
+        }
+        *self = Self {
+            room,
+            rows,
+            next_id: self.next_id,
+            ..Self::default()
+        };
+    }
+
     pub(super) fn chat<'a>(
         &'a self,
         shields: Option<&'a Shields>,
@@ -508,9 +565,72 @@ mod tests {
         task::{Context as TaskContext, Waker},
     };
 
-    use app_core::RequestError;
+    use app_core::{RequestError, live_events::DanmakuReport};
 
     use super::*;
+
+    fn danmaku(text: String) -> LiveDanmaku {
+        LiveDanmaku {
+            text,
+            sender: None,
+            medal: None,
+            image: None,
+            emotes: Vec::new(),
+            id: Some("message".into()),
+            reply_to: None,
+            report: Some(DanmakuReport {
+                id: "message".into(),
+                signature: "signature".into(),
+                timestamp: 1,
+                kind: 1,
+            }),
+        }
+    }
+
+    #[test]
+    fn live_snapshot_retains_only_the_last_forty_visible_chat_rows() {
+        let mut messages = Messages::default();
+        for index in 0..50 {
+            messages.push_chat(danmaku(index.to_string()), Instant::now(), true, None, true);
+        }
+        messages.push_chat(danmaku("blocked".into()), Instant::now(), true, None, true);
+        let shields = Shields {
+            keywords: vec!["blocked".into()],
+            users: Vec::new(),
+        };
+        let snapshot = messages.retained_chat(Some(&shields));
+        let expected = (10..50).map(|index| index.to_string()).collect::<Vec<_>>();
+        assert!(snapshot.iter().map(|message| &message.text).eq(&expected));
+        assert!(snapshot.iter().all(|message| message.report.is_none()));
+    }
+
+    #[test]
+    fn reconnect_keeps_restored_chat_out_of_the_overlay() {
+        let room = NonZeroU64::MIN;
+        let mut messages = Messages::restore(room, &[danmaku("old".into())]);
+        messages.set_room(room);
+        messages.push_chat(danmaku("new".into()), Instant::now(), true, None, true);
+
+        assert!(
+            messages
+                .chat(None)
+                .map(|(id, message)| (id, message.text.as_str()))
+                .eq([(0, "old"), (1, "new")])
+        );
+        assert!(
+            messages
+                .cues
+                .iter()
+                .map(|cue| cue.text.as_str())
+                .eq(["new"])
+        );
+
+        messages.stop_events(Some(room));
+        assert_eq!(messages.chat(None).count(), 2);
+        assert!(messages.cues.is_empty());
+        messages.set_room(NonZeroU64::new(2).unwrap());
+        assert_eq!(messages.chat(None).count(), 0);
+    }
 
     #[test]
     fn pending_live_messages_flush_in_order_when_the_channel_closes() {

@@ -7,7 +7,10 @@ use std::{
 use gpui_kit::{App, AppContext, Asset, Entity, EntityId, Global, RenderImage, Window, WindowId};
 
 use super::{CoverImage, CoverSource, CoverVariant};
-use crate::comments::pictures::{ThumbnailAsset, ThumbnailSource};
+use crate::{
+    comments::pictures::{ThumbnailAsset, ThumbnailSource},
+    navigation::VisitKey,
+};
 
 const INACTIVE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_PENDING: usize = 16;
@@ -70,6 +73,7 @@ struct Entry {
     status: Status,
     used: Instant,
     scene_read: Entity<()>,
+    last_visit: Option<VisitKey>,
 }
 
 #[derive(Default)]
@@ -180,6 +184,7 @@ impl ImageCache {
                 status: Status::Pending,
                 used: now,
                 scene_read,
+                last_visit: None,
             },
         );
         cache.pending += 1;
@@ -204,6 +209,10 @@ impl ImageCache {
         }
         let scene_read = entry.scene_read.clone();
         let claims = cache.windows.entry(id).or_default();
+        entry.last_visit = claims.visit.map(|visit| VisitKey {
+            window: id,
+            id: visit,
+        });
         if !claims.images.contains(key) {
             claims.images.insert(key.clone());
         }
@@ -326,6 +335,26 @@ pub(crate) fn begin_image_cache_frame(window: &Window, visit: u64, cx: &mut App)
     if cache.windows.entry(id).or_default().enter(visit) {
         window.defer(cx, |window, cx| ImageCache::trim(cx, Some(window), true));
     }
+}
+
+pub(crate) fn release_visit_images(visit: VisitKey, cx: &mut App) {
+    let Some(cache) = cx.try_global::<ImageCache>() else {
+        return;
+    };
+    let keys = cache
+        .entries
+        .iter()
+        .filter_map(|(key, entry)| {
+            (entry.last_visit == Some(visit)
+                && !cache
+                    .windows
+                    .values()
+                    .any(|claims| claims.images.contains(key))
+                && !cx.is_read_without_view(entry.scene_read.entity_id()))
+            .then(|| key.clone())
+        })
+        .collect();
+    ImageCache::dispose(keys, cx, None);
 }
 
 fn evict_lru<K>(mut entries: Vec<(Instant, usize, K)>, budget: usize) -> impl Iterator<Item = K> {

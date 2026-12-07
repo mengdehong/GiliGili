@@ -12,7 +12,11 @@ use media_core::{
     source::Source,
 };
 
-use crate::{MainView, application, playback::VideoFrame, playback_backend};
+use crate::{
+    MainView, application,
+    playback::{SuspendedPlayback, VideoFrame},
+    playback_backend,
+};
 
 pub(super) struct Preview {
     pub(super) id: VideoId,
@@ -45,7 +49,11 @@ impl MainView {
             }
             return;
         }
-        if matches || !window.is_window_active() || self.background_playback.is_some() {
+        if matches
+            || !window.is_window_active()
+            || self.background_playback.is_some()
+            || SuspendedPlayback::has_entry(cx)
+        {
             return;
         }
         self.stop_feed_preview(window, cx);
@@ -72,7 +80,10 @@ impl MainView {
                     .await;
                 let Ok((source, title)) = source else { return };
                 let _ = view.update_in(cx, |view, window, cx| {
-                    if !window.is_window_active() || !window.is_window_hovered() {
+                    if !window.is_window_active()
+                        || !window.is_window_hovered()
+                        || SuspendedPlayback::has_entry(cx)
+                    {
                         return;
                     }
                     let mut output = view.settings.media.output(false, SuperResolution::Off);

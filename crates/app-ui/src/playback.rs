@@ -9,6 +9,9 @@ use media_core::playback::{
 };
 use smallvec::smallvec;
 
+mod suspended;
+pub(crate) use suspended::{ResumeScope, SuspendedPlayback};
+
 pub(crate) fn update_in_owner_window<T: 'static, R>(
     view: &WeakEntity<T>,
     cx: &mut AsyncWindowContext,
@@ -42,12 +45,35 @@ impl RenderedFrame {
         &self,
         player: Option<&dyn Player>,
     ) -> impl Future<Output = Result<BgraImage, String>> + Send + use<> {
+        self.capture_within(player, None)
+    }
+
+    pub(crate) fn capture_within(
+        &self,
+        player: Option<&dyn Player>,
+        bounds: Option<[u32; 2]>,
+    ) -> impl Future<Output = Result<BgraImage, String>> + Send + use<> {
+        #[cfg(target_os = "macos")]
+        let core_video = self.shared.clone();
+        #[cfg(not(target_os = "macos"))]
         let capture = self
             .shared
             .as_ref()
             .map(|frame| Ok::<_, &str>(player.ok_or("播放器已关闭。")?.capture(frame.clone())));
+        #[cfg(target_os = "macos")]
+        let _ = player;
+        #[cfg(not(target_os = "macos"))]
+        let _ = bounds;
         let image = self.image.clone();
         async move {
+            #[cfg(target_os = "macos")]
+            if let Some(SharedFrame::CoreVideo(frame)) = core_video {
+                return match bounds {
+                    Some(bounds) => frame.capture_within(bounds),
+                    None => frame.capture(),
+                };
+            }
+            #[cfg(not(target_os = "macos"))]
             if let Some(capture) = capture {
                 return capture?.await;
             }

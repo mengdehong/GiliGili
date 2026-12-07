@@ -492,6 +492,19 @@ impl CommentsView {
             )
             .children(self.feed_elements(visible, window, cx))
             .children(status)
+            .when(self.history_truncated, |rows| {
+                rows.child(self.more_button(
+                    "reload-cached-comments",
+                    "重新加载评论",
+                    self.request.is_some(),
+                    |view, cx| {
+                        if !view.sync_reader(cx) {
+                            view.load_page(true, cx);
+                        }
+                    },
+                    cx,
+                ))
+            })
             .when(
                 matches!(&self.page, Load::Ready(page) if page.next.is_some()),
                 |rows| {

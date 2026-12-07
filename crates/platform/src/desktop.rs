@@ -149,6 +149,7 @@ pub trait DesktopView: Render {
     fn on_tray_action(action: Self::TrayAction, cx: &mut App);
     fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>);
     fn prepare_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    fn window_hidden(&mut self, window: &Window, cx: &mut Context<Self>);
     fn open_target(&mut self, target: links::Target, window: &mut Window, cx: &mut Context<Self>);
 }
 
@@ -507,6 +508,9 @@ impl<T: DesktopView> Desktop<T> {
                 return;
             }
             cx.global_mut::<Self>().main = MainWindow::Hidden(window.window_handle());
+            Self::update_view(window, cx, |view, window, cx| {
+                view.window_hidden(window, cx)
+            });
         } else {
             let desktop = cx.global_mut::<Self>();
             desktop.main = MainWindow::Closed;

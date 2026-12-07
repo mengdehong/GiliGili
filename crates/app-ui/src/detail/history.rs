@@ -1,22 +1,29 @@
-use std::path::PathBuf;
+use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
 
 use app_core::{
+    Episode, VideoCard, VideoDetail,
     links::{CommentAnchor, VideoId, VideoLink},
     offline::Key,
-    pgc::SeasonLink,
+    pgc::{Season, SeasonLink},
 };
-use gpui_kit::{App, Context, Entity, Window};
+use gpui_kit::{App, Context, Entity, RenderImage, ScrollHandle, Window, point, px};
 use media_core::{
-    playback::{Phase, Start},
+    playback::{Phase, Start, SuperResolution},
     playlist::{Order, Playlist},
 };
+use smallvec::smallvec;
 
-use crate::{Incognito, shutdown, ui::Load};
+use crate::{Incognito, comments::HistoryComments, preferences::feed::Filters, shutdown, ui::Load};
 
 use super::{
-    DetailSource, DetailView, Playback, RestartPlayback,
-    episodes::{EpisodeQueue, EpisodeQueueVisit},
+    DetailSource, DetailView, Playback, ReadyVideo, RestartPlayback, SeasonPlayback, SidebarTab,
+    episodes::{EpisodeQueue, EpisodeQueueSnapshot, EpisodeQueueVisit},
+    options::Picture,
 };
+
+const HISTORY_POSTER_WIDTH: u32 = 640;
+const HISTORY_POSTER_HEIGHT: u32 = 360;
+const HISTORY_POSTER_BYTES: usize = 60 * 1024;
 
 #[derive(Clone, Copy)]
 pub(super) struct SeasonVisit {
@@ -31,7 +38,10 @@ enum VisitSource {
         comments: Option<(VideoId, CommentAnchor)>,
         queue: EpisodeQueueVisit,
     },
-    Offline(Playlist<Key>),
+    Offline {
+        key: Key,
+        order: Order,
+    },
     File(PathBuf),
 }
 
@@ -39,12 +49,156 @@ pub(crate) struct DetailVisit {
     source: VisitSource,
     restart: Option<RestartPlayback>,
     audio_only: bool,
+    scope: crate::playback::ResumeScope,
 }
 
+struct SeasonSnapshot {
+    work: Arc<Season>,
+    section: usize,
+    episode: usize,
+    shown_section: usize,
+    order: Order,
+    scroll: ScrollPosition,
+}
+
+enum SnapshotSource {
+    Online {
+        queue: EpisodeQueueSnapshot,
+        season: Option<SeasonSnapshot>,
+    },
+    Offline(Playlist<Key>),
+}
+
+pub(crate) struct DetailSnapshot {
+    source: SnapshotSource,
+    video: ReadyVideo,
+    card: Option<VideoCard>,
+    related: Option<(Filters, Vec<VideoCard>)>,
+    comments: Option<Arc<HistoryComments>>,
+    scroll: ScrollPosition,
+    episode_scroll: ScrollPosition,
+    sidebar_tab: Option<SidebarTab>,
+    sidebar_width: Option<f32>,
+    theater: bool,
+    picture: Picture,
+    current_rate: Option<u16>,
+    super_resolution: Option<SuperResolution>,
+    repeat_current: Option<bool>,
+    poster: Option<Arc<[u8]>>,
+}
+
+impl DetailSnapshot {
+    pub(crate) fn estimated_bytes(&self) -> usize {
+        let video = &self.video.detail;
+        let source = match &self.source {
+            SnapshotSource::Online { queue, season } => {
+                queue
+                    .playlist
+                    .as_ref()
+                    .map_or(0, |list| episodes_bytes(list.entries()))
+                    + queue
+                        .related_seen
+                        .iter()
+                        .map(|bvid| std::mem::size_of_val(bvid) + bvid.as_str().len())
+                        .sum::<usize>()
+                    + season
+                        .as_ref()
+                        .map_or(0, |season| season_bytes(&season.work))
+            }
+            SnapshotSource::Offline(playlist) => playlist
+                .entries()
+                .iter()
+                .map(|key| std::mem::size_of_val(key) + key.bvid.as_str().len())
+                .sum(),
+        };
+        std::mem::size_of::<Self>()
+            + source
+            + video_bytes(video)
+            + self.card.as_ref().map_or(0, card_bytes)
+            + self.related.as_ref().map_or(0, |(filters, cards)| {
+                cards.iter().map(card_bytes).sum::<usize>()
+                    + filters
+                        .titles
+                        .iter()
+                        .chain(&filters.categories)
+                        .map(|name| std::mem::size_of_val(name) + name.len())
+                        .sum::<usize>()
+                    + filters
+                        .title_pattern
+                        .as_ref()
+                        .map_or(0, |pattern| pattern.as_str().len())
+            })
+            + self
+                .comments
+                .as_ref()
+                .map_or(0, |comments| comments.estimated_bytes())
+            + self.video.start.as_ref().err().map_or(0, String::len)
+            + self.video.saved.as_ref().err().map_or(0, String::len)
+            + self.poster.as_ref().map_or(0, |poster| poster.len())
+    }
+
+    pub(crate) fn set_poster(&mut self, bytes: Arc<[u8]>) {
+        self.poster = Some(bytes);
+    }
+}
+
+#[derive(Copy, Clone)]
+struct ScrollPosition {
+    x: f32,
+    y: f32,
+}
+
+impl ScrollPosition {
+    fn from_handle(handle: &ScrollHandle) -> Self {
+        let offset = handle.offset();
+        Self {
+            x: f32::from(offset.x),
+            y: f32::from(offset.y),
+        }
+    }
+
+    fn restore(self, handle: &ScrollHandle) {
+        handle.set_offset(point(px(self.x), px(self.y)));
+    }
+}
+
+pub(super) struct HistoryPoster {
+    bytes: Arc<[u8]>,
+    pub(super) image: Arc<RenderImage>,
+}
+
+impl HistoryPoster {
+    fn new(bytes: Arc<[u8]>) -> Option<Self> {
+        let mut bgra = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
+            .ok()?
+            .into_rgba8();
+        for pixel in bgra.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        Some(Self {
+            bytes,
+            image: Arc::new(RenderImage::new(smallvec![image::Frame::new(bgra)])),
+        })
+    }
+}
+
+type HistoryFrame = Pin<Box<dyn Future<Output = Option<Arc<[u8]>>> + Send>>;
+
 impl DetailView {
+    pub(crate) fn awaits_history_activation(&self) -> bool {
+        self.history_pending
+    }
+
+    pub(crate) fn seed_history_poster(&mut self, snapshot: &DetailSnapshot) {
+        self.history_poster = snapshot.poster.clone().and_then(HistoryPoster::new);
+    }
+
     pub(crate) fn visit(&self, cx: &App) -> DetailVisit {
         let source = match (&self.source, &self.cached) {
-            (_, Some(cached)) => VisitSource::Offline(cached.playlist.clone()),
+            (_, Some(cached)) => VisitSource::Offline {
+                key: cached.playlist.current().clone(),
+                order: cached.playlist.order(),
+            },
             (DetailSource::File(path), _) => VisitSource::File(path.clone()),
             (DetailSource::Video(link), _) => VisitSource::Online {
                 link: link.clone(),
@@ -67,11 +221,63 @@ impl DetailView {
             source,
             restart: self.restart_playback(cx),
             audio_only: self.media.audio_only,
+            scope: self
+                .playback_scope
+                .unwrap_or_else(|| crate::playback::ResumeScope::read(cx)),
         }
     }
 
-    pub(crate) fn restore(
+    pub(crate) fn snapshot(&self, cx: &App) -> Option<DetailSnapshot> {
+        let Load::Ready(video) = &self.detail else {
+            return None;
+        };
+        let source = match &self.cached {
+            Some(cached) => SnapshotSource::Offline(cached.playlist.clone()),
+            None => SnapshotSource::Online {
+                queue: self.episode_queue.snapshot(),
+                season: self.season.as_ref().map(|season| SeasonSnapshot {
+                    work: season.work.clone(),
+                    section: season.section,
+                    episode: *season.queue.current(),
+                    shown_section: season.shown_section,
+                    order: season.queue.order(),
+                    scroll: ScrollPosition::from_handle(&season.scroll),
+                }),
+            },
+        };
+        Some(DetailSnapshot {
+            source,
+            video: video.clone(),
+            card: self.card.clone(),
+            related: self
+                .tools
+                .history_related()
+                .map(|cards| (self.related_filters.clone(), cards)),
+            comments: self
+                .comments
+                .as_ref()
+                .and_then(|comments| comments.read(cx).history_snapshot())
+                .map(Arc::new)
+                .or_else(|| self.history_comments.clone()),
+            scroll: ScrollPosition::from_handle(&self.scroll),
+            episode_scroll: ScrollPosition::from_handle(&self.episode_scroll),
+            sidebar_tab: self.sidebar_tab,
+            sidebar_width: self.sidebar_width,
+            theater: self.theater,
+            picture: self.picture,
+            current_rate: self.current_rate,
+            super_resolution: self.media.super_resolution,
+            repeat_current: self.repeat_current,
+            poster: self
+                .history_poster
+                .as_ref()
+                .map(|poster| poster.bytes.clone()),
+        })
+    }
+
+    pub(crate) fn restore_with_snapshot(
         visit: &DetailVisit,
+        snapshot: Option<&DetailSnapshot>,
         timer: Entity<shutdown::Timer>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -85,7 +291,7 @@ impl DetailView {
             } => {
                 let mut view = Self::build(
                     DetailSource::Video(link.clone()),
-                    None,
+                    snapshot.and_then(|snapshot| snapshot.card.clone()),
                     None,
                     None,
                     false,
@@ -95,12 +301,39 @@ impl DetailView {
                 );
                 view.season_visit = *season;
                 view.comment_link = comments.clone();
-                view.episode_queue = EpisodeQueue::restore(queue);
-                view.fetch_detail(window, cx);
+                let archived = snapshot.and_then(|snapshot| match &snapshot.source {
+                    SnapshotSource::Online { queue, season } => {
+                        if let Some(season) = season
+                            && let Some((restored, _)) = SeasonPlayback::restore(
+                                season.work.clone(),
+                                season.section,
+                                season.episode,
+                                season.shown_section,
+                                season.order,
+                            )
+                        {
+                            season.scroll.restore(&restored.scroll);
+                            view.season = Some(restored);
+                            view.season_visit = None;
+                        }
+                        Some(queue)
+                    }
+                    SnapshotSource::Offline(_) => None,
+                });
+                view.episode_queue = EpisodeQueue::restore(queue, archived);
                 view
             }
-            VisitSource::Offline(playlist) => {
-                Self::build_offline(playlist.clone(), timer, window, cx)
+            VisitSource::Offline { key, order } => {
+                let playlist = snapshot
+                    .and_then(|snapshot| match &snapshot.source {
+                        SnapshotSource::Offline(playlist) => Some(playlist.clone()),
+                        SnapshotSource::Online { .. } => None,
+                    })
+                    .or_else(|| crate::offline_view::restore_cached_playlist(key, *order, cx))
+                    .unwrap_or_else(|| {
+                        Playlist::new(vec![key.clone()], 0, *order).expect("one cached entry")
+                    });
+                Self::build_offline(playlist, timer, window, cx)
             }
             VisitSource::File(path) => Self::build(
                 DetailSource::File(path.clone()),
@@ -113,9 +346,65 @@ impl DetailView {
                 cx,
             ),
         };
+        view.history_pending = true;
         view.media.audio_only = visit.audio_only;
-        view.return_playback = visit.restart;
+        view.playback_scope = Some(visit.scope);
+        view.return_playback = visit
+            .restart
+            .filter(|_| visit.scope == crate::playback::ResumeScope::read(cx));
+        if let Some(snapshot) = snapshot {
+            view.detail = Load::Ready(snapshot.video.clone());
+            if view.season.is_none() && view.cached.is_none() {
+                view.update_lists();
+            }
+            if let Some((filters, cards)) = &snapshot.related {
+                view.related_filters = filters.clone();
+                view.tools.set_history_related(cards.clone());
+            }
+            view.history_comments = snapshot.comments.clone();
+            snapshot.scroll.restore(&view.scroll);
+            snapshot.episode_scroll.restore(&view.episode_scroll);
+            view.sidebar_tab = snapshot.sidebar_tab;
+            view.sidebar_width = snapshot.sidebar_width;
+            view.theater = snapshot.theater;
+            view.picture = snapshot.picture;
+            view.current_rate = snapshot.current_rate;
+            view.media.super_resolution = snapshot.super_resolution;
+            view.repeat_current = snapshot.repeat_current;
+            view.seed_history_poster(snapshot);
+        }
         view
+    }
+
+    pub(crate) fn capture_history_frame(&self, cx: &App) -> Option<HistoryFrame> {
+        if self.media.audio_only || !matches!(self.detail, Load::Ready(_)) {
+            return None;
+        }
+        let Playback::Active { player, status, .. } = &self.playback else {
+            return None;
+        };
+        if matches!(status.phase, Phase::Ended | Phase::Failed(_)) {
+            return None;
+        }
+        let frame = self.frame.read(cx).current.as_ref()?;
+        let capture = frame.capture_within(
+            Some(player.as_ref()),
+            Some([HISTORY_POSTER_WIDTH, HISTORY_POSTER_HEIGHT]),
+        );
+        Some(Box::pin(async move {
+            let image = capture.await.ok()?.into_rgba();
+            encode_history_poster(image)
+        }))
+    }
+
+    pub(super) fn clear_history_poster(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(poster) = self.history_poster.take() {
+            cx.drop_image(poster.image, window);
+        }
     }
 
     pub(super) fn restart_if_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -175,5 +464,152 @@ impl DetailView {
             selection,
             private: self.private_playback || cx.global::<Incognito>().is_enabled(),
         })
+    }
+}
+
+fn encode_history_poster(image: image::RgbaImage) -> Option<Arc<[u8]>> {
+    let source = image::DynamicImage::ImageRgba8(image);
+    for (width, height) in [
+        (HISTORY_POSTER_WIDTH, HISTORY_POSTER_HEIGHT),
+        (HISTORY_POSTER_WIDTH * 3 / 4, HISTORY_POSTER_HEIGHT * 3 / 4),
+    ] {
+        let image = source.thumbnail(width, height).into_rgb8();
+        for quality in [78, 58, 38, 20] {
+            let mut bytes = Vec::new();
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality)
+                .encode_image(&image)
+                .ok()?;
+            if bytes.len() <= HISTORY_POSTER_BYTES {
+                return Some(bytes.into());
+            }
+        }
+    }
+    None
+}
+
+fn link_bytes(link: &VideoLink) -> usize {
+    match &link.id {
+        VideoId::Bv(bvid) => bvid.as_str().len(),
+        VideoId::Av(_) => 0,
+    }
+}
+
+fn episodes_bytes(episodes: &[Episode]) -> usize {
+    std::mem::size_of_val(episodes)
+        + episodes
+            .iter()
+            .map(|episode| episode.title.len() + link_bytes(&episode.link))
+            .sum::<usize>()
+}
+
+fn card_bytes(card: &VideoCard) -> usize {
+    std::mem::size_of_val(card)
+        + card.title.len()
+        + card.owner.len()
+        + card.bvid.as_str().len()
+        + card.cover.as_ref().map_or(0, String::len)
+}
+
+fn video_bytes(video: &VideoDetail) -> usize {
+    std::mem::size_of_val(video)
+        + video.bvid.as_str().len()
+        + video.title.len()
+        + video.owner.len()
+        + video.owner_avatar.as_ref().map_or(0, String::len)
+        + video.warning.as_ref().map_or(0, String::len)
+        + video.description.len()
+        + video.cover.as_ref().map_or(0, String::len)
+        + video
+            .parts
+            .iter()
+            .map(|part| std::mem::size_of_val(part) + part.title.len())
+            .sum::<usize>()
+        + video
+            .staff
+            .iter()
+            .map(|staff| std::mem::size_of_val(staff) + staff.name.len() + staff.role.len())
+            .sum::<usize>()
+        + video.collection.as_ref().map_or(0, |collection| {
+            std::mem::size_of_val(collection)
+                + collection.title.len()
+                + episodes_bytes(&collection.episodes)
+        })
+}
+
+fn season_bytes(season: &Season) -> usize {
+    std::mem::size_of_val(season)
+        + season.title.len()
+        + season.description.len()
+        + [
+            &season.subtitle,
+            &season.cover,
+            &season.update,
+            &season.published,
+            &season.stats.follow_text,
+        ]
+        .into_iter()
+        .flatten()
+        .map(String::len)
+        .sum::<usize>()
+        + season
+            .owner
+            .as_ref()
+            .and_then(|owner| owner.name.as_ref())
+            .map_or(0, String::len)
+        + season
+            .areas
+            .iter()
+            .chain(&season.styles)
+            .map(|name| std::mem::size_of_val(name) + name.len())
+            .sum::<usize>()
+        + season
+            .seasons
+            .iter()
+            .map(|choice| std::mem::size_of_val(choice) + choice.title.len())
+            .sum::<usize>()
+        + season
+            .sections
+            .iter()
+            .map(|section| {
+                std::mem::size_of_val(section)
+                    + section.title.len()
+                    + section
+                        .episodes
+                        .iter()
+                        .map(|episode| {
+                            std::mem::size_of_val(episode)
+                                + episode.title.len()
+                                + episode.bvid.as_ref().map_or(0, |bvid| bvid.as_str().len())
+                                + [&episode.cover, &episode.badge, &episode.preview]
+                                    .into_iter()
+                                    .flatten()
+                                    .map(String::len)
+                                    .sum::<usize>()
+                        })
+                        .sum::<usize>()
+            })
+            .sum::<usize>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_snapshot_owns_only_sendable_data() {
+        fn pure<T: Send + Sync>() {}
+        pure::<DetailSnapshot>();
+    }
+
+    #[test]
+    fn history_poster_fits_the_byte_budget_and_preserves_aspect_ratio() {
+        let rgba = image::RgbaImage::from_fn(1280, 800, |x, y| {
+            let value = x.wrapping_mul(10973) ^ y.wrapping_mul(13723);
+            image::Rgba([value as u8, (value >> 8) as u8, (value >> 16) as u8, 255])
+        });
+        let poster = encode_history_poster(rgba).expect("a compressed history frame");
+        assert!(poster.len() <= HISTORY_POSTER_BYTES);
+        let jpg = image::load_from_memory(&poster).expect("JPEG");
+        assert_eq!((jpg.width(), jpg.height()), (576, 360));
     }
 }

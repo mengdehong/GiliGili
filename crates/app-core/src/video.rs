@@ -31,6 +31,7 @@ impl<'a> VideoAccount<'a> {
     }
 }
 
+#[derive(Clone)]
 pub struct VideoStats {
     pub views: Option<u64>,
     pub danmaku: Option<u64>,
@@ -41,6 +42,7 @@ pub struct VideoStats {
     pub likes: Option<u64>,
 }
 
+#[derive(Clone)]
 pub struct Staff {
     pub mid: Option<NonZeroU64>,
     pub name: String,

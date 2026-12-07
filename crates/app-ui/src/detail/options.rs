@@ -29,7 +29,7 @@ pub(crate) const FITS: [(PictureFit, &str); 9] = [
     (PictureFit::SixteenNine, "16:9"),
 ];
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct Picture {
     fit: PictureFit,
     rotation: u16,
@@ -219,7 +219,10 @@ impl DetailView {
 
     #[cfg(target_os = "macos")]
     pub(super) fn repeat_menu_state(&self) -> Option<bool> {
-        self.interaction.active_cid().is_none().then(|| self.repeating())
+        self.interaction
+            .active_cid()
+            .is_none()
+            .then(|| self.repeating())
     }
 
     #[cfg(target_os = "macos")]

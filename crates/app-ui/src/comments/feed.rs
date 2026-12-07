@@ -41,6 +41,7 @@ struct Presentation {
 #[derive(Default)]
 struct Layout {
     dimensions: Cell<Option<Size<Pixels>>>,
+    bounds: Cell<Option<Bounds<Pixels>>>,
     text_style: RefCell<Option<TextStyle>>,
 }
 
@@ -53,6 +54,23 @@ pub(super) struct ViewportRow {
     separated: bool,
     live: bool,
     reveal: bool,
+    history_top: Option<f32>,
+}
+
+impl FeedLayout {
+    pub(super) fn history_anchor(
+        &self,
+        rows: &[&Comment],
+        viewport: Bounds<Pixels>,
+    ) -> Option<(Id, f32)> {
+        let layout = self.rows.borrow();
+        rows.iter().find_map(|row| {
+            let bounds = layout.get(&row.id)?.layout.bounds.get()?;
+            bounds
+                .intersects(&viewport)
+                .then(|| (row.id, f32::from(bounds.top() - viewport.top())))
+        })
+    }
 }
 
 impl CommentsView {
@@ -117,6 +135,10 @@ impl CommentsView {
                     separated,
                     live: has_thread || self.selected == Some(id),
                     reveal: keyboard_target == Some(id),
+                    history_top: self
+                        .history_anchor
+                        .filter(|(anchor, _)| *anchor == id)
+                        .map(|(_, top)| top),
                 };
                 current.insert(id, entry);
                 element
@@ -195,6 +217,27 @@ impl Element for ViewportRow {
         window: &mut Window,
         cx: &mut App,
     ) {
+        self.layout.bounds.set(Some(bounds));
+        if let Some(top) = self.history_top {
+            let owner = self.owner.clone();
+            let id = self.comment.id;
+            let current_top = bounds.top();
+            window.on_next_frame(move |window, cx| {
+                let _ = owner.update(cx, |view, cx| {
+                    if view
+                        .history_anchor
+                        .take_if(|(anchor, _)| *anchor == id)
+                        .is_some()
+                    {
+                        let mut offset = view.scroll.offset();
+                        offset.y += px(top) - (current_top - view.scroll.bounds().top());
+                        view.scroll.set_offset(offset);
+                        window.refresh();
+                        cx.notify();
+                    }
+                });
+            });
+        }
         let visible = bounds.intersects(&window.content_mask().bounds)
             || self.reveal
             || self.live

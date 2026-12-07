@@ -5,9 +5,10 @@ mod messages;
 #[cfg(target_os = "linux")]
 mod notification;
 mod render;
+mod snapshot;
 
 use app_core::accounts::PlaybackAccount;
-use std::{num::NonZeroU64, time::Duration};
+use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
 use app_core::{
     RequestError,
@@ -43,6 +44,7 @@ use crate::{
 use media_core::playback::{Command, Phase, Player, Status, Update};
 
 use self::{anchor::Anchor, chat::Chat, messages::Messages};
+pub(crate) use snapshot::LiveSnapshot;
 
 const RECONNECT_LIMIT: u8 = 2;
 
@@ -153,7 +155,7 @@ impl VisibleStatusPanel {
 pub struct LiveView {
     room: NonZeroU64,
     surface: PlaybackSurface,
-    info: Option<LiveRoomInfo>,
+    info: Option<Arc<LiveRoomInfo>>,
     anchor: Option<Anchor>,
     state: State,
     focus: FocusHandle,
@@ -215,8 +217,9 @@ impl LiveAccounts {
 impl EventEmitter<MediaChange> for LiveView {}
 
 impl LiveView {
-    pub fn new(
+    pub(crate) fn restore_with_snapshot(
         room: NonZeroU64,
+        snapshot: Option<&LiveSnapshot>,
         prefs: MediaPrefs,
         timer: Entity<shutdown::Timer>,
         window: &mut Window,
@@ -234,11 +237,27 @@ impl LiveView {
             }),
             cx.observe_window_bounds(window, |view, window, cx| view.sync_pip_menu(window, cx)),
         ];
+        let chat = Chat::new(window, cx);
+        let snapshot = snapshot.filter(|snapshot| snapshot.room == room);
+        let (info, anchor, messages) = if let Some(snapshot) = snapshot {
+            let info = &snapshot.info;
+            if !snapshot.chat_rows.is_empty() {
+                chat.follow_tail();
+            }
+            (
+                Some(info.clone()),
+                info.anchor
+                    .map(|uid| Anchor::new(uid, snapshot.anchor.clone())),
+                Messages::restore(info.id, &snapshot.chat_rows),
+            )
+        } else {
+            (None, None, Messages::default())
+        };
         Self {
             room,
             surface: PlaybackSurface::Hidden,
-            info: None,
-            anchor: None,
+            info,
+            anchor,
             state: State::Idle,
             focus,
             interaction_focus: cx.focus_handle().tab_stop(true),
@@ -264,8 +283,8 @@ impl LiveView {
             cdn: CdnChoice::Preferred,
             audio_only: false,
             control_menu: ControlMenu::default(),
-            messages: Messages::default(),
-            chat: Chat::new(window, cx),
+            messages,
+            chat,
             #[cfg(target_os = "linux")]
             media_notification: None,
             prefs,
@@ -284,6 +303,10 @@ impl LiveView {
         if !self.player_window.in_pip() {
             self.pressed_keys.clear();
         }
+    }
+
+    pub(crate) fn awaits_history_activation(&self) -> bool {
+        self.surface == PlaybackSurface::Hidden
     }
 
     pub fn activate(&mut self, prefs: MediaPrefs, window: &mut Window, cx: &mut Context<Self>) {
@@ -334,6 +357,9 @@ impl LiveView {
     pub fn accounts_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let next = LiveAccounts::current(cx);
         let previous = std::mem::replace(&mut self.accounts, next);
+        if self.waiting_for_activation() {
+            return;
+        }
         let room = self.info.as_ref().map(|info| info.id);
         if previous.main != next.main {
             self.refresh_anchor_follow(cx);
@@ -348,7 +374,7 @@ impl LiveView {
             }
         }
         if previous.playback != next.playback {
-            self.messages = Messages::default();
+            self.messages.stop_events(room);
             self.load(window, cx);
         }
         cx.notify();
@@ -575,10 +601,21 @@ impl LiveView {
     }
 
     pub(crate) fn refresh_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.awaits_history_activation() {
+            self.activate(self.prefs.clone(), window, cx);
+            return;
+        }
         self.load(window, cx);
     }
 
+    fn waiting_for_activation(&self) -> bool {
+        self.surface == PlaybackSurface::Hidden && matches!(self.state, State::Idle)
+    }
+
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.waiting_for_activation() {
+            return;
+        }
         let paused = match &self.state {
             State::Active(active) => active.paused,
             State::Loading { paused, .. } => *paused,
@@ -646,7 +683,7 @@ impl LiveView {
         cx: &mut Context<Self>,
     ) -> Result<(), RequestError> {
         let id = room.info.id;
-        self.info = Some(room.info);
+        self.info = Some(Arc::new(room.info));
         self.sync_anchor(cx);
         self.start_chat(id, window, cx);
         let Some(mut stream) = room.stream else {
@@ -655,7 +692,7 @@ impl LiveView {
             if self.control_menu.is_open_for(Panel::Stream) {
                 self.dismiss_control_menu(window, cx);
             }
-            self.messages = Messages::default();
+            self.messages.stop_events(Some(id));
             return Ok(());
         };
         self.streams = Some(AvailableStreams {

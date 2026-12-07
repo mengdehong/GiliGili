@@ -217,6 +217,7 @@ impl LiveView {
         }
         self.chat.reset(Some(window), cx);
         self.chat.session.room = Some(room);
+        self.chat.follow_tail();
         let api = crate::application(cx);
         self.chat.session.accounts = Some(Self::chat_request(
             window,

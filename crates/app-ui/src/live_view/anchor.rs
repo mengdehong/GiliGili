@@ -18,6 +18,7 @@ pub(super) struct Anchor {
     profile_request: Option<Task<()>>,
 }
 
+#[derive(Clone)]
 pub(super) struct Profile {
     pub(super) name: String,
     pub(super) avatar: Option<String>,
@@ -31,6 +32,18 @@ pub(super) enum Following {
     Signed { account: NonZeroU64, follows: bool },
 }
 
+impl Anchor {
+    pub(super) fn new(uid: NonZeroU64, profile: Option<Profile>) -> Self {
+        Self {
+            uid,
+            profile,
+            profile_request: None,
+            following: Load::Loading,
+            follow_request: None,
+        }
+    }
+}
+
 impl LiveView {
     pub(super) fn sync_anchor(&mut self, cx: &mut Context<Self>) {
         let Some(uid) = self.info.as_ref().and_then(|info| info.anchor) else {
@@ -39,18 +52,14 @@ impl LiveView {
         };
         let changed = self.anchor.as_ref().is_none_or(|anchor| anchor.uid != uid);
         if changed {
-            self.anchor = Some(Anchor {
-                uid,
-                profile: None,
-                profile_request: None,
-                following: Load::Loading,
-                follow_request: None,
-            });
+            self.anchor = Some(Anchor::new(uid, None));
         }
         let Some(anchor) = &mut self.anchor else {
             return;
         };
-        if anchor.profile.is_none() && anchor.profile_request.is_none() {
+        let initial_sync =
+            matches!(anchor.following, Load::Loading) && anchor.follow_request.is_none();
+        if (initial_sync || anchor.profile.is_none()) && anchor.profile_request.is_none() {
             let api = crate::application(cx);
             anchor.profile_request = Some(cx.spawn(async move |view, cx| {
                 let result = cx
@@ -60,17 +69,19 @@ impl LiveView {
                 let _ = view.update(cx, |view, cx| {
                     if let Some(anchor) = &mut view.anchor {
                         anchor.profile_request = None;
-                        anchor.profile = result.ok().map(|profile| Profile {
-                            name: profile.name,
-                            avatar: profile.avatar,
-                            description: profile.description,
-                        });
+                        if let Ok(profile) = result {
+                            anchor.profile = Some(Profile {
+                                name: profile.name,
+                                avatar: profile.avatar,
+                                description: profile.description,
+                            });
+                        }
                         cx.notify();
                     }
                 });
             }));
         }
-        if changed {
+        if initial_sync {
             self.refresh_anchor_follow(cx);
         }
     }

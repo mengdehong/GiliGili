@@ -12,14 +12,17 @@ use gpui_kit::{
     App, Div, EntityId, Global, ObjectFit, RenderImage, RenderOnce, Task, Window, WindowId, canvas,
     component::ActiveTheme, div, prelude::*,
 };
+use smallvec::smallvec;
 
 const CACHE_BYTES: usize = 16 * 1024 * 1024;
+const RETAINED_HOME_COVERS: usize = 16;
 const MAX_LOADS: usize = 16;
 const MAX_FAILURES: usize = 64;
 const RETRY_DELAY: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum CoverTier {
+    Return,
     Standard,
     High,
 }
@@ -35,6 +38,7 @@ impl CoverTier {
 
     fn size(self) -> CoverSize {
         let (width, height) = match self {
+            Self::Return => (192, 108),
             Self::Standard => (480, 270),
             Self::High => (672, 378),
         };
@@ -114,7 +118,7 @@ impl Global for FeedCovers {}
 
 impl FeedCovers {
     fn cached(&mut self, url: &Arc<str>, now: Instant) -> Option<(CoverKey, Arc<RenderImage>)> {
-        [CoverTier::High, CoverTier::Standard]
+        [CoverTier::High, CoverTier::Standard, CoverTier::Return]
             .into_iter()
             .find_map(|tier| {
                 let key = CoverKey {
@@ -271,8 +275,26 @@ impl FeedCovers {
         };
         let keys = mem::take(&mut used.home);
         used.active.retain(|key| !keys.contains(key));
+        let mut recent = keys
+            .iter()
+            .filter_map(|key| {
+                if key.tier == CoverTier::Return {
+                    return None;
+                }
+                self.decoded.get(key).map(|cover| (cover.used, key))
+            })
+            .collect::<Vec<_>>();
+        recent.sort_unstable_by_key(|(used, _)| std::cmp::Reverse(*used));
+        let recent = recent
+            .into_iter()
+            .take(RETAINED_HOME_COVERS)
+            .map(|(_, key)| (*key).clone())
+            .collect::<HashSet<_>>();
         let loading_count = self.loading.len();
         for key in keys {
+            if key.tier == CoverTier::Return {
+                continue;
+            }
             if self
                 .windows
                 .values()
@@ -283,13 +305,84 @@ impl FeedCovers {
                     .extend(self.decoded.get(&key).map(|cover| cover.image.clone()));
             } else {
                 self.loading.remove(&key);
-                released.unshared.extend(self.remove_decoded(&key));
+                if let Some(image) = self.remove_decoded(&key) {
+                    if recent.contains(&key) {
+                        self.retain_small_cover(key.url, &image);
+                    }
+                    released.unshared.push(image);
+                }
             }
         }
         if loading_count != self.loading.len() {
             released.waiters = mem::take(&mut self.waiting_for_capacity);
         }
+        let mut small = self
+            .decoded
+            .iter()
+            .filter_map(|(key, cover)| {
+                (key.tier == CoverTier::Return
+                    && !self.windows.values().any(|used| used.active.contains(key)))
+                .then(|| (cover.used, key.clone()))
+            })
+            .collect::<Vec<_>>();
+        small.sort_unstable_by_key(|(used, _)| std::cmp::Reverse(*used));
+        for (_, key) in small.into_iter().skip(RETAINED_HOME_COVERS) {
+            self.forget_home_cover(&key);
+            released.unshared.extend(self.remove_decoded(&key));
+        }
         released
+    }
+
+    fn retain_small_cover(&mut self, url: Arc<str>, image: &RenderImage) {
+        let key = CoverKey {
+            url,
+            tier: CoverTier::Return,
+        };
+        if self.decoded.contains_key(&key) {
+            return;
+        }
+        let size = image.size(0);
+        let width: u32 = size.width.into();
+        let height: u32 = size.height.into();
+        let output = CoverTier::Return.size();
+        let (max_width, max_height) = (
+            u32::from(output.width.get()),
+            u32::from(output.height.get()),
+        );
+        let Some(pixels) = image.as_bytes(0) else {
+            return;
+        };
+        if width == 0
+            || height == 0
+            || (width <= max_width && height <= max_height)
+            || pixels.len() != (width as usize * height as usize * 4)
+        {
+            return;
+        }
+        let ratio = (f64::from(max_width) / f64::from(width))
+            .min(f64::from(max_height) / f64::from(height));
+        let w = ((f64::from(width) * ratio).round() as u32).max(1);
+        let h = ((f64::from(height) * ratio).round() as u32).max(1);
+        let bgra = image::RgbaImage::from_fn(w, h, |x, y| {
+            let index = ((y * height / h * width + x * width / w) * 4) as usize;
+            image::Rgba([
+                pixels[index],
+                pixels[index + 1],
+                pixels[index + 2],
+                pixels[index + 3],
+            ])
+        });
+        let bytes = bgra.len();
+        let image = Arc::new(RenderImage::new(smallvec![image::Frame::new(bgra)]));
+        self.bytes += bytes;
+        self.decoded.insert(
+            key,
+            DecodedCover {
+                image,
+                bytes,
+                used: Instant::now(),
+            },
+        );
     }
 
     fn forget_home_cover(&mut self, key: &CoverKey) {
@@ -475,6 +568,47 @@ mod tests {
         assert!(covers.decoded.contains_key(&visible));
         assert!(covers.decoded.contains_key(&retained));
         assert!(covers.release_home(home).shared.is_empty());
+    }
+
+    #[test]
+    fn a_released_full_size_cover_leaves_only_a_small_return_image() {
+        let mut covers = FeedCovers::default();
+        let window = WindowId::from(1);
+        let key = CoverKey {
+            url: Arc::from("owned"),
+            tier: CoverTier::High,
+        };
+        let full = render_cover(DynamicImage::new_rgba8(672, 378));
+        let bytes = full.as_bytes(0).unwrap().len();
+        covers.bytes = bytes;
+        covers.decoded.insert(
+            key.clone(),
+            DecodedCover {
+                image: full,
+                bytes,
+                used: Instant::now(),
+            },
+        );
+        covers
+            .windows
+            .entry(window)
+            .or_default()
+            .home
+            .insert(key.clone());
+        let released = covers.release_home(window);
+        assert_eq!(released.unshared.len(), 1);
+        assert!(!covers.decoded.contains_key(&key));
+        assert_eq!(covers.bytes, 192 * 108 * 4);
+        assert!(matches!(
+            covers.cached(&key.url, Instant::now()),
+            Some((
+                CoverKey {
+                    tier: CoverTier::Return,
+                    ..
+                },
+                _
+            ))
+        ));
     }
 
     #[test]
