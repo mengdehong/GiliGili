@@ -5,10 +5,12 @@ use gpui_kit::{
     Anchor, Context, SharedString,
     assets::IconName,
     component::{
-        IndexPath, Sizable, list::ListItem, popover::Popover, searchable_list::SearchableListItem,
+        Icon, IndexPath, Sizable, h_flex, list::ListItem, popover::Popover,
+        searchable_list::SearchableListItem,
     },
+    div,
     prelude::*,
-    px,
+    px, rems,
 };
 
 use super::{AreaSelection, MainView, PageState, Palette};
@@ -61,7 +63,8 @@ impl MainView {
         let view = cx.weak_entity();
         let visit = Rc::downgrade(page);
         Popover::new(("live-subareas-popover", parent.get()))
-            .anchor(Anchor::TopRight)
+            .anchor(Anchor::TopCenter)
+            .w(px(203.))
             .p_1()
             .trigger(filter_select(
                 "live-subareas",
@@ -83,12 +86,28 @@ impl MainView {
                         items: items.clone(),
                         render_row: move |index: IndexPath, item: &SubareaOption| {
                             ListItem::new(index.row)
+                                .h(rems(1.8125))
+                                .px_2()
+                                .py_0()
                                 .rounded_sm()
                                 .text_sm()
                                 .accessibility_label(item.label.clone())
-                                .check_icon(IconName::Check)
-                                .confirmed(item.id == child)
-                                .child(item.label.clone())
+                                .child(
+                                    h_flex()
+                                        .gap_1()
+                                        .child(
+                                            if item.id == child {
+                                                Icon::new(IconName::Check)
+                                            } else {
+                                                Icon::empty()
+                                            }
+                                            .xsmall()
+                                            .flex_shrink_0(),
+                                        )
+                                        .child(
+                                            div().min_w_0().truncate().child(item.label.clone()),
+                                        ),
+                                )
                         },
                         first_visible: None,
                         empty_label: "未找到匹配的子分区",
@@ -103,7 +122,6 @@ impl MainView {
                         });
                     },
                 )
-                .w(px(246.))
                 .max_h(px(300.))
                 .small()
                 .search_placeholder("搜索子分区")
