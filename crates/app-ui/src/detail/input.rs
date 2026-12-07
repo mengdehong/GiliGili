@@ -34,6 +34,12 @@ enum PlayerPane {
 }
 
 impl PlayerPane {
+    fn permits_playback_shortcut(self, shortcut: Shortcut, in_theater: bool) -> bool {
+        self == Self::Player
+            || matches!(shortcut, Shortcut::PlayPause | Shortcut::Mute)
+            || self == Self::Sidebar && in_theater && shortcut == Shortcut::Theater
+    }
+
     fn neighbor(self, direction: MovePlayerPane) -> Option<Self> {
         match (self, direction) {
             (Self::Player, MovePlayerPane::Down) => Some(Self::Comments),
@@ -245,7 +251,17 @@ impl DetailView {
             }
             return;
         };
-        if pane != PlayerPane::Player && !matches!(shortcut, Shortcut::PlayPause | Shortcut::Mute) {
+        if shortcut == Shortcut::PlayerSidebar {
+            if !self.player_sidebar_shortcut_available(pane, window) {
+                return;
+            }
+            if !event.is_held && self.pressed_keys.accept(event, shortcut, cx) {
+                self.toggle_player_sidebar(window, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        if !pane.permits_playback_shortcut(shortcut, self.is_theater(window)) {
             return;
         }
         if (shortcut != Shortcut::Like && !self.pressed_keys.accept(event, shortcut, cx))
@@ -488,7 +504,7 @@ impl DetailView {
             self.media_prefs.wheel_volume,
             size,
         ) {
-            ScrollDispatch::Action(ScrollAction::Volume(delta)) if !self.is_theater(window) => {
+            ScrollDispatch::Action(ScrollAction::Volume(delta)) => {
                 self.playback_scroll.seek_origin = None;
                 self.on_volume_action(VolumeAction::Step(delta), window, cx);
                 if !self.player_window.in_pip() {
@@ -523,14 +539,22 @@ impl DetailView {
     }
 
     fn keyboard_pane(&self, window: &Window, cx: &gpui_kit::App) -> Option<PlayerPane> {
-        if self.focus.contains_focused(window, cx) {
+        if self.expanded_player_mode(window).is_some()
+            && self.player_sidebar_open()
+            && self.player_sidebar_focus.contains_focused(window, cx)
+        {
+            Some(PlayerPane::Sidebar)
+        } else if self.focus.contains_focused(window, cx) {
             Some(PlayerPane::Player)
-        } else if self.visible_keyboard_comments().is_some_and(|comments| {
-            comments
-                .read(cx)
-                .keyboard_focus()
-                .contains_focused(window, cx)
-        }) {
+        } else if self
+            .visible_keyboard_comments(window)
+            .is_some_and(|comments| {
+                comments
+                    .read(cx)
+                    .keyboard_focus()
+                    .contains_focused(window, cx)
+            })
+        {
             Some(PlayerPane::Comments)
         } else if self.episodes_focus.contains_focused(window, cx) {
             Some(PlayerPane::Sidebar)
@@ -542,11 +566,13 @@ impl DetailView {
     fn keyboard_pane_available(&self, pane: PlayerPane, window: &Window) -> bool {
         match pane {
             PlayerPane::Player => !self.player_window.in_pip(),
-            PlayerPane::Comments => {
-                !self.is_player_fullscreen(window) && self.visible_keyboard_comments().is_some()
-            }
+            PlayerPane::Comments => self.visible_keyboard_comments(window).is_some(),
             PlayerPane::Sidebar => {
-                self.sidebar_available(window) && self.keyboard_sidebar_available()
+                if self.expanded_player_mode(window).is_some() {
+                    self.player_sidebar_open()
+                } else {
+                    self.sidebar_available(window) && self.keyboard_sidebar_available()
+                }
             }
         }
     }
@@ -560,17 +586,23 @@ impl DetailView {
         match pane {
             PlayerPane::Player => {
                 window.focus(&self.focus, cx);
-                self.scroll.set_offset(Default::default());
+                if !self.is_player_fullscreen(window) {
+                    self.scroll.set_offset(Default::default());
+                }
                 self.show_controls(window, cx);
             }
             PlayerPane::Comments => {
-                if let Some(comments) = self.visible_keyboard_comments() {
+                if let Some(comments) = self.visible_keyboard_comments(window) {
                     comments.update(cx, |comments, cx| comments.focus_keyboard_list(window, cx));
                 }
             }
             PlayerPane::Sidebar => {
-                window.focus(&self.episodes_focus, cx);
-                self.prepare_keyboard_sidebar(window, cx);
+                if self.expanded_player_mode(window).is_some() {
+                    self.focus_player_sidebar(window, cx);
+                } else {
+                    window.focus(&self.episodes_focus, cx);
+                    self.prepare_keyboard_sidebar(window, cx);
+                }
             }
         }
         cx.notify();
@@ -665,16 +697,12 @@ impl DetailView {
 
     fn visible_keyboard_comments(
         &self,
+        window: &Window,
     ) -> Option<&gpui_kit::Entity<crate::comments::CommentsView>> {
-        let linked = self.source.video_link().is_some_and(|link| {
-            self.comment_link
-                .as_ref()
-                .is_some_and(|(video, _)| *video == link.id)
-        });
         self.comments.as_ref().filter(|_| {
-            self.cached.is_none()
-                && matches!(&self.detail, crate::ui::Load::Ready(video) if video.detail.aid().is_some())
-                && (linked || self.comments_enabled())
+            self.video_comment_target().is_some()
+                && !self.is_player_fullscreen(window)
+                && !self.player_sidebar_comments_visible()
         })
     }
 
@@ -698,6 +726,12 @@ impl DetailView {
         }
     }
 
+    fn player_sidebar_shortcut_available(&self, pane: PlayerPane, window: &Window) -> bool {
+        self.player_sidebar_toggle_available(window)
+            && (pane == PlayerPane::Player
+                || (pane == PlayerPane::Sidebar && self.player_sidebar_open()))
+    }
+
     pub(crate) fn shortcut_available(
         &self,
         shortcut: Shortcut,
@@ -709,10 +743,14 @@ impl DetailView {
         if crate::ui::player::input::editing_input(window) || self.player_window.in_pip() {
             return false;
         }
-        match self.keyboard_pane(window, cx) {
-            Some(PlayerPane::Player) => {}
-            Some(_) if matches!(shortcut, Shortcut::PlayPause | Shortcut::Mute) => {}
-            _ => return false,
+        let Some(pane) = self.keyboard_pane(window, cx) else {
+            return false;
+        };
+        if shortcut == Shortcut::PlayerSidebar {
+            return self.player_sidebar_shortcut_available(pane, window);
+        }
+        if !pane.permits_playback_shortcut(shortcut, self.is_theater(window)) {
+            return false;
         }
         if self.controls_locked(window)
             && !matches!(
@@ -778,6 +816,9 @@ impl DetailView {
         } else if self.download_panel.is_some() {
             self.download_panel.take();
         } else if !self.close_cast_panel() {
+            if self.close_player_sidebar(window, cx) {
+                return true;
+            }
             let pane = self.keyboard_pane(window, cx);
             if matches!(pane, Some(PlayerPane::Comments | PlayerPane::Sidebar))
                 || (pane.is_some() && crate::shortcuts::has_context(window, "Input"))
@@ -803,6 +844,14 @@ mod tests {
     use gpui_kit::point;
 
     use super::*;
+
+    #[test]
+    fn focused_sidebar_can_exit_theater_without_stealing_other_shortcuts() {
+        let pane = PlayerPane::Sidebar;
+        assert!(pane.permits_playback_shortcut(Shortcut::Theater, true));
+        assert!(!pane.permits_playback_shortcut(Shortcut::Theater, false));
+        assert!(!pane.permits_playback_shortcut(Shortcut::SeekForward, true));
+    }
 
     fn precise_scroll(
         source: ScrollSource,

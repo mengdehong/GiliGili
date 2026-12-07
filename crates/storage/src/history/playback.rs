@@ -64,12 +64,11 @@ impl PlaybackHistory for HistoryStore {
         Ok(self
             .connection
             .query_row(
-                "SELECT double_click_seek, seek_seconds FROM playback_settings WHERE id = 1",
+                "SELECT seek_seconds FROM playback_settings WHERE id = 1",
                 [],
                 |row| {
                     Ok(PlaybackSettings {
-                        double_click_seek: row.get(0)?,
-                        seek_seconds: row.get(1)?,
+                        seek_seconds: row.get(0)?,
                     })
                 },
             )
@@ -80,11 +79,9 @@ impl PlaybackHistory for HistoryStore {
     fn set_playback_settings(&self, settings: PlaybackSettings) -> HistoryResult<()> {
         self.connection.execute(
             "INSERT INTO playback_settings (id, double_click_seek, seek_seconds)
-             VALUES (1, ?1, ?2)
-             ON CONFLICT (id) DO UPDATE SET
-                 double_click_seek = excluded.double_click_seek,
-                 seek_seconds = excluded.seek_seconds",
-            params![settings.double_click_seek, settings.seek_seconds],
+             VALUES (1, 1, ?1)
+             ON CONFLICT (id) DO UPDATE SET seek_seconds = excluded.seek_seconds",
+            [settings.seek_seconds],
         )?;
         Ok(())
     }

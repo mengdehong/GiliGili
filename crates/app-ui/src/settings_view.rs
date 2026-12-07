@@ -106,6 +106,7 @@ enum Card {
     DanmakuDisplay,
     DanmakuRules,
     PlaybackAdvanced,
+    SystemMedia,
     Recommendations,
     FeedPolicy,
     FeedFilters,
@@ -138,7 +139,8 @@ impl Card {
             | Self::PlaybackSpeed
             | Self::SponsorBlock
             | Self::PlaybackQuality
-            | Self::PlaybackAdvanced => Section::Playback,
+            | Self::PlaybackAdvanced
+            | Self::SystemMedia => Section::Playback,
             Self::Subtitles => Section::Subtitles,
             Self::DanmakuDefaults
             | Self::DanmakuFilters
@@ -173,6 +175,7 @@ impl Card {
             Self::DanmakuRules => "弹幕屏蔽规则",
             Self::PlaybackQuality => "画质与音质",
             Self::PlaybackAdvanced => "高级：解码与网络缓冲",
+            Self::SystemMedia => "系统媒体控制",
             Self::Recommendations => "推荐行为",
             Self::FeedPolicy => "过滤策略",
             Self::FeedFilters => "视频过滤规则",
@@ -425,6 +428,10 @@ impl MainView {
                     || card == Card::SponsorBlock && segments::matches(&query)
                     || card == Card::PlaybackQuality && media::matches_quality(title, &query)
                     || card == Card::PlaybackAdvanced && media::matches_advanced(title, &query)
+                    || card == Card::SystemMedia
+                        && ["媒体键", "耳机", "锁屏", "控制中心", "now playing"]
+                            .iter()
+                            .any(|keyword| keyword.contains(&query))
             } else {
                 card.section() == selected
             }
@@ -919,13 +926,23 @@ impl MainView {
                     segmented(
                         "main-window-close",
                         [
-                            (CloseBehavior::KeepRunning, if cfg!(target_os = "macos") { "保留后台运行" } else { "最小化到托盘" }),
+                            (
+                                CloseBehavior::KeepRunning,
+                                if cfg!(target_os = "macos") {
+                                    "保留后台运行"
+                                } else {
+                                    "最小化到托盘"
+                                },
+                            ),
                             (CloseBehavior::Quit, "退出应用"),
                         ],
                         settings.window.close,
-                        |view, close, window, cx| view.edit_settings(window, cx, |settings| settings.window.close = close),
+                        |view, close, window, cx| {
+                            view.edit_settings(window, cx, |settings| settings.window.close = close)
+                        },
                         cx,
-                    ).into_any_element()
+                    )
+                    .into_any_element()
                 },
             ),
             #[cfg(any(target_os = "linux", windows))]
@@ -964,7 +981,12 @@ impl MainView {
             ["检查更新", "当前版本", crate::APP_NAME]
                 .into_iter()
                 .any(|title| matches(Card::AboutAndUpdates, title))
-                .then(|| (Card::AboutAndUpdates, self.update_card(cx).id("app-update-card"))),
+                .then(|| {
+                    (
+                        Card::AboutAndUpdates,
+                        self.update_card(cx).id("app-update-card"),
+                    )
+                }),
             about::SUPPORT_KEYWORDS
                 .into_iter()
                 .any(|title| matches(Card::AboutAndUpdates, title))
@@ -1151,6 +1173,13 @@ impl MainView {
             .filter_map(|(card, title, description, controls)| {
                 row(card, title, description, controls)
             });
+        let system_media = show_playback
+            .then(|| self.system_media_rows(settings.media.system_media, cx))
+            .into_iter()
+            .flatten()
+            .filter_map(|(card, title, description, controls)| {
+                row(card, title, description, controls)
+            });
         let navigation = if filtering || selected == Section::Navigation {
             self.navigation_rows(&matches, row, cx)
         } else {
@@ -1165,6 +1194,7 @@ impl MainView {
             .chain(danmaku_rules)
             .chain(rates)
             .chain(skips)
+            .chain(system_media)
             .chain(sponsor_block)
             .chain(media)
         {
@@ -1225,7 +1255,9 @@ impl MainView {
                     .update(cx, |accounts, cx| accounts.set_palette(palette, cx));
                 content.child(self.account_view.clone())
             })
-            .when(show_messages, |content| content.child(self.message_settings.clone()))
+            .when(show_messages, |content| {
+                content.child(self.message_settings.clone())
+            })
             .when(
                 cards.is_empty() && !show_accounts && !show_messages && !show_shortcut_link,
                 |rows| {

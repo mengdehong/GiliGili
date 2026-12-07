@@ -15,16 +15,33 @@ use super::{HistoryStore, comments::read_id};
 
 #[derive(Deserialize, Serialize)]
 pub struct HistoryPreferences {
-    playback: PlaybackSettings,
+    playback: ArchivedPlaybackSettings,
     player: PlayerOptions,
     search_recording_enabled: bool,
     hidden_search_hints: BTreeSet<SearchHint>,
 }
 
+#[derive(Deserialize, Serialize)]
+struct ArchivedPlaybackSettings {
+    #[serde(skip_deserializing)]
+    double_click_seek: bool,
+    #[serde(flatten)]
+    settings: PlaybackSettings,
+}
+
+impl From<PlaybackSettings> for ArchivedPlaybackSettings {
+    fn from(settings: PlaybackSettings) -> Self {
+        Self {
+            double_click_seek: true,
+            settings,
+        }
+    }
+}
+
 impl Default for HistoryPreferences {
     fn default() -> Self {
         Self {
-            playback: PlaybackSettings::default(),
+            playback: PlaybackSettings::default().into(),
             player: PlayerOptions::default(),
             search_recording_enabled: true,
             hidden_search_hints: BTreeSet::new(),
@@ -34,8 +51,8 @@ impl Default for HistoryPreferences {
 
 impl HistoryPreferences {
     pub fn normalize(&mut self) -> Result<(), &'static str> {
-        if !matches!(self.playback.seek_seconds, 5 | 10 | 15) {
-            return Err("无效的双击快进时长。");
+        if !matches!(self.playback.settings.seek_seconds, 5 | 10 | 15) {
+            return Err("无效的快进 / 快退时长。");
         }
         self.player.normalize();
         Ok(())
@@ -102,7 +119,7 @@ impl HistoryStore {
             }
         }
         let preferences = HistoryPreferences {
-            playback: self.playback_settings()?,
+            playback: self.playback_settings()?.into(),
             player: self.player_options()?,
             search_recording_enabled: self.search_recording_enabled()?,
             hidden_search_hints,
@@ -152,7 +169,7 @@ impl HistoryStore {
 
     pub fn restore_preferences(&self, preferences: &HistoryPreferences) -> HistoryResult<()> {
         let transaction = self.connection.unchecked_transaction()?;
-        self.set_playback_settings(preferences.playback)?;
+        self.set_playback_settings(preferences.playback.settings)?;
         self.set_player_options(&preferences.player)?;
         self.set_search_recording_enabled(preferences.search_recording_enabled)?;
         for hint in SearchHint::ALL {

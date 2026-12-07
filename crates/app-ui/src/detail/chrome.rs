@@ -32,6 +32,7 @@ use crate::{
 use super::{
     DetailView, Playback,
     progress::{ProgressViews, STRIP_INSET},
+    video::ActionSite,
 };
 
 mod speed;
@@ -41,6 +42,7 @@ pub(super) use speed::SpeedWheel;
 
 const CONTENT_INSET: Pixels = px(STRIP_INSET);
 const CONTROL_ROW_INSET: Pixels = px(4.);
+const DOCK_ROW_INSET: Pixels = px(8.);
 const DANMAKU_POPOVER_WIDTH: Pixels = px(316.);
 const DANMAKU_POPOVER_INSET: Pixels = px(12.);
 const DANMAKU_POPOVER_GAP: Pixels = px(8.);
@@ -59,6 +61,16 @@ impl ControlLayout {
         if width >= 780. {
             Self::Wide
         } else if width >= 520. {
+            Self::Medium
+        } else {
+            Self::Compact
+        }
+    }
+
+    fn dock(width: f32) -> Self {
+        if width >= 740. {
+            Self::Wide
+        } else if width >= 600. {
             Self::Medium
         } else {
             Self::Compact
@@ -153,7 +165,7 @@ impl ControlPanel {
     fn opens_on_hover(self) -> bool {
         matches!(
             self,
-            Self::Quality | Self::Speed | Self::Subtitles | Self::Volume | Self::Tools
+            Self::Quality | Self::Speed | Self::Subtitles | Self::Tools
         )
     }
 }
@@ -162,25 +174,27 @@ pub(super) struct ControlStrip {
     owner: WeakEntity<DetailView>,
     fullscreen: bool,
     pub(super) width: f32,
-    pub(super) visible: bool,
     pub(super) progress: ProgressViews,
 }
 
 impl ControlStrip {
     pub(super) fn new(
         owner: WeakEntity<DetailView>,
-        fullscreen: bool,
         slider: &gpui_kit::Entity<gpui_kit::base::slider::SliderState>,
         focus: &FocusHandle,
         cx: &mut App,
     ) -> Self {
         Self {
             owner,
-            fullscreen,
+            fullscreen: false,
             width: 0.,
-            visible: true,
             progress: ProgressViews::new(slider, focus, cx),
         }
+    }
+
+    pub(super) fn layout(&mut self, width: f32, fullscreen: bool) {
+        self.width = width;
+        self.fullscreen = fullscreen;
     }
 }
 
@@ -192,16 +206,14 @@ impl Render for ControlStrip {
                     Playback::Active { status, .. } => Some(status),
                     _ => None,
                 };
-                detail
-                    .controls(
-                        active,
-                        &self.progress,
-                        self.width,
-                        self.fullscreen,
-                        window,
-                        cx,
-                    )
-                    .when(!self.fullscreen && !self.visible, |strip| strip.opacity(0.))
+                detail.controls(
+                    active,
+                    &self.progress,
+                    self.width,
+                    self.fullscreen,
+                    window,
+                    cx,
+                )
             })
             .unwrap_or_else(|_| div())
     }
@@ -283,9 +295,14 @@ impl DetailView {
             _ => ("play", "播放"),
         };
         let video = !self.media.audio_only;
+        let docked = fullscreen && video;
         let theater_available = self.theater_available(window);
         let popup_width = (width - 40.).max(1.);
-        let layout = ControlLayout::at_width(width);
+        let layout = if docked {
+            ControlLayout::dock(width)
+        } else {
+            ControlLayout::at_width(width)
+        };
         let compact = layout == ControlLayout::Compact;
         progress.set_compact(compact, cx);
         let danmaku_open = self.control_menu.active() == Some(ControlPanel::DanmakuSettings);
@@ -295,7 +312,18 @@ impl DetailView {
         let danmaku = self
             .has_danmaku_toolbar()
             .then(|| self.danmaku_toolbar(popup_width, layout, fullscreen, bounds, window, cx));
-        player::strip(player::VOD_STRIP, fullscreen)
+        let strip = if video {
+            div()
+                .w_full()
+                .h(px(player::VOD_STRIP))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .text_color(rgb(player_color::INK))
+        } else {
+            player::strip(player::VOD_STRIP, fullscreen)
+        };
+        strip
             .when_some(strip_bounds, |strip, measured| {
                 strip.on_prepaint(move |bounds, window, cx| {
                     let changed =
@@ -314,8 +342,12 @@ impl DetailView {
                 player::control_row()
                     .h(px(vod::CONTROL_SIZE))
                     .flex_none()
-                    .px(CONTROL_ROW_INSET)
-                    .when(layout == ControlLayout::Medium, |row| row.gap_1())
+                    .px(if docked {
+                        DOCK_ROW_INSET
+                    } else {
+                        CONTROL_ROW_INSET
+                    })
+                    .when(docked || layout == ControlLayout::Medium, |row| row.gap_1())
                     .child(
                         player::control_group()
                             .flex_shrink_1()
@@ -336,12 +368,26 @@ impl DetailView {
                                     },
                                 )),
                             )
-                            .child(progress.time.clone()),
+                            .child(progress.time.clone())
+                            .when(
+                                docked
+                                    && (self.options.show_interactions
+                                        || self.reaction_popover_open(ActionSite::Fullscreen)),
+                                |row| {
+                                    row.children(self.reaction_buttons(
+                                        ActionSite::Fullscreen,
+                                        true,
+                                        cx,
+                                    ))
+                                },
+                            ),
                     )
                     .children(danmaku)
                     .child(
                         player::control_group()
-                            .when(layout == ControlLayout::Medium, |row| row.gap(px(2.)))
+                            .when(docked || layout == ControlLayout::Medium, |row| {
+                                row.gap(px(2.))
+                            })
                             .when(!compact, |row| {
                                 let quality_width = if layout == ControlLayout::Medium {
                                     64.
@@ -353,13 +399,15 @@ impl DetailView {
                                     .when(video, |row| {
                                         row.child(self.subtitle_menu(popup_width, cx))
                                     })
-                                    .child(
-                                        div()
-                                            .w(px(1.))
-                                            .h(px(14.))
-                                            .mx(px(3.))
-                                            .bg(white().opacity(0.12)),
-                                    )
+                                    .when(!docked, |row| {
+                                        row.child(
+                                            div()
+                                                .w(px(1.))
+                                                .h(px(14.))
+                                                .mx(px(3.))
+                                                .bg(white().opacity(0.12)),
+                                        )
+                                    })
                             })
                             .child(self.volume_menu(popup_width, cx))
                             .child(self.tools_menu(
@@ -414,6 +462,7 @@ impl DetailView {
                                     )),
                                 )
                             })
+                            .children(self.player_sidebar_button(window, cx))
                             .when(video, |row| {
                                 row.child(self.fullscreen_button(fullscreen, cx))
                             }),
@@ -586,7 +635,7 @@ impl DetailView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.keyboard_picker.is_some() {
+        if !self.is_player_fullscreen(window) || self.keyboard_picker.is_some() {
             return;
         }
         let target = HoverTarget {
@@ -803,5 +852,13 @@ mod tests {
         assert_eq!(ControlLayout::at_width(520.), ControlLayout::Medium);
         assert_eq!(ControlLayout::at_width(779.9), ControlLayout::Medium);
         assert_eq!(ControlLayout::at_width(780.), ControlLayout::Wide);
+    }
+
+    #[test]
+    fn dock_disables_the_inline_editor_before_moving_controls_into_the_gear_menu() {
+        assert_eq!(ControlLayout::dock(599.9), ControlLayout::Compact);
+        assert_eq!(ControlLayout::dock(600.), ControlLayout::Medium);
+        assert_eq!(ControlLayout::dock(739.9), ControlLayout::Medium);
+        assert_eq!(ControlLayout::dock(740.), ControlLayout::Wide);
     }
 }

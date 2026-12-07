@@ -92,7 +92,6 @@ impl DetailView {
         div()
             .id("speed-control")
             .flex_none()
-            .on_scroll(cx.listener(Self::scroll_speed))
             .capture_any_mouse_up(cx.listener(Self::reset_speed))
             .child(
                 self.control_popover(

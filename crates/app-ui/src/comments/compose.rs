@@ -11,7 +11,7 @@ use app_core::{
 };
 use gpui_kit::{
     AppContext, Context, Entity, EntityId, FocusHandle, Focusable, PathPromptOptions, PromptLevel,
-    ScrollAnchor, ScrollHandle, Subscription, Task, Window,
+    Subscription, Task, Window,
     base::input::{InlineToken, InputContent, InputEvent, InputState, TextareaState},
     component::WindowExt,
 };
@@ -54,7 +54,6 @@ pub(super) struct Composer {
     pub report: Option<Report>,
     pub picking_files: Option<Task<()>>,
     lookup: Option<Task<()>>,
-    anchor: ScrollAnchor,
     formula: Option<(InputContent, InputContent)>,
     input_blurs: u64,
     _events: [Subscription; 4],
@@ -80,7 +79,7 @@ struct Submission {
 }
 
 impl Composer {
-    pub fn new(scroll: ScrollHandle, window: &mut Window, cx: &mut Context<CommentsView>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<CommentsView>) -> Self {
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 6)
@@ -113,15 +112,10 @@ impl Composer {
             report: None,
             picking_files: None,
             lookup: None,
-            anchor: ScrollAnchor::for_handle(scroll),
             formula: None,
             input_blurs: 0,
             _events: events,
         }
-    }
-
-    pub fn anchor(&self) -> ScrollAnchor {
-        self.anchor.clone()
     }
 
     pub fn reset_account(&mut self) {
@@ -162,7 +156,7 @@ impl CommentsView {
     }
 
     pub(super) fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
-        scroll_to(&self.composer.anchor, window, cx);
+        scroll_to(&self.scroll.active().draft, window, cx);
         self.composer
             .input
             .update(cx, |input, cx| input.focus(window, cx));
@@ -661,7 +655,7 @@ impl CommentsView {
         self.composer
             .report_input
             .update(cx, |input, cx| input.set_value("", window, cx));
-        scroll_to(&self.composer.anchor, window, cx);
+        scroll_to(&self.scroll.active().draft, window, cx);
         cx.notify();
     }
 

@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "adapter"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "app-core",
  "async-channel",
@@ -314,7 +314,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "app-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "async-channel",
  "chrono",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "app-ui"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "app-core",
  "async-channel",
@@ -1204,19 +1204,6 @@ name = "core-graphics"
 version = "0.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fa95a34622365fa5bbf40b20b75dba8dfa8c94c734aea8ac9a5ca38af14316f1"
-dependencies = [
- "bitflags 2.13.2",
- "core-foundation 0.10.0",
- "core-graphics-types 0.2.0",
- "foreign-types 0.5.0",
- "libc",
-]
-
-[[package]]
-name = "core-graphics"
-version = "0.25.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "064badf302c3194842cf2c5d61f56cc88e54a759313879cdf03abdd27d0c3b97"
 dependencies = [
  "bitflags 2.13.2",
  "core-foundation 0.10.0",
@@ -2190,7 +2177,7 @@ dependencies = [
 
 [[package]]
 name = "giligili"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "adapter",
  "app-core",
@@ -4609,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "media-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "async-channel",
  "async-io",
@@ -4620,7 +4607,7 @@ dependencies = [
 
 [[package]]
 name = "media-mpv"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "gbm",
  "glow",
@@ -4667,7 +4654,7 @@ dependencies = [
 
 [[package]]
 name = "memory-allocator"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "libmimalloc-sys",
  "mimalloc",
@@ -5207,6 +5194,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-audio"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1eebcea8b0dbff5f7c8504f3107c68fc061a3eb44932051c8cf8a68d969c3b2"
+dependencies = [
+ "block2 0.6.2",
+ "dispatch2",
+ "objc2 0.6.5",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-core-audio-types"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a89f2ec274a0cf4a32642b2991e8b351a404d290da87bb6a9a9d8632490bd1c"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
+]
+
+[[package]]
 name = "objc2-core-data"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5353,6 +5363,20 @@ dependencies = [
  "bitflags 2.13.2",
  "objc2 0.6.5",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-media-player"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85f2a98483f6e76313cb85a5a185eaa3cda86a177b13a8852d56cbd0085bf635"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -5879,7 +5903,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "platform"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "app-core",
  "async-channel",
@@ -5895,15 +5919,17 @@ dependencies = [
  "media-core",
  "mpris-server",
  "notify-rust",
+ "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-core-audio",
  "objc2-foundation 0.3.2",
+ "objc2-media-player",
  "objc2-quartz-core 0.3.2",
  "raw-window-handle",
  "resvg",
  "rustix",
  "serde",
  "serde_json",
- "souvlaki",
  "tempfile",
  "tokio",
  "tray-icon",
@@ -5911,6 +5937,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "winreg",
  "x11rb",
@@ -7238,21 +7265,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "souvlaki"
-version = "0.9.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edf43785a0649d5247f4f2ce8b59bf243be2ed0c18da01753f149ae3aac4c6e7"
-dependencies = [
- "base64 0.22.1",
- "block",
- "core-graphics 0.25.0",
- "dispatch",
- "objc",
- "thiserror 2.0.21",
- "windows 0.62.2",
-]
-
-[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7293,7 +7305,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "storage"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "app-core",
  "chrono",
@@ -8261,7 +8273,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "video-frame"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "drm-fourcc",
  "image",

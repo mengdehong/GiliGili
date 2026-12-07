@@ -6,19 +6,25 @@ use mpris_server::{Metadata, PlaybackStatus, Player, Time, TrackId, zbus};
 
 use super::{Command, Playback, Snapshot, Source};
 use crate::{APP_ID, APP_NAME};
-use media_core::playback::SEEK_SECONDS;
 
 pub(super) fn start(shared: impl Source, changes: Receiver<()>, _: &Window, cx: &App) -> Task<()> {
     cx.spawn(async move |cx| {
-        if let Err(error) = setup(shared, changes, cx).await {
-            eprintln!("无法使用系统媒体控件：{error}");
+        while changes.recv().await.is_ok() {
+            let Some(snapshot) = shared.snapshot() else {
+                continue;
+            };
+            if let Err(error) = setup(&shared, &changes, snapshot, cx).await {
+                eprintln!("无法使用系统媒体控件：{error}");
+                break;
+            }
         }
     })
 }
 
 async fn setup(
-    shared: impl Source,
-    changes: Receiver<()>,
+    shared: &impl Source,
+    changes: &Receiver<()>,
+    mut snapshot: Snapshot,
     cx: &gpui_kit::AsyncApp,
 ) -> zbus::Result<()> {
     let player = Player::builder(APP_ID)
@@ -46,11 +52,11 @@ async fn setup(
     });
     player.connect_next({
         let shared = shared.clone();
-        move |_| shared.dispatch(Command::SeekBy(f64::from(SEEK_SECONDS)), |_| true)
+        move |_| shared.dispatch(Command::Next, |_| true)
     });
     player.connect_previous({
         let shared = shared.clone();
-        move |_| shared.dispatch(Command::SeekBy(-f64::from(SEEK_SECONDS)), |_| true)
+        move |_| shared.dispatch(Command::Previous, |_| true)
     });
     player.connect_seek({
         let shared = shared.clone();
@@ -72,10 +78,16 @@ async fn setup(
     });
 
     let mut previous = None;
-    while changes.recv().await.is_ok() {
-        let next = shared.snapshot();
-        publish(&player, previous.as_ref(), next.as_ref()).await?;
-        previous = next;
+    loop {
+        publish(&player, previous.as_ref(), &snapshot).await?;
+        previous = Some(snapshot);
+        if changes.recv().await.is_err() {
+            break;
+        }
+        let Some(next) = shared.snapshot() else {
+            break;
+        };
+        snapshot = next;
     }
     Ok(())
 }
@@ -83,49 +95,45 @@ async fn setup(
 async fn publish(
     player: &Player,
     previous: Option<&Snapshot>,
-    next: Option<&Snapshot>,
+    next: &Snapshot,
 ) -> zbus::Result<()> {
-    let position = time(next.map_or(Duration::ZERO, |snapshot| snapshot.position));
+    let position = time(next.position);
     player.set_position(position);
-    let speed = next.map_or(1., |snapshot| snapshot.speed);
-    player.set_minimum_rate(speed.min(1.)).await?;
-    player.set_maximum_rate(speed.max(1.)).await?;
-    player.set_rate(speed).await?;
-    if previous.map(|snapshot| (snapshot.id, snapshot.duration))
-        != next.map(|snapshot| (snapshot.id, snapshot.duration))
-    {
-        let metadata = match next {
-            Some(snapshot) => {
-                let mut metadata = Metadata::builder()
-                    .trackid(track_id(snapshot.id))
-                    .title(snapshot.title.as_ref());
-                if let Some(duration) = snapshot.duration {
-                    metadata = metadata.length(time(duration));
-                }
-                metadata.build()
-            }
-            None => Metadata::new(),
-        };
-        player.set_metadata(metadata).await?;
+    player.set_minimum_rate(next.speed.min(1.)).await?;
+    player.set_maximum_rate(next.speed.max(1.)).await?;
+    player.set_rate(next.speed).await?;
+    if previous.is_none_or(|previous| {
+        previous.id != next.id
+            || previous.duration != next.duration
+            || previous.metadata != next.metadata
+    }) {
+        let mut metadata = Metadata::builder()
+            .trackid(track_id(next.id))
+            .title(next.metadata.title.as_ref());
+        if let Some(artist) = &next.metadata.artist {
+            metadata = metadata.artist([artist.as_ref()]);
+        }
+        if let Some(cover_url) = &next.metadata.cover_url {
+            metadata = metadata.art_url(cover_url.as_ref());
+        }
+        if let Some(duration) = next.duration {
+            metadata = metadata.length(time(duration));
+        }
+        player.set_metadata(metadata.build()).await?;
     }
+    player.set_can_play(next.controllable).await?;
+    player.set_can_pause(next.can_pause()).await?;
+    player.set_can_seek(next.can_seek()).await?;
+    player.set_can_go_next(next.can_next).await?;
+    player.set_can_go_previous(next.can_previous).await?;
     player
-        .set_can_play(next.is_some_and(|snapshot| snapshot.controllable))
-        .await?;
-    player
-        .set_can_pause(next.is_some_and(Snapshot::can_pause))
-        .await?;
-    let seekable = next.is_some_and(Snapshot::can_seek);
-    player.set_can_seek(seekable).await?;
-    player.set_can_go_next(seekable).await?;
-    player.set_can_go_previous(seekable).await?;
-    player
-        .set_playback_status(match next.map(|snapshot| snapshot.playback) {
-            Some(Playback::Playing) => PlaybackStatus::Playing,
-            Some(Playback::Paused) => PlaybackStatus::Paused,
-            Some(Playback::Ended) | None => PlaybackStatus::Stopped,
+        .set_playback_status(match next.playback {
+            Playback::Playing => PlaybackStatus::Playing,
+            Playback::Paused => PlaybackStatus::Paused,
+            Playback::Ended => PlaybackStatus::Stopped,
         })
         .await?;
-    if let Some((previous, next)) = previous.zip(next)
+    if let Some(previous) = previous
         && previous.id == next.id
         && previous.seek_revision != next.seek_revision
     {

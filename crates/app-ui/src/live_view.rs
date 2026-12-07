@@ -311,6 +311,9 @@ impl LiveView {
 
     pub fn activate(&mut self, prefs: MediaPrefs, window: &mut Window, cx: &mut Context<Self>) {
         self.surface = PlaybackSurface::Page;
+        if let State::Active(active) = &self.state {
+            active.media_track.set_on_playback_page(true);
+        }
         self.prefs = prefs;
         self.accounts = LiveAccounts::current(cx);
         self.volume.sync_slider(self.prefs.volume, window, cx);
@@ -319,8 +322,11 @@ impl LiveView {
         }
         if matches!(self.state, State::Idle) {
             self.load(window, cx);
-        } else if window.is_window_active() {
-            self.focus_player(window, cx);
+        } else {
+            self.sync_idle_sleep_inhibition(window, cx);
+            if window.is_window_active() {
+                self.focus_player(window, cx);
+            }
         }
     }
 
@@ -336,7 +342,11 @@ impl LiveView {
             active,
         );
         self.surface = PlaybackSurface::on_departure(presentation);
+        if let State::Active(active) = &self.state {
+            active.media_track.set_on_playback_page(false);
+        }
         if let Some(presentation) = presentation {
+            self.sync_idle_sleep_inhibition(window, cx);
             self.player_focus_lost();
             self.close_control_panel();
             self.hide_overlay(cx);
@@ -478,6 +488,11 @@ impl LiveView {
     ) {
         let command = match command {
             TrackCommand::System(command) => command,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            TrackCommand::OutputDisconnected => {
+                self.set_paused(true, cx);
+                return;
+            }
             TrackCommand::Menu(MenuAction::PlayPause) => MediaCommand::Toggle,
             TrackCommand::Menu(MenuAction::Mute) => {
                 self.on_volume_action(VolumeAction::ToggleMute, window, cx);
@@ -523,7 +538,10 @@ impl LiveView {
             MediaCommand::Play => self.set_paused(false, cx),
             MediaCommand::Pause => self.set_paused(true, cx),
             MediaCommand::Toggle => self.toggle_pause(cx),
-            MediaCommand::SeekBy(_) | MediaCommand::SeekTo(_) => {}
+            MediaCommand::Previous
+            | MediaCommand::Next
+            | MediaCommand::SeekBy(_)
+            | MediaCommand::SeekTo(_) => {}
         }
     }
 
@@ -646,7 +664,7 @@ impl LiveView {
                     .background_executor()
                     .spawn(async move {
                         let account = api.playback_account()?;
-                        let quality = quality.unwrap_or_else(|| prefs.stream_profile().live.code());
+                        let quality = quality.or_else(|| prefs.stream_profile().live.code());
                         let room = api.streams().live_room(
                             room,
                             quality,
@@ -735,13 +753,27 @@ impl LiveView {
             )
             .map_err(|error| RequestError::Unavailable(format!("无法启动播放器（{error}）。")))?;
         let media_track = media_session::Track::new(
-            title,
+            media_session::Metadata {
+                title: title.into(),
+                artist: self
+                    .anchor
+                    .as_ref()
+                    .and_then(|anchor| anchor.profile.as_ref())
+                    .map(|profile| profile.name.as_str().into()),
+                cover_url: self
+                    .info
+                    .as_ref()
+                    .and_then(|info| info.cover.as_deref())
+                    .map(Into::into),
+            },
+            self.surface == PlaybackSurface::Page,
             mode,
             player.as_ref(),
             window,
             cx,
             Self::media_command,
         );
+        let track_id = media_track.id();
         self.state = State::Active(Active {
             player,
             media_track,
@@ -754,9 +786,16 @@ impl LiveView {
                         view.update_playback(update, retry, window, cx)
                     });
                     if !matches!(advanced, Ok(true)) {
-                        break;
+                        return;
                     }
                 }
+                let _ = update_in_owner_window(&view, cx, |view, _, _| {
+                    if let State::Active(active) = &mut view.state
+                        && active.media_track.id() == track_id
+                    {
+                        active.media_track.release_idle_sleep_inhibition();
+                    }
+                });
             }),
         });
         self.start_messages(id, account, window, cx);
@@ -783,6 +822,15 @@ impl LiveView {
     fn menu_pip(&self, window: &Window, cx: &App) -> Option<bool> {
         self.player_window
             .menu_state(self.can_open_pip(window) && self.frame.read(cx).current.is_some())
+    }
+
+    fn sync_idle_sleep_inhibition(&mut self, window: &Window, cx: &App) {
+        if let State::Active(active) = &mut self.state {
+            let video_window = self.player_window.video_window(window, self.surface);
+            active
+                .media_track
+                .sync_idle_sleep_inhibition(&active.status, video_window, cx);
+        }
     }
 
     fn sync_pip_menu(&self, window: &Window, cx: &App) {
@@ -863,8 +911,10 @@ impl LiveView {
                     pinned: self.player_window.is_pinned(),
                     ..Default::default()
                 },
+                None,
             );
             active.status = status;
+            self.sync_idle_sleep_inhibition(window, cx);
             self.sync_trace(window, cx);
         } else {
             active

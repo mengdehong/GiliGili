@@ -1,19 +1,29 @@
 use std::time::Duration;
 
-use gpui_kit::{
-    Context, Div, FocusHandle, Task, Window, WindowVisibility,
-    component::{Sizable, button::Button},
-    div,
-    prelude::*,
-    px, rgba,
-};
+use gpui_kit::{Context, FocusHandle, Task, Window, WindowVisibility, prelude::*};
 
-use media_core::playback::{HoldRate, ProgressStyle};
+use media_core::playback::HoldRate;
 
-use crate::ui::{player as chrome, theme::player as color};
+use crate::ui::player as chrome;
 use media_core::playback::{Command, Phase};
 
-use super::{DetailView, FullscreenMode, Playback, StartPosition, video::ActionSite};
+use super::{DetailView, FullscreenMode, Playback, StartPosition, player_sidebar::Sidebar};
+
+pub(crate) struct PlayerContinuation {
+    mode: ContinuationMode,
+    sidebar: Sidebar,
+}
+
+enum ContinuationMode {
+    Fullscreen { mode: FullscreenMode, theater: bool },
+    Theater,
+}
+
+impl PlayerContinuation {
+    pub(crate) fn keeps_fullscreen(&self) -> bool {
+        matches!(self.mode, ContinuationMode::Fullscreen { .. })
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HoldTrigger {
@@ -43,15 +53,92 @@ pub(super) struct Fullscreen {
     pub(super) pending: bool,
     mode: Option<FullscreenMode>,
     locked: bool,
-    pub(super) visible: bool,
-    hovered: bool,
     origin: Option<FocusHandle>,
-    timer: Option<Task<()>>,
 }
 
 impl DetailView {
     pub(crate) fn is_player_fullscreen(&self, window: &Window) -> bool {
         FullscreenMode::active(self.fullscreen.mode, window)
+    }
+
+    pub(crate) fn expanded_player_continuation(
+        &self,
+        window: &Window,
+    ) -> Option<PlayerContinuation> {
+        let fullscreen = if self.fullscreen.mode == Some(FullscreenMode::InApp) {
+            Some(FullscreenMode::InApp)
+        } else if window.is_fullscreen() && !window.is_fullscreen_transitioning() {
+            Some(FullscreenMode::Native)
+        } else {
+            None
+        };
+        let mode = if let Some(mode) = fullscreen {
+            ContinuationMode::Fullscreen {
+                mode,
+                theater: self.theater,
+            }
+        } else if self.is_theater(window) {
+            ContinuationMode::Theater
+        } else {
+            return None;
+        };
+        Some(PlayerContinuation {
+            mode,
+            sidebar: self.player_sidebar.continuation(),
+        })
+    }
+
+    pub(crate) fn continue_expanded_player(
+        &mut self,
+        continuation: PlayerContinuation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match continuation.mode {
+            ContinuationMode::Fullscreen { mode, theater } => {
+                self.fullscreen = Fullscreen {
+                    mode: Some(mode),
+                    ..Fullscreen::default()
+                };
+                self.theater = theater;
+            }
+            ContinuationMode::Theater => self.theater = true,
+        }
+        self.player_sidebar = continuation.sidebar;
+        if self.player_sidebar_open() {
+            self.focus_player_sidebar(window, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+        self.show_controls(window, cx);
+        self.sync_menu_controls(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn stop_for_episode_switch(
+        &mut self,
+        restart: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sidebar = self
+            .expanded_player_mode(window)
+            .map(|_| self.player_sidebar.continuation());
+        let fullscreen = self
+            .is_player_fullscreen(window)
+            .then(|| std::mem::take(&mut self.fullscreen));
+        if restart {
+            self.stop_for_restart(Some(window), cx);
+        } else {
+            self.stop(Some(window), cx);
+        }
+        if let Some(mut fullscreen) = fullscreen {
+            fullscreen.pending = false;
+            self.fullscreen = fullscreen;
+        }
+        if let Some(sidebar) = sidebar {
+            self.player_sidebar = sidebar;
+        }
     }
 
     pub(super) fn controls_locked(&self, window: &Window) -> bool {
@@ -89,6 +176,7 @@ impl DetailView {
             origin: current.and(origin.clone()),
             ..Fullscreen::default()
         };
+        self.overlay = super::overlay::VodOverlay::default();
         self.hint.clear();
         if current.is_some() {
             window.focus(&self.focus, cx);
@@ -102,7 +190,8 @@ impl DetailView {
     pub(super) fn toggle_control_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.fullscreen.locked = !self.fullscreen.locked;
         if self.fullscreen.locked {
-            self.fullscreen.timer.take();
+            self.player_sidebar.close();
+            self.overlay = super::overlay::VodOverlay::default();
             self.close_control_panel();
             self.tools.close_panel();
             self.cancel_player_input(cx);
@@ -124,22 +213,6 @@ impl DetailView {
         }
     }
 
-    pub(super) fn fullscreen_controls_shown(&self, window: &Window, cx: &gpui_kit::App) -> bool {
-        !window.is_fullscreen_transitioning()
-            && !self.fullscreen.locked
-            && (self.fullscreen.visible || self.keep_controls(window, cx))
-    }
-
-    fn keep_controls(&self, window: &Window, cx: &gpui_kit::App) -> bool {
-        self.fullscreen.hovered
-            || window.focused(cx).is_some_and(|focus| focus != self.focus)
-            || !matches!(&self.playback, Playback::Active {
-                status, progress: super::Progress::Following | super::Progress::Seeking { .. }, ..
-            } if status.phase == Phase::Playing)
-            || self.control_menu.active().is_some()
-            || self.tools.panel_open()
-    }
-
     pub(crate) fn player_hint(
         &mut self,
         text: impl Into<String>,
@@ -148,33 +221,6 @@ impl DetailView {
     ) {
         self.hint = chrome::Hint::show(|view: &mut Self| &mut view.hint, text, window, cx);
         cx.notify();
-    }
-
-    pub(super) fn show_controls(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.fullscreen.locked
-            || (!self.is_player_fullscreen(window) && self.fullscreen.mode.is_none())
-        {
-            return;
-        }
-        if !self.fullscreen.visible {
-            self.fullscreen.visible = true;
-            cx.notify();
-        }
-        self.fullscreen.timer.take();
-        if self.keep_controls(window, cx) || !window.visibility().is_visible() {
-            return;
-        }
-        let delay = chrome::control_delay(self.options.long_controls);
-        self.fullscreen.timer = Some(cx.spawn_in(window, async move |view, cx| {
-            cx.background_executor().timer(delay).await;
-            let _ = view.update_in(cx, |view, window, cx| {
-                view.fullscreen.timer.take();
-                if view.is_player_fullscreen(window) && !view.keep_controls(window, cx) {
-                    view.fullscreen.visible = false;
-                    cx.notify();
-                }
-            });
-        }));
     }
 
     pub(super) fn begin_speed_hold(
@@ -258,7 +304,7 @@ impl DetailView {
         }
         if !visibility.is_visible() {
             self.cancel_player_input(cx);
-            self.fullscreen.timer.take();
+            self.overlay.suspend();
             self.hint.clear();
         }
         let Playback::Active { player, status, .. } = &self.playback else {
@@ -276,122 +322,6 @@ impl DetailView {
             self.paused_while_hidden = true;
             player.send(Command::SetPaused(true));
         }
-    }
-
-    pub(super) fn fullscreen_overlay(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let viewport = window.viewport_size();
-        let active = match &self.playback {
-            Playback::Active { status, .. } => Some(status),
-            _ => None,
-        };
-        let show = self.fullscreen_controls_shown(window, cx);
-        let keyboard = window.last_input_was_keyboard()
-            && window.focused(cx).is_some_and(|focus| focus != self.focus);
-        let presence = chrome::fullscreen_presence("vod-controls", show, keyboard, window, cx);
-        let mut overlay = div()
-            .absolute()
-            .bottom_0()
-            .left_0()
-            .right_0()
-            .children(active.and_then(|status| self.subtitle_overlay(status, window, cx)));
-        if window.is_fullscreen_transitioning() {
-            return overlay;
-        }
-        if presence.should_render() {
-            overlay = overlay.child(
-                div()
-                    .id("fullscreen-player-controls")
-                    .opacity(presence.progress)
-                    .block_mouse_except_scroll()
-                    .on_hover(cx.listener(|view, hovered, window, cx| {
-                        if !window.is_fullscreen_transitioning() {
-                            view.fullscreen.hovered = *hovered;
-                            view.show_controls(window, cx);
-                        }
-                    }))
-                    .child(
-                        div()
-                            .id("fullscreen-options")
-                            .max_h(viewport.height * 0.55)
-                            .overflow_y_scroll()
-                            .children(self.video_feedback())
-                            .children(self.video_panel(ActionSite::Fullscreen, cx)),
-                    )
-                    .when(
-                        (self.options.show_interactions
-                            || self.reaction_popover_open(ActionSite::Fullscreen))
-                            && self.source.video_link().is_some(),
-                        |overlay| {
-                            overlay.child(
-                                div()
-                                    .bg(rgba(color::OVERLAY))
-                                    .px_3()
-                                    .py_1()
-                                    .child(self.interaction_buttons(cx)),
-                            )
-                        },
-                    )
-                    .child(self.fullscreen_controls.clone()),
-            );
-        } else if self.fullscreen.locked {
-            overlay = overlay.child(div().flex().justify_end().p_2().child(
-                chrome::text_button("unlock-controls", "解锁控件", cx).on_click(
-                    cx.listener(|view, _, window, cx| view.toggle_control_lock(window, cx)),
-                ),
-            ));
-        }
-        if !presence.should_render()
-            && self.options.progress_style != ProgressStyle::Hidden
-            && active.is_some_and(|status| status.duration > 0.)
-        {
-            overlay = overlay.child(self.progress_meter.clone());
-        }
-        overlay
-    }
-
-    fn interaction_buttons(&self, cx: &Context<Self>) -> Div {
-        let height = px(28.);
-        let action_button =
-            move |button: Button| button.small().h(height).min_h(height).flex_none();
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .children(self.reaction_buttons(ActionSite::Fullscreen, false, cx))
-            .children(self.dislike_button(cx))
-            .children(self.collection_subscription(cx).map(action_button))
-            .child(
-                action_button(Button::new("fullscreen-comments").label("查看评论")).on_click(
-                    cx.listener(|view, _, window, cx| {
-                        view.toggle_fullscreen(window, cx);
-                        let view = cx.weak_entity();
-                        window.on_next_frame(move |window, cx| {
-                            let _ = view.update(cx, |view, cx| {
-                                let width = view.content_width.min(1000.);
-                                if let Some(comments) = view.comments_for_video(
-                                    width,
-                                    super::CommentsAccess::Requested,
-                                    window,
-                                    cx,
-                                ) {
-                                    comments.update(cx, |comments, cx| {
-                                        comments.scroll_to_top(window, cx);
-                                    });
-                                }
-                            });
-                        });
-                    }),
-                ),
-            )
-            .children(self.source.video_link().map(|link| {
-                crate::ui::feedback::copy_button(
-                    "fullscreen-copy-link",
-                    "复制链接",
-                    link.to_url().to_string(),
-                    action_button,
-                )
-            }))
     }
 
     pub(super) fn fullscreen_button(

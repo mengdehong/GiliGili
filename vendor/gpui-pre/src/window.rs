@@ -28,9 +28,9 @@ use crate::{
     WindowVisibility, point, prelude::*, px, rems, size, transparent_black,
 };
 
-use crate::RenderScope;
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
 use crate::interactive::TouchEvent;
+use crate::{ActivityGuard, RenderScope};
 use anyhow::{Context as _, Result, anyhow};
 use collections::{FxHashMap, FxHashSet};
 use derive_more::{Deref, DerefMut};
@@ -2720,6 +2720,11 @@ impl Window {
     /// visible here.
     pub fn is_visible(&self) -> bool {
         self.visibility.is_visible()
+    }
+
+    #[expect(missing_docs)]
+    pub fn prevent_idle_while_visible(&self) -> Option<ActivityGuard> {
+        self.platform_window.prevent_idle_while_visible()
     }
 
     /// Registers a callback to be invoked when the window's visibility changes.
@@ -6492,13 +6497,16 @@ impl Window {
     }
 
     fn reset_cursor_style(&self, cx: &mut App) {
-        // Set the cursor only if we're the active window.
-        if self.is_window_hovered() {
-            // A drag can start before the next paint records its cursor in the frame.
-            let style = cx
-                .active_drag_cursor_style()
-                .or_else(|| self.rendered_frame.cursor_style(self))
-                .unwrap_or(CursorStyle::Arrow);
+        let hovered = self.is_window_hovered();
+        if !hovered && !cfg!(target_os = "macos") {
+            return;
+        }
+
+        let style = cx
+            .active_drag_cursor_style()
+            .or_else(|| self.rendered_frame.cursor_style(self))
+            .unwrap_or(CursorStyle::Arrow);
+        if !self.platform_window.set_cursor_style(style) && hovered {
             cx.platform.set_cursor_style(style);
         }
     }

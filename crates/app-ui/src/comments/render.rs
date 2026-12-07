@@ -58,7 +58,16 @@ impl Render for CommentsView {
         if self.scroll_to_selected {
             self.scroll_to_selected = false;
             self.keyboard.clear_reveal();
-            scroll_to(&self.selected_anchor, window, cx);
+            scroll_to(&self.scroll.active().selected, window, cx);
+        }
+        if self.scroll.presentation == super::CommentsPresentation::PlayerSidebar {
+            return ui::scroll_area(
+                &self.scroll.active().handle,
+                div()
+                    .id("player-sidebar-comments-scroll")
+                    .child(self.section(can_toggle_replies, window, cx)),
+            )
+            .into_any_element();
         }
         if self.source.is_none() {
             return self
@@ -71,7 +80,7 @@ impl Render for CommentsView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .track_scroll(&self.scroll.active().handle)
             .px_4()
             .py_5();
         let title = match self.source {
@@ -267,7 +276,7 @@ impl CommentsView {
         self.thread_request.take();
         self.sent = Sent::Idle;
         self.checks.clear();
-        self.composer = super::Composer::new(self.scroll.clone(), window, cx);
+        self.composer = super::Composer::new(window, cx);
         self.start(cx);
     }
 
@@ -278,10 +287,8 @@ impl CommentsView {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let show_main = !matches!(self.panel, Panel::Blocked);
-        let count = match &self.page {
-            Load::Ready(page) if show_main => page.total,
-            _ => None,
-        };
+        let in_sidebar = self.scroll.presentation == super::CommentsPresentation::PlayerSidebar;
+        let count = self.total_count().filter(|_| show_main);
         let busy = self.work.is_some();
         let controls = if show_main {
             flow()
@@ -295,27 +302,31 @@ impl CommentsView {
                             view.sort_page(COMMENT_SORTS[index], cx)
                         })),
                 )
-                .child(
-                    ui::chip(
-                        "sent-comments",
-                        "已发送",
-                        !self.sent.rows().is_empty(),
-                        self.palette,
-                    )
-                    .rounded_full()
-                    .toggled(!self.sent.rows().is_empty())
-                    .disabled(busy || matches!(self.sent, Sent::Loading { .. }))
-                    .on_click(cx.listener(|view, _, window, cx| view.sent(window, cx))),
-                )
-                .child(div().w(px(1.)).h(px(14.)).bg(rgb(self.palette.border)))
+                .when(!in_sidebar, |controls| {
+                    controls
+                        .child(
+                            ui::chip(
+                                "sent-comments",
+                                "已发送",
+                                !self.sent.rows().is_empty(),
+                                self.palette,
+                            )
+                            .rounded_full()
+                            .toggled(!self.sent.rows().is_empty())
+                            .disabled(busy || matches!(self.sent, Sent::Loading { .. }))
+                            .on_click(cx.listener(|view, _, window, cx| view.sent(window, cx))),
+                        )
+                        .child(div().w(px(1.)).h(px(14.)).bg(rgb(self.palette.border)))
+                })
                 .child(
                     ui::page::icon_button("comments-refresh", IconName::RefreshCw, "刷新")
+                        .when(in_sidebar, |button| button.ml_auto())
                         .disabled(busy)
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.refresh(cx);
                         })),
                 )
-                .when(!self.blocked.is_empty(), |bar| {
+                .when(!in_sidebar && !self.blocked.is_empty(), |bar| {
                     bar.child(
                         Button::new("blocked-authors")
                             .ghost()
@@ -364,26 +375,27 @@ impl CommentsView {
                 }))
                 .into_any_element(),
         };
-        let heading = self
-            .section_heading
-            .as_ref()
-            .and_then(|heading| heading(cx))
-            .unwrap_or_else(|| {
-                flow()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(if show_main {
-                        "评论"
-                    } else {
-                        "已屏蔽作者"
-                    }))
-                    .children(count.map(|count| {
-                        div()
-                            .text_xs()
-                            .text_color(rgb(self.palette.muted))
-                            .font_features(ui::tabular_numbers())
-                            .child(ui::grouped_count(count))
-                    }))
-                    .into_any_element()
-            });
+        let heading = (!in_sidebar).then(|| {
+            self.section_heading
+                .as_ref()
+                .and_then(|heading| heading(cx))
+                .unwrap_or_else(|| {
+                    flow()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(if show_main {
+                            "评论"
+                        } else {
+                            "已屏蔽作者"
+                        }))
+                        .children(count.map(|count| {
+                            div()
+                                .text_xs()
+                                .text_color(rgb(self.palette.muted))
+                                .font_features(ui::tabular_numbers())
+                                .child(ui::grouped_count(count))
+                        }))
+                        .into_any_element()
+                })
+        });
         let mut key_context = KeyContext::default();
         key_context.add("CommentList");
         if self.player_pane {
@@ -392,6 +404,11 @@ impl CommentsView {
         if can_toggle_replies {
             key_context.add(COMMENT_REPLIES_CONTEXT);
         }
+        let header = if in_sidebar {
+            controls.w_full().gap_x_1()
+        } else {
+            flow().justify_between().children(heading).child(controls)
+        };
         div()
             .id("comment-section")
             .key_context(key_context)
@@ -399,13 +416,13 @@ impl CommentsView {
             .on_action(cx.listener(|view, command: &CommentCommand, window, cx| {
                 view.keyboard_command(*command, window, cx);
             }))
-            .anchor_scroll(Some(self.top.clone()))
+            .anchor_scroll(Some(self.scroll.active().top.clone()))
             .w_full()
             .min_w_0()
             .flex()
             .flex_col()
             .gap_3()
-            .child(flow().justify_between().child(heading).child(controls))
+            .child(header)
             .when(show_main, |body| body.child(self.editor(window, cx)))
             .children(self.notice.as_ref().map(|notice| {
                 div()
@@ -777,7 +794,7 @@ impl CommentsView {
                 card.child(self.keyboard_reveal_marker(id, cx).absolute().inset_0())
             })
             .when(selected, |card| {
-                card.anchor_scroll(Some(self.selected_anchor.clone()))
+                card.anchor_scroll(Some(self.scroll.active().selected.clone()))
                     .bg(rgb(palette.hover))
             })
             .ml(px(if depth > 0 { 60. } else { 0. }))
@@ -1281,7 +1298,7 @@ impl CommentsView {
             .accessibility_id("comment-editor");
         let draft = div()
             .id("comment-draft")
-            .anchor_scroll(Some(self.composer.anchor()))
+            .anchor_scroll(Some(self.scroll.active().draft.clone()))
             .track_focus(&self.composer.focus)
             .flex()
             .flex_col()

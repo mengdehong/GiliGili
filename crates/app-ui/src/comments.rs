@@ -175,8 +175,60 @@ enum Panel {
 }
 
 struct ReturnToComments {
+    presentation: CommentsPresentation,
     offset: Point<Pixels>,
     selected: Option<Id>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CommentsPresentation {
+    Page,
+    PlayerSidebar,
+}
+
+struct ScrollBinding {
+    handle: ScrollHandle,
+    top: ScrollAnchor,
+    selected: ScrollAnchor,
+    draft: ScrollAnchor,
+}
+
+impl ScrollBinding {
+    fn new(handle: ScrollHandle) -> Self {
+        Self {
+            top: ScrollAnchor::for_handle(handle.clone()),
+            selected: ScrollAnchor::for_handle(handle.clone()),
+            draft: ScrollAnchor::for_handle(handle.clone()),
+            handle,
+        }
+    }
+}
+
+struct CommentScroll {
+    page: ScrollBinding,
+    sidebar: ScrollBinding,
+    presentation: CommentsPresentation,
+}
+
+impl CommentScroll {
+    fn new(page: ScrollHandle) -> Self {
+        Self {
+            page: ScrollBinding::new(page),
+            sidebar: ScrollBinding::new(ScrollHandle::new()),
+            presentation: CommentsPresentation::Page,
+        }
+    }
+
+    fn binding(&self, presentation: CommentsPresentation) -> &ScrollBinding {
+        match presentation {
+            CommentsPresentation::Page => &self.page,
+            CommentsPresentation::PlayerSidebar => &self.sidebar,
+        }
+    }
+
+    fn active(&self) -> &ScrollBinding {
+        self.binding(self.presentation)
+    }
 }
 
 struct ThreadButtons {
@@ -208,9 +260,7 @@ pub struct CommentsView {
     history_anchor: Option<(Id, f32)>,
     history_pending: bool,
     history_truncated: bool,
-    scroll: ScrollHandle,
-    top: ScrollAnchor,
-    selected_anchor: ScrollAnchor,
+    scroll: CommentScroll,
     thread_buttons: ThreadButtons,
     composer: Composer,
     expanded: std::collections::HashSet<Id>,
@@ -313,9 +363,10 @@ impl CommentsView {
             return None;
         };
         let rows = self.displayed_feed();
-        let anchor = self
-            .history_anchor
-            .or_else(|| self.feed_layout.history_anchor(&rows, self.scroll.bounds()));
+        let anchor = self.history_anchor.or_else(|| {
+            self.feed_layout
+                .history_anchor(&rows, self.scroll.active().handle.bounds())
+        });
         let index = anchor.and_then(|(id, _)| rows.iter().position(|row| row.id == id));
         let range = history_comment_range(rows.len(), index);
         let truncated = self.history_truncated || range.start > 0 || range.end < rows.len();
@@ -380,15 +431,13 @@ impl CommentsView {
             history_anchor: None,
             history_pending: history.is_some(),
             history_truncated: false,
-            top: ScrollAnchor::for_handle(scroll.clone()),
-            selected_anchor: ScrollAnchor::for_handle(scroll.clone()),
             thread_buttons: ThreadButtons {
                 opener: None,
                 open: cx.focus_handle(),
                 back: cx.focus_handle(),
             },
-            composer: Composer::new(scroll.clone(), window, cx),
-            scroll,
+            composer: Composer::new(window, cx),
+            scroll: CommentScroll::new(scroll),
             expanded: Default::default(),
             notice: None,
             row_notice: None,
@@ -455,8 +504,26 @@ impl CommentsView {
         self.content().map(|content| content.subject)
     }
 
+    pub(crate) fn total_count(&self) -> Option<u64> {
+        match &self.page {
+            Load::Ready(page) => page.total,
+            _ => None,
+        }
+    }
+
+    pub(crate) fn set_presentation(
+        &mut self,
+        presentation: CommentsPresentation,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scroll.presentation != presentation {
+            self.scroll.presentation = presentation;
+            cx.notify();
+        }
+    }
+
     pub fn scroll_to_top(&self, window: &mut Window, cx: &mut Context<Self>) {
-        scroll_to(&self.top, window, cx);
+        scroll_to(&self.scroll.active().top, window, cx);
         cx.notify();
     }
 
@@ -713,7 +780,8 @@ impl CommentsView {
         self.thread_buttons.opener = Some(root);
         let mut thread = Thread::new(root, None);
         thread.return_to = Some(ReturnToComments {
-            offset: self.scroll.offset(),
+            presentation: self.scroll.presentation,
+            offset: self.scroll.active().handle.offset(),
             selected: self.selected,
         });
         self.open_thread(thread, cx);
@@ -767,7 +835,7 @@ impl CommentsView {
             && let Some(origin) = thread.return_to
         {
             self.selected = origin.selected;
-            let scroll = self.scroll.clone();
+            let scroll = self.scroll.binding(origin.presentation).handle.clone();
             window.on_next_frame(move |window, _| {
                 scroll.set_offset(origin.offset);
                 window.refresh();
@@ -1153,7 +1221,7 @@ fn guest_visible(
 }
 
 #[cfg(test)]
-mod history_tests {
+mod tests {
     use super::*;
 
     #[test]
@@ -1162,5 +1230,23 @@ mod history_tests {
         assert_eq!(history_comment_range(110, None), 0..50);
         assert_eq!(history_comment_range(110, Some(64)), 56..106);
         assert_eq!(history_comment_range(110, Some(105)), 60..110);
+    }
+
+    #[test]
+    fn player_sidebar_comments_preserve_independent_scroll_positions() {
+        let page = ScrollHandle::new();
+        let mut scroll = CommentScroll::new(page.clone());
+        let page_offset = gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-560.));
+        let sidebar_offset = gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-124.));
+        page.set_offset(page_offset);
+
+        scroll.presentation = CommentsPresentation::PlayerSidebar;
+        assert_eq!(scroll.active().handle.offset(), Point::default());
+        scroll.active().handle.set_offset(sidebar_offset);
+
+        scroll.presentation = CommentsPresentation::Page;
+        assert_eq!(scroll.active().handle.offset(), page_offset);
+        scroll.presentation = CommentsPresentation::PlayerSidebar;
+        assert_eq!(scroll.active().handle.offset(), sidebar_offset);
     }
 }

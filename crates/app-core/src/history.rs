@@ -22,14 +22,12 @@ pub use watched::{
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct PlaybackSettings {
-    pub double_click_seek: bool,
     pub seek_seconds: i32,
 }
 
 impl Default for PlaybackSettings {
     fn default() -> Self {
         Self {
-            double_click_seek: false,
             seek_seconds: SEEK_SECONDS,
         }
     }

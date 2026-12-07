@@ -6,16 +6,25 @@ use crate::{
         self,
         player::{
             input::PressedKeys,
-            pip::{PipAction, PipContent, PipControls, PipKeyResult, PipSource, PlayerWindow},
+            pip::{
+                PipAction, PipContent, PipKeyResult, PipPlayback, PipSource, PipTimeline,
+                PlayerWindow,
+            },
+            volume::VolumeAction,
         },
     },
 };
 use gpui_kit::{
-    App, Context, Div, FocusHandle, KeyDownEvent, KeyUpEvent, ScrollEvent, Window,
-    component::button::Button, div, prelude::*,
+    App, Context, Div, FocusHandle, KeyDownEvent, KeyUpEvent, Window,
+    base::slider::{SliderEvent, SliderValue},
+    component::button::Button,
+    div,
+    prelude::*,
 };
 
-use super::{DetailView, Phase, Playback};
+use media_core::playback::PictureFit;
+
+use super::{DetailView, MediaCommand, Phase, Playback, TrackCommand};
 
 impl DetailView {
     pub(super) fn player_pin_button(&self, cx: &Context<Self>) -> Option<Button> {
@@ -87,13 +96,18 @@ impl DetailView {
             _ => None,
         };
         MiniPlayerContent {
-            stage: self.compact_stage(available, FrameOutput::Window(window), cx),
+            stage: self.compact_stage(
+                available,
+                self.video_options().fit,
+                FrameOutput::Window(window),
+                cx,
+            ),
             notice,
             playback: self.mini_player_toggle(),
         }
     }
 
-    fn mini_player_toggle(&self) -> Option<MiniPlayerToggle> {
+    pub(super) fn mini_player_toggle(&self) -> Option<MiniPlayerToggle> {
         if self.interaction_waiting() {
             return None;
         }
@@ -113,7 +127,13 @@ impl DetailView {
         }
     }
 
-    fn compact_stage(&self, available: [f32; 2], output: FrameOutput<'_>, cx: &App) -> Div {
+    fn compact_stage(
+        &self,
+        available: [f32; 2],
+        fit: PictureFit,
+        output: FrameOutput<'_>,
+        cx: &App,
+    ) -> Div {
         let Playback::Active {
             player,
             status,
@@ -125,7 +145,7 @@ impl DetailView {
         };
         let (frame, picture) = render_frame(
             player.as_ref(),
-            self.video_options().fit,
+            fit,
             status.display_size,
             &self.frame,
             available,
@@ -150,7 +170,8 @@ impl PipSource for DetailView {
         self.focus_player(window, cx);
     }
 
-    fn pip_changed(&self, window: &Window, cx: &App) {
+    fn pip_changed(&mut self, window: &Window, cx: &App) {
+        self.sync_idle_sleep_inhibition(window, cx);
         self.sync_menu_controls(window, cx);
     }
 
@@ -174,25 +195,73 @@ impl PipSource for DetailView {
         let Playback::Active { status, .. } = &self.playback else {
             return None;
         };
-        self.frame
-            .read(cx)
-            .current
-            .is_some()
-            .then(|| status.display_size.unwrap_or([16, 9]))
+        self.frame.read(cx).current.as_ref()?;
+        status.display_size
     }
 
     fn pip_content(&self, available: [f32; 2], window: &mut Window, cx: &App) -> PipContent {
+        let waiting = self.interaction_waiting();
+        let (playback, volume, timeline) = match &self.playback {
+            Playback::Active {
+                status, progress, ..
+            } => (
+                match status.phase {
+                    Phase::Playing | Phase::Buffering if !waiting => Some(PipPlayback::Playing),
+                    Phase::Paused | Phase::Ended if !waiting => Some(PipPlayback::Paused),
+                    _ => None,
+                },
+                Some(self.player_volume().level),
+                (!waiting && super::seek::can_seek(status))
+                    .then(|| PipTimeline::new(progress.position(status.position), status.duration)),
+            ),
+            _ => (None, None, None),
+        };
         PipContent {
-            stage: self.compact_stage(available, self.player_window.pip_output(window), cx),
-            controls: PipControls::Video {
-                paused: matches!(&self.playback, Playback::Active { status, .. } if matches!(status.phase, Phase::Paused | Phase::Ended)),
-            },
+            stage: self.compact_stage(
+                available,
+                PictureFit::Stretch,
+                self.player_window.pip_output(window),
+                cx,
+            ),
+            playback,
+            danmaku: Some(self.danmaku_enabled()),
+            volume,
+            timeline,
+            can_refresh: false,
         }
     }
 
     fn pip_action(&mut self, action: PipAction, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(action, PipAction::PlayPause) {
-            self.toggle(window, cx);
+        match action {
+            PipAction::PlayPause if matches!(self.playback, Playback::Active { .. }) => {
+                self.toggle(window, cx)
+            }
+            PipAction::Pause => {
+                if matches!(&self.playback, Playback::Active { status, .. } if matches!(status.phase, Phase::Playing | Phase::Buffering))
+                {
+                    self.media_command(TrackCommand::System(MediaCommand::Pause), window, cx);
+                }
+            }
+            PipAction::Skip(seconds) => {
+                if matches!(&self.playback, Playback::Active { status, .. } if super::seek::can_seek(status))
+                    && self.seek_relative(seconds, cx).is_some()
+                {
+                    self.sync_progress(true, window, cx);
+                }
+            }
+            PipAction::Seek(fraction) => {
+                if matches!(&self.playback, Playback::Active { status, .. } if super::seek::can_seek(status))
+                {
+                    self.scrub(&SliderEvent::Release(SliderValue::Single(fraction)), cx);
+                    self.sync_progress(true, window, cx);
+                }
+            }
+            PipAction::ToggleDanmaku => self.toggle_danmaku(cx),
+            PipAction::ToggleMute => self.on_volume_action(VolumeAction::ToggleMute, window, cx),
+            PipAction::VolumeStep(delta) => {
+                self.on_volume_action(VolumeAction::Step(delta), window, cx)
+            }
+            _ => {}
         }
     }
 
@@ -250,15 +319,5 @@ impl PipSource for DetailView {
 
     fn pip_cancel_input(&mut self, cx: &mut Context<Self>) {
         self.cancel_player_input(cx);
-    }
-
-    fn pip_scroll(
-        &mut self,
-        event: &ScrollEvent,
-        size: [f32; 2],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.player_scroll(event, size, window, cx)
     }
 }

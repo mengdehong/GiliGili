@@ -26,9 +26,12 @@ use gpui_kit::{
 };
 
 use crate::{
+    CurrentSettings,
     detail::DetailView,
     detail::chrome::ControlPanel,
-    shortcuts::ShowDanmakuStyle,
+    shortcuts::{
+        DANMAKU_INPUT_CONTEXT, SEND_DANMAKU_SHORTCUT, SendDanmaku, ShowDanmakuStyle, display_key,
+    },
     ui::{Load, player::vod, theme::player as color},
 };
 
@@ -76,12 +79,12 @@ pub(super) struct Composer {
 
 impl Composer {
     fn new(window: &mut Window, cx: &mut Context<DetailView>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入弹幕，回车发送…"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("输入弹幕…"));
         let color =
             cx.new(|cx| ColorPickerState::new(window, cx).default_value(rgb(DEFAULT_COLOR)));
-        let submit = cx.subscribe_in(&input, window, |view, _, event, window, cx| match event {
-            InputEvent::PressEnter { .. } => view.send_danmaku(window, cx),
+        let input_changed = cx.subscribe(&input, |_, _, event, cx| match event {
             InputEvent::Change | InputEvent::Focus | InputEvent::Blur => cx.notify(),
+            InputEvent::PressEnter { .. } => {}
         });
         let color_changed = cx.subscribe(&color, |view, _, _, cx| {
             if let Some(composer) = &mut view.danmaku.composer {
@@ -97,7 +100,7 @@ impl Composer {
             vip_color: false,
             mode: SendMode::Scroll,
             size: SendSize::Standard,
-            _events: [submit, color_changed],
+            _events: [input_changed, color_changed],
         }
     }
 
@@ -194,7 +197,14 @@ impl DetailView {
                 .gap_1()
                 .child(
                     div()
-                        .key_context("DanmakuInput")
+                        .key_context(DANMAKU_INPUT_CONTEXT)
+                        .on_action(cx.listener(|view, _: &SendDanmaku, window, cx| {
+                            if let Some(composer) = &view.danmaku.composer
+                                && !composer.input.read(cx).is_composing()
+                            {
+                                view.send_danmaku(window, cx);
+                            }
+                        }))
                         .flex_1()
                         .min_w_0()
                         .h_full()
@@ -455,8 +465,18 @@ impl DetailView {
     fn danmaku_send_button(&self, can_send: bool, cx: &Context<Self>) -> Button {
         let busy = self.danmaku.write.is_some();
         let palette = self.palette.player();
+        let shortcut = cx
+            .global::<CurrentSettings>()
+            .0
+            .shortcuts
+            .fixed_keys(&SEND_DANMAKU_SHORTCUT)
+            .next()
+            .map(|key| display_key(key, cx.platform_info().os));
         Button::new("send-danmaku")
             .label(if busy { "发送中…" } else { "发送" })
+            .when_some(shortcut, |button, key| {
+                button.tooltip(format!("发送  [{key}]"))
+            })
             .when_else(
                 can_send,
                 |button| button.primary(),

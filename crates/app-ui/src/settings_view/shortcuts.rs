@@ -672,7 +672,7 @@ impl FixedRow {
         (Self::SidebarSections, "切换播放列表／相关推荐"),
         (Self::Comments, "浏览／互动评论"),
         (Self::PanePlayback, "在列表中后退／快进"),
-        (Self::DanmakuInput, "输入弹幕时打开样式"),
+        (Self::DanmakuInput, "弹幕样式／发送弹幕"),
         (Self::Progress, "跳转播放进度"),
     ];
 

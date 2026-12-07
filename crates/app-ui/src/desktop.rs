@@ -8,6 +8,10 @@ pub(crate) mod shell;
 
 pub(crate) type Desktop = platform::desktop::Desktop<MainView>;
 
+pub(crate) fn is_wayland(cx: &App) -> bool {
+    cfg!(target_os = "linux") && cx.compositor_name() == "Wayland"
+}
+
 impl platform::desktop::DesktopView for MainView {
     type TrayAction = shell::ShellAction;
 

@@ -343,14 +343,17 @@ impl CommentsView {
         cx: &Context<Self>,
     ) -> gpui_kit::Canvas<()> {
         let owner = cx.weak_entity();
-        let scroll = self.scroll.clone();
+        let presentation = self.scroll.presentation;
+        let scroll = self.scroll.active().handle.clone();
         canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
                 let offset = scroll.offset();
                 window.on_next_frame(move |window, cx| {
                     let _ = owner.update(cx, |view, _| {
-                        if view.keyboard_row_to_reveal(window) != Some(id) {
+                        if view.scroll.presentation != presentation
+                            || view.keyboard_row_to_reveal(window) != Some(id)
+                        {
                             return;
                         }
                         view.keyboard.clear_reveal();

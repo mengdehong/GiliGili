@@ -9,26 +9,58 @@ use gpui_kit::{
 };
 
 use super::{DetailView, OpenRelated};
+use crate::detail::{RelatedAction, overlay::PlayerLayout};
 use crate::ui::{self, Palette};
 
 pub(super) const MAX_FINISHED_RECOMMENDATIONS: usize = 3;
+const CARD_GAP: f32 = 12.;
+const HEADER_HEIGHT: f32 = 32.;
 const TITLE_LINE_HEIGHT: f32 = 17.;
 const META_LINE_HEIGHT: f32 = 16.;
 
-impl DetailView {
-    pub(in crate::detail) fn playback_finished(&self, size: [f32; 2], cx: &Context<Self>) -> Div {
-        const CARD_GAP: f32 = 12.;
+struct RecommendationRow {
+    count: usize,
+    card_width: f32,
+}
+
+impl RecommendationRow {
+    fn fit([width, height]: [f32; 2], fullscreen: bool, available: usize) -> Option<Self> {
         const MIN_CARD_WIDTH: f32 = 128.;
-        const MAX_CARD_WIDTH: f32 = 206.;
-        const HEADER_HEIGHT: f32 = 32.;
+        const WINDOWED_MAX_CARD_WIDTH: f32 = 206.;
+        const FULLSCREEN_MAX_CARD_WIDTH: f32 = 240.;
+        const VIEWPORT_INSETS: f32 = 40.;
         const VERTICAL_INSETS: f32 =
-            HEADER_HEIGHT + CARD_GAP + 2. * TITLE_LINE_HEIGHT + META_LINE_HEIGHT + 40.;
-        let [width, height] = size;
-        let row_width = (width - 40.).max(0.);
+            HEADER_HEIGHT + CARD_GAP + 2. * TITLE_LINE_HEIGHT + META_LINE_HEIGHT + VIEWPORT_INSETS;
+
+        let row_width = (width - VIEWPORT_INSETS).max(0.);
+        let count = (((row_width + CARD_GAP) / (MIN_CARD_WIDTH + CARD_GAP)) as usize)
+            .min(MAX_FINISHED_RECOMMENDATIONS)
+            .min(available);
+        let width_limit = if fullscreen {
+            FULLSCREEN_MAX_CARD_WIDTH
+        } else {
+            WINDOWED_MAX_CARD_WIDTH
+        };
+        let max_width = ((height - VERTICAL_INSETS) * ui::player::ASPECT_RATIO).min(width_limit);
+        if count == 0 || max_width < MIN_CARD_WIDTH {
+            return None;
+        }
+        let card_width =
+            ((row_width - (count - 1) as f32 * CARD_GAP) / count as f32).min(max_width);
+        Some(Self { count, card_width })
+    }
+}
+
+impl DetailView {
+    pub(in crate::detail) fn playback_finished(
+        &self,
+        layout: PlayerLayout,
+        cx: &Context<Self>,
+    ) -> Div {
         let cards = self.related_cards();
-        let count = ((((row_width + CARD_GAP) / (MIN_CARD_WIDTH + CARD_GAP)) as usize)
-            .min(MAX_FINISHED_RECOMMENDATIONS))
-        .min(cards.len());
+        let [width, height] = layout.stage();
+        let fullscreen = layout.fullscreen();
+        let sidebar_inset = layout.overlay_inset();
         let replay = Button::new("playback-replay")
             .custom(
                 ButtonCustomVariant::new(cx)
@@ -51,17 +83,19 @@ impl DetailView {
         let overlay = div()
             .absolute()
             .inset_0()
+            .pr(px(sidebar_inset))
             .bg(gpui_kit::black().opacity(0.78))
             .text_color(white())
             .flex()
             .items_center()
             .justify_center();
-        let max_width = ((height - VERTICAL_INSETS) * ui::player::ASPECT_RATIO).min(MAX_CARD_WIDTH);
-        if count == 0 || max_width < MIN_CARD_WIDTH {
+        let Some(RecommendationRow { count, card_width }) = RecommendationRow::fit(
+            [width - sidebar_inset, height],
+            fullscreen.is_some(),
+            cards.len(),
+        ) else {
             return overlay.child(replay);
-        }
-        let card_width =
-            ((row_width - (count - 1) as f32 * CARD_GAP) / count as f32).min(max_width);
+        };
         overlay.child(
             div()
                 .flex()
@@ -159,7 +193,50 @@ fn finished_card(
         .on_click(cx.listener(move |_, _, _, cx| {
             cx.emit(OpenRelated {
                 card: target.clone(),
-                play_now: true,
+                action: RelatedAction::Play,
             });
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_fullscreen_fits_three_cards_in_744_pixels() {
+        let row = RecommendationRow::fit([1920., 1080.], true, 5).unwrap();
+        assert_eq!(row.count, 3);
+        assert_eq!(row.card_width * 3. + 2. * CARD_GAP, 744.);
+    }
+
+    #[test]
+    fn windowed_cards_keep_their_original_width() {
+        let row = RecommendationRow::fit([1920., 1080.], false, 3).unwrap();
+        assert_eq!(row.count, 3);
+        assert_eq!(row.card_width, 206.);
+    }
+
+    #[test]
+    fn fullscreen_cards_fit_narrow_and_short_viewports() {
+        let narrow = RecommendationRow::fit([440., 900.], true, 3).unwrap();
+        assert_eq!(narrow.count, 2);
+        assert_eq!(narrow.card_width * 2. + CARD_GAP, 400.);
+
+        let short = RecommendationRow::fit([1280., 242.], true, 3).unwrap();
+        assert_eq!(short.count, 3);
+        assert_eq!(short.card_width, 192.);
+    }
+
+    #[test]
+    fn fullscreen_omits_cards_when_missing_or_too_large_to_fit() {
+        assert_eq!(
+            RecommendationRow::fit([1920., 1080.], true, 1)
+                .unwrap()
+                .count,
+            1
+        );
+        assert!(RecommendationRow::fit([1920., 1080.], true, 0).is_none());
+        assert!(RecommendationRow::fit([160., 900.], true, 3).is_none());
+        assert!(RecommendationRow::fit([1280., 200.], true, 3).is_none());
+    }
 }

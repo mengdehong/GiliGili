@@ -67,9 +67,16 @@ impl LiveView {
                     .spawn(async move { api.space_client()?.profile(uid) })
                     .await;
                 let _ = view.update(cx, |view, cx| {
-                    if let Some(anchor) = &mut view.anchor {
+                    if let Some(anchor) = &mut view.anchor
+                        && anchor.uid == uid
+                    {
                         anchor.profile_request = None;
                         if let Ok(profile) = result {
+                            if let super::State::Active(active) = &view.state {
+                                active
+                                    .media_track
+                                    .update_artist(profile.name.as_str().into());
+                            }
                             anchor.profile = Some(Profile {
                                 name: profile.name,
                                 avatar: profile.avatar,

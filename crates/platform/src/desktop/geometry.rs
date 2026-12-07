@@ -1,9 +1,15 @@
-use std::{fs, io, path::PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 #[cfg(target_os = "linux")]
 use gpui_kit::size;
 use gpui_kit::{App, Bounds, DisplayId, Pixels, Size, Window, WindowBounds, point, px};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+const MAIN_WINDOW_STATE: &str = "window.json";
+const PIP_WINDOW_STATE: &str = "pip-window.json";
 
 const DEFAULT_SIZE: Size<Pixels> = Size {
     width: px(1120.),
@@ -51,40 +57,57 @@ impl Screen {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PipZoom(f32);
+
+#[derive(Deserialize, Serialize)]
+struct SavedPipSize {
+    zoom: f32,
+}
+
+impl Default for PipZoom {
+    fn default() -> Self {
+        Self(1.)
+    }
+}
+
+impl PipZoom {
+    pub fn new(factor: f32) -> Option<Self> {
+        (factor.is_finite() && factor > 0.).then_some(Self(factor))
+    }
+
+    pub fn factor(self) -> f32 {
+        self.0
+    }
+
+    pub fn load() -> Self {
+        state_path(PIP_WINDOW_STATE)
+            .as_deref()
+            .map_or_else(Self::default, Self::read)
+    }
+
+    pub fn save(self) -> io::Result<()> {
+        state_path(PIP_WINDOW_STATE).map_or(Ok(()), |path| self.write(&path))
+    }
+
+    fn read(path: &Path) -> Self {
+        read_state::<SavedPipSize>(path)
+            .and_then(|state| Self::new(state.zoom))
+            .unwrap_or_default()
+    }
+
+    fn write(self, path: &Path) -> io::Result<()> {
+        write_state(path, &SavedPipSize { zoom: self.0 })
+    }
+}
+
 impl Placement {
     pub(super) fn load() -> Option<Self> {
-        let bytes = match fs::read(path()?) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-            Err(error) => {
-                eprintln!("无法读取窗口位置：{:?}", error.kind());
-                return None;
-            }
-        };
-        match serde_json::from_slice(&bytes) {
-            Ok(state) => Some(state),
-            Err(error) => {
-                eprintln!(
-                    "无法读取窗口位置：JSON {:?}, 行 {}, 列 {}",
-                    error.classify(),
-                    error.line(),
-                    error.column()
-                );
-                None
-            }
-        }
+        read_state(&state_path(MAIN_WINDOW_STATE)?)
     }
 
     pub(super) fn save(&self) -> io::Result<()> {
-        let Some(path) = path() else {
-            return Ok(());
-        };
-        let folder = path.parent().expect("window state directory");
-        fs::create_dir_all(folder)?;
-        let mut file = tempfile::NamedTempFile::new_in(folder)?;
-        serde_json::to_writer(file.as_file_mut(), self)?;
-        file.persist(path)?;
-        Ok(())
+        state_path(MAIN_WINDOW_STATE).map_or(Ok(()), |path| write_state(&path, self))
     }
 
     pub(super) fn capture(
@@ -187,12 +210,55 @@ fn overlap(a: Bounds<Pixels>, b: Bounds<Pixels>) -> u64 {
     (f32::from(intersection.size.width) * f32::from(intersection.size.height)) as u64
 }
 
-fn path() -> Option<PathBuf> {
-    Some(dirs::config_dir()?.join(crate::APP_ID).join("window.json"))
+fn state_path(file: &str) -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join(crate::APP_ID).join(file))
+}
+
+fn read_state<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            eprintln!("无法读取窗口状态 {name}（{:?}）。", error.kind());
+            return None;
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(state) => Some(state),
+        Err(error) => {
+            eprintln!(
+                "无法读取窗口状态 {name}（JSON {:?}，行 {}，列 {}）。",
+                error.classify(),
+                error.line(),
+                error.column()
+            );
+            None
+        }
+    }
+}
+
+fn write_state(path: &Path, state: &impl Serialize) -> io::Result<()> {
+    let folder = path.parent().expect("window state directory");
+    fs::create_dir_all(folder)?;
+    let mut file = tempfile::NamedTempFile::new_in(folder)?;
+    serde_json::to_writer(file.as_file_mut(), state)?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
 pub fn place_x11(window: &Window, origin: gpui_kit::Point<Pixels>, cx: &App) -> Option<()> {
+    configure_x11(window, origin, None, cx)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn configure_x11(
+    window: &Window,
+    origin: gpui_kit::Point<Pixels>,
+    size: Option<Size<Pixels>>,
+    cx: &App,
+) -> Option<()> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use x11rb::{
         connection::Connection as _,
@@ -214,18 +280,24 @@ pub fn place_x11(window: &Window, origin: gpui_kit::Point<Pixels>, cx: &App) -> 
     let scale = window.scale_factor();
     let x = (f32::from(origin.x) * scale).round() as i32;
     let y = (f32::from(origin.y) * scale).round() as i32;
-    let mut hints = WmSizeHints::get_normal_hints(&connection, handle.window.get())
-        .ok()?
-        .reply()
-        .ok()?
-        .unwrap_or_default();
-    hints.win_gravity = Some(Gravity::STATIC);
-    hints
-        .set_normal_hints(&connection, handle.window.get())
-        .ok()?
-        .check()
-        .ok()?;
-    let flags = u32::from(Gravity::STATIC) | (1 << 8) | (1 << 9) | (1 << 12);
+    let mut flags = u32::from(Gravity::STATIC) | (1 << 8) | (1 << 9) | (1 << 12);
+    let [width, height] = if let Some(size) = size {
+        flags |= (1 << 10) | (1 << 11);
+        [size.width, size.height].map(|side| (f32::from(side) * scale).round() as u32)
+    } else {
+        let mut hints = WmSizeHints::get_normal_hints(&connection, handle.window.get())
+            .ok()?
+            .reply()
+            .ok()?
+            .unwrap_or_default();
+        hints.win_gravity = Some(Gravity::STATIC);
+        hints
+            .set_normal_hints(&connection, handle.window.get())
+            .ok()?
+            .check()
+            .ok()?;
+        [0, 0]
+    };
     connection
         .send_event(
             false,
@@ -235,7 +307,7 @@ pub fn place_x11(window: &Window, origin: gpui_kit::Point<Pixels>, cx: &App) -> 
                 32,
                 handle.window.get(),
                 atom,
-                [flags, x as u32, y as u32, 0, 0],
+                [flags, x as u32, y as u32, width, height],
             ),
         )
         .ok()?
@@ -328,4 +400,24 @@ fn x11_work_area(
         point(px(x as f32 * scale), px(y as f32 * scale)),
         size(px(width as f32 * scale), px(height as f32 * scale)),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn persists_the_latest_zoom_and_falls_back_for_invalid_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(PIP_WINDOW_STATE);
+        assert_eq!(PipZoom::read(&path), PipZoom::default());
+
+        PipZoom::new(1.25).unwrap().write(&path).unwrap();
+        let zoom = PipZoom::new(0.75).unwrap();
+        zoom.write(&path).unwrap();
+        assert_eq!(PipZoom::read(&path), zoom);
+
+        fs::write(&path, br#"{"zoom":0}"#).unwrap();
+        assert_eq!(PipZoom::read(&path), PipZoom::default());
+    }
 }

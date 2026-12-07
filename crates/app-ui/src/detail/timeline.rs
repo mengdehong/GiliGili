@@ -43,25 +43,64 @@ pub(super) struct Timeline {
     requests: Vec<gpui_kit::Task<()>>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Appearance {
+    #[default]
+    Standard,
+    Dock {
+        hovered: bool,
+    },
+}
+
+impl Appearance {
+    fn wave_bottom(self) -> f32 {
+        match self {
+            Self::Standard => vod::WAVE_BOTTOM,
+            Self::Dock { .. } => vod::RAIL_TOP,
+        }
+    }
+
+    fn layer_bounds(self, wave: bool) -> (f32, f32) {
+        let height = match (self, wave) {
+            (Self::Standard, false) => return (vod::WATCHED_TOP, vod::WATCHED_HEIGHT),
+            (Self::Standard, true) => return (vod::WAVE_TOP, vod::WAVE_HEIGHT),
+            (Self::Dock { .. }, false) => vod::WATCHED_HEIGHT,
+            (Self::Dock { hovered: false }, true) => 11.,
+            (Self::Dock { hovered: true }, true) => 19.,
+        };
+        (self.wave_bottom() - height, height)
+    }
+
+    fn heat_finish(self) -> heat::Finish {
+        match self {
+            Self::Standard => heat::Finish::Standard,
+            Self::Dock { .. } => heat::Finish::Dock,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct WatchedLayer {
     duration: f64,
     wave: Option<Rc<HeatLayer>>,
     ranges: Rc<[TimeRange]>,
     accent: u32,
+    appearance: Appearance,
 }
 
 impl WatchedLayer {
     pub(super) fn sync(
         &mut self,
-        timeline: &Timeline,
-        ranges: &[TimeRange],
+        detail: &DetailView,
+        window: &Window,
         duration: f64,
         accent: u32,
         seconds_per_pixel: f64,
         cx: &mut Context<Self>,
     ) {
-        let same_wave = match (&self.wave, &timeline.heat) {
+        let ranges = detail.watched_ranges(cx);
+        let appearance = detail.timeline_appearance(window);
+        let same_wave = match (&self.wave, &detail.timeline.heat) {
             (Some(current), Some(next)) => Rc::ptr_eq(current, next),
             (None, None) => true,
             _ => false,
@@ -69,16 +108,18 @@ impl WatchedLayer {
         if same_wave
             && self.duration == duration
             && self.accent == accent
+            && self.appearance == appearance
             && !ranges_moved(&self.ranges, ranges, seconds_per_pixel)
         {
             return;
         }
         self.duration = duration;
-        self.wave = timeline.heat.clone();
+        self.wave = detail.timeline.heat.clone();
         if self.ranges.as_ref() != ranges {
             self.ranges = Rc::from(ranges);
         }
         self.accent = accent;
+        self.appearance = appearance;
         cx.notify();
     }
 }
@@ -93,17 +134,18 @@ impl Render for WatchedLayer {
                 let wave = self.wave.clone();
                 let ranges = self.ranges.clone();
                 let accent = rgb(self.accent);
-                let (top, height) = if wave.is_some() {
-                    (vod::WAVE_TOP, vod::WAVE_HEIGHT)
-                } else {
-                    (vod::WATCHED_TOP, vod::WATCHED_HEIGHT)
-                };
+                let (top, height) = self.appearance.layer_bounds(wave.is_some());
+                let finish = self.appearance.heat_finish();
                 layer.top(px(top)).h(px(height)).child(
                     canvas(
                         |_, _, _| {},
                         move |bounds, (), window, _| match &wave {
-                            Some(wave) => wave.paint(bounds, duration, &ranges, accent, window),
-                            None => heat::paint_flat(bounds, duration, &ranges, accent, window),
+                            Some(wave) => {
+                                wave.paint(bounds, duration, &ranges, accent, finish, window)
+                            }
+                            None => {
+                                heat::paint_flat(bounds, duration, &ranges, accent, finish, window)
+                            }
                         },
                     )
                     .size_full(),
@@ -132,6 +174,18 @@ fn watched_layers_accumulate_changes_until_an_edge_moves_one_pixel() {
     assert!(ranges_moved(&previous, &[], 1.));
 }
 
+#[cfg(test)]
+#[test]
+fn dock_wave_grows_upward_from_the_rail_without_moving_the_seam() {
+    let (idle_top, idle_height) = (Appearance::Dock { hovered: false }).layer_bounds(true);
+    let (hover_top, hover_height) = (Appearance::Dock { hovered: true }).layer_bounds(true);
+    let (flat_top, flat_height) = (Appearance::Dock { hovered: true }).layer_bounds(false);
+    assert_eq!(idle_top + idle_height, vod::RAIL_TOP);
+    assert_eq!(hover_top + hover_height, vod::RAIL_TOP);
+    assert_eq!(flat_top + flat_height, vod::RAIL_TOP);
+    assert!(hover_height > idle_height);
+}
+
 enum Metadata {
     Heat(Heatmap),
     Chapters(Vec<Chapter>),
@@ -156,6 +210,16 @@ struct Sheet {
 }
 
 impl DetailView {
+    fn timeline_appearance(&self, window: &Window) -> Appearance {
+        if self.is_player_fullscreen(window) && !self.media.audio_only {
+            Appearance::Dock {
+                hovered: self.timeline.hover.is_some(),
+            }
+        } else {
+            Appearance::Standard
+        }
+    }
+
     pub(super) fn load_cached_timeline(&mut self, cx: &mut Context<Self>) {
         let Some(cached) = &self.cached else {
             return;
@@ -358,6 +422,9 @@ impl DetailView {
         let chapters = self.timeline.chapters.clone();
         let segments = self.segment_markers(duration).collect::<Vec<_>>();
         let marker = rgb(color::INK);
+        let appearance = self.timeline_appearance(window);
+        let preview_clear = self.control_menu.active().is_none()
+            && (appearance == Appearance::Standard || !self.fullscreen_reaction_feedback_visible());
         div()
             .relative()
             .w_full()
@@ -413,15 +480,13 @@ impl DetailView {
                         .absolute()
                         .top_0()
                         .w_full()
-                        .h(px(vod::WAVE_BOTTOM)),
+                        .h(px(appearance.wave_bottom())),
                     )
                 },
             )
             .child(progress.track.clone())
             .children(
-                self.control_menu
-                    .active()
-                    .is_none()
+                preview_clear
                     .then(|| self.timeline_preview(duration))
                     .flatten(),
             )

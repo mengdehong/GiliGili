@@ -27,7 +27,7 @@ use crate::{
 
 use super::{
     DetailView, ReadyVideo, VideoIdentity, VideoTools,
-    episodes::{SidebarRow, playback_positions},
+    episodes::{EpisodeListLayout, SidebarRow, playback_positions},
 };
 
 pub(crate) enum SeasonEvent {
@@ -172,7 +172,7 @@ impl DetailView {
             .expect("queued episode has a video ID");
         link.start = start;
         self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
-        self.stop(Some(window), cx);
+        self.stop_for_episode_switch(false, window, cx);
         self.source = super::DetailSource::Video(link);
         self.prepare_season_episode(cx);
         self.play(window, cx);
@@ -489,7 +489,7 @@ impl DetailView {
 
     pub(super) fn season_episodes(
         &self,
-        height: Option<f32>,
+        layout: EpisodeListLayout,
         keyboard_row: Option<&SidebarRow>,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
@@ -502,7 +502,7 @@ impl DetailView {
         } else {
             Order::Reverse
         };
-        let palette = self.palette;
+        let palette = layout.palette(self.palette);
         let group = season.shown_section;
         let rows = playback_positions(section.episodes.len(), season.queue.order()).map(|index| {
             let item = &section.episodes[index];
@@ -627,6 +627,7 @@ impl DetailView {
                 .flex()
                 .flex_col()
                 .gap_1()
+                .when(layout.in_player_sidebar(), |list| list.flex_1())
                 .children(picker)
                 .child(
                     div()
@@ -677,6 +678,7 @@ impl DetailView {
                                     if let Some(season) = &mut view.season {
                                         season.queue.set_order(order);
                                         season.scroll.set_offset(Default::default());
+                                        view.sync_media_episode_neighbors();
                                         cx.notify();
                                     }
                                 },
@@ -684,17 +686,15 @@ impl DetailView {
                         ),
                 )
                 .child(
-                    div()
-                        .id("season-episode-list")
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .when_some(height, |list, height| {
-                            ui::nested_vertical_scroll(list)
-                                .max_h(px(height))
-                                .track_scroll(&season.scroll)
-                        })
-                        .children(rows),
+                    layout.scroll(
+                        div()
+                            .id("season-episode-list")
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .children(rows),
+                        &season.scroll,
+                    ),
                 )
                 .into_any_element(),
         )

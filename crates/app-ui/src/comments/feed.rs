@@ -11,7 +11,7 @@ use gpui_kit::{
     WeakEntity, Window, div, prelude::*, px, size,
 };
 
-use super::{CommentsView, Id};
+use super::{CommentsPresentation, CommentsView, Id};
 
 #[derive(Default)]
 pub(super) struct FeedLayout {
@@ -55,6 +55,7 @@ pub(super) struct ViewportRow {
     live: bool,
     reveal: bool,
     history_top: Option<f32>,
+    scroll_presentation: CommentsPresentation,
 }
 
 impl FeedLayout {
@@ -135,6 +136,7 @@ impl CommentsView {
                     separated,
                     live: has_thread || self.selected == Some(id),
                     reveal: keyboard_target == Some(id),
+                    scroll_presentation: self.scroll.presentation,
                     history_top: self
                         .history_anchor
                         .filter(|(anchor, _)| *anchor == id)
@@ -222,16 +224,19 @@ impl Element for ViewportRow {
             let owner = self.owner.clone();
             let id = self.comment.id;
             let current_top = bounds.top();
+            let presentation = self.scroll_presentation;
             window.on_next_frame(move |window, cx| {
                 let _ = owner.update(cx, |view, cx| {
-                    if view
-                        .history_anchor
-                        .take_if(|(anchor, _)| *anchor == id)
-                        .is_some()
+                    if view.scroll.presentation == presentation
+                        && view
+                            .history_anchor
+                            .take_if(|(anchor, _)| *anchor == id)
+                            .is_some()
                     {
-                        let mut offset = view.scroll.offset();
-                        offset.y += px(top) - (current_top - view.scroll.bounds().top());
-                        view.scroll.set_offset(offset);
+                        let scroll = &view.scroll.active().handle;
+                        let mut offset = scroll.offset();
+                        offset.y += px(top) - (current_top - scroll.bounds().top());
+                        scroll.set_offset(offset);
                         window.refresh();
                         cx.notify();
                     }

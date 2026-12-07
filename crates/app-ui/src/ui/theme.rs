@@ -281,8 +281,12 @@ pub(crate) fn apply(theme: ThemeSettings, window: &Window, family: &str, cx: &mu
 
         apply_colors(theme, palette);
     });
-    cx.set_global(PlayerTheme(dark_scope(palette.player(), cx)));
-    cx.set_global(GalleryTheme(dark_scope(Palette::DARK, cx)));
+    let player_palette = palette.player();
+    cx.set_global(PlayerTheme {
+        standard: dark_scope(player_palette, false, cx),
+        sidebar: dark_scope(player_palette, true, cx),
+    });
+    cx.set_global(GalleryTheme(dark_scope(Palette::DARK, false, cx)));
 
     let base = base::Theme::global_mut(cx);
     let transparent = gpui_kit::transparent_black();
@@ -323,13 +327,20 @@ pub(crate) fn apply(theme: ThemeSettings, window: &Window, family: &str, cx: &mu
         .with_motion(motion);
 }
 
-pub(crate) struct PlayerTheme(RenderScope);
+pub(crate) struct PlayerTheme {
+    standard: RenderScope,
+    sidebar: RenderScope,
+}
 
 impl Global for PlayerTheme {}
 
 impl PlayerTheme {
     pub(crate) fn scope(child: impl IntoElement, cx: &App) -> AnyElement {
-        cx.global::<Self>().0.wrap(child)
+        cx.global::<Self>().standard.wrap(child)
+    }
+
+    pub(crate) fn sidebar_scope(child: impl IntoElement, cx: &App) -> AnyElement {
+        cx.global::<Self>().sidebar.wrap(child)
     }
 }
 
@@ -343,7 +354,7 @@ impl GalleryTheme {
     }
 }
 
-fn dark_scope(palette: Palette, cx: &App) -> RenderScope {
+fn dark_scope(palette: Palette, compact_scrollbars: bool, cx: &App) -> RenderScope {
     let mut theme = Theme::global(cx).clone();
     if !theme.is_dark() {
         theme.colors = *gpui_kit::component::theme::ThemeColor::dark();
@@ -351,9 +362,19 @@ fn dark_scope(palette: Palette, cx: &App) -> RenderScope {
     }
     apply_colors(&mut theme, palette);
     theme.tokens = theme.colors.into();
-    RenderScope::default()
-        .with_global(theme.base_theme())
-        .with_global(theme)
+    let mut base = theme.base_theme();
+    if compact_scrollbars {
+        let active_thumb = |style: base::ScrollbarThumbStyle| style.width(px(4.)).radius(px(2.));
+        let styles = base
+            .scrollbar
+            .styles()
+            .clone()
+            .thumb(|style| style.width(px(3.)).radius(px(1.5)))
+            .thumb_hover(active_thumb)
+            .thumb_active(active_thumb);
+        base.scrollbar = base.scrollbar.with_styles(styles);
+    }
+    RenderScope::default().with_global(base).with_global(theme)
 }
 
 const fn shade(color: u32, toward: u32, percent: u32) -> u32 {

@@ -1,7 +1,10 @@
+use app_core::system_media::MediaTrackButtons;
+
 use serde::{Deserialize, Deserializer, Serialize};
 
 use app_core::streams::{
-    AudioQuality, AudioQualityPreference, Codec, LiveQuality, VideoQualityPreference,
+    AudioQuality, AudioQualityPreference, Codec, LiveQuality, LiveQualityPreference,
+    VideoQualityPreference,
 };
 use media_core::playlist::EndBehavior;
 
@@ -72,7 +75,7 @@ pub struct StreamPrefs {
     pub video_quality: VideoQualityPreference,
     pub audio: AudioQualityPreference,
     pub codecs: Vec<Codec>,
-    pub live: LiveQuality,
+    pub live: LiveQualityPreference,
 }
 
 #[derive(Deserialize)]
@@ -83,11 +86,18 @@ enum SavedAudioPreference {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedLivePreference {
+    Current(LiveQualityPreference),
+    Legacy(LiveQuality),
+}
+
+#[derive(Deserialize)]
 struct SavedStreamPrefs {
     video_quality: Option<VideoQualityPreference>,
     audio: Option<SavedAudioPreference>,
     codecs: Option<Vec<Codec>>,
-    live: Option<LiveQuality>,
+    live: Option<SavedLivePreference>,
 }
 
 impl SavedStreamPrefs {
@@ -99,11 +109,16 @@ impl SavedStreamPrefs {
             }
             _ => defaults.audio,
         };
+        let live = match self.live {
+            Some(SavedLivePreference::Current(preference)) => preference,
+            Some(SavedLivePreference::Legacy(quality)) => LiveQualityPreference::Fixed(quality),
+            None => defaults.live,
+        };
         StreamPrefs {
             video_quality: self.video_quality.unwrap_or(defaults.video_quality),
             audio,
             codecs: self.codecs.unwrap_or(defaults.codecs),
-            live: self.live.unwrap_or(defaults.live),
+            live,
         }
     }
 
@@ -124,7 +139,7 @@ impl Default for StreamPrefs {
             video_quality: VideoQualityPreference::Automatic,
             audio: AudioQualityPreference::Automatic,
             codecs: Codec::ALL.to_vec(),
-            live: LiveQuality::Original,
+            live: LiveQualityPreference::Automatic,
         }
     }
 }
@@ -133,7 +148,7 @@ impl StreamPrefs {
     fn cellular() -> Self {
         Self {
             audio: AudioQualityPreference::Fixed(AudioQuality::Kbps64.code()),
-            live: LiveQuality::Fluent,
+            live: LiveQualityPreference::Fixed(LiveQuality::Fluent),
             ..Self::default()
         }
     }
@@ -176,9 +191,13 @@ pub struct MediaPrefs {
     pub wheel_volume: bool,
     pub audio_end: EndBehavior,
     pub window_audio: WindowAudio,
+    pub system_media: SystemMedia,
     pub home_mini_player: bool,
+    pub scroll_mini_player: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) mini_player_width: Option<MiniPlayerWidth>,
+    #[serde(rename = "fullscreen_sidebar_width")]
+    pub(crate) player_sidebar_width: PlayerSidebarWidth,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -198,6 +217,49 @@ impl From<u16> for MiniPlayerWidth {
 
 impl From<MiniPlayerWidth> for u16 {
     fn from(width: MiniPlayerWidth) -> Self {
+        width.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(from = "u16", into = "u16")]
+pub(crate) struct PlayerSidebarWidth(u16);
+
+impl PlayerSidebarWidth {
+    pub(crate) const MIN: u16 = 320;
+    pub(crate) const MAX: u16 = 520;
+
+    fn limit(viewport: f32) -> f32 {
+        (viewport * 0.5).min(f32::from(Self::MAX))
+    }
+
+    pub(crate) fn fits(self, viewport: f32) -> f32 {
+        f32::from(self.0).min(Self::limit(viewport))
+    }
+
+    pub(crate) fn can_resize(viewport: f32) -> bool {
+        Self::limit(viewport).floor() > f32::from(Self::MIN)
+    }
+
+    pub(crate) fn dragged(width: f32, viewport: f32) -> Self {
+        Self::from(width.round().min(Self::limit(viewport).floor()) as u16)
+    }
+}
+
+impl Default for PlayerSidebarWidth {
+    fn default() -> Self {
+        Self(360)
+    }
+}
+
+impl From<u16> for PlayerSidebarWidth {
+    fn from(width: u16) -> Self {
+        Self(width.clamp(Self::MIN, Self::MAX))
+    }
+}
+
+impl From<PlayerSidebarWidth> for u16 {
+    fn from(width: PlayerSidebarWidth) -> Self {
         width.0
     }
 }
@@ -247,6 +309,7 @@ pub(crate) enum MediaChange {
     PreferredCdn(CdnKind, Option<String>),
     LiveDisplay(LiveDisplay),
     AudioEnd(EndBehavior),
+    PlayerSidebarWidth(PlayerSidebarWidth),
 }
 
 impl MediaChange {
@@ -256,6 +319,7 @@ impl MediaChange {
             Self::PreferredCdn(kind, host) => kind.set_preferred(prefs, host.clone()),
             Self::LiveDisplay(display) => prefs.live_display = *display,
             Self::AudioEnd(behavior) => prefs.audio_end = *behavior,
+            Self::PlayerSidebarWidth(width) => prefs.player_sidebar_width = *width,
         }
     }
 }
@@ -279,8 +343,11 @@ impl Default for MediaPrefs {
             wheel_volume: true,
             audio_end: EndBehavior::Advance,
             window_audio: WindowAudio::default(),
+            system_media: SystemMedia::default(),
             home_mini_player: false,
+            scroll_mini_player: true,
             mini_player_width: None,
+            player_sidebar_width: PlayerSidebarWidth::default(),
         }
     }
 }
@@ -296,6 +363,26 @@ pub enum WindowAudio {
 impl WindowAudio {
     pub const ALL: [(Self, &'static str); 2] =
         [(Self::Foreground, "仅当前发声"), (Self::Mix, "混合播放")];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct SystemMedia {
+    pub enabled: bool,
+    pub hide_metadata: bool,
+    pub track_buttons: MediaTrackButtons,
+    pub pause_on_disconnect: bool,
+}
+
+impl Default for SystemMedia {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hide_metadata: false,
+            track_buttons: MediaTrackButtons::Episodes,
+            pause_on_disconnect: true,
+        }
+    }
 }
 
 impl MediaPrefs {
@@ -408,8 +495,47 @@ impl SuperChatDisplay {
 #[cfg(test)]
 mod tests {
     use super::{
-        AudioQuality, AudioQualityPreference, CdnKind, MediaChange, MediaPrefs, MiniPlayerWidth,
+        AudioQuality, AudioQualityPreference, CdnKind, LiveQuality, LiveQualityPreference,
+        MediaChange, MediaPrefs, MiniPlayerWidth, PlayerSidebarWidth,
     };
+
+    #[test]
+    fn missing_system_media_settings_use_playback_defaults() {
+        use super::MediaTrackButtons;
+
+        let prefs: MediaPrefs = serde_json::from_str("{}").unwrap();
+        assert!(prefs.system_media.enabled);
+        assert!(!prefs.system_media.hide_metadata);
+        assert_eq!(
+            prefs.system_media.track_buttons,
+            MediaTrackButtons::Episodes
+        );
+        assert!(prefs.system_media.pause_on_disconnect);
+
+        let prefs: MediaPrefs =
+            serde_json::from_str(r#"{"system_media":{"enabled":false,"track_buttons":"seek"}}"#)
+                .unwrap();
+        assert!(!prefs.system_media.enabled);
+        assert_eq!(prefs.system_media.track_buttons, MediaTrackButtons::Seek);
+        assert!(prefs.system_media.pause_on_disconnect);
+    }
+
+    #[test]
+    fn player_sidebar_width_persists_without_overwriting_the_narrow_viewport_cap() {
+        let defaults: MediaPrefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(u16::from(defaults.player_sidebar_width), 360);
+        let mut prefs: MediaPrefs =
+            serde_json::from_str(r#"{"fullscreen_sidebar_width":620}"#).unwrap();
+        assert_eq!(prefs.player_sidebar_width.fits(640.), 320.);
+        assert_eq!(prefs.player_sidebar_width.fits(1440.), 520.);
+        let width = PlayerSidebarWidth::dragged(480., 1280.);
+        MediaChange::PlayerSidebarWidth(width).apply(&mut prefs);
+        let saved = serde_json::to_value(prefs).unwrap();
+        assert_eq!(saved["fullscreen_sidebar_width"].as_u64(), Some(480));
+        let restored: MediaPrefs = serde_json::from_value(saved).unwrap();
+        assert_eq!(u16::from(restored.player_sidebar_width), 480);
+        assert_eq!(u16::from(PlayerSidebarWidth::dragged(250., 1280.)), 320);
+    }
 
     #[test]
     fn audio_preferences_migrate_legacy_presets_and_round_trip_explicit_quality() {
@@ -446,6 +572,27 @@ mod tests {
     }
 
     #[test]
+    fn live_quality_defaults_and_saved_preferences_survive_restart() {
+        use LiveQualityPreference::{Automatic, Fixed};
+
+        let defaults: MediaPrefs = serde_json::from_str(r#"{"regular":{},"cellular":{}}"#).unwrap();
+        assert_eq!(defaults.regular.live, Automatic);
+        assert_eq!(defaults.cellular.live, Fixed(LiveQuality::Fluent));
+
+        let mut prefs: MediaPrefs =
+            serde_json::from_str(r#"{"regular":{"live":"Original"},"cellular":{"live":"BluRay"}}"#)
+                .unwrap();
+        assert_eq!(prefs.regular.live, Fixed(LiveQuality::Original));
+        assert_eq!(prefs.cellular.live, Fixed(LiveQuality::BluRay));
+
+        prefs.regular.live = Automatic;
+        let restored: MediaPrefs =
+            serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
+        assert_eq!(restored.regular.live, Automatic);
+        assert_eq!(restored.cellular.live, Fixed(LiveQuality::BluRay));
+    }
+
+    #[test]
     fn mini_player_width_defaults_to_responsive_and_round_trips_the_preferred_width() {
         let default: MediaPrefs = serde_json::from_str("{}").unwrap();
         assert_eq!(default.mini_player_width, None);
@@ -473,6 +620,20 @@ mod tests {
         let saved = serde_json::to_string(&prefs).unwrap();
         let restored: MediaPrefs = serde_json::from_str(&saved).unwrap();
         assert!(restored.home_mini_player);
+    }
+
+    #[test]
+    fn obsolete_window_wheel_volume_preference_is_ignored() {
+        let prefs: MediaPrefs =
+            serde_json::from_str(r#"{"wheel_volume":true,"window_wheel_volume":true}"#).unwrap();
+        assert!(prefs.wheel_volume);
+        assert!(prefs.scroll_mini_player);
+        assert!(
+            serde_json::to_value(prefs)
+                .unwrap()
+                .get("window_wheel_volume")
+                .is_none()
+        );
     }
 
     #[test]

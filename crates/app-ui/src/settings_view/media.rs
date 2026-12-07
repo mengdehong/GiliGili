@@ -1,5 +1,6 @@
 use app_core::streams::{
-    AudioQuality, AudioQualityPreference, LiveQuality, VideoQuality, VideoQualityPreference,
+    AudioQuality, AudioQualityPreference, LiveQuality, LiveQualityPreference, VideoQuality,
+    VideoQualityPreference,
 };
 use gpui_kit::{
     AnyElement, Context, Div, Entity, Stateful,
@@ -87,15 +88,16 @@ pub(super) fn matches_advanced(title: &str, query: &str) -> bool {
 
 impl MainView {
     pub(super) fn audio_rows(&self, cx: &Context<Self>) -> [MediaRow; 3] {
+        const WHEEL_VOLUME: &str = "鼠标滚轮调节音量";
         let prefs = &self.settings.media;
         [
             (
                 Card::PlaybackBehavior,
-                "滚轮调节播放器音量",
-                "",
+                WHEEL_VOLUME,
+                "适用于已打开的音量浮层、全屏和画中画。",
                 self.settings_toggle(
                     "wheel-volume",
-                    "滚轮调节播放器音量",
+                    WHEEL_VOLUME,
                     prefs.wheel_volume,
                     |settings| &mut settings.media.wheel_volume,
                     cx,
@@ -431,7 +433,14 @@ fn profile_rows(
             choice(
                 ("live-quality", preset_id),
                 LIVE_QUALITY,
-                LiveQuality::ALL.iter().map(|&value| (value, value.label())),
+                std::iter::once(LiveQualityPreference::Automatic)
+                    .chain(
+                        LiveQuality::ALL
+                            .iter()
+                            .copied()
+                            .map(LiveQualityPreference::Fixed),
+                    )
+                    .map(|value| (value, value.label())),
                 (profile.live, profile.live.label()),
                 move |view, value, window, cx| {
                     view.edit_settings(window, cx, |settings| {

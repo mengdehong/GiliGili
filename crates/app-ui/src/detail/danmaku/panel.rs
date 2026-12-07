@@ -2,8 +2,8 @@ use std::{cell::Cell, sync::Arc, time::Duration};
 
 use app_core::danmaku::{Action, ActionResult, Danmaku, Mode, UserHash, segment_index};
 use gpui_kit::{
-    App, Bounds, BoxShadow, ClipboardItem, Context, Div, Entity, MouseButton, Pixels,
-    ScrollStrategy, UniformListScrollHandle, WeakEntity, Window,
+    App, Bounds, BoxShadow, ClipboardItem, Context, Div, Entity, MouseButton, Pixels, PromptButton,
+    PromptLevel, ScrollStrategy, UniformListScrollHandle, WeakEntity, Window,
     base::input::InputState,
     black,
     component::{
@@ -78,7 +78,7 @@ impl BlockContent {
 pub(super) struct List {
     page: u64,
     selected: Option<Id>,
-    intent: Option<Intent>,
+    report: Option<Report>,
     initial_row: PageEdge,
     sidebar_scroll: UniformListScrollHandle,
     revealed: Cell<Option<(Id, usize)>>,
@@ -106,12 +106,9 @@ enum ListSurface {
     Sidebar { focused: bool },
 }
 
-enum Intent {
-    Report {
-        reason: Option<i32>,
-        detail: Entity<InputState>,
-    },
-    Recall,
+struct Report {
+    reason: Option<i32>,
+    detail: Entity<InputState>,
 }
 
 pub(super) fn panel_button(
@@ -348,7 +345,7 @@ impl DetailView {
         let position = row.position;
         if list.selected != Some(row.id) {
             list.selected = Some(row.id);
-            list.intent = None;
+            list.report = None;
             self.danmaku.notice = None;
         }
         list.revealed.set(None);
@@ -438,7 +435,7 @@ impl DetailView {
         self.danmaku.list = Some(List {
             page,
             selected: None,
-            intent: None,
+            report: None,
             initial_row,
             sidebar_scroll: UniformListScrollHandle::new(),
             revealed: Cell::new(None),
@@ -504,6 +501,7 @@ impl DetailView {
         let rows_panel = (!rows.is_empty()).then(|| {
             let rows = rows.clone();
             let count = rows.len();
+            let list_scroll = &list.sidebar_scroll;
             let list = uniform_list(("danmaku-rows", page), count, move |range, _, cx| {
                 let quick = weak
                     .upgrade()
@@ -621,7 +619,7 @@ impl DetailView {
                                 let _ = weak.update(cx, |view, cx| {
                                     if let Some(list) = &mut view.danmaku.list {
                                         list.selected = Some(id);
-                                        list.intent = None;
+                                        list.report = None;
                                     }
                                     view.danmaku.notice = None;
                                     cx.notify();
@@ -664,15 +662,19 @@ impl DetailView {
             ))
             .w_full()
             .when(matches!(surface, ListSurface::Sidebar { .. }), |rows| {
-                rows.track_scroll(&list.sidebar_scroll)
+                rows.track_scroll(list_scroll)
             });
-            div()
-                .id("danmaku-list-scroll")
-                .w_full()
-                .on_scroll(|_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .child(list)
+            match surface {
+                ListSurface::Sidebar { .. } => {
+                    let scroll = &list_scroll.0.borrow().base_handle;
+                    crate::ui::chain_vertical_scroll(scroll, list)
+                }
+                ListSurface::Popover => div()
+                    .id("danmaku-list-scroll")
+                    .w_full()
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .child(list),
+            }
         });
         let actions = div()
             .when_some(total.filter(|&last| last > 1), |actions, last| {
@@ -732,21 +734,17 @@ impl DetailView {
             .children(
                 list.selected
                     .and_then(|id| rows.iter().find(|row| row.id == id))
-                    .map(|row| self.render_row_actions(row, list.intent.as_ref(), cx)),
+                    .map(|row| self.render_row_actions(row, list.report.as_ref(), cx)),
             )
     }
 
     fn render_row_actions(
         &self,
         row: &Danmaku,
-        intent: Option<&Intent>,
+        report: Option<&Report>,
         cx: &Context<Self>,
     ) -> Div {
-        let state = &self.danmaku;
         let id = row.id;
-        let uid = state.uid();
-        let own = uid.is_some() && uid.map(UserHash::from_uid) == row.user_hash;
-        let busy = state.write.is_some();
         let text = row.display_text().to_owned();
         let actions = div()
             .flex()
@@ -766,12 +764,12 @@ impl DetailView {
             })
             .child(
                 panel_button("danmaku-report", "举报")
-                    .disabled(busy)
+                    .disabled(self.danmaku.write.is_some())
                     .on_click(cx.listener(|view, _, window, cx| {
                         if view.danmaku_writer(cx).is_some()
                             && let Some(list) = &mut view.danmaku.list
                         {
-                            list.intent = Some(Intent::Report {
+                            list.report = Some(Report {
                                 reason: None,
                                 detail: cx.new(|cx| {
                                     InputState::new(window, cx).placeholder("补充举报原因")
@@ -780,46 +778,10 @@ impl DetailView {
                         }
                         cx.notify();
                     })),
-            )
-            .when(own, |actions| {
-                actions.child(
-                    panel_button("danmaku-recall", "撤回")
-                        .disabled(busy)
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            if let Some(list) = &mut view.danmaku.list {
-                                list.intent = Some(Intent::Recall);
-                            }
-                            cx.notify();
-                        })),
-                )
-            });
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(actions)
-            .children(match intent {
-                Some(Intent::Report { reason, detail }) => {
-                    Some(self.render_report(id, *reason, detail, cx))
-                }
-                Some(Intent::Recall) => Some(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(div().text_sm().child("撤回这条弹幕？"))
-                        .child(
-                            panel_button("confirm-danmaku-recall", "确认撤回")
-                                .disabled(busy)
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    view.danmaku_row_action(id, Action::Recall, window, cx)
-                                })),
-                        )
-                        .child(Self::cancel_row_intent(cx)),
-                ),
-                None => None,
-            })
+            );
+        div().flex().flex_col().gap_2().child(actions).children(
+            report.map(|report| self.render_report(id, report.reason, &report.detail, cx)),
+        )
     }
 
     fn render_report(
@@ -845,7 +807,7 @@ impl DetailView {
                             .selected(reason == Some(code))
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 if let Some(List {
-                                    intent: Some(Intent::Report { reason, .. }),
+                                    report: Some(Report { reason, .. }),
                                     ..
                                 }) = &mut view.danmaku.list
                                 {
@@ -882,22 +844,27 @@ impl DetailView {
                                 }
                             })),
                     )
-                    .child(Self::cancel_row_intent(cx)),
+                    .child(
+                        panel_button("danmaku-action-cancel", "取消").on_click(cx.listener(
+                            |view, _, _, cx| {
+                                if let Some(list) = &mut view.danmaku.list {
+                                    list.report = None;
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    ),
             )
-    }
-
-    fn cancel_row_intent(cx: &Context<Self>) -> Button {
-        panel_button("danmaku-action-cancel", "取消").on_click(cx.listener(|view, _, _, cx| {
-            if let Some(list) = &mut view.danmaku.list {
-                list.intent = None;
-            }
-            cx.notify();
-        }))
     }
 
     pub(super) fn danmaku_hover_actions(&self, id: Id, view: WeakEntity<Self>, cx: &App) -> Div {
         let copy_view = view.clone();
         let like_view = view.clone();
+        let recall_view = view.clone();
+        let own = self
+            .danmaku_row(id)
+            .and_then(|row| self.own_danmaku_uid(row))
+            .is_some();
         let liked = self.danmaku_liked(id);
         let ink = rgb(0xf4f5f7);
         let edge = white().opacity(0.12);
@@ -982,6 +949,18 @@ impl DetailView {
                 ),
             )
             .child(div().mx(px(2.)).w(px(1.)).h(px(14.)).flex_none().bg(edge))
+            .when(own, |menu| {
+                menu.child(
+                    hover_button("danmaku-hover-recall", "删除", "trash", secondary)
+                        .disabled(self.danmaku.write.is_some())
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            let _ = recall_view.update(cx, |view, cx| {
+                                view.confirm_danmaku_recall(id, window, cx);
+                            });
+                        }),
+                )
+            })
             .children(
                 [
                     (BlockContent::Exact, "本P同文", "danmaku-hover-block-exact"),
@@ -1068,10 +1047,50 @@ impl DetailView {
         {
             return None;
         }
+        self.danmaku_row(id)
+    }
+
+    fn danmaku_row(&self, id: Id) -> Option<&Danmaku> {
         self.danmaku
             .pages
             .values()
             .find_map(|page| page.rows.iter().find(|row| row.id == id))
+    }
+
+    fn own_danmaku_uid(&self, row: &Danmaku) -> Option<Id> {
+        self.danmaku
+            .uid()
+            .filter(|&uid| row.user_hash == Some(UserHash::from_uid(uid)))
+    }
+
+    fn confirm_danmaku_recall(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        if self.danmaku.write.is_some() {
+            return;
+        }
+        let Some(row) = self.hovered_danmaku(id, cx) else {
+            return;
+        };
+        let Some(owner) = self.own_danmaku_uid(row) else {
+            return;
+        };
+        let response = window.prompt(
+            PromptLevel::Warning,
+            "删除这条弹幕？",
+            Some(row.display_text()),
+            &[PromptButton::ok("删除"), PromptButton::cancel("取消")],
+            cx,
+        );
+        self.danmaku.write = Some(cx.spawn_in(window, async move |view, cx| {
+            let confirmed = response.await.ok() == Some(0);
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.danmaku.write = None;
+                if confirmed && view.danmaku.uid() == Some(owner) {
+                    view.danmaku_row_action(id, Action::Recall, window, cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     fn danmaku_like_button(&self, element: impl Into<gpui_kit::ElementId>, id: Id) -> Button {
@@ -1174,7 +1193,7 @@ impl DetailView {
                     Err(error) => state.notice = Some(format!("操作失败。{error}")),
                 }
                 if success && let Some(list) = &mut state.list {
-                    list.intent = None;
+                    list.report = None;
                 }
                 cx.notify();
             });

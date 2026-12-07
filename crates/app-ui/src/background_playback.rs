@@ -17,6 +17,7 @@ pub(crate) enum Departure {
     Other,
     HomeMiniPlayer,
     Playback,
+    FullscreenPlayback,
     Closing,
     SameView,
 }
@@ -31,7 +32,10 @@ impl Departure {
     }
 
     pub(crate) fn presentation(self, external: bool, can_embed: bool) -> Option<Presentation> {
-        if matches!(self, Self::Playback | Self::Closing) {
+        if matches!(
+            self,
+            Self::Playback | Self::FullscreenPlayback | Self::Closing
+        ) {
             None
         } else if external {
             Some(Presentation::External)
@@ -324,7 +328,9 @@ mod tests {
 
     #[test]
     fn opening_another_player_does_not_keep_the_previous_presentation() {
-        assert_eq!(Departure::Playback.presentation(true, true), None);
+        for departure in [Departure::Playback, Departure::FullscreenPlayback] {
+            assert_eq!(departure.presentation(true, true), None);
+        }
     }
 
     #[test]

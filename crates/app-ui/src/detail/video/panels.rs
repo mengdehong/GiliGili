@@ -35,6 +35,7 @@ use gpui_kit::{
 use media_core::playback::{Phase, Status};
 use qrcode::QrCode;
 
+use crate::ui::player::vod;
 use crate::{
     LocalHistory, OpenContentLink, ShareMessage,
     account_view::AccountChanges,
@@ -46,7 +47,7 @@ use super::{
     ActionSite, Change, DetailView, OpenRelated, VideoIdentity, actions::Reaction, button_row,
     fade_in, finished::MAX_FINISHED_RECOMMENDATIONS, video_icon,
 };
-use crate::detail::{Playback, Progress, episodes::SidebarRow, timestamp};
+use crate::detail::{Playback, Progress, RelatedAction, episodes::SidebarRow, timestamp};
 
 pub(super) enum Panel {
     Details,
@@ -97,6 +98,21 @@ pub(super) struct Share {
 const ACTION_POPOVER_GAP: Pixels = px(6.);
 const FOLDER_SEARCH_THRESHOLD: usize = 6;
 const FINISHED_RECOMMENDATIONS_WARMUP_SECONDS: f64 = 25.;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RelatedCardSite {
+    Page,
+    PlayerSidebar,
+}
+
+impl RelatedCardSite {
+    fn action(self, page: RelatedAction) -> RelatedAction {
+        match self {
+            Self::Page => page,
+            Self::PlayerSidebar => RelatedAction::PlayInExpandedPlayer,
+        }
+    }
+}
 
 impl Share {
     fn new(link: VideoLink) -> Self {
@@ -571,7 +587,9 @@ impl DetailView {
         self.video()?;
         let content = match self.tools.related.as_ref()? {
             Load::Loading => self.video_caption("加载中"),
-            Load::Ready(cards) => self.related_video_cards(cards, window, cx),
+            Load::Ready(cards) => {
+                self.related_video_cards(cards, RelatedCardSite::Page, window, cx)
+            }
             Load::Failed(_) => return None,
         };
         Some(
@@ -604,25 +622,71 @@ impl DetailView {
         }
     }
 
-    fn related_video_cards(&self, cards: &[VideoCard], window: &Window, cx: &Context<Self>) -> Div {
+    pub(in crate::detail) fn player_sidebar_related_videos(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let palette = self.palette.player();
+        let body = match &self.tools.related {
+            Some(Load::Ready(cards)) => {
+                self.related_video_cards(cards, RelatedCardSite::PlayerSidebar, window, cx)
+            }
+            Some(Load::Failed(error)) => {
+                ui::notice(palette, "相关推荐加载失败", Some(&error.to_string())).child(
+                    ui::button("retry-player-sidebar-recommendations", "重试", false)
+                        .on_click(cx.listener(|view, _, _, cx| view.load_related_videos(cx))),
+                )
+            }
+            Some(Load::Loading) => ui::notice(palette, "正在加载相关推荐…", None),
+            None if matches!(self.detail, Load::Loading) => {
+                ui::notice(palette, "正在加载相关推荐…", None)
+            }
+            None => ui::notice(palette, "暂无相关推荐", None),
+        };
+        ui::scroll_area(
+            &self.player_related_scroll,
+            div().id("player-sidebar-related-scroll").pr_1().child(body),
+        )
+    }
+
+    fn related_video_cards(
+        &self,
+        cards: &[VideoCard],
+        site: RelatedCardSite,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let palette = if site == RelatedCardSite::PlayerSidebar {
+            self.palette.player()
+        } else {
+            self.palette
+        };
         if cards.is_empty() {
-            return self.video_caption("暂无相关推荐");
-        }
-        let hover = self.palette.hover;
-        let accent = rgb(self.palette.accent);
-        let selected = self.keyboard_sidebar_row(window).and_then(|row| {
-            let SidebarRow::Related(id) = row else {
-                return None;
+            return match site {
+                RelatedCardSite::Page => self.video_caption("暂无相关推荐"),
+                RelatedCardSite::PlayerSidebar => ui::notice(palette, "暂无相关推荐", None),
             };
-            cards.iter().position(|card| card.bvid == id)
-        });
+        }
+        let hover = palette.hover;
+        let accent = rgb(palette.accent);
+        let selected = if site == RelatedCardSite::Page {
+            self.keyboard_sidebar_row(window).and_then(|row| {
+                let SidebarRow::Related(id) = row else {
+                    return None;
+                };
+                cards.iter().position(|card| card.bvid == id)
+            })
+        } else {
+            None
+        };
         div()
             .flex()
             .flex_col()
             .gap_2()
             .when_some(selected, |list, index| {
                 let pending = self.reveal_related_row.clone();
-                let scroll = self.scroll.clone();
+                let scroll = self.rail_scroll(cx).0.clone();
                 let row = SidebarRow::Related(cards[index].bvid.clone());
                 let view = cx.weak_entity();
                 list.on_children_prepainted(move |bounds, window, _| {
@@ -643,16 +707,16 @@ impl DetailView {
                     };
                     let row = row.clone();
                     let view = view.clone();
+                    let scroll = scroll.clone();
                     window.on_next_frame(move |window, cx| {
                         let _ = view.update(cx, |view, cx| {
                             if view.episodes_focus.is_focused(window)
                                 && view.sidebar_cursor.as_ref() == Some(&row)
-                                && view.scroll.offset() == offset
+                                && scroll.offset() == offset
                             {
                                 let mut next = offset;
-                                next.y =
-                                    (next.y + delta).clamp(-view.scroll.max_offset().y, px(0.));
-                                view.scroll.set_offset(next);
+                                next.y = (next.y + delta).clamp(-scroll.max_offset().y, px(0.));
+                                scroll.set_offset(next);
                                 cx.notify();
                             }
                         });
@@ -704,12 +768,18 @@ impl DetailView {
                                     .line_height(px(22.))
                                     .child(card.title.clone()),
                             )
-                            .child(self.video_caption(&card.owner)),
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_features(ui::tabular_numbers())
+                                    .text_color(rgb(palette.meta))
+                                    .child(card.owner.clone()),
+                            ),
                     )
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(OpenRelated {
                             card: data.clone(),
-                            play_now: false,
+                            action: site.action(RelatedAction::Open),
                         })
                     }));
                 let data = card.clone();
@@ -718,7 +788,7 @@ impl DetailView {
                     Some(video.on_play(cx.listener(move |_, _, _, cx| {
                         cx.emit(OpenRelated {
                             card: data.clone(),
-                            play_now: true,
+                            action: site.action(RelatedAction::Play),
                         })
                     }))),
                 )
@@ -793,7 +863,12 @@ impl DetailView {
         }
         Popover::new("video-coin-popover")
             .anchor(Anchor::BottomCenter)
-            .offset(px(8.))
+            .offset(px(8.
+                + if site == ActionSite::Fullscreen {
+                    vod::TIMELINE_HEIGHT
+                } else {
+                    0.
+                }))
             .arrow(true)
             .open(open)
             .track_focus(self.tools.panel_focus.get_or_init(|| cx.focus_handle()))
@@ -1028,10 +1103,15 @@ impl DetailView {
         let Some(Panel::Folders(picker)) = self.video_panel_at(site) else {
             return None;
         };
-        Some(self.action_popover(self.folder_options(picker, cx), cx))
+        Some(self.action_popover(self.folder_options(picker, cx), site, cx))
     }
 
-    fn action_popover(&self, content: Stateful<Div>, cx: &Context<Self>) -> impl IntoElement {
+    fn action_popover(
+        &self,
+        content: Stateful<Div>,
+        site: ActionSite,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let owner = cx.weak_entity();
         canvas(
             move |trigger, window, cx| {
@@ -1056,8 +1136,15 @@ impl DetailView {
                             });
                         }
                     });
-                let mut popup = Positioner::side(trigger)
-                    .placement(Placement::Bottom)
+                let positioner = Positioner::side(trigger);
+                let positioner = if site == ActionSite::Fullscreen {
+                    positioner
+                        .placement(Placement::Top)
+                        .offset(px(vod::TIMELINE_HEIGHT))
+                } else {
+                    positioner.placement(Placement::Bottom)
+                };
+                let mut popup = positioner
                     .margin(px(8.))
                     .occlude()
                     .child(div().py(ACTION_POPOVER_GAP).child(surface))
@@ -1504,7 +1591,7 @@ impl DetailView {
                 }
             }));
         div().relative().flex().flex_none().child(trigger).children(
-            share.map(|share| self.action_popover(self.video_share(share, video, cx), cx)),
+            share.map(|share| self.action_popover(self.video_share(share, video, cx), site, cx)),
         )
     }
 
