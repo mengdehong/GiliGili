@@ -1,7 +1,8 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use app_core::streams::{
-    AudioQuality, AudioQualityPreference, Codec, LiveQuality, VideoQualityPreference,
+    AudioQuality, AudioQualityPreference, Codec, LiveQuality, LiveQualityPreference,
+    VideoQualityPreference,
 };
 use media_core::playlist::EndBehavior;
 
@@ -72,7 +73,7 @@ pub struct StreamPrefs {
     pub video_quality: VideoQualityPreference,
     pub audio: AudioQualityPreference,
     pub codecs: Vec<Codec>,
-    pub live: LiveQuality,
+    pub live: LiveQualityPreference,
 }
 
 #[derive(Deserialize)]
@@ -83,11 +84,18 @@ enum SavedAudioPreference {
 }
 
 #[derive(Deserialize)]
+#[serde(untagged)]
+enum SavedLivePreference {
+    Current(LiveQualityPreference),
+    Legacy(LiveQuality),
+}
+
+#[derive(Deserialize)]
 struct SavedStreamPrefs {
     video_quality: Option<VideoQualityPreference>,
     audio: Option<SavedAudioPreference>,
     codecs: Option<Vec<Codec>>,
-    live: Option<LiveQuality>,
+    live: Option<SavedLivePreference>,
 }
 
 impl SavedStreamPrefs {
@@ -99,11 +107,16 @@ impl SavedStreamPrefs {
             }
             _ => defaults.audio,
         };
+        let live = match self.live {
+            Some(SavedLivePreference::Current(preference)) => preference,
+            Some(SavedLivePreference::Legacy(quality)) => LiveQualityPreference::Fixed(quality),
+            None => defaults.live,
+        };
         StreamPrefs {
             video_quality: self.video_quality.unwrap_or(defaults.video_quality),
             audio,
             codecs: self.codecs.unwrap_or(defaults.codecs),
-            live: self.live.unwrap_or(defaults.live),
+            live,
         }
     }
 
@@ -124,7 +137,7 @@ impl Default for StreamPrefs {
             video_quality: VideoQualityPreference::Automatic,
             audio: AudioQualityPreference::Automatic,
             codecs: Codec::ALL.to_vec(),
-            live: LiveQuality::Original,
+            live: LiveQualityPreference::Automatic,
         }
     }
 }
@@ -133,7 +146,7 @@ impl StreamPrefs {
     fn cellular() -> Self {
         Self {
             audio: AudioQualityPreference::Fixed(AudioQuality::Kbps64.code()),
-            live: LiveQuality::Fluent,
+            live: LiveQualityPreference::Fixed(LiveQuality::Fluent),
             ..Self::default()
         }
     }
@@ -408,7 +421,8 @@ impl SuperChatDisplay {
 #[cfg(test)]
 mod tests {
     use super::{
-        AudioQuality, AudioQualityPreference, CdnKind, MediaChange, MediaPrefs, MiniPlayerWidth,
+        AudioQuality, AudioQualityPreference, CdnKind, LiveQuality,
+        LiveQualityPreference, MediaChange, MediaPrefs, MiniPlayerWidth,
     };
 
     #[test]
@@ -443,6 +457,27 @@ mod tests {
         let restored: MediaPrefs = serde_json::from_value(saved).unwrap();
         assert_eq!(restored.regular.audio, prefs.regular.audio);
         assert_eq!(restored.cellular.audio, prefs.cellular.audio);
+    }
+
+    #[test]
+    fn live_quality_defaults_and_saved_preferences_survive_restart() {
+        use LiveQualityPreference::{Automatic, Fixed};
+
+        let defaults: MediaPrefs = serde_json::from_str(r#"{"regular":{},"cellular":{}}"#).unwrap();
+        assert_eq!(defaults.regular.live, Automatic);
+        assert_eq!(defaults.cellular.live, Fixed(LiveQuality::Fluent));
+
+        let mut prefs: MediaPrefs =
+            serde_json::from_str(r#"{"regular":{"live":"Original"},"cellular":{"live":"BluRay"}}"#)
+                .unwrap();
+        assert_eq!(prefs.regular.live, Fixed(LiveQuality::Original));
+        assert_eq!(prefs.cellular.live, Fixed(LiveQuality::BluRay));
+
+        prefs.regular.live = Automatic;
+        let restored: MediaPrefs =
+            serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
+        assert_eq!(restored.regular.live, Automatic);
+        assert_eq!(restored.cellular.live, Fixed(LiveQuality::BluRay));
     }
 
     #[test]

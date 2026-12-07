@@ -200,7 +200,7 @@ impl StreamsPort for Api {
     fn live_room(
         &self,
         room: NonZeroU64,
-        quality: u32,
+        quality: Option<u32>,
         audio_only: bool,
         cookie: Option<&HeaderValue>,
     ) -> Result<LiveRoom, RequestError> {
@@ -210,7 +210,10 @@ impl StreamsPort for Api {
             ("protocol", "0,1".into()),
             ("format", "0,1,2".into()),
             ("codec", "0,1,2".into()),
-            ("qn", quality.to_string()),
+            (
+                "qn",
+                quality.unwrap_or(LiveQuality::Dolby.code()).to_string(),
+            ),
             ("platform", "web".into()),
             ("ptype", "8".into()),
             ("dolby", "5".into()),
@@ -539,7 +542,7 @@ struct WireRoomInfo {
 }
 
 impl LivePlayback {
-    fn stream(self, requested: u32, referer: String) -> Result<LiveStream, RequestError> {
+    fn stream(self, requested: Option<u32>, referer: String) -> Result<LiveStream, RequestError> {
         let unavailable = || RequestError::Unavailable("哔哩哔哩未提供此直播间的播放地址。".into());
         let playurl = self.playurl_info.ok_or_else(unavailable)?.playurl;
         let labels: BTreeMap<_, _> = playurl
@@ -569,10 +572,13 @@ impl LivePlayback {
                 append_urls(streams.entry(codec.current_qn).or_default(), urls);
             }
         }
-        let (quality, urls) = streams
-            .into_iter()
-            .min_by_key(|(quality, _)| quality_distance(*quality, requested))
-            .ok_or_else(unavailable)?;
+        let (quality, urls) = match requested {
+            Some(requested) => streams
+                .into_iter()
+                .min_by_key(|(quality, _)| quality_distance(*quality, requested)),
+            None => streams.pop_last(),
+        }
+        .ok_or_else(unavailable)?;
         let mut qualities: Vec<_> = qualities
             .into_iter()
             .map(|quality| {
@@ -747,7 +753,7 @@ mod tests {
         }))
         .unwrap();
         let stream = playback
-            .stream(LiveQuality::Original.code(), referer.into())
+            .stream(Some(LiveQuality::Original.code()), referer.into())
             .unwrap();
         let probes = stream.cdn_probes();
 
@@ -759,6 +765,49 @@ mod tests {
         );
         assert_eq!(probes[1].url, "https://mirror.example/live.flv?sign=mirror");
         assert!(probes.iter().all(|probe| probe.referer == referer));
+    }
+
+    #[test]
+    fn live_automatic_picks_the_highest_playable_returned_quality() {
+        let response = serde_json::json!({
+            "room_id": 42,
+            "live_status": 1,
+            "playurl_info": {"playurl": {"stream": [{"format": [{"codec": [
+                {
+                    "current_qn": 150,
+                    "accept_qn": [30000, 10000, 400, 150],
+                    "base_url": "/hd.flv",
+                    "url_info": [{"host": "https://cdn.example", "extra": "?sign=hd"}]
+                },
+                {
+                    "current_qn": 10000,
+                    "accept_qn": [30000, 10000, 400, 150],
+                    "base_url": "/original.flv",
+                    "url_info": [{"host": "file://cdn.example", "extra": ""}]
+                },
+                {
+                    "current_qn": 400,
+                    "accept_qn": [30000, 10000, 400, 150],
+                    "base_url": "/bluray.flv",
+                    "url_info": [{"host": "https://cdn.example", "extra": "?sign=bluray"}]
+                }
+            ]}]}]}}
+        });
+        let stream = |quality| {
+            serde_json::from_value::<LivePlayback>(response.clone())
+                .unwrap()
+                .stream(quality, "https://live.bilibili.com/42".into())
+                .unwrap()
+        };
+
+        let automatic = stream(None);
+        assert_eq!(automatic.quality, LiveQuality::BluRay.code());
+        assert_eq!(
+            automatic.into_media(None).candidates[0].url,
+            "https://cdn.example/bluray.flv?sign=bluray"
+        );
+        let fixed = stream(Some(LiveQuality::UltraHd.code()));
+        assert_eq!(fixed.quality, LiveQuality::Hd.code());
     }
 
     #[test]

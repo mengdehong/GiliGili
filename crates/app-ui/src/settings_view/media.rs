@@ -1,5 +1,6 @@
 use app_core::streams::{
-    AudioQuality, AudioQualityPreference, LiveQuality, VideoQuality, VideoQualityPreference,
+    AudioQuality, AudioQualityPreference, LiveQuality, LiveQualityPreference, VideoQuality,
+    VideoQualityPreference,
 };
 use gpui_kit::{
     AnyElement, Context, Div, Entity, Stateful,
@@ -431,7 +432,14 @@ fn profile_rows(
             choice(
                 ("live-quality", preset_id),
                 LIVE_QUALITY,
-                LiveQuality::ALL.iter().map(|&value| (value, value.label())),
+                std::iter::once(LiveQualityPreference::Automatic)
+                    .chain(
+                        LiveQuality::ALL
+                            .iter()
+                            .copied()
+                            .map(LiveQualityPreference::Fixed),
+                    )
+                    .map(|value| (value, value.label())),
                 (profile.live, profile.live.label()),
                 move |view, value, window, cx| {
                     view.edit_settings(window, cx, |settings| {

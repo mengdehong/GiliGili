@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 pub use live::{LiveArea, LiveRoom, LiveRoomInfo, LiveStream};
-pub use quality::{AudioQualityPreference, Rebuffering, RebufferingPhase, VideoQualityPreference};
+pub use quality::{
+    AudioQualityPreference, LiveQualityPreference, Rebuffering, RebufferingPhase,
+    VideoQualityPreference,
+};
 pub(crate) use routes::RouteHistory;
 use routes::{RecentRoutes, RouteOrder};
 
@@ -628,7 +631,7 @@ pub trait StreamsPort {
     fn live_room(
         &self,
         room: NonZeroU64,
-        quality: u32,
+        quality: Option<u32>,
         audio_only: bool,
         cookie: Option<&HeaderValue>,
     ) -> Result<LiveRoom, RequestError>;

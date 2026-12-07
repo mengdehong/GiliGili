@@ -646,7 +646,7 @@ impl LiveView {
                     .background_executor()
                     .spawn(async move {
                         let account = api.playback_account()?;
-                        let quality = quality.unwrap_or_else(|| prefs.stream_profile().live.code());
+                        let quality = quality.or_else(|| prefs.stream_profile().live.code());
                         let room = api.streams().live_room(
                             room,
                             quality,
