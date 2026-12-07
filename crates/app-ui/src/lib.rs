@@ -53,7 +53,7 @@ use std::{
 use gpui_kit::{
     AnyWindowHandle, Context, DispatchPhase, Entity, ExternalPaths, FocusHandle, Global,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, NavigationDirection, PinchEvent, QuitMode,
-    ScrollEvent, ScrollHandle, Subscription, Task, WeakEntity, Window, WindowVisibility, actions,
+    ScrollEvent, ScrollHandle, Subscription, Task, Window, WindowVisibility, actions,
     base::input::{InputEvent, InputState},
     canvas,
     component::WindowExt,
@@ -378,7 +378,6 @@ struct MainView {
     dynamics_feed: Option<Route>,
     history_swipe: HistorySwipe,
     swipe_cue: Entity<SwipeCue>,
-    buffered_detail: Option<WeakEntity<DetailView>>,
     background_playback: Option<BackgroundPlayback>,
     last_home_tab: HomeTab,
     home_feeds: HomeFeeds,
@@ -523,7 +522,6 @@ impl MainView {
         let account_events =
             cx.observe_global_in::<account_view::AccountChanges>(window, |view, window, cx| {
                 view.stop_feed_preview(window, cx);
-                view.release_buffered_detail(Some(window), cx);
                 view.home_accounts_changed(cx);
                 view.refresh_blacklist_account(window, cx);
                 view.refresh_pgc_account(cx);
@@ -585,7 +583,6 @@ impl MainView {
             });
         let quit = cx.on_app_quit(|view, cx| {
             view.close_gallery(None, cx);
-            view.release_buffered_detail(None, cx);
             view.stop_background_playback(None, cx);
             match view.history.current() {
                 Route::Detail { view, .. } => view.update(cx, |view, cx| view.stop(None, cx)),
@@ -624,7 +621,6 @@ impl MainView {
             dynamics_feed,
             history_swipe: HistorySwipe::default(),
             swipe_cue: cx.new(|_| SwipeCue::default()),
-            buffered_detail: None,
             background_playback: None,
             last_home_tab: startup.home_tab,
             home_feeds: startup.home_feeds,
@@ -1558,16 +1554,7 @@ impl MainView {
                 if let Some(sample) = view.read(cx).cdn_sample() {
                     self.cdn_settings.sample(sample);
                 }
-                match view.update(cx, |view, cx| view.deactivate(departure, window, cx)) {
-                    detail::Deactivation::Continued(presentation) => Some(presentation),
-                    detail::Deactivation::Buffered => {
-                        let buffered = view.downgrade();
-                        self.release_buffered_detail(Some(window), cx);
-                        self.buffered_detail = Some(buffered);
-                        None
-                    }
-                    detail::Deactivation::Stopped => None,
-                }
+                view.update(cx, |view, cx| view.deactivate(departure, window, cx))
             }
             Route::Live { view, .. } => {
                 view.update(cx, |view, cx| view.deactivate(departure, window, cx))
@@ -1609,12 +1596,6 @@ impl MainView {
                 Route::Live { view, .. } => view.update(cx, |view, cx| view.stop(window, cx)),
                 _ => unreachable!(),
             }
-        }
-    }
-
-    fn release_buffered_detail(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        if let Some(view) = self.buffered_detail.take().and_then(|view| view.upgrade()) {
-            view.update(cx, |view, cx| view.release_buffer(window, cx));
         }
     }
 
@@ -1662,7 +1643,6 @@ impl MainView {
     pub(crate) fn prepare_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_feed_preview(window, cx);
         self.leave_current(window, cx);
-        self.release_buffered_detail(Some(window), cx);
         self.stop_background_playback(Some(window), cx);
     }
 
@@ -1771,14 +1751,6 @@ impl MainView {
         let Some(target) = self.history.route_at_offset(direction) else {
             return;
         };
-        if let Route::Detail { view, .. } = target
-            && self
-                .buffered_detail
-                .as_ref()
-                .is_some_and(|buffered| view == buffered)
-        {
-            self.buffered_detail = None;
-        }
         let departure = match target {
             Route::List(page, _) => Departure::to_page(*page, self.settings.media.home_mini_player),
             _ => Departure::Other,

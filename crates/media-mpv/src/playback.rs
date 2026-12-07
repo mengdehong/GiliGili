@@ -64,16 +64,12 @@ impl PlayerMute {
 #[derive(Default)]
 struct PlaybackPause {
     paused: bool,
-    suspended: bool,
     waiting_for_audio: bool,
 }
 
 impl PlaybackPause {
     fn apply(&self, mpv: &Mpv) -> libmpv2::Result<()> {
-        mpv.set_property(
-            "pause",
-            self.paused || self.suspended || self.waiting_for_audio,
-        )
+        mpv.set_property("pause", self.paused || self.waiting_for_audio)
     }
 
     fn set_startup_hold(&mut self, mpv: &Mpv, held: bool) -> libmpv2::Result<()> {
@@ -82,14 +78,6 @@ impl PlaybackPause {
             self.apply(mpv)?;
         }
         Ok(())
-    }
-
-    fn poll_interval(&self) -> Duration {
-        if self.suspended && !self.waiting_for_audio {
-            STATUS_INTERVAL
-        } else {
-            FRAME_INTERVAL
-        }
     }
 }
 
@@ -420,18 +408,6 @@ fn run(
                             while candidates
                                 .next_if(|next| next.url == candidate.url)
                                 .is_some()
-fn initialize_mpv(
-    configure: impl FnOnce(MpvInitializer) -> libmpv2::Result<()>,
-) -> libmpv2::Result<Mpv> {
-    let mut configured = Ok(());
-    let mpv = Mpv::with_initializer(|init| {
-        configured = configure(init);
-        Ok(())
-    });
-    configured?;
-    mpv
-}
-
                             {}
                         }
                         Retry::NextCandidate => {}
@@ -442,6 +418,18 @@ fn initialize_mpv(
         }
     }
     Err(last_error)
+}
+
+fn initialize_mpv(
+    configure: impl FnOnce(MpvInitializer) -> libmpv2::Result<()>,
+) -> libmpv2::Result<Mpv> {
+    let mut configured = Ok(());
+    let mpv = Mpv::with_initializer(|init| {
+        configured = configure(init);
+        Ok(())
+    });
+    configured?;
+    mpv
 }
 
 fn playback_position(mpv: &Mpv) -> Option<Duration> {
@@ -548,7 +536,7 @@ fn play_url(
     let mut info = None;
     let mut measurements = Measurements::new(online);
     while !reporter.is_closed() {
-        match commands.recv_timeout(pause.poll_interval()) {
+        match commands.recv_timeout(FRAME_INTERVAL) {
             Ok(command) => {
                 match command {
                     Command::Resize(size) => {
@@ -591,11 +579,7 @@ fn play_url(
                 }
                 if matches!(
                     command,
-                    Command::TogglePause
-                        | Command::SetPaused(_)
-                        | Command::SetSpeed(_)
-                        | Command::Suspend
-                        | Command::Resume { .. }
+                    Command::TogglePause | Command::SetPaused(_) | Command::SetSpeed(_)
                 ) {
                     next_status = Instant::now();
                 }
@@ -850,15 +834,6 @@ fn control(
             pause.apply(mpv)
         }
         Command::SetPaused(paused) => {
-            pause.paused = paused;
-            pause.apply(mpv)
-        }
-        Command::Suspend => {
-            pause.suspended = true;
-            pause.apply(mpv)
-        }
-        Command::Resume { paused } => {
-            pause.suspended = false;
             pause.paused = paused;
             pause.apply(mpv)
         }

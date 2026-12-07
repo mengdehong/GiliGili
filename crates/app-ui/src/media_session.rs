@@ -6,11 +6,11 @@ use std::{
 use async_channel::{Receiver, Sender};
 use gpui_kit::{AnyWindowHandle, App, Context, Global, Task, Window};
 
-pub(crate) use platform::media_session::{Command, Playback};
 use platform::media_session::{self, Snapshot, Source};
+pub(crate) use platform::media_session::{Command, Playback};
 
-use media_core::playback::{AudioGate, Mode, Phase, Player, Status};
 use crate::{playback::update_in_owner_window, preferences::media::WindowAudio};
+use media_core::playback::{AudioGate, Mode, Phase, Player, Status};
 
 #[derive(Clone, Copy, PartialEq, Eq, gpui_kit::Action)]
 #[action(no_json)]
@@ -207,9 +207,11 @@ impl Shared {
         }
     }
 
-    fn remove(&self, id: u64) -> Option<Active> {
+    fn remove(&self, id: u64) {
         let mut tracks = self.tracks.lock().unwrap();
-        let index = tracks.by_focus.iter().position(|track| track.id == id)?;
+        let Some(index) = tracks.by_focus.iter().position(|track| track.id == id) else {
+            return;
+        };
         let before = tracks.menu_playback();
         let track = tracks.by_focus.remove(index);
         track.audio.set_muted(true);
@@ -218,7 +220,6 @@ impl Shared {
         if before != tracks.menu_playback() {
             let _ = self.menu_changed.try_send(());
         }
-        Some(track)
     }
 }
 
@@ -332,7 +333,6 @@ fn ensure_backend(window: &Window, cx: &mut App) {
 pub(crate) struct Track {
     id: u64,
     shared: Shared,
-    suspended: Option<Active>,
     _commands: Task<()>,
 }
 
@@ -340,7 +340,11 @@ impl Track {
     pub(crate) fn update_menu_controls(&self, update: impl FnOnce(&mut MenuControls)) {
         let mut tracks = self.shared.tracks.lock().unwrap();
         let before = tracks.menu_playback();
-        if let Some(active) = tracks.by_focus.iter_mut().find(|active| active.id == self.id) {
+        if let Some(active) = tracks
+            .by_focus
+            .iter_mut()
+            .find(|active| active.id == self.id)
+        {
             update(&mut active.controls);
             if before != tracks.menu_playback() {
                 let _ = self.shared.menu_changed.try_send(());
@@ -397,20 +401,7 @@ impl Track {
         Self {
             id,
             shared,
-            suspended: None,
             _commands: commands,
-        }
-    }
-
-    pub(crate) fn suspend(&mut self) {
-        if self.suspended.is_none() {
-            self.suspended = self.shared.remove(self.id);
-        }
-    }
-
-    pub(crate) fn resume(&mut self, window: &Window, cx: &mut App) {
-        if let Some(track) = self.suspended.take() {
-            self.shared.insert(track, window, cx);
         }
     }
 
@@ -539,7 +530,11 @@ mod tests {
         };
         assert_eq!(tracks.menu_playback().map(|state| state.id), Some(1));
         assert!(tracks.menu_track_for(1, MenuAction::Mute).is_some());
-        assert!(tracks.menu_track_for(1, MenuAction::PictureInPicture).is_none());
+        assert!(
+            tracks
+                .menu_track_for(1, MenuAction::PictureInPicture)
+                .is_none()
+        );
 
         tracks.by_focus.push(track(4, Some(true)));
         assert_eq!(tracks.menu_playback().map(|state| state.id), Some(4));

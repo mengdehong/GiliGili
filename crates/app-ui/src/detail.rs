@@ -147,17 +147,6 @@ struct RestartPlayback {
     private: bool,
 }
 
-pub(crate) enum Deactivation {
-    Continued(Presentation),
-    Buffered,
-    Stopped,
-}
-
-enum ReturnPlayback {
-    Buffered(RestartPlayback),
-    Restart(RestartPlayback),
-}
-
 impl PlaybackStart {
     fn resolve(
         detail: &VideoDetail,
@@ -409,7 +398,7 @@ pub struct DetailView {
     episode_queue: EpisodeQueue,
     sidebar_tab: Option<SidebarTab>,
     play_on_load: bool,
-    return_playback: Option<ReturnPlayback>,
+    return_playback: Option<RestartPlayback>,
     playback: Playback,
     watch: Option<watch::Tracking>,
     watched: WatchedPlayback,
@@ -1431,26 +1420,12 @@ impl DetailView {
             window.focus(&self.focus, cx);
         }
         match self.return_playback.take() {
-            Some(ReturnPlayback::Buffered(resume)) => {
-                if let Playback::Active {
-                    player,
-                    media_track,
-                    ..
-                } = &mut self.playback
-                {
-                    self.private_playback |= cx.global::<Incognito>().is_enabled();
-                    media_track.resume(window, cx);
-                    player.send(Command::Resume {
-                        paused: resume.start.paused,
-                    });
-                }
-            }
-            Some(ReturnPlayback::Restart(_))
+            Some(_)
                 if self.source.video_link().is_some() && matches!(self.detail, Load::Loading) =>
             {
                 self.play_on_load = true;
             }
-            Some(ReturnPlayback::Restart(resume)) => {
+            Some(resume) => {
                 if let Some(selection) = resume.selection
                     && let Load::Ready(video) = &mut self.detail
                 {
@@ -1474,7 +1449,7 @@ impl DetailView {
         departure: Departure,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Deactivation {
+    ) -> Option<Presentation> {
         let active = matches!(self.playback, Playback::Resolving | Playback::Active { .. });
         let embeddable = match &self.playback {
             Playback::Resolving => true,
@@ -1499,7 +1474,7 @@ impl DetailView {
             if presentation == Presentation::Embedded {
                 self.end_cast(cx);
             }
-            return Deactivation::Continued(presentation);
+            return Some(presentation);
         }
         let selection = match &self.detail {
             Load::Ready(video) => video.start.as_ref().ok().copied(),
@@ -1528,41 +1503,13 @@ impl DetailView {
             Playback::Idle if self.play_on_load => Some(RestartPlayback::default()),
             _ => None,
         };
-        if self.cached.is_none()
-            && !self.previewing_segment()
-            && let Some(restart) = restart
-            && let Playback::Active {
-                player,
-                media_track,
-                checkpoint,
-                status,
-                ..
-            } = &mut self.playback
-            && status.phase != Phase::Loading
-        {
-            let position = checkpoint.latest;
-            self.watched.break_continuity();
-            player.send(Command::Suspend);
-            media_track.suspend();
-            self.return_playback = Some(ReturnPlayback::Buffered(restart));
-            self.detach_player_surface(Some(window), cx);
-            if let Some(position) = position
-                && let Some(error) = self.save_position(position, cx)
-            {
-                eprintln!("{error}");
-            }
-            if let Some(watch) = &mut self.watch {
-                watch.flush(cx);
-            }
-            return Deactivation::Buffered;
-        }
-        self.return_playback = restart.map(ReturnPlayback::Restart);
+        self.return_playback = restart;
         if restart.is_some() {
             self.stop_for_restart(Some(window), cx);
         } else {
             self.stop(Some(window), cx);
         }
-        Deactivation::Stopped
+        None
     }
 
     fn detach_player_surface(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
@@ -1577,13 +1524,6 @@ impl DetailView {
         self.hint.clear();
         self.clear_screenshot(cx);
         self.close_control_panel();
-    }
-
-    pub(crate) fn release_buffer(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
-        if let Some(ReturnPlayback::Buffered(restart)) = self.return_playback {
-            self.return_playback = Some(ReturnPlayback::Restart(restart));
-            self.stop_for_restart(window, cx);
-        }
     }
 
     pub(crate) fn stop_background(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
@@ -1621,13 +1561,10 @@ impl DetailView {
         self.end_startup(StartupStage::PlaybackCancelled);
         self.media.clear_streams();
         self.media.reset_picture();
-        self.frame.update(cx, |frame, _| {
+        self.frame.update(cx, |frame, cx| {
             frame.end_first_paint(StartupStage::PlaybackCancelled);
+            frame.clear(window, cx);
         });
-        if let Some(window) = window {
-            self.frame
-                .update(cx, |frame, cx| frame.replace(None, window, cx));
-        }
         if let Some(position) = position
             && let Some(error) = self.save_position(position, cx)
         {
@@ -1701,15 +1638,6 @@ impl DetailView {
     }
 
     fn receive(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.return_playback, Some(ReturnPlayback::Buffered(_))) {
-            if update
-                .status
-                .is_some_and(|status| matches!(status.phase, Phase::Ended | Phase::Failed(_)))
-            {
-                self.release_buffer(Some(window), cx);
-            }
-            return;
-        }
         let previewing = self.previewing_segment();
         let trial = self.media.is_preview();
         let retry = update

@@ -80,12 +80,23 @@ impl VideoFrame {
         cx: &mut Context<Self>,
     ) {
         if frame.is_none() {
-            self.first_paint = None;
+            self.clear(Some(window), cx);
+            return;
         }
         if let Some(old) = std::mem::replace(&mut self.current, frame.map(RenderedFrame::new)) {
             cx.drop_image(old.image, Some(window));
         }
         cx.notify();
+    }
+
+    pub(crate) fn clear(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let tracking = self.first_paint.take().is_some();
+        if let Some(old) = self.current.take() {
+            cx.drop_image(old.image, window);
+            cx.notify();
+        } else if tracking {
+            cx.notify();
+        }
     }
 
     pub(crate) fn waiting_for_first_paint(&self) -> bool {
