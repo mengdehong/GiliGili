@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 
 use super::{
-    DanmakuPreferences, Fetch, Id, SEGMENT_SECONDS, SegmentRequest,
+    DanmakuPreferences, Fetch, Id, SegmentRequest,
     compose::{FLOATING_GAP, FLOATING_HEIGHT},
 };
 use crate::{
@@ -31,7 +31,9 @@ use crate::{
     shortcuts::{Shortcut, SidebarCommand},
     ui::{
         Load,
-        player::{self, vod},
+        player::{
+            self, SIDEBAR_COLUMN_GAP, SIDEBAR_ROW_HEIGHT, sidebar_tool_button, sidebar_toolbar, vod,
+        },
         theme::player as color,
     },
 };
@@ -470,15 +472,12 @@ impl DetailView {
             _ => (String::new(), false),
         };
         let page = list.page;
-        let start = (page - 1) * SEGMENT_SECONDS;
         let total = self.danmaku_page_count();
-        let range = format!(
-            "{} 起 · 第 {} 段{}",
-            timestamp(start as f64),
-            page,
-            total.map_or(String::new(), |last| format!(" / {last}"))
-        );
         let rows = data.map(|data| data.rows.clone()).unwrap_or_default();
+        let time_width = rows.last().map_or(px(38.), |row| {
+            let length = timestamp(row.position.as_secs_f64()).len();
+            px(38. + length.saturating_sub("00:00".len()) as f32 * 7.)
+        });
         let selected = list.selected;
         let keyboard_row = match surface {
             ListSurface::Sidebar { focused } => {
@@ -505,7 +504,10 @@ impl DetailView {
         let rows_panel = (!rows.is_empty()).then(|| {
             let rows = rows.clone();
             let count = rows.len();
-            let list = uniform_list(("danmaku-rows", page), count, move |range, _, _| {
+            let list = uniform_list(("danmaku-rows", page), count, move |range, _, cx| {
+                let quick = weak
+                    .upgrade()
+                    .and_then(|view| view.read(cx).danmaku.quick.as_ref());
                 rows[range]
                     .iter()
                     .map(|row| {
@@ -514,12 +516,17 @@ impl DetailView {
                         let menu_view = weak.clone();
                         let menu_video = video.clone();
                         let content = row.display_text().to_owned();
+                        let blocked = quick.is_some_and(|quick| quick.exact.contains(&content));
+                        let block_view = weak.clone();
+                        let block_video = video.clone();
+                        let block_text = content.clone();
                         div()
                             .id(("danmaku-row", id.get()))
                             .w_full()
-                            .h(px(32.))
+                            .h(px(SIDEBAR_ROW_HEIGHT))
                             .px_2()
-                            .gap_2()
+                            .gap(SIDEBAR_COLUMN_GAP)
+                            .group("danmaku-row")
                             .flex()
                             .items_center()
                             .text_sm()
@@ -533,25 +540,81 @@ impl DetailView {
                             })
                             .child(
                                 div()
-                                    .w(px(70.))
+                                    .w(time_width)
                                     .flex_none()
+                                    .truncate()
+                                    .text_xs()
                                     .text_color(rgb(palette.muted))
                                     .font_features(crate::ui::tabular_numbers())
                                     .child(timestamp(row.position.as_secs_f64())),
                             )
                             .child(
                                 div()
+                                    .relative()
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
-                                    .child(row.display_text().to_owned()),
+                                    .child(div().truncate().child(content.clone()))
+                                    .when(!blocked && !content.trim().is_empty(), |text| {
+                                        text.child(
+                                            div()
+                                                .absolute()
+                                                .right_0()
+                                                .top_0()
+                                                .bottom_0()
+                                                .flex()
+                                                .items_center()
+                                                .invisible()
+                                                .group_hover("danmaku-row", |style| style.visible())
+                                                .bg(rgb(palette.hover))
+                                                .pl(SIDEBAR_COLUMN_GAP)
+                                                .child(
+                                                    panel_button(
+                                                        ("danmaku-block", id.get()),
+                                                        "屏蔽",
+                                                    )
+                                                    .xsmall()
+                                                    .tab_stop(false)
+                                                    .accessibility_label(
+                                                        BlockContent::Exact.label(),
+                                                    )
+                                                    .tooltip(BlockContent::Exact.label())
+                                                    .on_click(move |_, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let _ =
+                                                            block_view.update(cx, |view, cx| {
+                                                                if view.danmaku.video == block_video
+                                                                {
+                                                                    view.block_exact_danmaku(
+                                                                        &block_text,
+                                                                        cx,
+                                                                    );
+                                                                }
+                                                            });
+                                                    }),
+                                                ),
+                                        )
+                                    }),
                             )
-                            .child(
+                            .when(blocked, |row| {
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .text_color(rgb(palette.muted))
+                                        .child("已屏蔽"),
+                                )
+                            })
+                            .children(mode_badge(row.mode).map(|mode| {
                                 div()
                                     .flex_none()
+                                    .rounded(px(3.))
+                                    .px(px(3.))
+                                    .bg(rgb(palette.muted).opacity(0.08))
+                                    .text_xs()
+                                    .line_height(px(15.))
                                     .text_color(rgb(palette.muted))
-                                    .child(mode_label(row.mode)),
-                            )
+                                    .child(mode)
+                            }))
                             .focusable()
                             .tab_stop(true)
                             .on_click(move |_, _, cx| {
@@ -575,9 +638,18 @@ impl DetailView {
                                             move |_, window, cx| {
                                                 let _ = view.update(cx, |view, cx| {
                                                     if view.danmaku.video == video {
-                                                        view.block_danmaku_content(
-                                                            &content, action, window, cx,
-                                                        );
+                                                        match action {
+                                                            BlockContent::Exact => {
+                                                                view.block_exact_danmaku(
+                                                                    &content, cx,
+                                                                );
+                                                            }
+                                                            BlockContent::Keyword => {
+                                                                view.block_danmaku_content(
+                                                                    &content, action, window, cx,
+                                                                );
+                                                            }
+                                                        }
                                                     }
                                                 });
                                             },
@@ -587,7 +659,9 @@ impl DetailView {
                     })
                     .collect::<Vec<_>>()
             })
-            .h(px((32. * count as f32).min(height.unwrap_or(224.))))
+            .h(px(
+                (SIDEBAR_ROW_HEIGHT * count as f32).min(height.unwrap_or(224.))
+            ))
             .w_full()
             .when(matches!(surface, ListSurface::Sidebar { .. }), |rows| {
                 rows.track_scroll(&list.sidebar_scroll)
@@ -600,61 +674,57 @@ impl DetailView {
                 })
                 .child(list)
         });
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(div().text_sm().child(range))
+        let actions = div()
+            .when_some(total.filter(|&last| last > 1), |actions, last| {
+                actions
                     .child(
-                        panel_button("danmaku-prev", "上一段")
-                            .disabled(page == 1 || state.write.is_some())
+                        sidebar_tool_button("danmaku-prev", "chevron-left", "上一页")
+                            .disabled(page <= 1 || state.write.is_some())
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.open_danmaku_list(page.saturating_sub(1).max(1), cx)
                             })),
                     )
                     .child(
-                        panel_button("danmaku-next", "下一段")
-                            .disabled(
-                                total.is_none_or(|last| page >= last) || state.write.is_some(),
-                            )
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_xs()
+                            .text_color(rgb(palette.muted))
+                            .font_features(crate::ui::tabular_numbers())
+                            .child(format!("{page} / {last}")),
+                    )
+                    .child(
+                        sidebar_tool_button("danmaku-next", "chevron-right", "下一页")
+                            .disabled(page >= last || state.write.is_some())
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.open_danmaku_list(page + 1, cx)
                             })),
                     )
-                    .child(
-                        panel_button("danmaku-refresh", "刷新列表")
-                            .disabled(refresh_disabled || state.write.is_some())
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.danmaku.refresh_account(&view.api);
-                                view.danmaku.notice = None;
-                                view.fetch_danmaku_index(true, cx);
-                                view.fetch_danmaku_segment(page, SegmentRequest::Refresh, cx);
-                            })),
-                    ),
-            )
-            .when(!caption.is_empty(), |panel| {
-                panel.child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(palette.muted))
-                        .child(caption),
-                )
             })
+            .child(
+                sidebar_tool_button("danmaku-refresh", "refresh", "刷新列表")
+                    .disabled(refresh_disabled || state.write.is_some())
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.danmaku.refresh_account(&view.api);
+                        view.danmaku.notice = None;
+                        view.fetch_danmaku_index(true, cx);
+                        view.fetch_danmaku_segment(page, SegmentRequest::Refresh, cx);
+                    })),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(sidebar_toolbar(caption, actions, palette))
             .when(
                 matches!(state.index, Some(Load::Failed(_)))
                     && !matches!(fetch, Some(Fetch::Failed { .. })),
                 |panel| {
                     panel.child(
                         div()
-                            .text_sm()
+                            .text_xs()
                             .text_color(rgb(palette.muted))
-                            .child("弹幕分段暂不可用"),
+                            .child("弹幕分页暂不可用"),
                     )
                 },
             )
@@ -939,6 +1009,20 @@ impl DetailView {
             )
     }
 
+    fn block_exact_danmaku(&mut self, content: &str, cx: &mut Context<Self>) -> Option<bool> {
+        if content.trim().is_empty() {
+            self.danmaku.notice = Some("空白弹幕无法屏蔽。".into());
+            cx.notify();
+            return None;
+        }
+        let inserted = self.danmaku_quick_mut(cx)?.exact.insert(content.to_owned());
+        if inserted {
+            self.danmaku.rebuild_cues();
+            cx.notify();
+        }
+        Some(inserted)
+    }
+
     fn block_danmaku_content(
         &mut self,
         content: &str,
@@ -954,11 +1038,10 @@ impl DetailView {
         }
         match action {
             BlockContent::Exact => {
-                let Some(quick) = self.danmaku_quick_mut(cx) else {
+                let Some(inserted) = self.block_exact_danmaku(content, cx) else {
                     return;
                 };
-                let message = if quick.exact.insert(content.to_owned()) {
-                    self.danmaku.rebuild_cues();
+                let message = if inserted {
                     "当前分 P 已屏蔽相同内容。"
                 } else {
                     "当前分 P 已屏蔽过这段内容。"
@@ -1104,13 +1187,13 @@ fn copy_danmaku(text: &str, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
 }
 
-fn mode_label(mode: Mode) -> &'static str {
+fn mode_badge(mode: Mode) -> Option<&'static str> {
     match mode {
-        Mode::Scroll => "滚动",
-        Mode::Top => "顶部",
-        Mode::Bottom => "底部",
-        Mode::Reverse => "逆向",
-        Mode::Advanced => "高级",
-        Mode::Other(_) => "其他",
+        Mode::Scroll => None,
+        Mode::Top => Some("顶"),
+        Mode::Bottom => Some("底"),
+        Mode::Reverse => Some("逆"),
+        Mode::Advanced => Some("高"),
+        Mode::Other(_) => Some("其"),
     }
 }

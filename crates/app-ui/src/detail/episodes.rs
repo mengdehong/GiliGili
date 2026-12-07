@@ -9,7 +9,7 @@ use std::{
 use gpui_kit::{
     Anchor, Context, Div, ElementId, Global, Stateful, Task, Window,
     component::{
-        Disableable,
+        Disableable, Icon,
         button::Button,
         menu::{DropdownMenu, PopupMenuItem},
     },
@@ -27,14 +27,17 @@ use crate::{
     LocalHistory,
     preferences::media::MediaChange,
     shortcuts::{SidebarCommand, SidebarSection},
-    ui::{self, Load, split::vertical_split_handle},
+    ui::{
+        self, Load,
+        player::{SIDEBAR_COLUMN_GAP, SIDEBAR_ROW_HEIGHT, sidebar_tool_button, sidebar_toolbar},
+        split::vertical_split_handle,
+    },
 };
 use media_core::playback::Phase;
 
 use super::{DetailView, MediaCommand, OpenRelated, Playback, SeasonEvent};
 
 const MIN_SIDEBAR_LIST_HEIGHT: f32 = 96.;
-const EPISODE_ROW_HEIGHT: f32 = 34.;
 const EPISODE_ROW_GAP: f32 = 2.;
 const EPISODE_LIST_END_INSET: f32 = 4.;
 
@@ -1007,21 +1010,16 @@ impl DetailView {
         let default_height = match selected {
             Some(SidebarTab::Season) => maximum,
             Some(SidebarTab::Danmaku) => 224.,
-            _ => 146.,
+            _ => episode_list_height(4),
         }
         .clamp(MIN_SIDEBAR_LIST_HEIGHT, maximum);
         let list_maximum = match selected {
-            Some(SidebarTab::Episodes(source)) => {
-                self.episode_queue
-                    .list(source)
-                    .map_or(default_height, |list| {
-                        let rows = list.entries().len() as f32;
-                        (rows * EPISODE_ROW_HEIGHT
-                            + (rows - 1.) * EPISODE_ROW_GAP
-                            + EPISODE_LIST_END_INSET)
-                            .min(maximum)
-                    })
-            }
+            Some(SidebarTab::Episodes(source)) => self
+                .episode_queue
+                .list(source)
+                .map_or(default_height, |list| {
+                    episode_list_height(list.entries().len()).min(maximum)
+                }),
             _ => maximum,
         };
         let resizable = sidebar
@@ -1250,22 +1248,47 @@ impl DetailView {
             .episode_queue
             .collection
             .as_ref()
-            .filter(|_| source == EpisodeList::Collection)
-            .and_then(|collection| {
-                Some((collection.id?, collection.owner, collection.title.clone()))
-            });
+            .filter(|_| source == EpisodeList::Collection);
+        let title = collection
+            .map(|collection| collection.title.as_str())
+            .filter(|title| !title.is_empty());
+        let len = list.entries().len();
+        let count = if current {
+            format!(
+                "{}/{len}",
+                playback_position(list.current_index(), len, list.order()) + 1
+            )
+        } else if source == EpisodeList::Parts {
+            format!("共 {len} P")
+        } else {
+            format!("共 {len} 集")
+        };
+        let summary = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .children(title.map(|title| div().min_w_0().truncate().child(title.to_owned())))
+            .child(
+                div()
+                    .flex_none()
+                    .font_features(ui::tabular_numbers())
+                    .child(if title.is_some() {
+                        format!("· {count}")
+                    } else {
+                        count
+                    }),
+            );
+        let collection_link = collection.and_then(|collection| {
+            Some((collection.id?, collection.owner, collection.title.clone()))
+        });
         div()
             .id(source.id())
             .flex()
             .flex_col()
             .gap_1()
-            .child(
+            .child(sidebar_toolbar(
+                summary,
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_end()
-                    .gap_1()
                     .children(
                         [
                             ("previous", "skip-prev", "上一集", previous),
@@ -1277,8 +1300,7 @@ impl DetailView {
                             } else {
                                 crate::shortcuts::Shortcut::NextEpisode
                             };
-                            let button = self
-                                .tool_button(id, icon, label, false)
+                            let button = sidebar_tool_button(id, icon, label)
                                 .when_some(self.shortcut_label(shortcut, cx), |button, key| {
                                     button.tooltip(format!("{label}  [{key}]"))
                                 });
@@ -1293,12 +1315,16 @@ impl DetailView {
                         }),
                     )
                     .child(
-                        self.tool_button(
+                        sidebar_tool_button(
                             "episode-order",
                             if reverse { "sort-descending" } else { "repeat" },
                             "播放顺序",
-                            reverse,
                         )
+                        .when(reverse, |button| {
+                            button
+                                .bg(rgb(self.palette.selection))
+                                .text_color(rgb(self.palette.accent))
+                        })
                         .dropdown_menu_with_anchor(
                             Anchor::BottomRight,
                             move |mut menu, _, _| {
@@ -1324,8 +1350,8 @@ impl DetailView {
                             },
                         ),
                     )
-                    .children(collection.map(|(id, owner, title)| {
-                        self.tool_button("open-collection", "external-link", "查看合集", false)
+                    .children(collection_link.map(|(id, owner, title)| {
+                        sidebar_tool_button("open-collection", "external-link", "查看合集")
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(SeasonEvent::Collection {
                                     id,
@@ -1334,7 +1360,8 @@ impl DetailView {
                                 });
                             }))
                     })),
-            )
+                self.palette,
+            ))
             .child(
                 episode_rows("choices", height)
                     .track_scroll(&self.episode_scroll)
@@ -1385,35 +1412,74 @@ impl DetailView {
         duration: Option<Duration>,
         selected: bool,
     ) -> Button {
-        ui::chip(id, "", selected, self.palette)
-            .h(px(EPISODE_ROW_HEIGHT))
+        let palette = self.palette;
+        ui::chip(id, "", selected, palette)
+            .h(px(SIDEBAR_ROW_HEIGHT))
             .flex_none()
             .w_full()
             .justify_start()
             .px_2()
             .accessibility_label(title.clone())
             .tooltip(title.clone())
+            .when(selected, |row| row.bg(rgb(palette.accent).opacity(0.10)))
             .child(
                 div()
-                    .w(px(26.))
-                    .flex_none()
-                    .text_xs()
-                    .font_features(ui::tabular_numbers())
-                    .when(!selected, |number| {
-                        number.text_color(rgb(self.palette.muted))
-                    })
-                    .child(number),
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(SIDEBAR_COLUMN_GAP)
+                    .child(
+                        div()
+                            .min_w(px(22.))
+                            .flex_none()
+                            .text_xs()
+                            .font_features(ui::tabular_numbers())
+                            .when_else(
+                                selected,
+                                |number| {
+                                    number.child(
+                                        Icon::empty()
+                                            .path("iconoir/play.svg")
+                                            .size(px(12.))
+                                            .text_color(rgb(palette.accent)),
+                                    )
+                                },
+                                |column| column.text_color(rgb(palette.muted)).child(number),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(rgb(palette.ink))
+                                    .child(title),
+                            )
+                            .children(duration.map(|duration| {
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .font_features(ui::tabular_numbers())
+                                    .text_color(rgb(palette.meta))
+                                    .child(super::timestamp(duration.as_secs_f64()))
+                            })),
+                    ),
             )
-            .child(div().flex_1().min_w_0().truncate().child(title))
-            .children(duration.map(|duration| {
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .font_features(ui::tabular_numbers())
-                    .text_color(rgb(self.palette.meta))
-                    .child(super::timestamp(duration.as_secs_f64()))
-            }))
     }
+}
+
+fn episode_list_height(rows: usize) -> f32 {
+    rows as f32 * SIDEBAR_ROW_HEIGHT
+        + rows.saturating_sub(1) as f32 * EPISODE_ROW_GAP
+        + EPISODE_LIST_END_INSET
 }
 
 pub(super) fn episode_rows(id: &'static str, height: f32) -> Stateful<Div> {

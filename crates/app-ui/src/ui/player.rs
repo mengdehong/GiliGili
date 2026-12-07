@@ -215,6 +215,47 @@ pub(crate) fn sidebar_tabs(palette: Palette) -> Div {
         .border_color(rgb(palette.border))
 }
 
+pub(crate) const SIDEBAR_ROW_HEIGHT: f32 = 32.;
+pub(crate) const SIDEBAR_COLUMN_GAP: Pixels = px(10.);
+const SIDEBAR_TOOL_SIZE: Pixels = px(28.);
+
+pub(crate) fn sidebar_toolbar(summary: impl IntoElement, actions: Div, palette: Palette) -> Div {
+    div()
+        .h(SIDEBAR_TOOL_SIZE)
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_2()
+        .pl_2()
+        .text_xs()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(palette.muted))
+                .child(summary),
+        )
+        .child(actions.flex_none().flex().items_center().gap(px(2.)))
+}
+
+pub(crate) fn sidebar_tool_button(
+    id: impl Into<ElementId>,
+    icon: &'static str,
+    label: impl Into<SharedString>,
+) -> Button {
+    let label = label.into();
+    Button::new(id)
+        .ghost()
+        .size(SIDEBAR_TOOL_SIZE)
+        .px_0()
+        .rounded(px(4.))
+        .flex_none()
+        .child(control_glyph(icon).size(px(14.)))
+        .accessibility_label(label.clone())
+        .tooltip(label)
+}
+
 pub(crate) fn control_row() -> Div {
     div()
         .flex_1()
