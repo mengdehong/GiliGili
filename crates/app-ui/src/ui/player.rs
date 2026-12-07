@@ -4,20 +4,26 @@ pub(crate) mod pip;
 pub(crate) mod statistics;
 pub(crate) mod volume;
 
-use std::time::Duration;
+use std::{
+    f32::consts::TAU,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::{
-    App, Context, Div, ElementId, FontWeight, Pixels, SharedString, Stateful, Task, Window,
+    App, Context, Div, ElementId, FontWeight, PathBuilder, Pixels, SharedString, Stateful, Task,
+    Window,
     assets::IconName,
     base::motion::{Presence, PresenceSample, Transition},
+    black, canvas,
     component::{
         ActiveTheme, Icon, Selectable, Sizable, Size,
         button::{Button, ButtonCustomVariant, ButtonVariants},
     },
-    div,
+    div, point,
     prelude::*,
-    px, rgb, rgba,
+    px, rgb, rgba, white,
 };
+use media_core::playback::Phase;
 
 use crate::navigation::chrome::INSET;
 
@@ -485,55 +491,161 @@ impl Hint {
     }
 }
 
+const WAIT_DELAY: Duration = Duration::from_millis(200);
+const WAIT_SCRIM_EXIT: Duration = Duration::from_millis(150);
+const WAIT_SPINNER_PERIOD: Duration = Duration::from_millis(900);
+
 #[derive(IntoElement)]
-pub(crate) struct Waiting(pub(crate) &'static str);
+pub(crate) struct Waiting(Option<SharedString>);
+
+impl Waiting {
+    pub(crate) fn loading() -> Self {
+        Self::from_label(Some("加载中"))
+    }
+
+    pub(crate) fn from_label(label: Option<&'static str>) -> Self {
+        Self(label.map(SharedString::from))
+    }
+
+    pub(crate) fn video(
+        phase: &Phase,
+        waiting_for_first_paint: bool,
+        quality_switch: Option<&SharedString>,
+    ) -> Self {
+        match phase {
+            Phase::Ended | Phase::Failed(_) => Self(None),
+            _ if waiting_for_first_paint => match quality_switch {
+                Some(quality) => Self(Some(format!("切换 {quality}").into())),
+                None => Self::loading(),
+            },
+            Phase::Buffering => Self::from_label(Some("缓冲中")),
+            _ => Self(None),
+        }
+    }
+}
 
 impl gpui_kit::RenderOnce for Waiting {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        struct State {
-            visible: bool,
-            _delay: Task<()>,
+        struct Wait {
+            since: Instant,
+            _wakes: Task<()>,
         }
 
-        let state = window.use_keyed_state("player-wait", cx, |_, cx| State {
-            visible: false,
-            _delay: cx.spawn(async move |state, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(150))
-                    .await;
-                let _ = state.update(cx, |state: &mut State, cx| {
-                    state.visible = true;
-                    cx.notify();
-                });
-            }),
+        let now = cx.background_executor().now();
+        let visible = self.0.and_then(|label| {
+            let state = window.use_keyed_state("player-wait", cx, |_, cx| Wait {
+                since: now,
+                _wakes: cx.spawn(async move |state, cx| {
+                    cx.background_executor().timer(WAIT_DELAY).await;
+                    let _ = state.update(cx, |_, cx| cx.notify());
+                }),
+            });
+            let elapsed = now.saturating_duration_since(state.read(cx).since);
+            (elapsed >= WAIT_DELAY).then_some((label, elapsed))
         });
+        let duration = if visible.is_some() {
+            Duration::ZERO
+        } else {
+            WAIT_SCRIM_EXIT
+        };
+        let scrim = Presence::new("player-wait-scrim", visible.is_some())
+            .transition(Transition::new(duration))
+            .sample(window, cx);
         div()
             .absolute()
             .inset_0()
             .flex()
             .items_center()
             .justify_center()
-            .when(state.read(cx).visible, |waiting| {
-                waiting.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_3()
-                        .py_2()
-                        .rounded(px(6.))
-                        .bg(rgba(color::OVERLAY))
-                        .text_color(rgb(color::INK))
-                        .when(!cx.reduce_motion(), |pill| {
-                            pill.child(gpui_kit::component::spinner::Spinner::new().small().ease(
-                                |turn| {
-                                    turn - 0.32 * (turn * std::f32::consts::TAU).sin()
-                                        / std::f32::consts::TAU
-                                },
-                            ))
-                        })
-                        .child(self.0),
-                )
+            .when(scrim.should_render(), |waiting| {
+                waiting.bg(black().opacity(0.25 * scrim.progress))
             })
+            .children(visible.map(|(label, elapsed)| {
+                let angle = if cx.reduce_motion() {
+                    -TAU / 4.
+                } else {
+                    window.request_animation_frame();
+                    TAU * (elapsed.as_secs_f32() / WAIT_SPINNER_PERIOD.as_secs_f32()).fract()
+                        - TAU / 4.
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(white().opacity(0.12))
+                    .bg(rgba(color::OVERLAY))
+                    .text_color(white())
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                let center = bounds.center();
+                                let radius = px(5.75);
+                                let at = |angle: f32| {
+                                    center + point(radius * angle.cos(), radius * angle.sin())
+                                };
+                                let mut arc = PathBuilder::stroke(px(1.5));
+                                arc.move_to(at(angle));
+                                arc.arc_to(
+                                    point(radius, radius),
+                                    px(0.),
+                                    true,
+                                    true,
+                                    at(angle + 0.75 * TAU),
+                                );
+                                if let Ok(arc) = arc.build() {
+                                    window.paint_path(arc, white());
+                                }
+                            },
+                        )
+                        .size(px(14.))
+                        .flex_none(),
+                    )
+                    .child(label)
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_and_rebuffering_use_distinct_labels() {
+        assert_eq!(
+            Waiting::video(&Phase::Buffering, true, None).0.as_deref(),
+            Some("加载中")
+        );
+        assert_eq!(
+            Waiting::video(&Phase::Buffering, false, None).0.as_deref(),
+            Some("缓冲中")
+        );
+        assert!(Waiting::video(&Phase::Playing, false, None).0.is_none());
+    }
+
+    #[test]
+    fn a_quality_switch_uses_its_target_until_the_first_frame() {
+        let target = SharedString::from("4K");
+        assert_eq!(
+            Waiting::video(&Phase::Buffering, true, Some(&target))
+                .0
+                .as_deref(),
+            Some("切换 4K")
+        );
+        assert_eq!(
+            Waiting::video(&Phase::Buffering, false, Some(&target))
+                .0
+                .as_deref(),
+            Some("缓冲中")
+        );
+        assert!(
+            Waiting::video(&Phase::Ended, true, Some(&target))
+                .0
+                .is_none()
+        );
     }
 }

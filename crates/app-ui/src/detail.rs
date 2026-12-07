@@ -37,7 +37,7 @@ use std::{
 
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, MouseButton,
-    ObjectFit, Pixels, ScrollAnchor, ScrollEvent, ScrollHandle, Size, Subscription,
+    ObjectFit, Pixels, ScrollAnchor, ScrollEvent, ScrollHandle, SharedString, Size, Subscription,
     Task, Window, WindowVisibility,
     base::{SelectableText, TextSelection},
     component::{
@@ -366,6 +366,7 @@ enum Playback {
         progress: Progress,
         checkpoint: Checkpoint,
         initial: media_core::playback::Start,
+        quality_switch: Option<SharedString>,
         _updates: Task<()>,
     },
     Failed {
@@ -975,7 +976,7 @@ impl DetailView {
                 window.focus(&self.focus, cx);
             }
             self.watched.select(item);
-            self.start_player(source, title, start, window, cx);
+            self.start_player(source, title, start, None, window, cx);
             return;
         }
         let Load::Ready(video) = &self.detail else {
@@ -1316,7 +1317,7 @@ impl DetailView {
                         view.watch = watch.map(|decision| decision.tracking);
                         view.watched
                             .select(PlaybackItem::Versioned(WatchedMedia::Part { bvid, cid }));
-                        view.start_player(source, title, start, window, cx);
+                        view.start_player(source, title, start, None, window, cx);
                     }
                     Err(error) => {
                         view.end_startup(StartupStage::PlaybackFailed);
@@ -1355,6 +1356,7 @@ impl DetailView {
         source: Source,
         title: String,
         start: media_core::playback::Start,
+        quality_switch: Option<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1411,6 +1413,7 @@ impl DetailView {
                     progress: Progress::Following,
                     checkpoint,
                     initial: start,
+                    quality_switch,
                     _updates: cx.spawn_in(window, async move |view, cx| {
                         while let Some(update) = updates.next().await {
                             let received = update_in_owner_window(&view, cx, |view, window, cx| {
@@ -2346,7 +2349,7 @@ impl Render for DetailView {
                     player::stage(player_height, true)
                         .id("player-stage")
                         .child(self.player_poster(cover))
-                        .child(player::Waiting("正在加载详情…")),
+                        .child(player::Waiting::loading()),
                 )
                 .child(player::strip(player::VOD_STRIP, false))
                 .into_any_element(),
@@ -2875,11 +2878,7 @@ impl DetailView {
                     (cover.is_some() || self.history_poster.is_some())
                         .then(|| self.player_poster(cover)),
                 )
-                .child(ui::player::Waiting(if self.cached.is_some() {
-                    "正在读取缓存媒体…"
-                } else {
-                    "正在获取播放地址…"
-                }))
+                .child(player::Waiting::loading())
                 .into_any_element(),
             Playback::Active {
                 player,
@@ -2925,13 +2924,14 @@ impl DetailView {
                 player,
                 status,
                 progress,
+                quality_switch,
                 ..
             } => {
-                let overlay = match status.phase {
-                    Phase::Loading => Some("加载视频…"),
-                    Phase::Buffering => Some("正在缓冲…"),
-                    _ => None,
-                };
+                let waiting = player::Waiting::video(
+                    &status.phase,
+                    self.frame.read(cx).waiting_for_first_paint(),
+                    quality_switch.as_ref(),
+                );
                 let (video, picture) = self.positioned_frame(player.as_ref(), status, size, window);
                 let danmaku = self
                     .danmaku_overlay(
@@ -2984,7 +2984,7 @@ impl DetailView {
                     .child(video)
                     .child(self.stage_clicks(cx))
                     .children(danmaku)
-                    .children(overlay.map(ui::player::Waiting))
+                    .child(waiting)
                     .children(self.speed_hold.applied().then(|| {
                         div()
                             .absolute()

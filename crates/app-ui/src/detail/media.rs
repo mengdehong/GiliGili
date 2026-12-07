@@ -18,7 +18,7 @@ use app_core::{
     },
 };
 use gpui_kit::{
-    Context, Div, ElementId, Task, Window,
+    Context, Div, ElementId, SharedString, Task, Window,
     assets::IconName,
     base::{Tab, Tabs},
     component::{
@@ -379,7 +379,12 @@ impl DetailView {
         })
     }
 
-    fn restart_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn restart_selection(
+        &mut self,
+        quality_switch: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(start) = self.selection_start() else {
             return;
         };
@@ -410,7 +415,7 @@ impl DetailView {
         self.cancel_player_input(cx);
         self.frame
             .update(cx, |frame, cx| frame.replace(None, window, cx));
-        self.start_player(source, title, start, window, cx);
+        self.start_player(source, title, start, quality_switch, window, cx);
     }
 
     fn set_streams(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
@@ -420,12 +425,16 @@ impl DetailView {
         if streams.selection == selection {
             return;
         }
+        let previous = &streams.catalog.video[streams.selection.video];
+        let next = &streams.catalog.video[selection.video];
+        let quality_switch = (!self.media.audio_only && next.quality != previous.quality)
+            .then(|| video_label(next.quality, &next.label).into());
         streams.selection = selection;
         self.media.cdn_probe = CdnProbe::default();
         if self.control_menu.active() == Some(ControlPanel::Cdn) {
             self.start_cdn_probe(cx);
         }
-        self.restart_selection(window, cx);
+        self.restart_selection(quality_switch, window, cx);
     }
 
     fn active_streams(&self) -> Option<&SelectedStreams> {
@@ -719,7 +728,7 @@ impl DetailView {
             || matches!(&choice, CdnChoice::Host(host) if self.current_cdn().is_some_and(|current| current != host));
         self.media.cdn = choice;
         if reload {
-            self.restart_selection(window, cx);
+            self.restart_selection(None, window, cx);
         }
         self.close_control_panel();
         self.show_controls(window, cx);
@@ -878,7 +887,7 @@ impl DetailView {
                 if view.is_player_fullscreen(window) && view.media.audio_only {
                     view.toggle_fullscreen(window, cx);
                 }
-                view.restart_selection(window, cx);
+                view.restart_selection(None, window, cx);
                 view.close_control_panel();
                 cx.notify();
             })),

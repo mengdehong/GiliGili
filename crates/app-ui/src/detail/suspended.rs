@@ -24,6 +24,7 @@ impl DetailView {
             media_track,
             status,
             progress: Progress::Following,
+            quality_switch,
             ..
         } = &mut self.playback
         else {
@@ -36,6 +37,7 @@ impl DetailView {
             return false;
         }
         media_track.suspend();
+        *quality_switch = None;
         player.send(Command::Suspend);
         self.media.reset_quality_monitor();
         self.watched.break_continuity();

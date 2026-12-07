@@ -694,7 +694,7 @@ impl LiveView {
                         .0
                     })),
             )
-            .children(waiting.map(player::Waiting))
+            .child(player::Waiting::from_label(waiting))
             .children(status.map(|status| {
                 div()
                     .absolute()

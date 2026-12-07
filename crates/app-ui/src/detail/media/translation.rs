@@ -155,7 +155,7 @@ impl DetailView {
                             }
                             streams.selection = streams.selection_in(&catalog, &streams.profile);
                             streams.catalog = catalog;
-                            view.restart_selection(window, cx);
+                            view.restart_selection(None, window, cx);
                         }
                         Err(error) => {
                             view.media.translation.error =
