@@ -1,14 +1,17 @@
 use app_core::accounts::PlaybackAccount;
 use std::{
     collections::VecDeque,
+    future::{Future, poll_fn},
     num::NonZeroU64,
+    pin::pin,
     sync::Arc,
-    time::{Instant, SystemTime},
+    task::Poll,
+    time::{Duration, Instant, SystemTime},
 };
 
 use app_core::{
     danmaku::Mode,
-    live_events::{LiveDanmaku, LiveEvent, SuperChat},
+    live_events::{Events, LiveDanmaku, LiveEvent, SuperChat},
     live_interaction::Shields,
 };
 use gpui_kit::{
@@ -25,6 +28,7 @@ use crate::{
 use super::LiveView;
 
 const CHAT_ROWS: usize = 300;
+const CHAT_BATCH_INTERVAL: Duration = Duration::from_millis(100);
 
 struct ChatRow {
     id: usize,
@@ -35,6 +39,7 @@ struct ChatRow {
 pub(super) struct Messages {
     room: Option<NonZeroU64>,
     origin: Instant,
+    cleared_at: Option<Instant>,
     cues: Arc<Vec<Cue>>,
     rows: VecDeque<ChatRow>,
     next_id: usize,
@@ -51,6 +56,7 @@ impl Default for Messages {
         Self {
             room: None,
             origin: Instant::now(),
+            cleared_at: None,
             cues: Arc::default(),
             rows: VecDeque::new(),
             next_id: 0,
@@ -67,6 +73,7 @@ impl Default for Messages {
 impl LiveView {
     pub(super) fn clear_chat(&mut self) {
         self.messages.rows.clear();
+        self.messages.cleared_at = Some(Instant::now());
     }
 
     pub(super) fn start_messages(
@@ -91,47 +98,66 @@ impl LiveView {
                 .live_events()
                 .live_events(room, account.uid, account.cookie);
         self.messages.listener = Some(cx.spawn_in(window, async move |view, cx| {
-            while let Ok(event) = events.recv().await {
+            while let Ok(first) = events.recv().await {
+                let batch = collect_message_batch(
+                    &events,
+                    first,
+                    cx.background_executor().timer(CHAT_BATCH_INTERVAL),
+                )
+                .await;
                 let result = view.update_in(cx, |view, _, cx| {
-                    match event {
-                        Ok(LiveEvent::Danmaku(message)) => {
-                            view.messages.error = None;
-                            view.chat.follow_tail();
-                            view.messages.push_chat(
-                                message,
-                                view.prefs.live_display.danmaku,
-                                view.chat.shields(),
-                            );
-                        }
-                        Ok(LiveEvent::SuperChat(chat)) => {
-                            if let Some(current) = view
-                                .messages
-                                .super_chats
-                                .iter_mut()
-                                .find(|current| current.id == chat.id)
-                            {
-                                *current = chat;
-                            } else {
-                                if view.messages.super_chats.len() == 60 {
-                                    view.messages.super_chats.remove(0);
-                                }
-                                view.messages.super_chats.push(chat);
-                            }
-                            view.schedule_chat_expiry(cx);
-                        }
-                        Err(error) => view.messages.error = Some(error.to_string()),
+                    if view.messages.room != Some(room) {
+                        return false;
                     }
-                    cx.notify();
+                    view.apply_message_batch(batch, cx);
+                    true
                 });
-                if result.is_err() {
+                if !matches!(result, Ok(true)) {
                     return;
                 }
             }
-            let _ = view.update(cx, |view, cx| {
-                view.messages.listener.take();
-                cx.notify();
+            let _ = view.update(cx, |view, _| {
+                if view.messages.room == Some(room) {
+                    view.messages.listener.take();
+                }
             });
         }));
+    }
+
+    fn apply_message_batch(&mut self, batch: Vec<(Instant, Events)>, cx: &mut Context<Self>) {
+        let mut following = false;
+        let mut super_chats_changed = false;
+        for (received_at, event) in batch {
+            match event {
+                Ok(LiveEvent::Danmaku(message)) => {
+                    self.messages.error = None;
+                    let show_row = self
+                        .messages
+                        .cleared_at
+                        .is_none_or(|cleared_at| received_at >= cleared_at);
+                    if show_row && !following {
+                        self.chat.follow_tail();
+                        following = true;
+                    }
+                    self.messages.push_chat(
+                        message,
+                        received_at,
+                        self.prefs.live_display.danmaku,
+                        self.chat.shields(),
+                        show_row,
+                    );
+                }
+                Ok(LiveEvent::SuperChat(chat)) => {
+                    self.messages.upsert_super_chat(chat);
+                    super_chats_changed = true;
+                }
+                Err(error) => self.messages.error = Some(error.to_string()),
+            }
+        }
+        if super_chats_changed {
+            self.schedule_chat_expiry(cx);
+        }
+        cx.notify();
     }
 
     fn schedule_chat_expiry(&mut self, cx: &mut Context<Self>) {
@@ -376,14 +402,24 @@ impl Messages {
             .map(|row| (row.id, &row.message))
     }
 
-    fn push_chat(&mut self, message: LiveDanmaku, overlay: bool, shields: Option<&Shields>) {
-        let position = overlay.then(|| self.origin.elapsed().as_secs_f64());
+    fn push_chat(
+        &mut self,
+        message: LiveDanmaku,
+        received_at: Instant,
+        overlay: bool,
+        shields: Option<&Shields>,
+        show_row: bool,
+    ) {
+        let position = overlay.then(|| received_at.duration_since(self.origin).as_secs_f64());
         if let Some(position) = position.filter(|_| !blocked(&message, shields)) {
             let cues = Arc::make_mut(&mut self.cues);
             let keep = cues.partition_point(|cue| cue.position < position - 30.);
             let drop_count = keep.max(cues.len().saturating_sub(255));
             cues.drain(..drop_count);
             cues.push(cue(message.text.clone(), position));
+        }
+        if !show_row {
+            return;
         }
         if self.rows.len() == CHAT_ROWS {
             self.rows.pop_front();
@@ -396,6 +432,46 @@ impl Messages {
             position,
         });
     }
+
+    fn upsert_super_chat(&mut self, chat: SuperChat) {
+        if let Some(current) = self
+            .super_chats
+            .iter_mut()
+            .find(|current| current.id == chat.id)
+        {
+            *current = chat;
+        } else {
+            if self.super_chats.len() == 60 {
+                self.super_chats.remove(0);
+            }
+            self.super_chats.push(chat);
+        }
+    }
+}
+
+async fn collect_message_batch(
+    events: &async_channel::Receiver<Events>,
+    first: Events,
+    deadline: impl Future<Output = ()>,
+) -> Vec<(Instant, Events)> {
+    let mut batch = vec![(Instant::now(), first)];
+    let mut deadline = pin!(deadline);
+    while batch.len() < CHAT_ROWS {
+        let mut receive = pin!(events.recv());
+        let next = poll_fn(|cx| {
+            if deadline.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(None);
+            }
+            receive.as_mut().poll(cx).map(Result::ok)
+        })
+        .await;
+        let Some(event) = next else { break };
+        batch.push((Instant::now(), event));
+    }
+    if batch.len() == CHAT_ROWS && !(events.is_closed() && events.is_empty()) {
+        deadline.await;
+    }
+    batch
 }
 
 fn blocked(message: &LiveDanmaku, shields: Option<&Shields>) -> bool {
@@ -422,5 +498,75 @@ fn cue(text: String, position: f64) -> Cue {
         text,
         advanced: None,
         own: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        future::{pending, ready},
+        task::{Context as TaskContext, Waker},
+    };
+
+    use app_core::RequestError;
+
+    use super::*;
+
+    #[test]
+    fn pending_live_messages_flush_in_order_when_the_channel_closes() {
+        let (sender, events) = async_channel::unbounded();
+        let error = |number: usize| Err(RequestError::Unavailable(number.to_string()));
+        for number in 1..4 {
+            sender.try_send(error(number)).unwrap();
+        }
+        let mut batch = pin!(collect_message_batch(&events, error(0), pending()));
+        let mut cx = TaskContext::from_waker(Waker::noop());
+        assert!(batch.as_mut().poll(&mut cx).is_pending());
+        sender.close();
+        let Poll::Ready(batch) = batch.as_mut().poll(&mut cx) else {
+            panic!("closed channel must flush the pending batch");
+        };
+        assert_eq!(batch.len(), 4);
+        for (number, (_, event)) in batch.into_iter().enumerate() {
+            assert!(
+                matches!(event, Err(RequestError::Unavailable(value)) if value == number.to_string())
+            );
+        }
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn expired_batch_leaves_the_next_message_queued() {
+        let (sender, events) = async_channel::bounded(1);
+        let error = || Err(RequestError::Unavailable("unavailable".into()));
+        sender.try_send(error()).unwrap();
+        let mut deadline = pin!(collect_message_batch(&events, error(), ready(())));
+        let mut cx = TaskContext::from_waker(Waker::noop());
+        let Poll::Ready(batch) = deadline.as_mut().poll(&mut cx) else {
+            panic!("elapsed deadline must flush the batch");
+        };
+        assert_eq!(batch.len(), 1);
+        assert_eq!(events.len(), 1);
+    }
+
+    #[test]
+    fn full_batch_waits_for_its_deadline() {
+        let (sender, events) = async_channel::unbounded();
+        let (wake, deadline) = async_channel::bounded(1);
+        let error = || Err(RequestError::Unavailable("unavailable".into()));
+        for _ in 0..CHAT_ROWS {
+            sender.try_send(error()).unwrap();
+        }
+        let mut batch = pin!(collect_message_batch(&events, error(), async {
+            deadline.recv().await.unwrap()
+        }));
+        let mut cx = TaskContext::from_waker(Waker::noop());
+        assert!(batch.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(events.len(), 1);
+        wake.try_send(()).unwrap();
+        let Poll::Ready(batch) = batch.as_mut().poll(&mut cx) else {
+            panic!("full batch must flush once its deadline elapses");
+        };
+        assert_eq!(batch.len(), CHAT_ROWS);
     }
 }
