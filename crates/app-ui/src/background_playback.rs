@@ -16,6 +16,7 @@ use resize::{INSET, Resize, Size};
 pub(crate) enum Departure {
     Other,
     HomeMiniPlayer,
+    Closing,
 }
 
 impl Departure {
@@ -28,7 +29,9 @@ impl Departure {
     }
 
     pub(crate) fn presentation(self, external: bool, can_embed: bool) -> Option<Presentation> {
-        if external {
+        if self == Self::Closing {
+            None
+        } else if external {
             Some(Presentation::External)
         } else if self == Self::HomeMiniPlayer && can_embed {
             Some(Presentation::Embedded)

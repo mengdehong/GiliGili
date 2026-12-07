@@ -11,6 +11,7 @@ const ALIGNMENT: usize = 64;
 pub struct SoftwareRenderer<'mpv> {
     context: RenderContext<'mpv>,
     layout: Option<([u32; 2], i64, bool)>,
+    redraw: bool,
 }
 
 impl<'mpv> SoftwareRenderer<'mpv> {
@@ -18,7 +19,17 @@ impl<'mpv> SoftwareRenderer<'mpv> {
         Ok(Self {
             context: RenderContext::new(mpv, c"sw", &[])?,
             layout: None,
+            redraw: false,
         })
+    }
+
+    pub(super) fn request_redraw(&mut self) {
+        self.redraw |= self.layout.is_some();
+    }
+
+    pub fn idle(&mut self) -> Result<(), String> {
+        self.redraw |= self.context.discard_frame()?;
+        Ok(())
     }
 
     pub fn frame(
@@ -28,7 +39,10 @@ impl<'mpv> SoftwareRenderer<'mpv> {
         mirrored: bool,
     ) -> Result<Option<BgraImage>, String> {
         let layout = (size, rotation, mirrored);
-        if !self.context.has_frame() && self.layout.is_none_or(|previous| previous == layout) {
+        if !self.context.has_frame()
+            && !self.redraw
+            && self.layout.is_none_or(|previous| previous == layout)
+        {
             return Ok(None);
         }
 
@@ -68,6 +82,7 @@ impl<'mpv> SoftwareRenderer<'mpv> {
         }
         bytes.truncate(row_bytes * size[1] as usize);
         self.layout = Some(layout);
+        self.redraw = false;
         render_image(size, bytes, rotation).map(Some)
     }
 }

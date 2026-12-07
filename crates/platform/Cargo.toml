@@ -43,6 +43,7 @@ tray-icon.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
+dispatch2 = { version = "0.3.1", default-features = false, features = ["alloc", "block2"] }
 objc2-app-kit = { workspace = true, features = [
     "NSAnimation",
     "NSAnimationContext",

@@ -97,6 +97,7 @@ use navigation::{
 use offline_view::CachePage;
 use pgc_browse::PgcBrowse;
 use pgc_reviews::PgcReviews;
+use playback::SuspendedPlayback;
 use preferences::AppearanceMode;
 pub use preferences::Settings;
 use preferences::media::MediaChange;
@@ -522,6 +523,7 @@ impl MainView {
         let account_view_events = cx.observe(&account_view, |_, _, cx| cx.notify());
         let account_events =
             cx.observe_global_in::<account_view::AccountChanges>(window, |view, window, cx| {
+                SuspendedPlayback::release_for_account_change(cx);
                 view.stop_feed_preview(window, cx);
                 view.home_accounts_changed(cx);
                 view.refresh_blacklist_account(window, cx);
@@ -584,6 +586,7 @@ impl MainView {
             });
         let quit = cx.on_app_quit(|view, cx| {
             view.close_gallery(None, cx);
+            SuspendedPlayback::release(cx);
             view.stop_background_playback(None, cx);
             match view.history.current() {
                 Route::Detail { view, .. } => view.update(cx, |view, cx| view.stop(None, cx)),
@@ -1557,7 +1560,18 @@ impl MainView {
                 if let Some(sample) = view.read(cx).cdn_sample() {
                     self.cdn_settings.sample(sample);
                 }
-                view.update(cx, |view, cx| view.deactivate(departure, window, cx))
+                let can_suspend =
+                    departure != Departure::Closing && SuspendedPlayback::can_retain(cx);
+                match view.update(cx, |view, cx| {
+                    view.deactivate(departure, can_suspend, window, cx)
+                }) {
+                    detail::Deactivation::Continued(presentation) => Some(presentation),
+                    detail::Deactivation::Suspended => {
+                        SuspendedPlayback::retain(view, window.window_handle(), cx);
+                        None
+                    }
+                    detail::Deactivation::Stopped => None,
+                }
             }
             Route::Live { view, .. } => {
                 view.update(cx, |view, cx| view.deactivate(departure, window, cx))
@@ -1645,7 +1659,8 @@ impl MainView {
 
     pub(crate) fn prepare_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_feed_preview(window, cx);
-        self.leave_current(window, cx);
+        self.leave_current_for(Departure::Closing, window, cx);
+        SuspendedPlayback::release_for_window(window.window_handle(), cx);
         self.stop_background_playback(Some(window), cx);
     }
 
@@ -1758,6 +1773,9 @@ impl MainView {
             Route::List(page, _) => Departure::to_page(*page, self.settings.media.home_mini_player),
             _ => Departure::Other,
         };
+        if let Route::Detail { view, .. } = target {
+            SuspendedPlayback::returning_to(view, cx);
+        }
         self.leave_current_for(departure, window, cx);
         self.history.travel(direction);
         self.show_current(window, cx);
@@ -2509,6 +2527,7 @@ pub fn run(
             playback_backend: Arc::new(playback_backend),
         });
         media_session::init(settings.media.window_audio, cx);
+        SuspendedPlayback::init(cx);
         cx.set_global(Incognito::from_settings(&settings));
         let offline_root = downloads::cache_path(settings.offline_cache_path.as_ref(), cx);
         ui::theme::reduce_motion(settings.reduce_motion, cx);

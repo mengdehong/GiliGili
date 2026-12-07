@@ -207,11 +207,9 @@ impl Shared {
         }
     }
 
-    fn remove(&self, id: u64) {
+    fn remove(&self, id: u64) -> Option<Active> {
         let mut tracks = self.tracks.lock().unwrap();
-        let Some(index) = tracks.by_focus.iter().position(|track| track.id == id) else {
-            return;
-        };
+        let index = tracks.by_focus.iter().position(|track| track.id == id)?;
         let before = tracks.menu_playback();
         let track = tracks.by_focus.remove(index);
         track.audio.set_muted(true);
@@ -220,6 +218,7 @@ impl Shared {
         if before != tracks.menu_playback() {
             let _ = self.menu_changed.try_send(());
         }
+        Some(track)
     }
 }
 
@@ -333,6 +332,7 @@ fn ensure_backend(window: &Window, cx: &mut App) {
 pub(crate) struct Track {
     id: u64,
     shared: Shared,
+    suspended: Option<Active>,
     _commands: Task<()>,
 }
 
@@ -401,7 +401,20 @@ impl Track {
         Self {
             id,
             shared,
+            suspended: None,
             _commands: commands,
+        }
+    }
+
+    pub(crate) fn suspend(&mut self) {
+        if self.suspended.is_none() {
+            self.suspended = self.shared.remove(self.id);
+        }
+    }
+
+    pub(crate) fn resume(&mut self, window: &Window, cx: &mut App) {
+        if let Some(track) = self.suspended.take() {
+            self.shared.insert(track, window, cx);
         }
     }
 

@@ -148,6 +148,22 @@ impl<'mpv> Renderer<'mpv> {
         Ok(Some(Frame::Pixels(BgraImage::from_bgra(image))))
     }
 
+    pub fn request_redraw(&mut self) {
+        match &mut self.output {
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            Output::Gpu(renderer) => renderer.request_redraw(),
+            Output::Software(renderer) => renderer.request_redraw(),
+        }
+    }
+
+    pub fn idle(&mut self, trim: bool) -> Result<(), String> {
+        match &mut self.output {
+            #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+            Output::Gpu(renderer) => renderer.idle(trim),
+            Output::Software(renderer) => renderer.idle(),
+        }
+    }
+
     pub fn capture(&self, _frame: &SharedFrame) -> Result<BgraImage, String> {
         #[cfg(target_os = "macos")]
         {
@@ -239,6 +255,26 @@ impl<'mpv> RenderContext<'mpv> {
     pub(super) fn has_frame(&self) -> bool {
         let flags = unsafe { sys::mpv_render_context_update(self.context.as_ptr()) };
         flags & u64::from(sys::mpv_render_update_flag_MPV_RENDER_UPDATE_FRAME) != 0
+    }
+
+    pub(super) fn discard_frame(&self) -> Result<bool, String> {
+        if !self.has_frame() {
+            return Ok(false);
+        }
+        let mut skip = 1_i32;
+        let mut block = 0_i32;
+        self.render(&mut [
+            param(
+                sys::mpv_render_param_type_MPV_RENDER_PARAM_SKIP_RENDERING,
+                ptr::from_mut(&mut skip).cast(),
+            ),
+            param(
+                sys::mpv_render_param_type_MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                ptr::from_mut(&mut block).cast(),
+            ),
+            end_param(),
+        ])?;
+        Ok(true)
     }
 
     pub(super) fn render(&self, params: &mut [sys::mpv_render_param]) -> Result<(), String> {

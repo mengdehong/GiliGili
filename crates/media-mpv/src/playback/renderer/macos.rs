@@ -121,6 +121,21 @@ impl<'mpv> CglRenderer<'mpv> {
         self.super_resolution.effective()
     }
 
+    pub(super) fn request_redraw(&mut self) {
+        self.redraw |= self.layout.is_some();
+    }
+
+    pub(super) fn idle(&mut self, trim: bool) -> Result<(), String> {
+        if trim {
+            if let Some(shared) = &mut self.shared {
+                shared.pool = None;
+            }
+            self.framebuffer.trim();
+        }
+        self.redraw |= self.context.discard_frame()?;
+        Ok(())
+    }
+
     pub(super) fn frame(
         &mut self,
         mut size: [u32; 2],
@@ -290,6 +305,18 @@ impl Framebuffer {
             pixels,
             pixel_size: None,
         })
+    }
+
+    fn trim(&mut self) {
+        if self.pixel_size.take().is_some() {
+            unsafe {
+                self.gl
+                    .bind_renderbuffer(glow::RENDERBUFFER, Some(self.pixels));
+                self.gl
+                    .renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, 0, 0);
+                self.gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+            }
+        }
     }
 
     fn render_shared(

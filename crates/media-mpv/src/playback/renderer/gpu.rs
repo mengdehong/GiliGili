@@ -222,6 +222,27 @@ impl<'mpv> GpuRenderer<'mpv> {
         self.super_resolution.effective()
     }
 
+    pub(super) fn request_redraw(&mut self) {
+        self.redraw |= self.layout.is_some();
+    }
+
+    pub(super) fn idle(&mut self, trim: bool) -> Result<(), String> {
+        match &mut self.output {
+            Output::Shared(pool) => pool.slots.retain(Slot::is_leased),
+            Output::Pixels {
+                framebuffer,
+                retired,
+            } => {
+                retired.retain(Slot::is_leased);
+                if trim {
+                    framebuffer.trim();
+                }
+            }
+        }
+        self.redraw |= self.context.discard_frame()?;
+        Ok(())
+    }
+
     pub(super) fn frame(
         &mut self,
         size: [u32; 2],
@@ -390,6 +411,19 @@ impl Framebuffer {
                 color,
                 size: [0, 0],
             })
+        }
+    }
+
+    fn trim(&mut self) {
+        if self.size != [0, 0] {
+            unsafe {
+                self.gl
+                    .bind_renderbuffer(glow::RENDERBUFFER, Some(self.color));
+                self.gl
+                    .renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, 0, 0);
+                self.gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+            }
+            self.size = [0, 0];
         }
     }
 

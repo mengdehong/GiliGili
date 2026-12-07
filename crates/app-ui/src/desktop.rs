@@ -30,6 +30,10 @@ impl platform::desktop::DesktopView for MainView {
         Self::prepare_window_close(self, window, cx);
     }
 
+    fn window_hidden(&mut self, window: &Window, cx: &mut Context<Self>) {
+        crate::playback::SuspendedPlayback::release_for_window(window.window_handle(), cx);
+    }
+
     fn open_target(
         &mut self,
         target: platform::desktop::links::Target,

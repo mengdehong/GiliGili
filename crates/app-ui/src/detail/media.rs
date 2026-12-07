@@ -33,6 +33,7 @@ use media_core::source::LocalMedia;
 
 use crate::{
     CurrentSettings,
+    playback::ResumeScope,
     preferences::media::{CdnChoice, CdnKind, MediaChange, MediaPrefs, StreamPrefs},
     ui::{
         self,
@@ -51,7 +52,11 @@ use super::{DetailSource, DetailView, Load, Playback, Progress, chrome::ControlP
 
 pub(super) enum ResolvedPlayback {
     Local(Box<LocalMedia>),
-    Online(StreamCatalog, StreamPrefs),
+    Online {
+        catalog: StreamCatalog,
+        profile: StreamPrefs,
+        resume_scope: ResumeScope,
+    },
 }
 
 #[derive(Default)]
@@ -69,6 +74,7 @@ struct SelectedStreams {
     catalog: StreamCatalog,
     selection: Selection,
     profile: StreamPrefs,
+    resume_scope: ResumeScope,
     automatic: Option<AutomaticQuality>,
     audio_preference: AudioQualityPreference,
 }
@@ -115,6 +121,12 @@ fn stream_track<E: Styled>(element: E, palette: Palette) -> E {
 }
 
 impl MediaState {
+    pub(super) fn resume_scope_is_current(&self, scope: ResumeScope) -> bool {
+        self.streams
+            .as_ref()
+            .is_none_or(|streams| streams.resume_scope == scope)
+    }
+
     pub(super) fn quality(&self) -> Option<u32> {
         let streams = self.streams.as_ref()?;
         Some(streams.catalog.video[streams.selection.video].quality)
@@ -129,7 +141,11 @@ impl MediaState {
         self.cdn_probe = CdnProbe::default();
         match playback {
             ResolvedPlayback::Local(local) => Source::Local(*local),
-            ResolvedPlayback::Online(catalog, profile) => {
+            ResolvedPlayback::Online {
+                catalog,
+                profile,
+                resume_scope,
+            } => {
                 let automatic = self.streams.as_ref().map_or(
                     profile.video_quality == VideoQualityPreference::Automatic,
                     |streams| streams.automatic.is_some(),
@@ -152,6 +168,7 @@ impl MediaState {
                     catalog,
                     selection,
                     profile,
+                    resume_scope,
                     automatic: automatic.then(AutomaticQuality::default),
                     audio_preference,
                 });
@@ -379,6 +396,13 @@ impl DetailView {
     }
 
     fn restart_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            self.return_playback,
+            Some(super::ReturnPlayback::Suspended(_))
+        ) {
+            self.release_suspended(cx);
+            return;
+        }
         let Some(start) = self.selection_start() else {
             return;
         };

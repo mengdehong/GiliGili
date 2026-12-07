@@ -1,3 +1,5 @@
+mod suspended;
+
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui_kit::{
@@ -8,6 +10,8 @@ use media_core::playback::{
     BgraImage, Frame, PictureFit, Player, SharedFrame, StartupStage, StartupTrace,
 };
 use smallvec::smallvec;
+
+pub(crate) use suspended::{ResumeScope, SuspendedPlayback};
 
 pub(crate) fn update_in_owner_window<T: 'static, R>(
     view: &WeakEntity<T>,

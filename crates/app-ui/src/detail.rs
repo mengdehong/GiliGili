@@ -70,6 +70,7 @@ use crate::{
         self, Command as MediaCommand, MenuAction, MenuControls, MenuItemState, TrackCommand,
     },
     offline_view::cache_cover,
+    playback::ResumeScope,
     preferences::{
         CommentPrefs, InteractionPrefs, Settings, VideoPrefs,
         feed::Filters,
@@ -145,6 +146,17 @@ struct RestartPlayback {
     start: Start,
     selection: Option<PlaybackStart>,
     private: bool,
+}
+
+pub(crate) enum Deactivation {
+    Continued(Presentation),
+    Suspended,
+    Stopped,
+}
+
+enum ReturnPlayback {
+    Suspended(RestartPlayback),
+    Restart(RestartPlayback),
 }
 
 impl PlaybackStart {
@@ -398,7 +410,7 @@ pub struct DetailView {
     episode_queue: EpisodeQueue,
     sidebar_tab: Option<SidebarTab>,
     play_on_load: bool,
-    return_playback: Option<RestartPlayback>,
+    return_playback: Option<ReturnPlayback>,
     playback: Playback,
     watch: Option<watch::Tracking>,
     watched: WatchedPlayback,
@@ -1050,6 +1062,7 @@ impl DetailView {
             self.media.cancel_translation();
         }
         let translation = self.media.selected_translation();
+        let resume_scope = ResumeScope::read(cx);
         let trace = self.startup_trace.or_else(StartupTrace::begin);
         self.startup_trace = trace;
         if !resume_online && !resolve_context {
@@ -1129,7 +1142,11 @@ impl DetailView {
                             })
                             .await?;
                             Ok((
-                                ResolvedPlayback::Online(catalog, profile),
+                                ResolvedPlayback::Online {
+                                    catalog,
+                                    profile,
+                                    resume_scope,
+                                },
                                 request.bvid,
                                 request.cid,
                                 last_part,
@@ -1170,7 +1187,7 @@ impl DetailView {
                         if let Some(selection) = watch_resume {
                             start.position = selection.position.time();
                         }
-                        if let ResolvedPlayback::Online(catalog, _) = &media {
+                        if let ResolvedPlayback::Online { catalog, .. } = &media {
                             if episode.is_some() {
                                 view.set_pgc_segments(catalog.pgc_segments.clone());
                             }
@@ -1315,9 +1332,12 @@ impl DetailView {
                                 view.receive(update, window, cx);
                             });
                             if received.is_err() {
-                                break;
+                                return;
                             }
                         }
+                        let _ = update_in_owner_window(&view, cx, |view, _, cx| {
+                            view.release_suspended(cx);
+                        });
                     }),
                 }
             }
@@ -1420,12 +1440,26 @@ impl DetailView {
             window.focus(&self.focus, cx);
         }
         match self.return_playback.take() {
-            Some(_)
+            Some(ReturnPlayback::Suspended(resume)) => {
+                if let Playback::Active {
+                    player,
+                    media_track,
+                    ..
+                } = &mut self.playback
+                {
+                    self.private_playback |= cx.global::<Incognito>().is_enabled();
+                    media_track.resume(window, cx);
+                    player.send(Command::Resume {
+                        paused: resume.start.paused,
+                    });
+                }
+            }
+            Some(ReturnPlayback::Restart(_))
                 if self.source.video_link().is_some() && matches!(self.detail, Load::Loading) =>
             {
                 self.play_on_load = true;
             }
-            Some(resume) => {
+            Some(ReturnPlayback::Restart(resume)) => {
                 if let Some(selection) = resume.selection
                     && let Load::Ready(video) = &mut self.detail
                 {
@@ -1447,9 +1481,10 @@ impl DetailView {
     pub(crate) fn deactivate(
         &mut self,
         departure: Departure,
+        can_suspend: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Presentation> {
+    ) -> Deactivation {
         let active = matches!(self.playback, Playback::Resolving | Playback::Active { .. });
         let embeddable = match &self.playback {
             Playback::Resolving => true,
@@ -1474,7 +1509,7 @@ impl DetailView {
             if presentation == Presentation::Embedded {
                 self.end_cast(cx);
             }
-            return Some(presentation);
+            return Deactivation::Continued(presentation);
         }
         let selection = match &self.detail {
             Load::Ready(video) => video.start.as_ref().ok().copied(),
@@ -1503,13 +1538,76 @@ impl DetailView {
             Playback::Idle if self.play_on_load => Some(RestartPlayback::default()),
             _ => None,
         };
-        self.return_playback = restart;
+        if can_suspend
+            && let Some(restart) = restart
+            && self.suspend_for_return(restart, window, cx)
+        {
+            return Deactivation::Suspended;
+        }
+        self.return_playback = restart.map(ReturnPlayback::Restart);
         if restart.is_some() {
             self.stop_for_restart(Some(window), cx);
         } else {
             self.stop(Some(window), cx);
         }
-        None
+        Deactivation::Stopped
+    }
+
+    fn suspend_for_return(
+        &mut self,
+        restart: RestartPlayback,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.cached.is_some()
+            || self.media.is_preview()
+            || self.previewing_segment()
+            || !self.media.resume_scope_is_current(ResumeScope::read(cx))
+        {
+            return false;
+        }
+        let Playback::Active {
+            player,
+            media_track,
+            status,
+            progress: Progress::Following,
+            checkpoint,
+            ..
+        } = &mut self.playback
+        else {
+            return false;
+        };
+        if !matches!(status.phase, Phase::Playing | Phase::Paused)
+            || status.confirmed_position.is_none()
+        {
+            return false;
+        }
+        let position = checkpoint.latest;
+        self.media.reset_quality_monitor();
+        self.watched.break_continuity();
+        media_track.suspend();
+        player.send(Command::Suspend);
+        self.return_playback = Some(ReturnPlayback::Suspended(restart));
+        self.detach_player_surface(Some(window), cx);
+        self.frame
+            .update(cx, |frame, cx| frame.clear(Some(window), cx));
+        if let Some(position) = position
+            && let Some(error) = self.save_position(position, cx)
+        {
+            eprintln!("{error}");
+        }
+        if let Some(watch) = &mut self.watch {
+            watch.flush(cx);
+        }
+        true
+    }
+
+    pub(crate) fn release_suspended(&mut self, cx: &mut Context<Self>) {
+        if let Some(ReturnPlayback::Suspended(resume)) = self.return_playback {
+            crate::playback::SuspendedPlayback::forget(cx.entity_id(), cx);
+            self.return_playback = Some(ReturnPlayback::Restart(resume));
+            self.stop_for_restart(None, cx);
+        }
     }
 
     fn detach_player_surface(&mut self, window: Option<&Window>, cx: &mut Context<Self>) {
@@ -1638,6 +1736,15 @@ impl DetailView {
     }
 
     fn receive(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.return_playback, Some(ReturnPlayback::Suspended(_))) {
+            if update
+                .status
+                .is_some_and(|status| matches!(status.phase, Phase::Ended | Phase::Failed(_)))
+            {
+                self.release_suspended(cx);
+            }
+            return;
+        }
         let previewing = self.previewing_segment();
         let trial = self.media.is_preview();
         let retry = update

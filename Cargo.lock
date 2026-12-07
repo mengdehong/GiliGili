@@ -5683,6 +5683,7 @@ dependencies = [
  "async-channel",
  "block2 0.6.2",
  "dirs",
+ "dispatch2",
  "futures-util",
  "gio-unix",
  "gpui-kit",

@@ -131,6 +131,20 @@ impl<'mpv> D3d11Renderer<'mpv> {
         self.super_resolution.effective()
     }
 
+    pub(super) fn request_redraw(&mut self) {
+        self.redraw |= self.layout.is_some();
+    }
+
+    pub(super) fn idle(&mut self, trim: bool) -> Result<(), String> {
+        match &mut self.output {
+            Output::Shared(shared) => shared.slots.retain(|slot| Arc::strong_count(slot) > 1),
+            Output::Pixels(pixels) if trim => *pixels = None,
+            Output::Pixels(_) => {}
+        }
+        self.redraw |= self.render.discard_frame()?;
+        Ok(())
+    }
+
     pub(super) fn frame(
         &mut self,
         size: [u32; 2],

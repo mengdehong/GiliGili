@@ -64,12 +64,16 @@ impl PlayerMute {
 #[derive(Default)]
 struct PlaybackPause {
     paused: bool,
+    suspended: bool,
     waiting_for_audio: bool,
 }
 
 impl PlaybackPause {
     fn apply(&self, mpv: &Mpv) -> libmpv2::Result<()> {
-        mpv.set_property("pause", self.paused || self.waiting_for_audio)
+        mpv.set_property(
+            "pause",
+            self.paused || self.suspended || self.waiting_for_audio,
+        )
     }
 
     fn set_startup_hold(&mut self, mpv: &Mpv, held: bool) -> libmpv2::Result<()> {
@@ -78,6 +82,43 @@ impl PlaybackPause {
             self.apply(mpv)?;
         }
         Ok(())
+    }
+}
+
+#[derive(Default)]
+struct CacheReadAhead {
+    cache_seconds: Option<f64>,
+    demuxer_seconds: Option<f64>,
+    limited: bool,
+}
+
+impl CacheReadAhead {
+    fn update(&mut self, mpv: &Mpv, limited: bool) {
+        if self.limited == limited {
+            return;
+        }
+        self.limited = limited;
+        Self::set_limit(mpv, "options/cache-secs", &mut self.cache_seconds, limited);
+        Self::set_limit(
+            mpv,
+            "options/demuxer-readahead-secs",
+            &mut self.demuxer_seconds,
+            limited,
+        );
+    }
+
+    fn set_limit(mpv: &Mpv, property: &str, previous: &mut Option<f64>, limited: bool) {
+        if limited {
+            if let Ok(value) = mpv.get_property(property)
+                && mpv.set_property(property, 0.0).is_ok()
+            {
+                *previous = Some(value);
+            }
+        } else if let Some(value) = previous.take()
+            && let Err(error) = mpv.set_property(property, value)
+        {
+            eprintln!("无法恢复播放缓冲设置（{property}：{error}）");
+        }
     }
 }
 
@@ -352,6 +393,7 @@ fn run(
                 trace.mark(StartupStage::CandidateStarted);
             }
             reporter.begin_attempt();
+            let mut cache = CacheReadAhead::default();
             let result = play_url(
                 &mpv,
                 &mut renderer,
@@ -365,8 +407,10 @@ fn run(
                 &mut stream,
                 &mut mute,
                 &mut pause,
+                &mut cache,
                 &mut startup_trace,
             );
+            cache.update(&mpv, false);
             if result.is_err()
                 && let Some(trace) = startup_trace
             {
@@ -375,7 +419,8 @@ fn run(
             match result {
                 Ok(()) => return Ok(()),
                 Err(PlayFailure::Render(error))
-                    if renderer.as_ref().is_some_and(Renderer::has_gpu_output) =>
+                    if !pause.suspended
+                        && renderer.as_ref().is_some_and(Renderer::has_gpu_output) =>
                 {
                     position = stream.reopen().or_else(|| playback_position(&mpv));
                     mpv.command("stop", &[])
@@ -402,6 +447,9 @@ fn run(
                             StreamError::MissingAudio.to_string()
                         }
                     };
+                    if pause.suspended {
+                        break 'candidates;
+                    }
                     match stream.retry() {
                         Retry::Stop => break 'candidates,
                         Retry::NextUrl => {
@@ -495,6 +543,7 @@ fn play_url(
     stream: &mut StreamState,
     mute: &mut PlayerMute,
     pause: &mut PlaybackPause,
+    cache: &mut CacheReadAhead,
     startup_trace: &mut Option<StartupTrace>,
 ) -> Result<(), PlayFailure> {
     let stream_error = |error| format!("无法播放媒体流（{error}）。");
@@ -535,8 +584,15 @@ fn play_url(
     let mut rotation = 0;
     let mut info = None;
     let mut measurements = Measurements::new(online);
+
+    let mut renderer_idle = false;
     while !reporter.is_closed() {
-        match commands.recv_timeout(FRAME_INTERVAL) {
+        let poll_interval = if pause.suspended && stream.ready() {
+            STATUS_INTERVAL
+        } else {
+            FRAME_INTERVAL
+        };
+        match commands.recv_timeout(poll_interval) {
             Ok(command) => {
                 match command {
                     Command::Resize(size) => {
@@ -546,6 +602,11 @@ fn play_url(
                     Command::SetMirror(mirrored) => {
                         geometry.mirrored = mirrored;
                         continue;
+                    }
+                    Command::Resume { .. } => {
+                        if let Some(renderer) = renderer {
+                            renderer.request_redraw();
+                        }
                     }
                     Command::CaptureFrame { frame, reply } => {
                         let result = renderer
@@ -579,7 +640,11 @@ fn play_url(
                 }
                 if matches!(
                     command,
-                    Command::TogglePause | Command::SetPaused(_) | Command::SetSpeed(_)
+                    Command::TogglePause
+                        | Command::SetPaused(_)
+                        | Command::Suspend
+                        | Command::Resume { .. }
+                        | Command::SetSpeed(_)
                 ) {
                     next_status = Instant::now();
                 }
@@ -636,13 +701,24 @@ fn play_url(
                 .get_property::<i64>("video-out-params/rotate")
                 .unwrap_or_default();
         }
+        let idle = pause.suspended && stream.ready();
+        cache.update(mpv, idle);
         let mut frame = if let Some(renderer) = renderer {
-            renderer
-                .frame(display_size, rotation, geometry.viewport, geometry.mirrored)
-                .map_err(PlayFailure::Render)?
+            if idle {
+                if !renderer_idle {
+                    reporter.discard_frame();
+                }
+                renderer.idle(!renderer_idle).map_err(PlayFailure::Render)?;
+                None
+            } else {
+                renderer
+                    .frame(display_size, rotation, geometry.viewport, geometry.mirrored)
+                    .map_err(PlayFailure::Render)?
+            }
         } else {
             None
         };
+        renderer_idle = idle;
         if stream.waiting_for_playback() && frame.is_some() {
             if pending_frame.is_none()
                 && let Some(trace) = *startup_trace
@@ -759,7 +835,7 @@ fn play_url(
         } else {
             None
         };
-        let frame = frame.filter(|_| stream.ready());
+        let frame = frame.filter(|_| stream.ready() && !pause.suspended);
         if let Some(trace) = trace_to_release {
             trace.mark(if frame.is_some() {
                 StartupStage::FirstFrameReleased
@@ -837,6 +913,15 @@ fn control(
             pause.paused = paused;
             pause.apply(mpv)
         }
+        Command::Suspend => {
+            pause.suspended = true;
+            pause.apply(mpv)
+        }
+        Command::Resume { paused } => {
+            pause.suspended = false;
+            pause.paused = paused;
+            pause.apply(mpv)
+        }
         Command::SetSpeed(speed) => mpv.set_property("speed", speed),
         Command::SetVolume(volume) => mpv.set_property("volume", f64::from(volume)),
         Command::SetSegmentMute(muted) => {
@@ -854,6 +939,130 @@ fn control(
             mpv.command("seek", &["0", "absolute+exact"])?;
             pause.paused = false;
             pause.apply(mpv)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    use media_core::playback::{Buffer, HardwareDecode, OutputOptions, Start, Update};
+
+    use super::*;
+
+    #[test]
+    fn suspended_read_ahead_restores_the_configured_options() {
+        let mpv = initialize_mpv(|init| {
+            init.set_option("cache-secs", 37.0)?;
+            init.set_option("demuxer-readahead-secs", 2.0)
+        })
+        .unwrap();
+        let current = || {
+            (
+                mpv.get_property::<f64>("options/cache-secs").unwrap(),
+                mpv.get_property::<f64>("options/demuxer-readahead-secs")
+                    .unwrap(),
+            )
+        };
+        let mut cache = CacheReadAhead::default();
+        cache.update(&mpv, true);
+        assert_eq!(current(), (0.0, 0.0));
+        cache.update(&mpv, false);
+        assert_eq!(current(), (37.0, 2.0));
+    }
+
+    #[test]
+    fn paused_resume_delivers_a_frame_after_suspension() {
+        let mut video = tempfile::Builder::new().suffix(".y4m").tempfile().unwrap();
+        video
+            .write_all(b"YUV4MPEG2 W16 H16 F10:1 Ip A1:1 C420jpeg\n")
+            .unwrap();
+        for _ in 0..80 {
+            video.write_all(b"FRAME\n").unwrap();
+            video.write_all(&[128; 384]).unwrap();
+        }
+        let backend = MpvBackend::default();
+        let (player, mut updates) = backend
+            .start(
+                Source::File(video.path().to_owned()),
+                String::new(),
+                Options {
+                    start: Start {
+                        position: None,
+                        paused: true,
+                    },
+                    mode: Mode::Video,
+                    video: Default::default(),
+                    output: OutputOptions {
+                        hardware: HardwareDecode::Off,
+                        super_resolution: Default::default(),
+                        sync: VideoSync::Audio,
+                        buffer: Buffer::VOD,
+                        volume: Default::default(),
+                    },
+                    #[cfg(target_os = "macos")]
+                    target: Some(media_core::playback::Target::CoreVideo),
+                    #[cfg(not(target_os = "macos"))]
+                    target: None,
+                    startup_trace: None,
+                },
+                "GiliGili test",
+            )
+            .unwrap();
+        let update = next_update_matching(&mut updates, |update| update.frame.is_some());
+        let status = update.status.unwrap();
+        assert!(status.phase == Phase::Paused);
+        drop(update.frame);
+
+        player.send(Command::Suspend);
+        player.send(Command::SetVolume(12));
+        let hidden = next_update_matching(&mut updates, |update| {
+            update
+                .status
+                .as_ref()
+                .is_some_and(|status| status.volume == Some(12))
+        });
+        assert!(hidden.frame.is_none());
+
+        player.send(Command::Resume { paused: true });
+        let visible = next_update_matching(&mut updates, |update| update.frame.is_some());
+        assert!(
+            visible
+                .status
+                .is_none_or(|status| status.phase == Phase::Paused)
+        );
+        drop(player);
+        backend.wait_for_stopped_players();
+    }
+
+    fn next_update_matching(updates: &mut Updates, matches: impl Fn(&Update) -> bool) -> Update {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let mut update = pin!(updates.next());
+            loop {
+                assert!(Instant::now() < deadline, "timed out waiting for playback");
+                if let Poll::Ready(update) = update
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                {
+                    let update = update.expect("playback closed");
+                    if let Some(Phase::Failed(error)) =
+                        update.status.as_ref().map(|status| &status.phase)
+                    {
+                        panic!("playback failed: {error}");
+                    }
+                    if matches(&update) {
+                        return update;
+                    }
+                    break;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
         }
     }
 }
