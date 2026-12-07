@@ -1446,7 +1446,7 @@ fn account_menu(
                 )),
             )
             .child(
-                action("manage-accounts", IconName::Settings, "管理账号与用途…").on_click(
+                action("manage-accounts", IconName::Settings, "管理账号与用途").on_click(
                     cx.listener(|state, _, window, cx| {
                         state.dismiss(window, cx);
                         window.dispatch_action(

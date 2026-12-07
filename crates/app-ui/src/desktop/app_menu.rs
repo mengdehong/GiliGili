@@ -157,7 +157,7 @@ fn menus(state: &Snapshot) -> [Menu; 8] {
             MenuItem::action("匿名推荐与搜索", ShellAction::RecommendAnonymous)
                 .checked(state.account.guest == Some(true))
                 .disabled(state.account.guest.is_none()),
-            MenuItem::action("管理账号…", OpenSettings::Section(Section::Accounts)),
+            MenuItem::action("管理账号", OpenSettings::Section(Section::Accounts)),
         ]),
     );
     let appearance = MenuItem::submenu(Menu::new("外观").items(
@@ -195,7 +195,7 @@ fn menus(state: &Snapshot) -> [Menu; 8] {
     [
         Menu::new(APP_NAME).items([
             MenuItem::os_action("关于 GiliGili", NoAction, OsAction::About),
-            MenuItem::action("检查更新…", Command::CheckUpdates),
+            MenuItem::action("检查更新", Command::CheckUpdates),
             sep(),
             MenuItem::action("设置…", OpenSettings::Page),
             account,
