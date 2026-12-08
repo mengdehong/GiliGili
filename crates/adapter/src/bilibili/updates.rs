@@ -1,9 +1,13 @@
 use std::{
-    io::{Read, Write},
-    time::Duration,
+    fs::File,
+    io::{self, Read, Seek, Write},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
 };
 
 use app_core::updates::{DownloadProgress, Package, PackageKind, Release, Updates};
+use reqwest::{StatusCode, blocking::Response, header};
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -11,12 +15,16 @@ use url::Url;
 
 use super::{
     Api,
-    network::{HttpError, ResponseRead, public_url},
+    network::{HttpError, ResponseRead, Transport, public_url},
 };
 
 const REPOSITORY: &str = "mengdehong/GiliGili";
+const MIRROR_ORIGIN: &str = "https://giligili.wenmou.top";
 const RELEASE_LIMIT: u64 = 1024 * 1024;
 const PACKAGE_LIMIT: u64 = 1024 * 1024 * 1024;
+const PROBE_SIZE: u64 = 256 * 1024;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Deserialize)]
 struct ReleaseResponse {
@@ -82,8 +90,11 @@ impl Asset {
                 u8::from_str_radix(digest.get(index * 2..index * 2 + 2).unwrap_or_default(), 16)
                     .map_err(|_| "安装包的 SHA-256 校验值无效。")?;
         }
+        let mirror_url = Url::parse(&format!("{MIRROR_ORIGIN}/releases/{tag}/{}", self.name))
+            .map_err(|_| "镜像下载地址无效。")?;
         Ok(Package {
             url,
+            mirror_url: Some(mirror_url),
             size: self.size,
             sha256,
         })
@@ -117,46 +128,176 @@ impl Updates for Api {
     fn download_update(
         &self,
         package: &Package,
-        output: &mut dyn Write,
+        output: &mut File,
         progress: &mut dyn FnMut(DownloadProgress),
     ) -> Result<(), String> {
-        let response = self
-            .transport
-            .get(package.url.clone())
-            .no_redirect()
-            .call()
-            .map_err(|error| error.to_string())?;
-        let response = if response.status().is_redirection() {
-            let url = response
-                .headers()
-                .get("Location")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| Url::parse(value).ok())
-                .filter(|url| {
-                    public_url(url)
-                        && url.host_str() == Some("release-assets.githubusercontent.com")
-                })
-                .ok_or("安装包下载地址无效。")?;
-            self.transport
+        let mut sources = [
+            Some(Source::GitHub(package.url.clone())),
+            package.mirror_url.clone().map(Source::Cloudflare),
+        ];
+        if let [Some(github), Some(mirror)] = &sources
+            && mirror_is_faster(&self.transport, github, mirror, package.size)
+        {
+            sources.swap(0, 1);
+        }
+        download_from_sources(
+            sources.iter().flatten(),
+            package,
+            output,
+            progress,
+            |source| {
+                let response = source.request(&self.transport, None, DOWNLOAD_TIMEOUT)?;
+                if response.status() != StatusCode::OK {
+                    return Err(HttpError::StatusCode(response.status().as_u16()).to_string());
+                }
+                if response
+                    .content_length()
+                    .is_some_and(|size| size != package.size)
+                {
+                    return Err("安装包大小与发布信息不符。".into());
+                }
+                Ok(response)
+            },
+        )
+    }
+}
+
+#[derive(Clone)]
+enum Source {
+    GitHub(Url),
+    Cloudflare(Url),
+}
+
+impl Source {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::GitHub(_) => "GitHub",
+            Self::Cloudflare(_) => "Cloudflare R2",
+        }
+    }
+
+    fn request(
+        &self,
+        transport: &Transport,
+        range: Option<&str>,
+        timeout: Duration,
+    ) -> Result<Response, String> {
+        let request = |url: Url, timeout: Option<Duration>| {
+            let mut request = transport
                 .get(url)
                 .no_redirect()
-                .timeout(Duration::from_secs(15 * 60))
-                .call()
-                .map_err(|error| error.to_string())?
-        } else {
-            response
+                .no_retry()
+                .header(header::ACCEPT_ENCODING, "identity");
+            if let Some(timeout) = timeout {
+                request = request.timeout(timeout);
+            }
+            if let Some(range) = range {
+                request = request.header(header::RANGE, range);
+            }
+            request.call().map_err(|error| error.to_string())
         };
-        if response.status() != reqwest::StatusCode::OK {
-            return Err(HttpError::StatusCode(response.status().as_u16()).to_string());
+        let start = Instant::now();
+        let response = match self {
+            Self::GitHub(url) => request(url.clone(), range.map(|_| timeout)),
+            Self::Cloudflare(url) => request(url.clone(), Some(timeout)),
+        }?;
+        if !matches!(self, Self::GitHub(_)) || !response.status().is_redirection() {
+            return Ok(response);
         }
-        if response
-            .content_length()
-            .is_some_and(|size| size != package.size)
-        {
-            return Err("安装包大小与发布信息不符。".into());
+        let url = response
+            .headers()
+            .get(header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| Url::parse(value).ok())
+            .filter(|url| {
+                public_url(url) && url.host_str() == Some("release-assets.githubusercontent.com")
+            })
+            .ok_or("安装包下载地址无效。")?;
+        let remaining = timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return Err(HttpError::Timeout.to_string());
         }
-        copy_verified(response, package, output, progress)
+        request(url, Some(remaining))
     }
+}
+
+fn mirror_is_faster(transport: &Transport, github: &Source, mirror: &Source, size: u64) -> bool {
+    let (tx, rx) = mpsc::channel();
+    for source in [github, mirror] {
+        let source = source.clone();
+        let transport = transport.clone();
+        let tx = tx.clone();
+        let _ = thread::Builder::new().spawn(move || {
+            let end = size.min(PROBE_SIZE) - 1;
+            let range = format!("bytes=0-{end}");
+            if let Ok(response) = source.request(&transport, Some(&range), PROBE_TIMEOUT)
+                && complete_sample(response, size, end)
+            {
+                let _ = tx.send(source);
+            }
+        });
+    }
+    drop(tx);
+    matches!(rx.recv_timeout(PROBE_TIMEOUT), Ok(Source::Cloudflare(_)))
+}
+
+fn complete_sample(response: Response, size: u64, end: u64) -> bool {
+    let sample_size = end + 1;
+    let limit = match response.status() {
+        StatusCode::PARTIAL_CONTENT => {
+            let range = format!("bytes 0-{end}/{size}");
+            if response
+                .headers()
+                .get(header::CONTENT_RANGE)
+                .map(|value| value.as_bytes())
+                != Some(range.as_bytes())
+                || response
+                    .content_length()
+                    .is_some_and(|length| length != sample_size)
+            {
+                return false;
+            }
+            sample_size + 1
+        }
+        StatusCode::OK if response.content_length() == Some(size) => sample_size,
+        _ => return false,
+    };
+    matches!(io::copy(&mut response.take(limit), &mut io::sink()), Ok(size) if size == sample_size)
+}
+
+fn download_from_sources<'a, R: Read>(
+    sources: impl IntoIterator<Item = &'a Source>,
+    package: &Package,
+    output: &mut File,
+    progress: &mut dyn FnMut(DownloadProgress),
+    mut open: impl FnMut(&Source) -> Result<R, String>,
+) -> Result<(), String> {
+    let mut failures = Vec::new();
+    for source in sources {
+        output
+            .set_len(0)
+            .and_then(|()| output.rewind())
+            .map_err(|error| format!("无法重置安装包。{error}"))?;
+        if !failures.is_empty() {
+            progress(DownloadProgress::Restarting);
+        }
+        let result = open(source)
+            .map_err(DownloadError::Source)
+            .and_then(|input| copy_verified(input, package, output, progress));
+        match result {
+            Ok(()) => return Ok(()),
+            Err(DownloadError::Write(error)) => return Err(format!("无法写入安装包。{error}")),
+            Err(DownloadError::Source(error)) => {
+                failures.push(format!("{}：{error}", source.name()))
+            }
+        }
+    }
+    Err(failures.join(" "))
+}
+
+enum DownloadError {
+    Source(String),
+    Write(io::Error),
 }
 
 fn copy_verified(
@@ -164,7 +305,7 @@ fn copy_verified(
     package: &Package,
     output: &mut dyn Write,
     progress: &mut dyn FnMut(DownloadProgress),
-) -> Result<(), String> {
+) -> Result<(), DownloadError> {
     let mut input = input.take(package.size + 1);
     let mut hash = Sha256::new();
     let mut bytes = 0;
@@ -172,28 +313,26 @@ fn copy_verified(
     loop {
         let count = input
             .read(&mut buffer)
-            .map_err(|error| HttpError::from(error).to_string())?;
+            .map_err(|error| DownloadError::Source(HttpError::from(error).to_string()))?;
         if count == 0 {
             break;
         }
         bytes += count as u64;
         if bytes > package.size {
-            return Err("安装包大小与发布信息不符。".into());
+            return Err(DownloadError::Source("安装包大小与发布信息不符。".into()));
         }
         let chunk = &buffer[..count];
-        output
-            .write_all(chunk)
-            .map_err(|error| format!("无法写入安装包。{error}"))?;
+        output.write_all(chunk).map_err(DownloadError::Write)?;
         hash.update(chunk);
         progress(DownloadProgress::Downloading { received: bytes });
     }
     if bytes != package.size {
-        return Err("安装包大小与发布信息不符。".into());
+        return Err(DownloadError::Source("安装包大小与发布信息不符。".into()));
     }
     progress(DownloadProgress::Verifying);
     let digest: [u8; 32] = hash.finalize().into();
     if digest != package.sha256 {
-        return Err("安装包 SHA-256 校验失败。".into());
+        return Err(DownloadError::Source("安装包 SHA-256 校验失败。".into()));
     }
     Ok(())
 }
@@ -219,9 +358,102 @@ mod tests {
     }
 
     #[test]
+    fn mirror_url_preserves_the_release_tag_and_asset_name() {
+        let tag = "v1.2.3+build.4";
+        let name = PackageKind::Dmg.asset_name();
+        let release = ReleaseResponse {
+            tag_name: tag.into(),
+            assets: vec![Asset {
+                name: name.into(),
+                state: "uploaded".into(),
+                size: 5,
+                digest: Some(format!("sha256:{:x}", Sha256::digest(b"hello"))),
+                browser_download_url: format!(
+                    "https://github.com/{REPOSITORY}/releases/download/{tag}/{name}"
+                ),
+            }],
+        }
+        .into_release(Some(PackageKind::Dmg))
+        .unwrap();
+        let package = release.package.unwrap();
+        assert_eq!(
+            package.mirror_url.unwrap().as_str(),
+            "https://giligili.wenmou.top/releases/v1.2.3+build.4/giligili-macos-arm64.dmg"
+        );
+    }
+
+    #[test]
+    fn probes_require_a_complete_sample_of_the_expected_asset_size() {
+        for (status, range, body, valid) in [
+            (206, "bytes 0-2/5", "hel", true),
+            (206, "bytes 0-2/6", "hel", false),
+            (206, "bytes 0-2/5", "he", false),
+            (206, "bytes 0-2/5", "hell", false),
+            (200, "", "hello", true),
+            (200, "", "hell", false),
+        ] {
+            let response = http::Response::builder()
+                .status(status)
+                .header(header::CONTENT_RANGE, range)
+                .body(body)
+                .unwrap();
+            assert_eq!(complete_sample(response.into(), 5, 2), valid);
+        }
+    }
+
+    #[test]
+    fn a_corrupt_download_is_restarted_with_the_other_source() {
+        let github = Url::parse("https://github.com/package").unwrap();
+        let mirror = Url::parse("https://giligili.wenmou.top/releases/package").unwrap();
+        let package = Package {
+            url: github.clone(),
+            mirror_url: Some(mirror.clone()),
+            size: 5,
+            sha256: Sha256::digest(b"hello").into(),
+        };
+        let sources = [Source::Cloudflare(mirror), Source::GitHub(github)];
+        let staging_path = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let mut output = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&staging_path)
+            .unwrap();
+        let mut progress = Vec::new();
+        let result = download_from_sources(
+            &sources,
+            &package,
+            &mut output,
+            &mut |event| progress.push(event),
+            |source| {
+                Ok(match source {
+                    Source::Cloudflare(_) => b"err01".as_slice(),
+                    Source::GitHub(_) => b"hello".as_slice(),
+                })
+            },
+        );
+        drop(output);
+        let staged = std::fs::read(&staging_path).unwrap();
+        std::fs::remove_file(staging_path).unwrap();
+        assert!(result.is_ok());
+        assert_eq!(staged, b"hello");
+        assert_eq!(
+            progress,
+            [
+                DownloadProgress::Downloading { received: 5 },
+                DownloadProgress::Verifying,
+                DownloadProgress::Restarting,
+                DownloadProgress::Downloading { received: 5 },
+                DownloadProgress::Verifying,
+            ]
+        );
+    }
+
+    #[test]
     fn reports_bytes_then_verification_and_rejects_a_wrong_digest() {
         let package = Package {
             url: Url::parse("https://example.com/package").unwrap(),
+            mirror_url: None,
             size: 5,
             sha256: Sha256::digest(b"hello").into(),
         };

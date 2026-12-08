@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::fs::File;
 
 use semver::Version;
 use url::Url;
@@ -22,6 +22,7 @@ impl PackageKind {
 
 pub struct Package {
     pub url: Url,
+    pub mirror_url: Option<Url>,
     pub size: u64,
     pub sha256: [u8; 32],
 }
@@ -41,6 +42,7 @@ pub enum Check {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DownloadProgress {
     Downloading { received: u64 },
+    Restarting,
     Verifying,
 }
 
@@ -49,7 +51,7 @@ pub trait Updates {
     fn download_update(
         &self,
         package: &Package,
-        output: &mut dyn Write,
+        output: &mut File,
         progress: &mut dyn FnMut(DownloadProgress),
     ) -> Result<(), String>;
 }
@@ -93,7 +95,7 @@ mod tests {
         fn download_update(
             &self,
             _: &Package,
-            _: &mut dyn Write,
+            _: &mut File,
             _: &mut dyn FnMut(DownloadProgress),
         ) -> Result<(), String> {
             unreachable!()

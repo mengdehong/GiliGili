@@ -82,6 +82,7 @@ enum State {
 }
 
 enum Transfer {
+    SelectingSource,
     Downloading { received: u64, rate: f64 },
     Verifying,
 }
@@ -187,6 +188,10 @@ impl Card {
                 transfer,
                 ..
             } => match transfer {
+                Transfer::SelectingSource => Self {
+                    bar: Some(Bar::Busy),
+                    ..Self::new(format!("正在为 v{version} 选择下载线路"))
+                },
                 Transfer::Downloading { received, rate } => {
                     let percent = 100. * *received as f64 / *total as f64;
                     Self {
@@ -433,6 +438,14 @@ fn download_update(cx: &mut App) {
                                 last_received = received;
                                 Transfer::Downloading { received, rate }
                             }
+                            DownloadProgress::Restarting => {
+                                last_sample = Instant::now();
+                                last_received = 0;
+                                Transfer::Downloading {
+                                    received: 0,
+                                    rate: 0.,
+                                }
+                            }
                             DownloadProgress::Verifying => Transfer::Verifying,
                         };
                         let _ = tx.force_send(transfer);
@@ -466,10 +479,7 @@ fn download_update(cx: &mut App) {
     cx.set_global(AppUpdate(State::Transferring {
         version,
         total,
-        transfer: Transfer::Downloading {
-            received: 0,
-            rate: 0.,
-        },
+        transfer: Transfer::SelectingSource,
         _task: task,
     }));
 }
