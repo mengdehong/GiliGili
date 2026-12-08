@@ -350,7 +350,6 @@ fn run(
         init.set_property("force-window", "no")?;
         init.set_property("osc", "no")?;
         init.set_property("osd-level", 0_i64)?;
-        #[cfg(target_os = "macos")]
         for name in [
             "load-scripts",
             "load-stats-overlay",
@@ -392,9 +391,12 @@ fn run(
         #[cfg(target_os = "macos")]
         if !audio_only {
             init.set_option("video-timing-offset", VIDEO_RENDER_LEAD.as_secs_f64())?;
+        }
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if !audio_only {
             init.set_option(
                 "gpu-dumb-mode",
-                renderer::macos_render_mode(output.super_resolution),
+                renderer::gpu_dumb_mode(output.super_resolution),
             )?;
         }
         let size = format!("{}MiB", output.buffer.mib);

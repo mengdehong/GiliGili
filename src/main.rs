@@ -5,10 +5,6 @@ use std::sync::Arc;
 use app_core::Application;
 use storage::{backup::WebDav, cache::MemoryCache, offline::LocalFiles};
 
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-#[global_allocator]
-static ALLOCATOR: memory_allocator::MiMalloc = memory_allocator::MiMalloc;
-
 fn main() {
     #[cfg(target_os = "linux")]
     memory_allocator::initialize_linux();

@@ -14,6 +14,5 @@ rustix = { workspace = true, features = ["thread"] }
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
 libc = "0.2"
 
-[target.'cfg(not(all(target_os = "linux", target_env = "gnu")))'.dependencies]
-libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["extended"] }
-mimalloc = { version = "0.1.52", default-features = false }
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Memory", "Win32_System_SystemServices"] }

@@ -1,6 +1,3 @@
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-pub use mimalloc::MiMalloc;
-
 #[cfg(target_os = "linux")]
 pub fn initialize_linux() {
     use std::io::Write as _;
@@ -26,11 +23,6 @@ pub fn initialize_linux() {
 }
 
 pub fn collect() {
-    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-    unsafe {
-        libmimalloc_sys::mi_collect(true)
-    };
-
     #[cfg(target_os = "macos")]
     unsafe {
         unsafe extern "C" {
@@ -42,30 +34,26 @@ pub fn collect() {
     unsafe {
         libc::malloc_trim(0);
     }
-}
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::System::{
+            Memory::{HeapOptimizeResources, HeapSetInformation},
+            SystemServices::{
+                HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, HEAP_OPTIMIZE_RESOURCES_INFORMATION,
+            },
+        };
 
-#[cfg(all(test, not(all(target_os = "linux", target_env = "gnu"))))]
-mod tests {
-    use std::alloc::{GlobalAlloc, Layout, System, handle_alloc_error};
-
-    use super::{MiMalloc, collect};
-
-    #[test]
-    fn native_and_rust_allocations_use_separate_heaps() {
-        let layout = Layout::new::<u64>();
+        let info = HEAP_OPTIMIZE_RESOURCES_INFORMATION {
+            Version: HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION,
+            Flags: 0,
+        };
         unsafe {
-            let rust = MiMalloc.alloc(layout);
-            let native = System.alloc(layout);
-            if rust.is_null() || native.is_null() {
-                handle_alloc_error(layout);
-            }
-            collect();
-            let rust_is_mimalloc = libmimalloc_sys::mi_is_in_heap_region(rust.cast());
-            let native_is_mimalloc = libmimalloc_sys::mi_is_in_heap_region(native.cast());
-            MiMalloc.dealloc(rust, layout);
-            System.dealloc(native, layout);
-            assert!(rust_is_mimalloc);
-            assert!(!native_is_mimalloc);
+            HeapSetInformation(
+                std::ptr::null_mut(),
+                HeapOptimizeResources,
+                std::ptr::from_ref(&info).cast(),
+                std::mem::size_of_val(&info),
+            );
         }
     }
 }
