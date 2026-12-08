@@ -29,7 +29,7 @@ use gpui_kit::{
     px, rgb,
 };
 
-use super::{Destination, Page, PrimaryNavigationPosition, Route, SidebarSlot};
+use super::{Destination, HomeTab, Page, PrimaryNavigationPosition, Route, SidebarSlot};
 use crate::{
     Back, Forward, MainView, NavigatePrimary, Search,
     account_view::{self, AccountChanges, AccountView},
@@ -67,6 +67,13 @@ const SIDEBAR_VERTICAL_INSET: f32 = 12.;
 const SIDEBAR_BUTTON_INSET: f32 = 10.;
 const SIDEBAR_DRAG_THRESHOLD: f64 = 2.;
 const SIDEBAR_SNAP_DURATION: Duration = Duration::from_millis(120);
+
+fn scroll_reselected_home_tab(route: &Route, tab: HomeTab, click_count: usize) -> bool {
+    let Route::List(Page::Home(active), state) = route else {
+        return false;
+    };
+    ui::browse::scroll_reselected_tab(*active == tab, click_count, || state.reset_scroll())
+}
 
 fn titlebar_insets(window: &Window, cx: &App) -> (f32, f32) {
     if cfg!(target_os = "macos") {
@@ -705,8 +712,17 @@ impl MainView {
                     ToolbarTab::new(
                         item.label(),
                         item == *tab,
-                        cx.listener(move |view, _, window, cx| {
-                            view.open_page(Page::Home(item), window, cx);
+                        cx.listener(move |view, event: &ClickEvent, window, cx| {
+                            if scroll_reselected_home_tab(
+                                view.history.current(),
+                                item,
+                                event.click_count(),
+                            ) {
+                                cx.stop_propagation();
+                                cx.notify();
+                            } else {
+                                view.open_page(Page::Home(item), window, cx);
+                            }
                         }),
                     )
                 })
@@ -1479,4 +1495,27 @@ fn bottom_marker(scale: f32, palette: Palette) -> Div {
         .ml(px(-12. * scale))
         .w(px(24. * scale))
         .h(px(2. * scale))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{PageContent, PageState};
+    use gpui_kit::ScrollHandle;
+
+    #[test]
+    fn only_double_clicking_the_current_home_tab_resets_its_scroll() {
+        for (index, active) in HomeTab::ALL.into_iter().enumerate() {
+            let scroll = ScrollHandle::new();
+            let below_top = point(px(0.), px(-400.));
+            scroll.set_offset(below_top);
+            let route = PageState::list(Page::Home(active), scroll.clone(), PageContent::Plain);
+            let other = HomeTab::ALL[(index + 1) % HomeTab::ALL.len()];
+            assert!(!scroll_reselected_home_tab(&route, active, 1));
+            assert!(!scroll_reselected_home_tab(&route, other, 2));
+            assert_eq!(scroll.offset(), below_top);
+            assert!(scroll_reselected_home_tab(&route, active, 2));
+            assert_eq!(scroll.offset(), Default::default());
+        }
+    }
 }

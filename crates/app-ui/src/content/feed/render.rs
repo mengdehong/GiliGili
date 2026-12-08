@@ -275,9 +275,11 @@ impl MainView {
                 active == page,
                 palette,
             )
-            .on_click(cx.listener(move |view, _, window, cx| {
-                view.open_subpage(Subpage::Browse(BrowseSubpage::Popular(page)), window, cx);
-            }))
+            .on_click(Self::select_browse_tab(
+                self.feed_page(),
+                BrowseSubpage::Popular(page),
+                cx,
+            ))
         });
         let tabs = sub_tab_row()
             .gap(px(CONTROL_GAP * scale))

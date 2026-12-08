@@ -371,7 +371,19 @@ impl SearchView {
                     category == self.category,
                     self.palette,
                 )
-                .on_click(cx.listener(move |view, _, _, cx| view.select_category(category, cx)))
+                .on_click(cx.listener(
+                    move |view, event: &gpui_kit::ClickEvent, _, cx| {
+                        if ui::browse::scroll_reselected_tab(
+                            view.category == category,
+                            event.click_count(),
+                            || view.scroll_to_top(cx),
+                        ) {
+                            cx.stop_propagation();
+                        } else {
+                            view.select_category(category, cx);
+                        }
+                    },
+                ))
             }),
             self.palette,
             SubTabAlignment::Start,

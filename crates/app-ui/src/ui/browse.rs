@@ -21,6 +21,19 @@ const ROW_HEIGHT: Rems = rems(32. / 14.);
 pub(crate) const CONTROL_HEIGHT: Rems = rems(2.);
 const SCROLL_ARROW_WIDTH: Rems = rems(1.25);
 
+pub(crate) fn scroll_reselected_tab(
+    selected: bool,
+    click_count: usize,
+    scroll: impl FnOnce(),
+) -> bool {
+    if selected && click_count == 2 {
+        scroll();
+        true
+    } else {
+        false
+    }
+}
+
 pub(crate) fn near_scroll_end(scroll: &ScrollHandle) -> bool {
     let height = scroll.bounds().size.height;
     height > px(0.) && scroll.max_offset().y + scroll.offset().y <= height

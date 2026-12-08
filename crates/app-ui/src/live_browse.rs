@@ -35,10 +35,7 @@ use crate::{
     },
     detail::VideoIdentity,
     live_view::room_from_url,
-    navigation::{
-        Subpage,
-        chrome::ToolbarTab,
-    },
+    navigation::chrome::ToolbarTab,
     settings_view::{OpenSettings, Section},
     shortcuts::GridCommand,
     ui::{
@@ -361,9 +358,7 @@ impl MainView {
             ToolbarTab::new(
                 label,
                 tab == active,
-                Self::live_click(page, cx, move |view, _, window, cx| {
-                    view.open_subpage(Subpage::Browse(BrowseSubpage::Live(tab)), window, cx);
-                }),
+                Self::select_browse_tab(page, BrowseSubpage::Live(tab), cx),
             )
         })
         .collect()

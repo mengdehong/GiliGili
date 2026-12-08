@@ -266,18 +266,41 @@ impl DynamicsView {
         if self.signed_in().is_none() || self.composer.is_some() || self.panel.is_some() {
             return Vec::new();
         }
-        let followed = feed.picker || matches!(feed.active.listing.source, Source::Followed(_));
+        let followed = feed.followed_tab_selected();
         let feed_tab = |target, label| {
             let entity = entity.downgrade();
-            ToolbarTab::new(label, !followed && target == feed.tab, move |_, _, cx| {
-                let _ = entity.update(cx, |_, cx| cx.emit(DynamicsEvent::SelectFeed(target)));
-            })
+            ToolbarTab::new(
+                label,
+                !followed && target == feed.tab,
+                move |event, _, cx| {
+                    let _ = entity.update(cx, |view, cx| {
+                        let Body::Feed(feed) = &view.body else { return };
+                        if feed.scroll_reselected_feed(target, event.click_count()) {
+                            cx.stop_propagation();
+                            cx.notify();
+                        } else {
+                            cx.emit(DynamicsEvent::SelectFeed(target));
+                        }
+                    });
+                },
+            )
         };
         let followed_entity = entity.downgrade();
         vec![
             feed_tab(FeedTab::All, "全部"),
-            ToolbarTab::new("关注UP", followed, move |_, _, cx| {
-                let _ = followed_entity.update(cx, |view, cx| view.toggle_followed(cx));
+            ToolbarTab::new("关注UP", followed, move |event, _, cx| {
+                let _ = followed_entity.update(cx, |view, cx| {
+                    if event.click_count() == 2 {
+                        let Body::Feed(feed) = &mut view.body else {
+                            return;
+                        };
+                        feed.reselect_followed_after_toggle();
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else {
+                        view.toggle_followed(cx);
+                    }
+                });
             }),
             feed_tab(FeedTab::Video, "投稿"),
             feed_tab(FeedTab::Pgc, "番剧"),

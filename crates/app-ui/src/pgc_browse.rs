@@ -574,7 +574,7 @@ impl MainView {
                 ToolbarTab::new(
                     label,
                     mode == active,
-                    self.select_pgc_tab(BrowseSubpage::Anime(mode), cx),
+                    Self::select_browse_tab(self.pgc_page(), BrowseSubpage::Anime(mode), cx),
                 )
             })
             .collect()
@@ -763,7 +763,7 @@ impl MainView {
         };
         let tabs = tabs.into_iter().enumerate().map(|(index, (tab, label))| {
             let control = sub_tab((id, index), label, None, tab == active, palette)
-                .on_click(self.select_pgc_tab(tab, cx));
+                .on_click(Self::select_browse_tab(self.pgc_page(), tab, cx));
             if matches!(
                 tab,
                 BrowseSubpage::Anime(Mode::Cards(CardList::Index))

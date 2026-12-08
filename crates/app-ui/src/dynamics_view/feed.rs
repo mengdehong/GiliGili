@@ -38,6 +38,33 @@ impl Feed {
         }
     }
 
+    pub(super) fn followed_tab_selected(&self) -> bool {
+        self.picker || matches!(self.active.listing.source, Source::Followed(_))
+    }
+
+    pub(super) fn scroll_reselected_feed(&self, tab: FeedTab, click_count: usize) -> bool {
+        crate::ui::browse::scroll_reselected_tab(
+            !self.followed_tab_selected() && tab == self.tab,
+            click_count,
+            || {
+                self.active
+                    .listing
+                    .viewport
+                    .state
+                    .scroll_to(Default::default());
+            },
+        )
+    }
+
+    pub(super) fn reselect_followed_after_toggle(&mut self) {
+        self.picker = !matches!(self.active.listing.source, Source::Followed(_)) || !self.picker;
+        self.active
+            .listing
+            .viewport
+            .state
+            .scroll_to(Default::default());
+    }
+
     pub(super) fn set_owner(&mut self, owner: Option<NonZeroU64>) {
         if self.owner != owner {
             *self = Self::new(self.tab, owner);
@@ -453,6 +480,53 @@ mod tests {
 
     use super::super::{FeedRows, PREPARED_POST_LIMIT};
     use super::*;
+
+    #[test]
+    fn reselecting_dynamic_tabs_scrolls_without_replacing_the_feed_or_picker() {
+        let offset = ListOffset {
+            item_ix: 1,
+            offset_in_item: px(36.),
+        };
+        for tab in [FeedTab::All, FeedTab::Video, FeedTab::Pgc] {
+            let mut feed = Feed::new(tab, None);
+            let other = if tab == FeedTab::All {
+                FeedTab::Video
+            } else {
+                FeedTab::All
+            };
+            feed.active
+                .replace(page(10, "cursor"), Instant::now(), false);
+            feed.active.listing.viewport.state.scroll_to(offset);
+            assert!(!feed.scroll_reselected_feed(tab, 1));
+            assert!(!feed.scroll_reselected_feed(other, 2));
+            assert_eq!(
+                feed.active.listing.viewport.state.logical_scroll_top(),
+                offset
+            );
+            assert!(feed.scroll_reselected_feed(tab, 2));
+            assert_eq!(
+                feed.active.listing.viewport.state.logical_scroll_top(),
+                Default::default()
+            );
+            assert_eq!(feed.active.listing.posts.next.as_deref(), Some("cursor"));
+        }
+        for following_author in [false, true] {
+            for was_open in [false, true] {
+                let mut feed = Feed::new(FeedTab::All, None);
+                if following_author {
+                    feed.select(Source::Followed(NonZeroU64::MIN), None);
+                }
+                feed.picker = !was_open;
+                feed.active.listing.viewport.state.scroll_to(offset);
+                feed.reselect_followed_after_toggle();
+                assert_eq!(feed.picker, !following_author || was_open);
+                assert_eq!(
+                    feed.active.listing.viewport.state.logical_scroll_top(),
+                    Default::default()
+                );
+            }
+        }
+    }
 
     fn post(id: u64) -> Post {
         Post {
