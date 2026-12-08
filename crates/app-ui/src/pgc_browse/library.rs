@@ -468,6 +468,7 @@ impl MainView {
 
     pub(super) fn follow_contents(
         &self,
+        count: usize,
         grid: CardGrid,
         palette: Palette,
         window: &Window,
@@ -475,10 +476,7 @@ impl MainView {
     ) -> Div {
         let kind = self.pgc_library.kind;
         let list = self.pgc_library.list(kind);
-        let has_items = !self
-            .pgc_library
-            .visible(self.settings.pgc_follow_filter)
-            .is_empty();
+        let has_items = count != 0;
         let message = if let Some(error) = &list.error {
             Some(
                 ui::notice(palette, "追番加载失败", Some(&error.to_string())).child(
@@ -526,7 +524,7 @@ impl MainView {
                     }),
             )
             .when(has_items, |body| {
-                body.child(self.pgc_grid(BrowseKind::Anime, grid, palette, window, cx))
+                body.child(self.pgc_grid(BrowseKind::Anime, count, grid, palette, window, cx))
             })
             .children(message)
     }

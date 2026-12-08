@@ -1,4 +1,4 @@
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, ops::Range, rc::Rc};
 
 use gpui_kit::{App, Bounds, FocusHandle, Pixels, ScrollHandle, Window, point, px};
 
@@ -110,6 +110,12 @@ impl<K: Clone + Eq> GridSelection<K> {
         {
             self.active = Some(key.clone());
         }
+    }
+
+    pub(crate) fn retain_visible_focus(&mut self, visible: Range<usize>, window: &Window) {
+        retain_focus(&mut self.card_focus, &self.keys[visible], |handle| {
+            handle.is_focused(window)
+        });
     }
 
     pub(crate) fn card_focus(&mut self, key: &K, cx: &App) -> FocusHandle {
@@ -251,10 +257,42 @@ impl<K: Clone + Eq> GridSelection<K> {
     }
 }
 
+fn retain_focus<K: Eq, F>(handles: &mut Vec<(K, F)>, visible: &[K], focused: impl Fn(&F) -> bool) {
+    handles.retain(|(key, handle)| visible.contains(key) || focused(handle));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui_kit::size;
+
+    #[test]
+    fn long_scroll_releases_old_focus_handles_but_keeps_keyboard_focus_and_overlap() {
+        let handles: Vec<_> = (0..16).map(|key| (key, Rc::new(key))).collect();
+        let focused = Rc::downgrade(&handles[0].1);
+        let departed = Rc::downgrade(&handles[1].1);
+        let overlap = Rc::downgrade(&handles[8].1);
+        let mut handles = handles;
+        let keys: Vec<_> = (0..4096).collect();
+        for start in (8..=keys.len() - 16).step_by(8) {
+            let visible = &keys[start..start + 16];
+            retain_focus(&mut handles, visible, |handle| **handle == 0);
+            if start == 8 {
+                assert!(departed.upgrade().is_none());
+                assert!(overlap.upgrade().is_some());
+            }
+            for &key in visible {
+                if !handles.iter().any(|(existing, _)| *existing == key) {
+                    handles.push((key, Rc::new(key)));
+                }
+            }
+            assert_eq!(handles.len(), visible.len() + 1);
+            assert!(focused.upgrade().is_some());
+        }
+        retain_focus(&mut handles, &[], |_| false);
+        assert!(focused.upgrade().is_none());
+        assert!(handles.is_empty());
+    }
 
     #[test]
     fn dropping_a_prefix_keeps_the_visible_row_and_offsets_the_removed_marker() {

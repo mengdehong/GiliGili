@@ -259,6 +259,11 @@ impl VisibleRows<'_> {
         self.rows.is_empty()
     }
 
+    pub(crate) fn card_range(&self) -> Range<usize> {
+        let columns = usize::from(self.grid.columns);
+        self.rows.start * columns..(self.rows.end * columns).min(self.count)
+    }
+
     fn origin(&self, row: usize) -> Point<Pixels> {
         self.bounds.origin + point(px(0.), self.layout[row].offset)
     }

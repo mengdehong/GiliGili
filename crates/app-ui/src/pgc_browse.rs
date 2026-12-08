@@ -251,6 +251,44 @@ struct PgcCardStyle {
     layout: BrowseCardLayout,
 }
 
+enum PgcRows<'a> {
+    Cards(&'a [PgcCard]),
+    Scheduled(&'a [PgcCard], &'a PgcLibrary),
+    Following(Vec<&'a FollowedSeason>),
+}
+
+impl<'a> PgcRows<'a> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Cards(cards) | Self::Scheduled(cards, _) => cards.len(),
+            Self::Following(items) => items.len(),
+        }
+    }
+
+    fn targets(&self) -> impl Iterator<Item = SeasonLink> {
+        (0..self.len()).map(|index| match self {
+            Self::Cards(cards) | Self::Scheduled(cards, _) => cards[index].target,
+            Self::Following(items) => items[index].card.target,
+        })
+    }
+
+    fn preview(&self, index: usize) -> PgcCardPreview<'a> {
+        match self {
+            Self::Cards(cards) => PgcCardPreview::Standard(&cards[index]),
+            Self::Scheduled(cards, library) => {
+                let card = &cards[index];
+                PgcCardPreview::Scheduled(
+                    card,
+                    card.season_id.is_some_and(|id| library.follows_anime(id)),
+                )
+            }
+            Self::Following(items) => {
+                PgcCardPreview::Following(items[index], FollowCardPresentation::Full)
+            }
+        }
+    }
+}
+
 enum PgcCardPreview<'a> {
     Standard(&'a PgcCard),
     Following(&'a FollowedSeason, FollowCardPresentation),
@@ -686,8 +724,8 @@ impl MainView {
                 let target = keyboard.navigate(command);
                 let Some(target) = target.filter(|target| {
                     self.pgc_rows(kind, &state)
-                        .iter()
-                        .any(|row| row.card().target == *target)
+                        .targets()
+                        .any(|key| key == *target)
                 }) else {
                     return false;
                 };
@@ -735,11 +773,11 @@ impl MainView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let state = self.pgc_page().pgc().borrow();
-        state.keyboard.borrow_mut().layout(
-            self.pgc_rows(kind, &state)
-                .iter()
-                .map(|row| row.card().target),
-        );
+        let row_count = {
+            let rows = self.pgc_rows(kind, &state);
+            state.keyboard.borrow_mut().layout(rows.targets());
+            rows.len()
+        };
         let (id, tab_width, active, tabs): (_, _, _, Vec<_>) = match kind {
             BrowseKind::Anime => (
                 "anime-tabs",
@@ -791,9 +829,10 @@ impl MainView {
                 ),
                 status => (None, self.pgc_index_notice(kind, status, palette, cx)),
             },
-            Mode::Cards(CardList::Follows) if kind == BrowseKind::Anime => {
-                (None, self.follow_contents(grid, palette, window, cx))
-            }
+            Mode::Cards(CardList::Follows) if kind == BrowseKind::Anime => (
+                None,
+                self.follow_contents(row_count, grid, palette, window, cx),
+            ),
             Mode::Cards(CardList::Recommendations) if kind == BrowseKind::Anime => (
                 None,
                 div()
@@ -932,7 +971,7 @@ impl MainView {
             .flex_col()
             .gap_3()
             .when(!empty, |section| {
-                section.child(self.pgc_grid(kind, grid, palette, window, cx))
+                section.child(self.pgc_grid(kind, state.cards.len(), grid, palette, window, cx))
             })
             .children(footer);
         let Some(next) = state.status.available() else {
@@ -1125,9 +1164,14 @@ impl MainView {
             return (None, notice);
         };
         let contents = match state.selected_day() {
-            Some(day) if !day.cards.is_empty() => {
-                self.pgc_grid(BrowseKind::Anime, grid, palette, window, cx)
-            }
+            Some(day) if !day.cards.is_empty() => self.pgc_grid(
+                BrowseKind::Anime,
+                day.cards.len(),
+                grid,
+                palette,
+                window,
+                cx,
+            ),
             Some(_) => ui::notice(palette, "当天暂无更新", None),
             None => ui::notice(palette, "暂无更新日期", None),
         };
@@ -1180,6 +1224,7 @@ impl MainView {
     fn pgc_grid(
         &self,
         kind: BrowseKind,
+        count: usize,
         grid: CardGrid,
         palette: Palette,
         window: &Window,
@@ -1198,7 +1243,6 @@ impl MainView {
             scale,
             window,
         );
-        let count = self.pgc_rows(kind, &state).len();
         let visit = Rc::downgrade(page);
         let view = cx.weak_entity();
         div().w_full().child(
@@ -1207,26 +1251,27 @@ impl MainView {
                 style.layout.height(),
                 scale,
                 window,
-                move |rows, _, cx| {
-                    if rows.is_empty() {
-                        return Vec::new();
-                    }
+                move |rows, window, cx| {
                     view.update(cx, |view, cx| {
                         let Some(page) = view.active_page(&visit) else {
                             return Vec::new();
                         };
                         let state = page.pgc().borrow();
-                        let cards = view.pgc_rows(kind, &state);
                         let mut keyboard = state.keyboard.borrow_mut();
+                        keyboard.retain_visible_focus(rows.card_range(), window);
+                        if rows.is_empty() {
+                            return Vec::new();
+                        }
+                        let cards = view.pgc_rows(kind, &state);
                         rows.render(|index| {
-                            let row = &cards[index];
+                            let row = cards.preview(index);
                             let card = row.card();
                             let selected = keyboard.active() == Some(&card.target);
                             let tile = div()
                                 .id(("pgc-card-menu", index))
                                 .relative()
                                 .child(
-                                    Self::pgc_card(&page, index, row, style, palette, cx)
+                                    Self::pgc_card(&page, index, &row, style, palette, cx)
                                         .track_focus(&keyboard.card_focus(&card.target, cx)),
                                 )
                                 .when(selected, |card| card.child(selection_outline(palette)));
@@ -1313,30 +1358,14 @@ impl MainView {
         )
     }
 
-    fn pgc_rows<'a>(&'a self, kind: BrowseKind, state: &'a PgcBrowse) -> Vec<PgcCardPreview<'a>> {
+    fn pgc_rows<'a>(&'a self, kind: BrowseKind, state: &'a PgcBrowse) -> PgcRows<'a> {
         if kind == BrowseKind::Anime && state.mode == Mode::Cards(CardList::Follows) {
-            return self
-                .pgc_library
-                .visible(self.settings.pgc_follow_filter)
-                .into_iter()
-                .map(|item| PgcCardPreview::Following(item, FollowCardPresentation::Full))
-                .collect();
+            PgcRows::Following(self.pgc_library.visible(self.settings.pgc_follow_filter))
+        } else if state.mode == Mode::Schedule {
+            PgcRows::Scheduled(state.active_cards(), &self.pgc_library)
+        } else {
+            PgcRows::Cards(state.active_cards())
         }
-        state
-            .active_cards()
-            .iter()
-            .map(|card| {
-                if state.mode == Mode::Schedule {
-                    PgcCardPreview::Scheduled(
-                        card,
-                        card.season_id
-                            .is_some_and(|id| self.pgc_library.follows_anime(id)),
-                    )
-                } else {
-                    PgcCardPreview::Standard(card)
-                }
-            })
-            .collect()
     }
 
     fn pgc_card(
@@ -1479,6 +1508,37 @@ impl MainView {
 #[cfg(test)]
 mod tests {
     use super::{BrowseKind, compact_pgc_details};
+
+    #[test]
+    fn poster_targets_and_previews_preserve_season_and_episode_identity() {
+        use super::{PgcCard, PgcCardPreview, PgcLibrary, PgcRows, SeasonLink};
+        use std::num::NonZeroU64;
+        let id = NonZeroU64::MIN;
+        let targets = [
+            SeasonLink::Episode(id),
+            SeasonLink::Season(id),
+            SeasonLink::Episode(id),
+        ];
+        let cards = targets.map(|target| PgcCard {
+            target,
+            season_id: Some(id),
+            title: String::new(),
+            cover: None,
+            badge: None,
+            details: Vec::new(),
+        });
+        let library = PgcLibrary::default();
+        for rows in [PgcRows::Cards(&cards), PgcRows::Scheduled(&cards, &library)] {
+            assert!(rows.targets().eq(targets));
+            for i in [2, 0, 1] {
+                assert!(std::ptr::eq(rows.preview(i).card(), &cards[i]));
+            }
+        }
+        assert!(matches!(
+            PgcRows::Scheduled(&cards, &library).preview(0),
+            PgcCardPreview::Scheduled(_, false)
+        ));
+    }
 
     #[test]
     fn anime_details_keep_dates_and_episode_information() {

@@ -9,7 +9,7 @@ use gpui_kit::{App, AppContext, Asset, Entity, EntityId, Global, RenderImage, Wi
 use super::{CoverImage, CoverSource, CoverVariant};
 use crate::{
     comments::pictures::{ThumbnailAsset, ThumbnailSource},
-    navigation::VisitKey,
+    navigation::{Destination, HomeTab, Page, Route, VisitKey},
 };
 
 const INACTIVE_BYTES: usize = 10 * 1024 * 1024;
@@ -55,6 +55,19 @@ struct WindowClaims {
 pub(crate) enum ImageClaimScope {
     Visit,
     Frame,
+}
+
+impl ImageClaimScope {
+    pub(crate) fn for_route(route: &Route) -> Self {
+        match route {
+            Route::Dynamics { .. }
+            | Route::List(
+                Page::Section(Destination::Live | Destination::Anime) | Page::Home(HomeTab::Film),
+                _,
+            ) => Self::Frame,
+            _ => Self::Visit,
+        }
+    }
 }
 
 enum ClaimChange {
@@ -450,6 +463,43 @@ mod tests {
         ));
         assert!(!first.images.contains(&key));
         assert!(second.images.contains(&key));
+    }
+
+    #[test]
+    fn scrolling_browse_routes_reclaim_old_covers_and_can_revisit_them() {
+        use crate::{PageContent, PageState};
+        use gpui_kit::ScrollHandle;
+
+        for page in [
+            Page::Section(Destination::Live),
+            Page::Section(Destination::Anime),
+            Page::Home(HomeTab::Film),
+        ] {
+            let route = PageState::list(page, ScrollHandle::new(), PageContent::Plain);
+            let scope = ImageClaimScope::for_route(&route);
+            let mut claims = WindowClaims::default();
+            let keys: Vec<_> = (0..4096)
+                .map(|i| ImageKey::Cover(CoverVariant::Thumbnail.source(&format!("cover-{i}"))))
+                .collect();
+            for start in (0..=keys.len() - 16).step_by(8).chain([0]) {
+                claims.begin_frame(1, scope);
+                claims
+                    .images
+                    .extend(keys[start..start + 16].iter().cloned());
+                assert_eq!(claims.images.len(), 16);
+                assert!(claims.images.contains(&keys[start]));
+            }
+            assert!(!claims.images.contains(keys.last().unwrap()));
+        }
+        let home = PageState::list(
+            Page::Home(HomeTab::Recommend),
+            ScrollHandle::new(),
+            PageContent::Plain,
+        );
+        assert!(matches!(
+            ImageClaimScope::for_route(&home),
+            ImageClaimScope::Visit
+        ));
     }
 
     #[test]

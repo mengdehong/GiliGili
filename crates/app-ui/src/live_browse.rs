@@ -679,10 +679,7 @@ impl MainView {
                         layout.height(),
                         scale,
                         window,
-                        move |rows, _, cx| {
-                            if rows.is_empty() {
-                                return Vec::new();
-                            }
+                        move |rows, window, cx| {
                             view.update(cx, |view, cx| {
                                 let Some(page) = view.active_page(&visit) else {
                                     return Vec::new();
@@ -694,6 +691,7 @@ impl MainView {
                                     Preview::Cover
                                 };
                                 let mut keyboard = state.list.keyboard.borrow_mut();
+                                keyboard.retain_visible_focus(rows.card_range(), window);
                                 rows.render(|index| {
                                     let room = &state.list.rooms[index];
                                     div()

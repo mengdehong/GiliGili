@@ -2287,11 +2287,7 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let image_scope = if matches!(self.history.current(), Route::Dynamics { .. }) {
-            ui::ImageClaimScope::Frame
-        } else {
-            ui::ImageClaimScope::Visit
-        };
+        let image_scope = ui::ImageClaimScope::for_route(self.history.current());
         ui::begin_image_cache_frame(window, self.history.current_visit_id(), image_scope, cx);
         let feed_cover_frame = match self.history.current() {
             Route::List(Page::Home(_), _) => ui::FeedCoverFrame::Home,
