@@ -40,7 +40,7 @@ run=$(
         '
 )
 IFS=$'\t' read -r run_id run_attempt <<< "$run"
-printf 'Using build run %s, attempt %s, for %s\n' "$run_id" "$run_attempt" "$commit"
+printf 'Using build run %s, attempt %s, for %s\n' "$run_id" "$run_attempt" "$commit" >&2
 
 artifacts=$(
     gh api --method GET --paginate --slurp "repos/$repo/actions/runs/$run_id/artifacts" -f per_page=100 \
@@ -79,3 +79,4 @@ gh api --method GET "repos/$repo/actions/runs/$run_id" \
     || fail "Build run $run_id is no longer successful at attempt $run_attempt"
 
 mv -T -- "$staging" "$destination"
+printf '%s:%s\n' "$run_id" "$run_attempt"

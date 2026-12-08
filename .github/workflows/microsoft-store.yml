@@ -13,6 +13,9 @@ on:
       source_build_run_id:
         description: Successful Release builds run ID on main (required for submit-store)
         type: string
+      source_build_run_attempt:
+        description: Expected attempt number of the source build
+        type: string
 
 permissions:
   actions: read
@@ -39,6 +42,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           STORE_OPERATION: ${{ inputs.operation }}
           STORE_SOURCE_BUILD_RUN_ID: ${{ inputs.source_build_run_id }}
+          STORE_SOURCE_BUILD_RUN_ATTEMPT: ${{ inputs.source_build_run_attempt }}
           AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
           AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
           AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}

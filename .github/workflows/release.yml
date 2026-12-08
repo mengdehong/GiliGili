@@ -243,6 +243,8 @@ jobs:
     permissions:
       actions: read
       contents: write
+    outputs:
+      build_run: ${{ steps.stage.outputs.build_run }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -258,6 +260,7 @@ jobs:
           fi
 
       - name: Stage verified packages
+        id: stage
         shell: bash
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -265,7 +268,8 @@ jobs:
         run: |
           commit=$(git rev-parse HEAD)
           packages=$RUNNER_TEMP/giligili-release
-          bash scripts/release/download.sh "$GITHUB_REPOSITORY" release.yml "$DEFAULT_BRANCH" "$commit" "$packages"
+          build_run=$(bash scripts/release/download.sh "$GITHUB_REPOSITORY" release.yml "$DEFAULT_BRANCH" "$commit" "$packages")
+          printf 'build_run=%s\n' "$build_run" >> "$GITHUB_OUTPUT"
 
       - name: Upload verified AUR recipes
         if: ${{ !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
@@ -303,6 +307,29 @@ jobs:
           verify_tag
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$draft_id" \
             -F draft=false --jq .html_url
+
+  submit_store:
+    name: Dispatch Microsoft Store submission
+    needs: publish
+    if: ${{ !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Submit the verified build to Microsoft Store
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ needs.publish.outputs.build_run }}
+        run: |
+          if [[ ! $BUILD_RUN =~ ^([1-9][0-9]*):([1-9][0-9]*)$ ]]; then
+            printf 'Missing or invalid verified release build run and attempt.\n' >&2
+            exit 1
+          fi
+          gh workflow run microsoft-store.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            --raw-field operation=submit-store \
+            --raw-field "source_build_run_id=${BASH_REMATCH[1]}" \
+            --raw-field "source_build_run_attempt=${BASH_REMATCH[2]}"
 
   publish_aur:
     name: Publish AUR packages

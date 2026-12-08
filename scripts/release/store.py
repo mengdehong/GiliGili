@@ -24,7 +24,7 @@ def gh_json(endpoint, *options):
     return json.loads(subprocess.check_output(["gh", "api", endpoint, *options]))
 
 
-def fetch_build_package(repository, branch, run_id, destination):
+def fetch_build_package(repository, branch, run_id, destination, *, expected_attempt=None):
     if not re.fullmatch(r"[1-9][0-9]*", run_id):
         raise ValueError("Enter a numeric Release builds run ID.")
 
@@ -41,6 +41,9 @@ def fetch_build_package(repository, branch, run_id, destination):
         or not re.fullmatch(r"[0-9a-f]{40}", commit)
     ):
         raise ValueError(f"Run {run_id} is not a successful Release builds run from {branch}.")
+
+    if expected_attempt is not None and run["run_attempt"] != expected_attempt:
+        raise ValueError(f"Run {run_id} is no longer at expected attempt {expected_attempt}.")
 
     pages = gh_json(f"{endpoint}/artifacts?per_page=100", "--paginate", "--slurp")
     artifacts = [
@@ -198,10 +201,13 @@ def submit_package(package, version, app_url, headers, published_id):
 def main():
     operation = os.environ["STORE_OPERATION"]
     run_id = os.environ.get("STORE_SOURCE_BUILD_RUN_ID", "")
+    run_attempt = os.environ.get("STORE_SOURCE_BUILD_RUN_ATTEMPT", "")
     if operation not in {"check-store", "submit-store"}:
         raise ValueError("Choose check-store or submit-store.")
     if operation == "submit-store" and (os.environ["GITHUB_REF"] != "refs/heads/main" or not run_id):
         raise ValueError("submit-store requires the main branch and a source build run ID.")
+    if run_attempt and (not run_id or not re.fullmatch(r"[1-9][0-9]*", run_attempt)):
+        raise ValueError("An expected build attempt must be a positive integer with a source build run ID.")
 
     settings = ("AZURE_AD_TENANT_ID", "AZURE_AD_APPLICATION_CLIENT_ID", "AZURE_AD_APPLICATION_SECRET")
     missing = [name for name in settings if not os.environ.get(name)]
@@ -216,7 +222,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="giligili-store-") as folder:
         package = Path(folder) / MSIX_NAME
         if run_id:
-            version = fetch_build_package(os.environ["GITHUB_REPOSITORY"], "main", run_id, package)
+            version = fetch_build_package(
+                os.environ["GITHUB_REPOSITORY"], "main", run_id, package,
+                expected_attempt=int(run_attempt) if run_attempt else None,
+            )
             verify_manifest(package, template, version)
             print(f"Verified {MSIX_NAME} from run {run_id} with version {'.'.join(map(str, version))}.")
 
