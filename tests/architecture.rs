@@ -30,13 +30,21 @@ fn workspace_dependencies_respect_architecture_boundaries() {
     for package in packages {
         let name = package["name"].as_str().unwrap();
         let allowed: &[&str] = match name {
-            "giligili" => &["adapter", "app-core", "app-ui", "media-mpv", "storage"],
-            "app-ui" => &["app-core", "media-core", "platform"],
+            "giligili" => &[
+                "adapter",
+                "app-core",
+                "app-ui",
+                "media-mpv",
+                "memory-allocator",
+                "platform",
+                "storage",
+            ],
+            "app-ui" => &["app-core", "media-core", "memory-allocator", "platform"],
             "adapter" | "platform" | "storage" => &["app-core", "media-core"],
             "app-core" => &["media-core"],
-            "media-mpv" => &["media-core", "video-frame"],
+            "media-mpv" => &["media-core", "memory-allocator", "video-frame"],
             "media-core" => &["video-frame"],
-            "video-frame" => &[],
+            "memory-allocator" | "video-frame" => &[],
             _ => panic!("Declare the workspace dependency boundary for {name}"),
         };
 
