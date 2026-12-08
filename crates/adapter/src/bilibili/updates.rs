@@ -19,7 +19,7 @@ use super::{
 };
 
 const REPOSITORY: &str = "mengdehong/GiliGili";
-const MIRROR_ORIGIN: &str = "https://giligili.wenmou.top";
+const MIRROR_ORIGIN: &str = "https://giligili.wenmou.ccwu.cc";
 const RELEASE_LIMIT: u64 = 1024 * 1024;
 const PACKAGE_LIMIT: u64 = 1024 * 1024 * 1024;
 const PROBE_SIZE: u64 = 256 * 1024;
@@ -378,7 +378,7 @@ mod tests {
         let package = release.package.unwrap();
         assert_eq!(
             package.mirror_url.unwrap().as_str(),
-            "https://giligili.wenmou.top/releases/v1.2.3+build.4/giligili-macos-arm64.dmg"
+            "https://giligili.wenmou.ccwu.cc/releases/v1.2.3+build.4/giligili-macos-arm64.dmg"
         );
     }
 
@@ -404,7 +404,7 @@ mod tests {
     #[test]
     fn a_corrupt_download_is_restarted_with_the_other_source() {
         let github = Url::parse("https://github.com/package").unwrap();
-        let mirror = Url::parse("https://giligili.wenmou.top/releases/package").unwrap();
+        let mirror = Url::parse(&format!("{MIRROR_ORIGIN}/releases/package")).unwrap();
         let package = Package {
             url: github.clone(),
             mirror_url: Some(mirror.clone()),
