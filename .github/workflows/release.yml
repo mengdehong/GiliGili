@@ -58,7 +58,6 @@ jobs:
       - name: Install Intel macOS build tools
         if: matrix.target == 'x86_64-apple-darwin'
         env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
           MACPORTS_URL: https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg
           MACPORTS_SHA256: 87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63
         run: |
@@ -67,9 +66,9 @@ jobs:
           printf '%s  %s\n' "$MACPORTS_SHA256" "$installer" | shasum -a 256 --check
           sudo installer -pkg "$installer" -target /
           sudo /opt/local/bin/port -N sync
-          sudo /opt/local/bin/port -N install mpv
+          sudo /opt/local/bin/port -N install mpv dylibbundler uv
           lipo /opt/local/lib/libmpv.dylib -verify_arch x86_64
-          brew install dylibbundler uv
+          printf '/opt/local/bin\n' >> "$GITHUB_PATH"
           printf 'CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS=-Lnative=/opt/local/lib\n' >> "$GITHUB_ENV"
           printf 'CARGO_PROFILE_DIST_LTO=thin\n' >> "$GITHUB_ENV"
 
