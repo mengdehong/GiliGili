@@ -308,6 +308,39 @@ jobs:
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$draft_id" \
             -F draft=false --jq .html_url
 
+  mirror_r2:
+    name: Mirror GitHub Release to Cloudflare R2
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: cloudflare-r2
+    env:
+      RELEASE_ASSETS_DIR: giligili-r2-release
+
+    steps:
+      - name: Download published release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --dir "$RUNNER_TEMP/$RELEASE_ASSETS_DIR"
+
+      - name: Upload release assets to R2
+        shell: bash
+        env:
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          : "${R2_BUCKET:?Set the R2_BUCKET environment variable.}"
+          : "${R2_ENDPOINT:?Set the R2_ENDPOINT environment variable.}"
+          : "${AWS_ACCESS_KEY_ID:?Set the R2_ACCESS_KEY_ID environment secret.}"
+          : "${AWS_SECRET_ACCESS_KEY:?Set the R2_SECRET_ACCESS_KEY environment secret.}"
+          aws s3 cp "$RUNNER_TEMP/$RELEASE_ASSETS_DIR/" "s3://$R2_BUCKET/releases/$GITHUB_REF_NAME/" \
+            --endpoint-url "$R2_ENDPOINT" --region auto --recursive --no-progress
+
   submit_store:
     name: Dispatch Microsoft Store submission
     needs: publish
