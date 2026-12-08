@@ -1,7 +1,35 @@
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 pub use mimalloc::MiMalloc;
 
+#[cfg(target_os = "linux")]
+pub fn initialize_linux() {
+    use std::io::Write as _;
+
+    if let Err(error) = rustix::thread::disable_transparent_huge_pages(true) {
+        let _ = writeln!(
+            std::io::stderr(),
+            "Could not disable transparent huge pages for the process: {error}"
+        );
+    }
+
+    #[cfg(target_env = "gnu")]
+    {
+        const ARENA_MAX: libc::c_int = 2;
+
+        if unsafe { libc::mallopt(libc::M_ARENA_MAX, ARENA_MAX) } == 0 {
+            let _ = writeln!(
+                std::io::stderr(),
+                "Could not set glibc M_ARENA_MAX to {ARENA_MAX}"
+            );
+        }
+    }
+}
+
 pub fn collect() {
-    unsafe { libmimalloc_sys::mi_collect(true) };
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    unsafe {
+        libmimalloc_sys::mi_collect(true)
+    };
 
     #[cfg(target_os = "macos")]
     unsafe {
@@ -12,14 +40,11 @@ pub fn collect() {
     }
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
-        unsafe extern "C" {
-            fn malloc_trim(pad: usize) -> std::ffi::c_int;
-        }
-        malloc_trim(0);
+        libc::malloc_trim(0);
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(all(target_os = "linux", target_env = "gnu"))))]
 mod tests {
     use std::alloc::{GlobalAlloc, Layout, System, handle_alloc_error};
 

@@ -324,7 +324,8 @@ impl ImageCache {
         freed_pixels
     }
 
-    fn schedule_collect(cx: &mut App) {
+    pub(super) fn schedule_collect(cx: &mut App) {
+        Self::ensure(cx);
         if !std::mem::replace(&mut cx.global_mut::<Self>().collect_scheduled, true) {
             cx.defer(|cx| {
                 cx.global_mut::<Self>().collect_scheduled = false;

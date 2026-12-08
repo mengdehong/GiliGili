@@ -8,6 +8,12 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { workspace = true, features = ["thread"] }
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2"
+
+[target.'cfg(not(all(target_os = "linux", target_env = "gnu")))'.dependencies]
 libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["extended"] }
 mimalloc = { version = "0.1.52", default-features = false }

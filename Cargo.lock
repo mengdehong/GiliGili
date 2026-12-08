@@ -4656,8 +4656,10 @@ dependencies = [
 name = "memory-allocator"
 version = "0.1.6"
 dependencies = [
+ "libc",
  "libmimalloc-sys",
  "mimalloc",
+ "rustix",
 ]
 
 [[package]]
