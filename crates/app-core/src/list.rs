@@ -1,12 +1,14 @@
 use crate::{Episode, RequestError, links::LinkTarget};
 use crate::{
-    history::ResumePoint,
+    accounts::Identity,
+    history::{HistoryResult, PlaybackHistory, RemotePlaybackActivity, ResumePoint, WatchProgress},
     links::{Bvid, VideoId},
 };
 use chrono::{DateTime, Utc};
 use http::HeaderValue;
 use media_core::playlist::Order;
 use std::{
+    collections::HashMap,
     num::{NonZeroU32, NonZeroU64},
     time::Duration,
 };
@@ -115,6 +117,7 @@ impl ListItem {
         {
             return Some(Episode {
                 link,
+                cid: None,
                 title: self.title,
                 duration: self.duration,
             });
@@ -127,6 +130,16 @@ impl ListItem {
 pub struct HistoryPosition {
     pub item_id: u64,
     pub viewed_at: NonZeroU64,
+    pub business: Option<HistoryBusiness>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HistoryBusiness {
+    Video,
+    Season,
+    Live,
+    Article,
+    ArticleSeries,
 }
 
 pub trait Library {
@@ -186,6 +199,130 @@ pub struct PlaylistStart {
     pub index: usize,
     pub order: Order,
     pub from_beginning: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EpisodeWatchStatus {
+    Watched,
+    Completed,
+}
+
+#[derive(Debug, Default, Eq, PartialEq)]
+pub struct EpisodeHistory {
+    watched: Vec<Option<EpisodeWatchStatus>>,
+    latest: Option<usize>,
+}
+
+impl EpisodeHistory {
+    pub fn load(
+        episodes: &[Episode],
+        identity: Identity,
+        history: &dyn PlaybackHistory,
+        remote: &[RemotePlaybackActivity],
+    ) -> HistoryResult<Self> {
+        let videos: Vec<_> = episodes
+            .iter()
+            .map(|episode| match &episode.link.id {
+                VideoId::Bv(bvid) => Some(bvid.clone()),
+                VideoId::Av(aid) => Bvid::from_aid(*aid),
+            })
+            .collect();
+        let mut occurrences = HashMap::<_, usize>::new();
+        for bvid in videos.iter().flatten() {
+            *occurrences.entry(bvid).or_default() += 1;
+        }
+        let bvids: Vec<_> = occurrences.keys().map(|&bvid| bvid.clone()).collect();
+        let activity = history.playback_activity(identity, &bvids)?;
+        let mut cloud = HashMap::<_, Vec<_>>::new();
+        if matches!(identity, Identity::Saved(_)) {
+            for entry in remote {
+                cloud.entry(&entry.bvid).or_default().push(entry);
+            }
+        }
+        let mut latest = None;
+        let watched = episodes
+            .iter()
+            .zip(&videos)
+            .enumerate()
+            .map(|(index, (episode, bvid))| {
+                let bvid = bvid.as_ref()?;
+                let local = activity
+                    .get(bvid)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|entry| {
+                        let matched =
+                            match_episode(episode, Some(entry.part), entry.cid).or_else(|| {
+                                (entry.cid.is_none()
+                                    && episode.link.part.is_none()
+                                    && occurrences.get(bvid) == Some(&1))
+                                .then_some(EpisodeMatch::Video)
+                            })?;
+                        Some(Activity {
+                            rank: (entry.watched_at, Some(entry.recency), matched),
+                            completed: entry.progress == WatchProgress::Completed,
+                        })
+                    });
+                let remote = cloud.get(bvid).into_iter().flatten().filter_map(|entry| {
+                    let matched = match_episode(episode, entry.part, entry.cid)?;
+                    Some(Activity {
+                        rank: (Some(entry.watched_at), None, matched),
+                        completed: entry.progress == WatchProgress::Completed,
+                    })
+                });
+                let mut observed = local.max().into_iter().chain(remote.max());
+                let rank = observed.clone().map(|entry| entry.rank).max()?;
+                if latest.is_none_or(|(previous, _)| rank > previous) {
+                    latest = Some((rank, index));
+                }
+                Some(if observed.any(|entry| entry.completed) {
+                    EpisodeWatchStatus::Completed
+                } else {
+                    EpisodeWatchStatus::Watched
+                })
+            })
+            .collect();
+        Ok(Self {
+            watched,
+            latest: latest.map(|(_, index)| index),
+        })
+    }
+
+    pub fn latest(&self) -> Option<usize> {
+        self.latest
+    }
+
+    pub fn status(&self, index: usize) -> Option<EpisodeWatchStatus> {
+        self.watched.get(index).copied().flatten()
+    }
+}
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum EpisodeMatch {
+    Video,
+    Part,
+    Cid,
+}
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+struct Activity {
+    rank: (Option<DateTime<Utc>>, Option<i64>, EpisodeMatch),
+    completed: bool,
+}
+
+fn match_episode(
+    episode: &Episode,
+    part: Option<NonZeroU32>,
+    cid: Option<NonZeroU64>,
+) -> Option<EpisodeMatch> {
+    if let (Some(expected), Some(actual)) = (episode.cid, cid) {
+        return (expected == actual).then_some(EpisodeMatch::Cid);
+    }
+    match (episode.link.part, part) {
+        (Some(expected), Some(actual)) if expected == actual => Some(EpisodeMatch::Part),
+        (None, _) if episode.cid.is_none() => Some(EpisodeMatch::Video),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

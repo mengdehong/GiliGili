@@ -1,8 +1,12 @@
 use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
 
-use app_core::list::{HistoryCategory, HistoryKey, HistoryPosition, ListItem, ListKey, Progress};
-use chrono::DateTime;
+use app_core::history::{RemotePlaybackActivity, WatchProgress};
+use app_core::list::{
+    HistoryBusiness, HistoryCategory, HistoryKey, HistoryPosition, ListItem, ListKey, Progress,
+};
+use app_core::{pgc::SeasonLink, pgc_browse::PgcWatch};
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use url::Url;
 
@@ -92,10 +96,11 @@ impl WatchLaterEntry {
     }
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Deserialize)]
 struct WireHistoryPosition {
     max: u64,
     view_at: u64,
+    business: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -137,16 +142,33 @@ impl History {
 
     pub(super) fn next_position(&self) -> Option<HistoryPosition> {
         let last = self.list.as_ref()?.last()?;
-        let position = self.cursor.or_else(|| {
-            Some(WireHistoryPosition {
-                max: last.history.as_ref()?.oid?,
-                view_at: last.view_at?,
-            })
-        })?;
+        let history = last.history.as_ref();
+        let (item_id, viewed_at, business) = self.cursor.as_ref().map_or_else(
+            || Some((last.kid.or_else(|| history?.oid)?, last.view_at?, None)),
+            |position| Some((position.max, position.view_at, position.business.as_deref())),
+        )?;
+        let business = business
+            .or_else(|| history?.business.as_deref())
+            .and_then(|business| match business {
+                "archive" => Some(HistoryBusiness::Video),
+                "pgc" => Some(HistoryBusiness::Season),
+                "live" => Some(HistoryBusiness::Live),
+                "article" => Some(HistoryBusiness::Article),
+                "article-list" => Some(HistoryBusiness::ArticleSeries),
+                _ => None,
+            });
         Some(HistoryPosition {
-            item_id: position.max,
-            viewed_at: NonZeroU64::new(position.view_at)?,
+            item_id,
+            viewed_at: NonZeroU64::new(viewed_at)?,
+            business,
         })
+    }
+
+    pub(super) fn next_after(&self, after: Option<HistoryPosition>) -> Option<HistoryPosition> {
+        self.has_more()
+            .then(|| self.next_position())
+            .flatten()
+            .filter(|next| Some(*next) != after)
     }
 
     pub(super) fn into_items(self) -> Vec<ListItem> {
@@ -154,6 +176,22 @@ impl History {
             .into_iter()
             .flatten()
             .filter_map(HistoryEntry::into_item)
+            .collect()
+    }
+
+    pub(super) fn into_watch_activity(self) -> Vec<RemotePlaybackActivity> {
+        self.list
+            .into_iter()
+            .flatten()
+            .filter_map(HistoryEntry::into_watch_activity)
+            .collect()
+    }
+
+    pub(super) fn into_pgc_watches(self) -> Vec<PgcWatch> {
+        self.list
+            .into_iter()
+            .flatten()
+            .filter_map(HistoryEntry::into_pgc_watch)
             .collect()
     }
 }
@@ -185,6 +223,53 @@ struct HistoryContent {
 }
 
 impl HistoryEntry {
+    fn into_pgc_watch(self) -> Option<PgcWatch> {
+        let history = self.history?;
+        if history.business.as_deref() != Some("pgc") {
+            return None;
+        }
+        let season = self.kid.and_then(NonZeroU64::new).or_else(|| {
+            let link = Url::parse(self.uri.as_deref()?).ok()?;
+            match SeasonLink::from_url(&link)? {
+                SeasonLink::Season(season) => Some(season),
+                _ => None,
+            }
+        })?;
+        Some(PgcWatch {
+            season,
+            episode: NonZeroU64::new(history.epid?)?,
+            number: self.show_title.as_deref().and_then(|title| {
+                super::super::pgc_browse::episode_number(title.trim().strip_prefix('第')?)
+            }),
+            viewed_at: viewed_at(self.view_at)?,
+            progress: progress(self.progress),
+            duration: self.duration.map(Duration::from_secs),
+        })
+    }
+
+    fn into_watch_activity(self) -> Option<RemotePlaybackActivity> {
+        let history = self.history?;
+        let LinkTarget::Video(link) = history.target()? else {
+            return None;
+        };
+        let bvid = match link.id {
+            VideoId::Bv(bvid) => bvid,
+            VideoId::Av(aid) => Bvid::from_aid(aid)?,
+        };
+        let progress = match progress(self.progress)? {
+            Progress::Completed => WatchProgress::Completed,
+            Progress::Elapsed(time) if !time.is_zero() => WatchProgress::At(time),
+            Progress::Elapsed(_) => return None,
+        };
+        Some(RemotePlaybackActivity {
+            bvid,
+            part: link.part,
+            cid: history.cid.and_then(NonZeroU64::new),
+            watched_at: viewed_at(self.view_at)?,
+            progress,
+        })
+    }
+
     fn into_item(self) -> Option<ListItem> {
         let progress = progress(self.progress);
         let key = self.history.as_ref().and_then(|history| {
@@ -220,14 +305,15 @@ impl HistoryEntry {
             key,
             progress,
             duration: self.duration.map(Duration::from_secs),
-            viewed_at: self
-                .view_at
-                .and_then(NonZeroU64::new)
-                .and_then(|seconds| i64::try_from(seconds.get()).ok())
-                .and_then(|seconds| DateTime::from_timestamp(seconds, 0)),
+            viewed_at: viewed_at(self.view_at),
             queueable: false,
         })
     }
+}
+
+fn viewed_at(seconds: Option<u64>) -> Option<DateTime<Utc>> {
+    let seconds = NonZeroU64::new(seconds?)?;
+    DateTime::from_timestamp(i64::try_from(seconds.get()).ok()?, 0)
 }
 
 impl HistoryContent {
@@ -332,6 +418,67 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn pgc_browse_history_uses_season_cursor_and_episode_progress() {
+        let history: History = serde_json::from_value(json!({
+            "list": [
+                {"view_at": 160, "progress": 13, "history": {"business": "archive", "oid": 11}},
+                {
+                    "view_at": 150, "progress": 471, "kid": 23, "show_title": "第7话 标题",
+                    "history": {"business": "pgc", "oid": 2042, "epid": 42}
+                }
+            ]
+        }))
+        .unwrap();
+        let cursor = history.next_position().unwrap();
+        assert_eq!(cursor.item_id, 23);
+        assert!(matches!(cursor.business, Some(HistoryBusiness::Season)));
+        let watches = history.into_pgc_watches();
+        assert_eq!(watches.len(), 1);
+        assert_eq!(watches[0].season.get(), 23);
+        assert_eq!(watches[0].episode.get(), 42);
+        assert_eq!(watches[0].number, NonZeroU32::new(7));
+        assert_eq!(
+            watches[0].progress,
+            Some(Progress::Elapsed(Duration::from_secs(471)))
+        );
+    }
+
+    #[test]
+    fn recent_video_history_keeps_the_watched_part_and_completion() {
+        let history: History = serde_json::from_value(json!({
+            "list": [
+                {"view_at": 150, "progress": -1, "history": {
+                    "business": "archive", "bvid": "BV1xx411c7mD", "page": 2, "cid": 22
+                }},
+                {"view_at": 140, "progress": 16, "history": {
+                    "business": "archive", "bvid": "BV1Q541167Qg", "page": 1, "cid": 33
+                }},
+                {"view_at": 130, "progress": 0, "history": {
+                    "business": "archive", "bvid": "BV1xx411c7mD", "page": 1, "cid": 11
+                }},
+                {"view_at": 120, "progress": -1, "history": {
+                    "business": "pgc", "bvid": "BV1xx411c7mD", "epid": 42
+                }},
+                {"view_at": 0, "progress": -1, "history": {
+                    "business": "archive", "bvid": "BV1xx411c7mD", "page": 1, "cid": 11
+                }}
+            ]
+        }))
+        .unwrap();
+        let entries = history.into_watch_activity();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].bvid, Bvid::parse("BV1xx411c7mD").unwrap());
+        assert_eq!(entries[0].cid, NonZeroU64::new(22));
+        assert_eq!(entries[0].part, NonZeroU32::new(2));
+        assert_eq!(entries[0].watched_at.timestamp(), 150);
+        assert_eq!(entries[0].progress, WatchProgress::Completed);
+        assert_eq!(
+            entries[1].progress,
+            WatchProgress::At(Duration::from_secs(16))
+        );
+    }
 
     #[test]
     fn history_categories_are_read_from_the_response_even_when_the_list_is_empty() {

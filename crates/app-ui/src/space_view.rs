@@ -1,15 +1,19 @@
 mod render;
 
-use std::num::NonZeroU64;
+use std::{collections::HashSet, num::NonZeroU64};
 
 use app_core::{
-    Application, RequestError,
+    Application, Episode, RequestError,
     accounts::Purpose,
     favorites::SubscriptionId,
-    links::{LinkTarget, SpaceLink, SpaceSection, VideoId},
+    links::{LinkTarget, SpaceLink, SpaceSection, VideoId, VideoLink},
+    list::ListAction,
     space::{
         SpaceClient,
-        content::{CollectionId, ContentKind, ContentPage, Cursor, Medal, Profile, SpaceTab},
+        content::{
+            CollectionId, ContentItem, ContentKind, ContentPage, Cursor, ItemTarget, Medal,
+            Profile, SpaceTab,
+        },
     },
 };
 use gpui_kit::{
@@ -19,7 +23,7 @@ use gpui_kit::{
 };
 
 use crate::{
-    CurrentSettings,
+    CurrentSettings, ListPlayback,
     account_view::AccountChanges,
     content::CardGrid,
     favorites_view::{DetailOrigin, Location},
@@ -30,11 +34,12 @@ use crate::{
     ui::{Load, Palette, Read},
 };
 
-pub enum SpaceEvent {
+pub(crate) enum SpaceEvent {
     SelectSubpage(SpaceSubpage),
     SignIn,
     Profile(NonZeroU64),
     Content(LinkTarget),
+    Playlist(ListPlayback),
     Favorites(Location),
     Relations(OwnRelationsTab),
 }
@@ -72,6 +77,7 @@ struct Content {
     keyword: String,
     cursors: Vec<Option<Cursor>>,
     data: Read<ContentPage>,
+    playlist: PlaylistPreparation,
 }
 
 impl Content {
@@ -83,8 +89,73 @@ impl Content {
             keyword: String::new(),
             cursors: vec![None],
             data: Read::Idle,
+            playlist: PlaylistPreparation::Idle,
         }
     }
+
+    fn source(&self) -> ContentSource {
+        match self.collection {
+            Some((id, _)) => ContentSource::Collection(id),
+            None => ContentSource::Section {
+                kind: self.kind,
+                keyword: self.keyword.clone(),
+            },
+        }
+    }
+
+    fn playlist_scope(&self) -> Option<&'static str> {
+        match (&self.collection, self.kind) {
+            (Some((CollectionId::Season(_) | CollectionId::Series(_), _)), _) => {
+                Some("播放此合集中的全部视频")
+            }
+            (None, ContentKind::Videos | ContentKind::ChargingVideos) => {
+                Some(if self.keyword.is_empty() {
+                    "播放此栏目中的全部视频"
+                } else {
+                    "播放此搜索结果中的全部视频"
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn playlist_page(&self) -> Option<&ContentPage> {
+        let Read::Ready(page) = &self.data else {
+            return None;
+        };
+        (!matches!(self.playlist, PlaylistPreparation::Loading { .. })
+            && (self.cursors.len() > 1
+                || page.next.is_some()
+                || page.items.iter().any(|item| video_link(item).is_some())))
+        .then_some(page)
+    }
+}
+
+#[derive(Clone)]
+enum ContentSource {
+    Section { kind: ContentKind, keyword: String },
+    Collection(CollectionId),
+}
+
+impl ContentSource {
+    fn fetch(
+        &self,
+        client: &SpaceClient,
+        uid: NonZeroU64,
+        cursor: Option<&Cursor>,
+    ) -> Result<ContentPage, RequestError> {
+        match self {
+            Self::Section { kind, keyword } => client.content(uid, *kind, keyword, cursor),
+            Self::Collection(id) => client.collection(uid, *id, cursor),
+        }
+    }
+}
+
+enum PlaylistPreparation {
+    Idle,
+    Loading { _task: Task<()> },
+    Failed(RequestError),
+    Empty,
 }
 
 enum Panel {
@@ -139,6 +210,7 @@ pub struct SpaceView {
     link: SpaceLink,
     mode: Mode,
     viewer: Option<NonZeroU64>,
+    account_revision: u64,
     profile: Load<Profile>,
     panel: Panel,
     pending_subpage: Option<SpaceSubpage>,
@@ -178,6 +250,7 @@ impl SpaceView {
             link,
             mode,
             viewer: None,
+            account_revision: AccountChanges::revision(cx, Purpose::Main),
             profile: Load::Loading,
             panel: Panel::Home,
             pending_subpage: None,
@@ -248,6 +321,9 @@ impl SpaceView {
     pub fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let client = crate::application(cx).space_client();
         let viewer = client.as_ref().ok().and_then(|client| client.uid());
+        let revision = AccountChanges::revision(cx, Purpose::Main);
+        let account_changed = revision != self.account_revision;
+        self.account_revision = revision;
         if viewer != self.viewer || (client.is_err() && matches!(self.profile, Load::Ready(_))) {
             self.viewer = viewer;
             self.panel = Panel::Home;
@@ -259,12 +335,20 @@ impl SpaceView {
             self.later_notice = None;
             self.later_request = None;
             self.scroll.set_offset(Default::default());
+        } else if account_changed {
+            self.load_content(cx);
         }
         if let Some(relations) = &self.relations {
             relations.view.update(cx, |view, cx| view.activate(cx));
         }
         if self.profile_request.is_none() && !matches!(self.profile, Load::Ready(_)) {
             self.fetch_profile(client, window, cx);
+        }
+    }
+
+    pub(crate) fn deactivate(&mut self) {
+        if let Panel::Content(content) = &mut self.panel {
+            content.playlist = PlaylistPreparation::Idle;
         }
     }
 
@@ -583,21 +667,15 @@ impl SpaceView {
         let uid = self.link.uid;
         let viewer = self.viewer;
         let api = crate::application(cx);
-        let (kind, collection, keyword, cursor) = (
-            content.kind,
-            content.collection.as_ref().map(|(id, _)| id.clone()),
-            content.keyword.clone(),
-            content.cursors.last().cloned().flatten(),
-        );
+        let source = content.source();
+        let cursor = content.cursors.last().cloned().flatten();
+        content.playlist = PlaylistPreparation::Idle;
         let task = cx.spawn(async move |view, cx| {
             let response = cx
                 .background_executor()
                 .spawn(async move {
                     let client = current_client(api, viewer)?;
-                    match collection {
-                        Some(id) => client.collection(uid, id, cursor.as_ref()),
-                        None => client.content(uid, kind, &keyword, cursor.as_ref()),
-                    }
+                    source.fetch(&client, uid, cursor.as_ref())
                 })
                 .await;
             let _ = view.update(cx, |view, cx| {
@@ -608,6 +686,89 @@ impl SpaceView {
             });
         });
         content.data = Read::Loading { _task: task };
+        cx.notify();
+    }
+
+    fn prepare_playlist(&mut self, action: ListAction, _: &mut Window, cx: &mut Context<Self>) {
+        let Panel::Content(content) = &mut self.panel else {
+            return;
+        };
+        let revision = self.account_revision;
+        if revision != AccountChanges::revision(cx, Purpose::Main)
+            || content.playlist_scope().is_none()
+        {
+            return;
+        }
+        let Some(page) = content.playlist_page() else {
+            return;
+        };
+        let first = (content.cursors.len() == 1).then(|| {
+            (
+                video_entries(&page.items).collect::<Vec<_>>(),
+                page.next.clone(),
+            )
+        });
+        let source = content.source();
+        let uid = self.link.uid;
+        let viewer = self.viewer;
+        let api = crate::application(cx);
+        let task = cx.spawn(async move |view, cx| {
+            let executor = cx.background_executor();
+            let result = async {
+                let client = executor
+                    .spawn(async move { current_client(api, viewer) })
+                    .await?;
+                let fetch = |cursor: Option<Cursor>| {
+                    let client = client.clone();
+                    let source = source.clone();
+                    executor.spawn(async move { source.fetch(&client, uid, cursor.as_ref()) })
+                };
+                let (mut entries, mut next) = match first {
+                    Some(first) => first,
+                    None => {
+                        let first = fetch(None).await?;
+                        (video_entries(&first.items).collect(), first.next)
+                    }
+                };
+                let mut page = 1;
+                let mut offsets = HashSet::new();
+                while let Some(cursor) = next {
+                    if cursor.page <= page
+                        || cursor.offset.as_ref().is_some_and(|offset| {
+                            offset.is_empty() || !offsets.insert(offset.clone())
+                        })
+                    {
+                        return Err(RequestError::InvalidResponse("分页位置重复或无效。".into()));
+                    }
+                    page = cursor.page;
+                    let response = fetch(Some(cursor)).await?;
+                    entries.extend(video_entries(&response.items));
+                    next = response.next;
+                }
+                Ok(entries)
+            }
+            .await;
+            let _ = view.update(cx, |view, cx| {
+                let Panel::Content(content) = &mut view.panel else {
+                    return;
+                };
+                content.playlist = PlaylistPreparation::Idle;
+                if revision == AccountChanges::revision(cx, Purpose::Main) {
+                    match result {
+                        Ok(entries) => {
+                            if let Some(playlist) = ListPlayback::new(entries, action, cx) {
+                                cx.emit(SpaceEvent::Playlist(playlist));
+                            } else {
+                                content.playlist = PlaylistPreparation::Empty;
+                            }
+                        }
+                        Err(error) => content.playlist = PlaylistPreparation::Failed(error),
+                    }
+                }
+                cx.notify();
+            });
+        });
+        content.playlist = PlaylistPreparation::Loading { _task: task };
         cx.notify();
     }
 
@@ -687,4 +848,25 @@ fn search_label(kind: ContentKind) -> Option<&'static str> {
         ContentKind::Dynamics => Some("搜索此用户的动态"),
         _ => None,
     }
+}
+
+fn video_link(item: &ContentItem) -> Option<&VideoLink> {
+    match &item.target {
+        ItemTarget::Link(LinkTarget::Video(link)) => Some(link),
+        _ => None,
+    }
+}
+
+fn video_entries(items: &[ContentItem]) -> impl Iterator<Item = Episode> + '_ {
+    items.iter().filter_map(|item| {
+        Some(Episode {
+            link: video_link(item)?.clone(),
+            cid: None,
+            title: item.title.clone(),
+            duration: item
+                .video_metadata
+                .as_ref()
+                .and_then(|video| video.duration),
+        })
+    })
 }

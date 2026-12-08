@@ -20,6 +20,8 @@ use gpui_kit::{
     component::WindowExt,
 };
 
+use crate::ui::ConfirmAction;
+
 use super::{Load, MessagesView, Paged, input};
 
 pub(super) struct InboxState {
@@ -554,7 +556,7 @@ impl MessagesView {
                 let timestamp = self.inbox.conversation_timestamp(id);
                 self.confirm(
                     ("删除这条会话？", None),
-                    "删除会话",
+                    ConfirmAction::Danger("删除会话"),
                     window,
                     cx,
                     request,
@@ -565,8 +567,11 @@ impl MessagesView {
                 );
             }
             ChatAction::Block(true) => self.confirm(
-                ("拉黑这个聊天对象？", None),
-                "拉黑",
+                (
+                    "拉黑这个聊天对象？",
+                    Some("此操作会更新当前账号在哔哩哔哩的黑名单。"),
+                ),
+                ConfirmAction::Primary("拉黑"),
                 window,
                 cx,
                 request,
@@ -590,7 +595,7 @@ impl MessagesView {
         if clear {
             self.confirm(
                 ("清空此列表的所有会话？", None),
-                "清空会话",
+                ConfirmAction::Danger("清空会话"),
                 window,
                 cx,
                 move |client| client.clear_inbox(group),
@@ -654,7 +659,7 @@ impl MessagesView {
                 "删除这条私信？",
                 Some("这条消息将从此设备的聊天记录中移除。B 站及其他设备仍可查看。"),
             ),
-            "删除",
+            ConfirmAction::Danger("删除"),
             window,
             cx,
             move |client| {
@@ -683,7 +688,7 @@ impl MessagesView {
     ) {
         self.confirm(
             ("撤回这条私信？", None),
-            "撤回",
+            ConfirmAction::Danger("撤回"),
             window,
             cx,
             move |client| client.recall(id, &message),

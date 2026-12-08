@@ -10,14 +10,18 @@ use app_core::{
     search::{Category, Filters, SearchItem},
 };
 use gpui_kit::{
-    AppContext, Context, Entity, EntityId, FocusHandle, Focusable, PathPromptOptions, PromptLevel,
-    Subscription, Task, Window,
+    AppContext, Context, Entity, EntityId, FocusHandle, Focusable, PathPromptOptions, Subscription,
+    Task, Window,
     base::input::{InlineToken, InputContent, InputEvent, InputState, TextareaState},
     component::WindowExt,
 };
 
 use super::{CommentCountChange, CommentsView, Id, Panel, ThreadTarget, format, scroll_to};
-use crate::{LocalHistory, account_view::offer_login, ui::Load};
+use crate::{
+    LocalHistory,
+    account_view::offer_login,
+    ui::{ConfirmAction, Load, confirm},
+};
 
 const MAX_PICTURES: usize = 9;
 const MAX_LENGTH: usize = 1000;
@@ -613,19 +617,38 @@ impl CommentsView {
         true
     }
 
-    pub(super) fn confirm_delete(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn confirm_delete(
+        &mut self,
+        id: Id,
+        message: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        const PREVIEW_LENGTH: usize = 80;
         if self.work.is_some() {
             return;
         }
-        let prompt = window.prompt(
-            PromptLevel::Warning,
-            "删除这条评论？",
-            None,
-            &["删除", "取消"],
+        let text = message.trim();
+        let detail = text.lines().next().map(|line| {
+            let end = line
+                .char_indices()
+                .nth(PREVIEW_LENGTH)
+                .map_or(line.len(), |(index, _)| index);
+            if end == text.len() {
+                line.to_owned().into()
+            } else {
+                format!("{}…", &line[..end]).into()
+            }
+        });
+        let response = confirm(
+            window,
             cx,
+            "删除这条评论？",
+            detail,
+            ConfirmAction::Danger("删除"),
         );
         self.work = Some(cx.spawn_in(window, async move |view, cx| {
-            let confirmed = prompt.await == Ok(0);
+            let confirmed = response.recv().await == Ok(true);
             let _ = view.update_in(cx, |view, window, cx| {
                 view.work.take();
                 if confirmed {

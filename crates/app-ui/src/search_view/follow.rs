@@ -1,0 +1,291 @@
+use std::{collections::HashMap, num::NonZeroU64};
+
+use app_core::{
+    Application, RequestError,
+    accounts::Purpose,
+    links::LinkTarget,
+    pgc::{FollowStatus, SeasonLink},
+    space::relations::{RelationEdit, RelationshipChange},
+};
+use gpui_kit::{
+    App, Context, Div, Global,
+    assets::IconName,
+    component::{Disableable, Sizable, button::Button},
+    div,
+    prelude::*,
+    rgb,
+};
+
+use crate::{account_view::AccountChanges, detail::VideoIdentity};
+
+use super::SearchView;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum FollowTarget {
+    User(NonZeroU64),
+    Season(NonZeroU64),
+}
+
+impl FollowTarget {
+    pub(super) fn season(target: &LinkTarget) -> Option<Self> {
+        match target {
+            LinkTarget::Page(url) => match SeasonLink::from_url(url)? {
+                SeasonLink::Season(id) => Some(Self::Season(id)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn apply(
+        self,
+        intent: FollowIntent,
+        api: &Application,
+        identity: &VideoIdentity,
+    ) -> Result<(), RequestError> {
+        match self {
+            Self::User(uid) => {
+                let client = api.space_client()?;
+                let owner = identity.mid();
+                if client.uid() != Some(owner) {
+                    return Err(RequestError::SignIn("主账号已切换，请重试。".into()));
+                }
+                if uid == owner {
+                    return Err(RequestError::Unavailable("无法关注自己。".into()));
+                }
+                let relation = client.relationship(owner, uid)?;
+                if relation.blocked() {
+                    return Err(RequestError::Unavailable("请先在用户主页解除拉黑。".into()));
+                }
+                if relation.follows() != intent.followed() {
+                    let change = match intent {
+                        FollowIntent::Follow => RelationshipChange::Follow,
+                        FollowIntent::Unfollow => RelationshipChange::Unfollow,
+                    };
+                    client.edit_relations(owner, RelationEdit::Relationship(uid, change))?;
+                }
+            }
+            Self::Season(id) => {
+                let account = identity.account();
+                let seasons = api.seasons();
+                let previous = seasons.season_follow(id, &account)?;
+                if (previous != FollowStatus::Unfollowed) != intent.followed() {
+                    let next = match intent {
+                        FollowIntent::Follow => FollowStatus::Watching,
+                        FollowIntent::Unfollow => FollowStatus::Unfollowed,
+                    };
+                    seasons.set_season_follow(id, previous, next, &account)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FollowIntent {
+    Follow,
+    Unfollow,
+}
+
+impl FollowIntent {
+    fn followed(self) -> bool {
+        self == Self::Follow
+    }
+}
+
+enum FollowState {
+    Confirmed(bool),
+    Saving,
+    Failed {
+        followed: bool,
+        intent: FollowIntent,
+        error: RequestError,
+    },
+}
+
+impl FollowState {
+    fn followed(&self) -> bool {
+        matches!(
+            self,
+            Self::Confirmed(true) | Self::Failed { followed: true, .. }
+        )
+    }
+
+    fn intent(state: Option<&Self>) -> Option<FollowIntent> {
+        match state {
+            Some(Self::Saving) => None,
+            Some(Self::Confirmed(true)) => Some(FollowIntent::Unfollow),
+            Some(Self::Failed { intent, .. }) => Some(*intent),
+            _ => Some(FollowIntent::Follow),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SearchFollows {
+    revision: u64,
+    states: HashMap<FollowTarget, FollowState>,
+}
+
+impl Global for SearchFollows {}
+
+pub(crate) struct SearchSeasonFollowChanged;
+
+impl Global for SearchSeasonFollowChanged {}
+
+impl SearchFollows {
+    fn state(target: FollowTarget, cx: &App) -> Option<&FollowState> {
+        let follows = cx.try_global::<Self>()?;
+        if follows.revision == AccountChanges::revision(cx, Purpose::Main) {
+            follows.states.get(&target)
+        } else {
+            None
+        }
+    }
+}
+
+impl SearchView {
+    pub(super) fn follow_control(
+        &self,
+        target: FollowTarget,
+        label: &'static str,
+        cx: &Context<Self>,
+    ) -> Div {
+        let state = SearchFollows::state(target, cx);
+        let saving = matches!(state, Some(FollowState::Saving));
+        let followed = state.is_some_and(FollowState::followed);
+        let button = Button::new("follow-search-result")
+            .small()
+            .outline()
+            .disabled(saving)
+            .when(!saving && !followed, |button| {
+                button.icon(IconName::Plus).label(label)
+            })
+            .when(saving, |button| button.label("处理中"))
+            .when(!saving && followed, |button| {
+                button
+                    .icon(IconName::Check)
+                    .label(format!("已{label}"))
+                    .tooltip(format!("取消{label}"))
+                    .accessibility_label(format!("已{label}，点击取消{label}"))
+            })
+            .on_click(cx.listener(move |view, _, _, cx| view.follow_result(target, cx)));
+        div()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .items_start()
+            .child(button)
+            .when_some(
+                match state {
+                    Some(FollowState::Failed { error, .. }) => Some(error.to_string()),
+                    _ => None,
+                },
+                |control, error| {
+                    control.child(
+                        div()
+                            .text_xs()
+                            .max_w_40()
+                            .text_color(rgb(self.palette.danger.ink))
+                            .child(error),
+                    )
+                },
+            )
+    }
+
+    fn follow_result(&mut self, target: FollowTarget, cx: &mut Context<Self>) {
+        let state = SearchFollows::state(target, cx);
+        let Some(intent) = FollowState::intent(state) else {
+            return;
+        };
+        let followed = state.is_some_and(FollowState::followed);
+        let api = crate::application(cx);
+        let revision = AccountChanges::revision(cx, Purpose::Main);
+        let identity = VideoIdentity::required(&api);
+        let follows = cx.default_global::<SearchFollows>();
+        if follows.revision != revision {
+            follows.revision = revision;
+            follows.states.clear();
+        }
+        let identity = match identity {
+            Ok(identity) => identity,
+            Err(error) => {
+                follows.states.insert(
+                    target,
+                    FollowState::Failed {
+                        followed,
+                        intent,
+                        error,
+                    },
+                );
+                return;
+            }
+        };
+        follows.states.insert(target, FollowState::Saving);
+        cx.spawn(async move |_, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { target.apply(intent, &api, &identity) })
+                .await;
+            cx.update(|cx| {
+                if revision != AccountChanges::revision(cx, Purpose::Main) {
+                    return;
+                }
+                let season_changed = result.is_ok() && matches!(target, FollowTarget::Season(_));
+                cx.global_mut::<SearchFollows>().states.insert(
+                    target,
+                    match result {
+                        Ok(()) => FollowState::Confirmed(intent.followed()),
+                        Err(error) => FollowState::Failed {
+                            followed,
+                            intent,
+                            error,
+                        },
+                    },
+                );
+                if season_changed {
+                    cx.set_global(SearchSeasonFollowChanged);
+                }
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FollowIntent, FollowState, RequestError};
+
+    #[test]
+    fn a_confirmed_follow_can_be_undone() {
+        assert_eq!(FollowState::intent(None), Some(FollowIntent::Follow));
+        assert_eq!(
+            FollowState::intent(Some(&FollowState::Confirmed(true))),
+            Some(FollowIntent::Unfollow)
+        );
+        assert_eq!(
+            FollowState::intent(Some(&FollowState::Confirmed(false))),
+            Some(FollowIntent::Follow)
+        );
+        assert_eq!(FollowState::intent(Some(&FollowState::Saving)), None);
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_previous_label_and_retries_the_same_intent() {
+        for (followed, intent) in [
+            (false, FollowIntent::Follow),
+            (true, FollowIntent::Unfollow),
+        ] {
+            let state = FollowState::Failed {
+                followed,
+                intent,
+                error: RequestError::Unavailable("暂时无法处理。".into()),
+            };
+
+            assert_eq!(state.followed(), followed);
+            assert_eq!(FollowState::intent(Some(&state)), Some(intent));
+        }
+    }
+}

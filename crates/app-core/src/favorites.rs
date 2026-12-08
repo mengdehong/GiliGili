@@ -135,6 +135,7 @@ impl FavoriteResource {
             return None;
         };
         Some(Episode {
+            cid: None,
             link,
             title: self.title,
             duration: None,

@@ -1,9 +1,10 @@
 use app_core::accounts::{Account, Identity, Purpose};
 use gpui_kit::{
-    AnyElement, App, Div, FontWeight, PromptLevel, Window,
+    App, Div, FontWeight, RenderOnce, Window,
     assets::IconName,
     component::{
-        Icon,
+        Icon, Sizable,
+        alert::Alert,
         button::ButtonVariants,
         menu::{DropdownMenu, PopupMenuItem},
     },
@@ -18,6 +19,7 @@ use crate::{
     ui::{self, Palette},
 };
 
+#[derive(Clone, Copy)]
 pub(crate) enum AuthGateEmptyState {
     Dynamics,
     Messages,
@@ -126,73 +128,99 @@ impl AuthGateEmptyState {
                             .text_color(rgb(palette.muted))
                             .child(subtitle),
                     )
-                    .child(
-                        div()
-                            .mt(px(20.))
-                            .flex()
-                            .flex_wrap()
-                            .justify_center()
-                            .gap_2()
-                            .children(actions(scope, accounts)),
-                    ),
+                    .child(AuthGateActions {
+                        page: self,
+                        scope,
+                        accounts,
+                    }),
             )
             .child(div().h(relative(0.14)).flex_none())
     }
 }
 
-fn actions(scope: Purpose, accounts: Result<Vec<Account>, String>) -> Vec<AnyElement> {
-    let settings = || {
-        ui::button("auth-gate-settings", "账号设置", false)
+#[derive(IntoElement)]
+struct AuthGateActions {
+    page: AuthGateEmptyState,
+    scope: Purpose,
+    accounts: Result<Vec<Account>, String>,
+}
+
+impl RenderOnce for AuthGateActions {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scope = self.scope;
+        let switch_error =
+            window.use_keyed_state(("auth-gate", self.page as usize), cx, |_, _| None::<String>);
+        let settings = ui::button("auth-gate-settings", "账号设置", false)
             .ghost()
             .on_click(|_, window, cx| {
                 window.dispatch_action(Box::new(OpenSettings::Section(Section::Accounts)), cx);
-            })
-            .into_any_element()
-    };
-    match accounts {
-        Ok(accounts) if accounts.is_empty() => {
-            vec![
-                ui::button("auth-gate-login", "登录哔哩哔哩", true)
-                    .on_click(move |_, window, cx| open_guest_login(scope, window, cx))
-                    .into_any_element(),
-            ]
-        }
-        Ok(accounts) => vec![
-            ui::button("auth-gate-switch", "切换已保存账号", true)
-                .dropdown_menu(move |menu, _, _| {
-                    accounts.iter().fold(menu, |menu, account| {
-                        let uid = account.mid;
-                        menu.item(PopupMenuItem::new(account.name.clone()).on_click(
-                            move |_, window, cx| {
-                                let result = crate::application(cx).accounts().and_then(|store| {
-                                    AccountChanges::switch(
-                                        store.as_ref(),
-                                        Some(scope),
-                                        Identity::Saved(uid),
-                                        cx,
-                                    )
-                                });
-                                if let Err(error) = result {
-                                    account_error("无法切换账号", &error, window, cx);
-                                }
-                            },
-                        ))
-                    })
-                })
-                .into_any_element(),
-            settings(),
-        ],
-        Err(error) => vec![
-            ui::button("auth-gate-switch", "切换已保存账号", true)
-                .on_click(move |_, window, cx| {
-                    account_error("无法读取已保存账号", &error, window, cx)
-                })
-                .into_any_element(),
-            settings(),
-        ],
-    }
-}
+            });
+        let buttons = div().flex().flex_wrap().justify_center().gap_2();
+        let (buttons, error) = match self.accounts {
+            Ok(accounts) if accounts.is_empty() => (
+                buttons.child(
+                    ui::button("auth-gate-login", "登录哔哩哔哩", true)
+                        .on_click(move |_, window, cx| open_guest_login(scope, window, cx)),
+                ),
+                None,
+            ),
+            Ok(accounts) => {
+                let notice = switch_error
+                    .read(cx)
+                    .clone()
+                    .map(|error| ("无法切换账号", error));
+                let switch = ui::button("auth-gate-switch", "切换已保存账号", true).dropdown_menu(
+                    move |menu, _, _| {
+                        accounts.iter().fold(menu, |menu, account| {
+                            let uid = account.mid;
+                            let switch_error = switch_error.clone();
+                            menu.item(PopupMenuItem::new(account.name.clone()).on_click(
+                                move |_, _, cx| {
+                                    let result =
+                                        crate::application(cx).accounts().and_then(|store| {
+                                            AccountChanges::switch(
+                                                store.as_ref(),
+                                                Some(scope),
+                                                Identity::Saved(uid),
+                                                cx,
+                                            )
+                                        });
+                                    switch_error.update(cx, |error, cx| {
+                                        *error = result.err();
+                                        cx.notify();
+                                    });
+                                },
+                            ))
+                        })
+                    },
+                );
+                (buttons.child(switch).child(settings), notice)
+            }
+            Err(error) => (
+                buttons
+                    .child(
+                        ui::button("auth-gate-retry", "重试", true)
+                            .on_click(|_, window, _| window.refresh()),
+                    )
+                    .child(settings),
+                Some(("无法读取已保存账号", error)),
+            ),
+        };
 
-fn account_error(title: &str, error: &str, window: &mut Window, cx: &mut App) {
-    let _ = window.prompt(PromptLevel::Warning, title, Some(error), &["关闭"], cx);
+        div()
+            .mt(px(20.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .max_w_full()
+            .gap_2()
+            .child(buttons)
+            .children(error.map(|(title, error)| {
+                Alert::error("auth-gate-error", error)
+                    .title(title)
+                    .small()
+                    .max_w(px(360.))
+                    .text_left()
+            }))
+    }
 }

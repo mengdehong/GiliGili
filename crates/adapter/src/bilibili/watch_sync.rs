@@ -2,7 +2,8 @@ use std::{num::NonZeroU64, time::Duration};
 
 use app_core::{
     history::{WatchPoint, WatchProgress},
-    watch_sync::{WatchRemote, WatchReport},
+    list::HistoryPosition,
+    watch_sync::{RecentWatchPage, WatchRemote, WatchReport},
 };
 use http::HeaderValue;
 use serde::Deserialize;
@@ -15,6 +16,14 @@ const COMPLETED_REPORT_SECONDS: i64 = -1;
 const COMPLETED_PLAYER_MILLIS: i64 = COMPLETED_REPORT_SECONDS * 1000;
 
 impl WatchRemote for Api {
+    fn recent_watch_page(
+        &self,
+        after: Option<HistoryPosition>,
+        cookie: &HeaderValue,
+    ) -> Result<RecentWatchPage, RequestError> {
+        self.recent_video_history(after, cookie)
+    }
+
     fn read_watch_point(
         &self,
         uid: NonZeroU64,

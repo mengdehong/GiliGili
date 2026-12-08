@@ -3,13 +3,12 @@
 use std::sync::Arc;
 
 use app_core::Application;
-use memory_allocator::MiMalloc;
 use storage::{backup::WebDav, cache::MemoryCache, offline::LocalFiles};
 
-#[global_allocator]
-static ALLOCATOR: MiMalloc = MiMalloc;
-
 fn main() {
+    #[cfg(target_os = "linux")]
+    memory_allocator::initialize_linux();
+
     #[cfg(target_os = "macos")]
     if let Some(status) = platform::uninstall::run_helper(storage::uninstall::clear) {
         std::process::exit(status);

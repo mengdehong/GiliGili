@@ -8,7 +8,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rgb,
+    rgb,
 };
 
 use crate::{
@@ -126,7 +126,12 @@ impl DynamicsView {
                                         || "动态".into(),
                                         |author| author.name.clone(),
                                     )))
-                                    .child(self.post_content(post, false, 0., cx))
+                                    .child(self.post_content(
+                                        post.content(),
+                                        false,
+                                        self.reading_width(),
+                                        cx,
+                                    ))
                                     .child(
                                         Button::new(format!("dynamic-folded-detail-{}", id.0))
                                             .ghost()
@@ -251,7 +256,7 @@ impl DynamicsView {
                                         )
                                         .children(option.image.as_ref().map(|image| {
                                             div()
-                                                .size(px(104.))
+                                                .size(ui::rem(104.))
                                                 .overflow_hidden()
                                                 .rounded_md()
                                                 .child(ui::cover(Some(image), ObjectFit::Contain))

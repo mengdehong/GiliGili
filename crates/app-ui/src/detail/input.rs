@@ -146,7 +146,7 @@ impl PlaybackScroll {
                 return ScrollDispatch::Pass;
             }
             (source, _, ScrollDelta::Lines(_)) => ScrollInput::Wheel(source, now),
-            (ScrollSource::Pointer, _, _) => ScrollInput::PrecisePointer(now),
+            (ScrollSource::Pointer | ScrollSource::Wheel, _, _) => ScrollInput::PrecisePointer(now),
             (ScrollSource::Trackpad, _, _) => ScrollInput::Trackpad,
             (ScrollSource::TrackpadMomentum, _, _) => ScrollInput::Momentum,
         };

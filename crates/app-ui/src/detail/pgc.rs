@@ -745,6 +745,7 @@ mod tests {
                     }],
                 }],
                 selected,
+                resume: None,
                 owner: None,
             };
             assert_eq!(

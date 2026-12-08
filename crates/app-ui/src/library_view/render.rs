@@ -706,27 +706,18 @@ impl Render for LibraryView {
         if self.account.is_some() {
             header = header.tool(self.filters(cx));
         }
-        header = header
-            .tool(search_input(&self.search, cx).disabled(busy))
-            .tool(
-                icon_button("refresh-library", IconName::RefreshCw, "刷新")
-                    .disabled(busy)
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.actions.notice = None;
-                        view.refresh_history_status(cx);
-                        view.first_page(&[], cx);
-                    })),
-            );
+        header = header.tool(search_input(&self.search, cx).disabled(busy));
         if self.account.is_some() {
             let selecting = self.selection.is_some();
             if matches!(self.list, LibraryList::WatchLater) && self.selection.is_none() {
                 header = header.tool(
-                    Button::new("play-all-watch-later")
-                        .small()
-                        .primary()
-                        .label("播放全部")
-                        .disabled(busy || !has_items)
-                        .on_click(cx.listener(|view, _, window, cx| view.play_all(window, cx))),
+                    list_playback_button(
+                        "watch-later-playback",
+                        !busy && has_items,
+                        "播放当前稍后再看列表",
+                        cx,
+                        Self::play_list,
+                    ),
                 );
             }
             header = header

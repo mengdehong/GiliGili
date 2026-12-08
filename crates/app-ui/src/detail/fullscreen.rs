@@ -368,7 +368,7 @@ impl DetailView {
         {
             video.start = Ok(start);
             if self.cached.is_none() && self.season.is_none() {
-                self.update_lists();
+                self.update_lists(cx);
             }
         }
         self.play(window, cx);

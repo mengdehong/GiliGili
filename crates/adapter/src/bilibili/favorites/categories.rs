@@ -5,7 +5,7 @@ use serde::{Deserialize, de::IgnoredAny};
 use url::Url;
 
 use super::{Api, LinkTarget, RequestError, SITE, VideoAccount, image, page_target};
-use crate::bilibili::{article::ArticleSource, pgc::SeasonLink};
+use crate::bilibili::article::ArticleSource;
 use app_core::{
     article::Articles,
     favorites::*,
@@ -170,19 +170,20 @@ impl FavoriteCategories for Api {
                 Ok(FavoriteEntryPage {
                     has_more: page.has_next,
                     items: page
-                        .cards
+                        .items
                         .into_iter()
-                        .filter_map(|card| {
-                            let SeasonLink::Season(season) = card.target else {
-                                return None;
-                            };
-                            Some(FavoriteEntry {
+                        .map(|item| {
+                            let card = item.card;
+                            FavoriteEntry {
                                 title: card.title,
                                 subtitle: card.details.join(" · "),
                                 cover: image(card.cover.as_deref()),
-                                link: Some(page_target("bangumi/play/ss", season)),
-                                action: Some(FavoriteEntryTarget::Pgc { season, status }),
-                            })
+                                link: Some(page_target("bangumi/play/ss", item.id)),
+                                action: Some(FavoriteEntryTarget::Pgc {
+                                    season: item.id,
+                                    status,
+                                }),
+                            }
                         })
                         .collect(),
                 })

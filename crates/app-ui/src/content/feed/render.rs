@@ -1,9 +1,11 @@
-use std::{rc::Rc, time::Duration};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use app_core::{
     feed::{Card, CardTarget, RankCategory, Source},
     links::{LinkTarget, SpaceLink, VideoId, VideoLink},
-    list::ListAction,
 };
 use chrono::{DateTime, Local};
 use gpui_kit::{
@@ -13,7 +15,6 @@ use gpui_kit::{
         Disableable, Sizable,
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
-        skeleton::Skeleton,
     },
     div,
     prelude::*,
@@ -26,7 +27,6 @@ use crate::{
     content::{CardGrid, PaginationTrigger, plain_browse_grid},
     gallery::{VideoCardMenu, VideoCreator, VideoTile},
     navigation::{HomeTab, Subpage},
-    preferences::feed::FeedPrefs,
     shortcuts::GridCommand,
     ui::{
         self, Palette,
@@ -151,80 +151,33 @@ impl MainView {
         )
     }
 
-    pub(crate) fn home_feed_menu(
-        &self,
-        tab: HomeTab,
-        cx: &Context<Self>,
-    ) -> Option<impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static>
-    {
-        if !tab.has_feed() {
-            return None;
-        }
-        let home = self.home_feed().borrow();
-        let feed = home.current(tab)?;
-        let selected = self.settings.feed.source;
-        let active_source = home.source;
-        let has_videos = home.lists.get(&feed).is_some_and(|state| {
-            state
-                .cards
-                .iter()
-                .any(|card| matches!(card.target, CardTarget::Video(_)))
-        });
-        if !has_videos && tab != HomeTab::Recommend {
-            return None;
-        }
-        let weak = cx.weak_entity();
-        Some(
-            move |mut menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
-                if tab == HomeTab::Recommend {
-                    let weak = weak.clone();
-                    menu = menu.submenu(
-                        "推荐来源",
-                        window,
-                        cx,
-                        move |mut menu: PopupMenu, _, _| {
-                            for (source, label) in FeedPrefs::SOURCES {
-                                let weak = weak.clone();
-                                let title = if source.is_none() && selected.is_none() {
-                                    format!("{label}（{}）", active_source.label())
-                                } else {
-                                    label.to_owned()
-                                };
-                                menu = menu.item(
-                                    PopupMenuItem::new(title)
-                                        .checked(source == selected)
-                                        .on_click(move |_, window, cx| {
-                                            let _ = weak.update(cx, |view, cx| {
-                                                view.choose_recommendation_source(
-                                                    source, window, cx,
-                                                );
-                                            });
-                                        }),
-                                );
-                            }
-                            menu
-                        },
-                    );
-                    if has_videos {
-                        menu = menu.separator();
-                    }
+    fn weekly_playback(&self, cx: &Context<Self>) -> impl IntoElement {
+        let state = self.home_feed().borrow();
+        let enabled = state
+            .current(HomeTab::Popular)
+            .and_then(|feed| state.lists.get(&feed).map(|list| (feed, list)))
+            .is_some_and(|(feed, list)| {
+                list.cards.iter().any(|card| {
+                    matches!(card.target, CardTarget::Video(_))
+                        && self.home_feeds.allows(&self.settings.feed, feed, card)
+                })
+            });
+        ui::page::list_playback_button(
+            "weekly-playback",
+            enabled,
+            "播放本期视频",
+            cx,
+            |view, action, window, cx| {
+                let Some(page) = view.current_page() else {
+                    return;
+                };
+                let crate::PageContent::HomeFeed(home) = &page.content else {
+                    return;
+                };
+                let feed = home.borrow().current(HomeTab::Popular);
+                if let Some(feed @ Feed::Weekly(_)) = feed {
+                    view.open_feed_video(feed, Start::List(action), window, cx);
                 }
-                if has_videos {
-                    for (action, label) in [
-                        (ListAction::All, "播放全部"),
-                        (ListAction::Continue, "继续播放"),
-                        (ListAction::Reverse, "倒序播放"),
-                    ] {
-                        let weak = weak.clone();
-                        menu =
-                            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                                let _ = weak.update(cx, |view, cx| {
-                                    view.open_feed_video(feed, Start::List(action), window, cx);
-                                });
-                            }));
-                    }
-                }
-                menu
             },
         )
     }
@@ -264,13 +217,16 @@ impl MainView {
         const COMPACT_TABS_WIDTH: f32 = 276.;
         const RANKING_CONTROL_WIDTH: f32 = 56.;
         const WEEKLY_CONTROL_WIDTH: f32 = 212.;
+        const PLAYBACK_CONTROL_WIDTH: f32 = 120.;
         const COMPACT_WEEKLY_CONTROL_WIDTH: f32 = 120.;
         const CONTROL_GAP: f32 = 8.;
 
         let scale = self.settings.scale();
         let width = grid.width * f32::from(grid.columns) + grid.gap * f32::from(grid.columns - 1);
-        let compact = width < FULL_TOOLBAR_WIDTH * scale;
         let active = self.home_feed().borrow().popular;
+        let weekly = active == Popular::Weekly;
+        let extra = if weekly { PLAYBACK_CONTROL_WIDTH + CONTROL_GAP } else { 0. };
+        let compact = width < (FULL_TOOLBAR_WIDTH + extra) * scale;
         let controls = if active == Popular::Ranking {
             Some((
                 RANKING_CONTROL_WIDTH,
@@ -282,7 +238,18 @@ impl MainView {
             } else {
                 WEEKLY_CONTROL_WIDTH
             };
-            Some((control_width, self.weekly_controls(compact, palette, cx)))
+            Some((
+                control_width + extra,
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(CONTROL_GAP * scale))
+                    .child(self.weekly_controls(compact, palette, cx))
+                    .child(self.weekly_playback(cx))
+                    .into_any_element(),
+            ))
         } else {
             None
         };
@@ -290,6 +257,11 @@ impl MainView {
             COMPACT_TABS_WIDTH
         } else {
             FULL_TABS_WIDTH
+        };
+        let (controls, lower_controls) = if weekly && compact {
+            (None, controls.map(|(_, control)| control))
+        } else {
+            (controls, None)
         };
         let leading = controls.as_ref().map_or(0., |(control_width, _)| {
             let available = width / scale - tabs_width - control_width - 2. * CONTROL_GAP;
@@ -307,7 +279,7 @@ impl MainView {
                 view.open_subpage(Subpage::Browse(BrowseSubpage::Popular(page)), window, cx);
             }))
         });
-        sub_tab_row()
+        let tabs = sub_tab_row()
             .gap(px(CONTROL_GAP * scale))
             .children((leading > 0.).then(|| div().flex_none().w(px(leading))))
             .child(
@@ -319,7 +291,13 @@ impl MainView {
                 )
                 .flex_1(),
             )
-            .children(controls.map(|(_, control)| div().flex_none().child(control)))
+            .children(controls.map(|(_, control)| div().flex_none().child(control)));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(CONTROL_GAP * scale))
+            .child(tabs)
+            .children(lower_controls)
     }
 
     pub(crate) fn feed_status_bar(
@@ -532,18 +510,59 @@ impl MainView {
                         view.update(cx, |view, cx| {
                             let home = view.home_feed().borrow();
                             let state = &home.lists[&feed];
-                            rows.render_with_height(|position, height| {
-                                let index = indices[position];
-                                view.feed_card(
-                                    feed,
-                                    &state.cards[index],
-                                    card,
-                                    height - card.height_without_title(),
-                                    palette,
-                                    window,
-                                    cx,
-                                )
-                            })
+                            let mut covers = state.cover_reveal.borrow_mut();
+                            let mut reveal = covers.frame(Instant::now(), !cx.reduce_motion());
+                            let elements = rows.render_rows(|positions, height, row| {
+                                let row_index = positions.start / columns;
+                                let indices = &indices[positions];
+                                let ordered = rows.cover_visible(row_index, card.cover_height)
+                                    && indices.iter().any(|&index| reveal.tracks(index));
+                                let images = ordered.then(|| {
+                                    let cover_size =
+                                        gpui_kit::size(px(card.width), card.cover_height);
+                                    indices
+                                        .iter()
+                                        .map(|&index| {
+                                            state.cards[index].cover.as_deref().map(|url| {
+                                                ui::load_feed_cover(url, cover_size, window, cx)
+                                            })
+                                        })
+                                        .collect::<Vec<_>>()
+                                });
+                                if let Some(images) = &images {
+                                    reveal.row(
+                                        indices,
+                                        images
+                                            .iter()
+                                            .map(|image| image.as_ref().map(Option::is_some)),
+                                    );
+                                }
+                                row.children(indices.iter().enumerate().map(|(column, &index)| {
+                                    let item = &state.cards[index];
+                                    let cover = if let Some(images) = &images {
+                                        let image = images[column].as_ref().and_then(Clone::clone);
+                                        let opacity =
+                                            image.as_ref().map_or(0., |_| reveal.opacity(index));
+                                        ui::present_feed_cover(image, opacity, cx)
+                                    } else {
+                                        ui::feed_cover(item.cover.as_deref())
+                                    };
+                                    view.feed_card(
+                                        feed,
+                                        item,
+                                        card,
+                                        cover,
+                                        height - card.height_without_title(),
+                                        palette,
+                                        window,
+                                        cx,
+                                    )
+                                }))
+                            });
+                            if first == 0 {
+                                reveal.finish(window, cx);
+                            }
+                            elements
                         })
                         .unwrap_or_default()
                     },
@@ -590,6 +609,19 @@ impl MainView {
                 body = body.child(ui::append_loading(cx));
             }
             Status::Loading { visible: false, .. } => {}
+            Status::Failed(kind, error) if matches!(feed, Feed::Recommended(_)) && any => {
+                let kind = *kind;
+                body =
+                    body.child(
+                        ui::browse::pagination_footer(palette)
+                            .child(format!("加载失败 · {error}"))
+                            .child(ui::button("retry-feed", "点击重试", false).on_click(
+                                cx.listener(move |view, _, _, cx| {
+                                    Self::load_home_feed(view.feed_page(), feed, kind, cx)
+                                }),
+                            )),
+                    );
+            }
             Status::Failed(kind, error) => {
                 let kind = *kind;
                 body = body.child(
@@ -613,13 +645,21 @@ impl MainView {
             Status::Ready if !any => {
                 body = body.child(ui::notice(palette, "暂无符合条件的内容", None))
             }
+            Status::Ready if matches!(feed, Feed::Recommended(_)) && state.next.is_none() => {
+                body =
+                    body.child(ui::browse::pagination_footer(palette).child("— 已显示全部结果 —"));
+            }
             Status::Ready => {}
         }
         if let Some(cursor) = state.ready_cursor() {
             if !matches!(feed, Feed::Recommended(_)) || state.can_prefetch(visible_cards) {
                 body = self.on_list_near_bottom(
                     body,
-                    PaginationTrigger::HalfViewportBeforeBottom,
+                    if matches!(feed, Feed::Recommended(_)) {
+                        PaginationTrigger::OneViewportBeforeBottom
+                    } else {
+                        PaginationTrigger::HalfViewportBeforeBottom
+                    },
                     cx,
                     move |view, page, cx| {
                         view.append_home_feed(
@@ -632,14 +672,24 @@ impl MainView {
                     },
                 );
             } else {
-                body = body.child(div().flex().justify_center().child(
-                    ui::button("more-recommendations", "继续加载", false).on_click(cx.listener(
-                        move |view, _, _, cx| {
-                            let page = view.feed_page().clone();
-                            view.append_home_feed(&page, feed, cursor, AppendTrigger::Button, cx);
-                        },
-                    )),
-                ));
+                body = body.child(
+                    ui::browse::pagination_footer(palette)
+                        .child("这批没有可显示的新推荐")
+                        .child(
+                            ui::button("more-recommendations", "点击重试", false).on_click(
+                                cx.listener(move |view, _, _, cx| {
+                                    let page = view.feed_page().clone();
+                                    view.append_home_feed(
+                                        &page,
+                                        feed,
+                                        cursor,
+                                        AppendTrigger::Button,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        ),
+                );
             }
         }
         body
@@ -649,20 +699,11 @@ impl MainView {
         let card_width = grid.width;
         let scale = self.settings.scale();
         let placeholder = |width: f32, height: f32| {
-            if cx.reduce_motion() {
-                div()
-                    .w(px(width))
-                    .h(px(height))
-                    .rounded(px(4.))
-                    .bg(rgb(palette.hover))
-                    .into_any_element()
-            } else {
-                Skeleton::new()
-                    .w(px(width))
-                    .h(px(height))
-                    .rounded(px(4.))
-                    .into_any_element()
-            }
+            div()
+                .w(px(width))
+                .h(px(height))
+                .rounded(px(4.))
+                .bg(rgb(palette.hover))
         };
         div()
             .flex()
@@ -691,6 +732,7 @@ impl MainView {
         feed: Feed,
         card: &Card,
         layout: VideoTile,
+        cover: Div,
         title_height: Pixels,
         palette: Palette,
         window: &Window,
@@ -819,8 +861,8 @@ impl MainView {
         );
         let open_cover = open.clone();
         let cover = layout
-            .cover(
-                card.cover.as_deref(),
+            .cover_content(
+                cover,
                 preview.map(IntoElement::into_any_element),
                 card.duration.map(Duration::from_secs),
             )

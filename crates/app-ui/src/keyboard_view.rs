@@ -83,7 +83,11 @@ impl MainView {
         {
             input.update(cx, |input, cx| input.focus(window, cx));
         } else {
+            let entering_search = self.current_search().is_none();
             self.open_search(window, cx);
+            if entering_search && let Some(search) = self.current_search() {
+                search.update(cx, |search, _| search.enable_back_on_escape());
+            }
         }
     }
 
@@ -98,7 +102,31 @@ impl MainView {
         }
     }
 
+    pub(crate) fn page_can_refresh(&self, cx: &App) -> bool {
+        match self.history.current() {
+            Route::List(
+                Page::Home(_) | Page::Section(Destination::Live | Destination::Anime),
+                _,
+            ) => true,
+            Route::List(_, page) => match &page.content {
+                PageContent::Search { .. } | PageContent::Messages { .. } => true,
+                PageContent::Library { view, .. } => view.read(cx).can_refresh(),
+                PageContent::Favorites { view, .. } => view.read(cx).can_refresh(),
+                _ => false,
+            },
+            Route::Favorites { view, .. } => view.read(cx).can_refresh(),
+            Route::Dynamics { view, .. } => view.read(cx).can_refresh(),
+            Route::Detail { .. } | Route::Live { .. } | Route::Comments { .. }
+            | Route::PgcReviews(_) => true,
+            _ => false,
+        }
+    }
+
     pub(crate) fn refresh_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.page_can_refresh(cx) {
+            cx.propagate();
+            return;
+        }
         match self.history.current().clone() {
             Route::List(Page::Home(HomeTab::Film), _) => self.refresh_pgc(BrowseKind::Film, cx),
             Route::List(Page::Home(tab), _) => self.refresh_home_tab(tab, cx),
@@ -109,8 +137,11 @@ impl MainView {
             Route::List(_, page) => match &page.content {
                 PageContent::Search { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
                 PageContent::Messages { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
+                PageContent::Library { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
+                PageContent::Favorites { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
                 _ => cx.propagate(),
             },
+            Route::Favorites { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
             Route::Dynamics { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
             Route::Detail { view, .. } => view.update(cx, |view, cx| view.refresh_page(window, cx)),
             Route::Live { view, .. } => view.update(cx, |view, cx| view.refresh_page(window, cx)),
@@ -159,22 +190,7 @@ impl MainView {
             Shortcut::Back => self.history.route_at_offset(-1).is_some(),
             Shortcut::Forward => self.history.route_at_offset(1).is_some(),
             Shortcut::ToggleSidebar => self.settings.navigation.layout == NavigationLayout::Sidebar,
-            Shortcut::Search => !matches!(route, Route::List(Page::Settings(_), _)),
-            Shortcut::RefreshPage => matches!(
-                route,
-                Route::List(
-                    Page::Home(_)
-                        | Page::Messages(_)
-                        | Page::Section(
-                            Destination::Live | Destination::Anime | Destination::Search
-                        ),
-                    _
-                ) | Route::Dynamics { .. }
-                    | Route::Detail { .. }
-                    | Route::Live { .. }
-                    | Route::Comments { .. }
-                    | Route::PgcReviews(_)
-            ),
+            Shortcut::RefreshPage => self.page_can_refresh(cx),
             _ => true,
         };
         let fixed_available = |scope| match scope {

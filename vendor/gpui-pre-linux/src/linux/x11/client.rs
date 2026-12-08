@@ -63,8 +63,8 @@ use gpui::{
     AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropEvent, FrameRequestSource,
     Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, Pixels, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point,
-    RequestFrameOptions, ScrollDelta, Size, TouchPhase, WindowButtonLayout, WindowParams,
-    WindowVisibility, point, px,
+    RequestFrameOptions, ScrollDelta, ScrollSource, Size, TouchPhase, WindowButtonLayout,
+    WindowParams, WindowVisibility, point, px,
 };
 use gpui_wgpu::{CompositorGpuHint, GpuContext};
 
@@ -1314,6 +1314,7 @@ impl X11Client {
                                 position,
                                 scroll_delta,
                                 modifiers,
+                                ScrollSource::Wheel,
                             )));
                         }
                     }
@@ -1404,6 +1405,7 @@ impl X11Client {
                             position,
                             scroll_delta,
                             modifiers,
+                            ScrollSource::Pointer,
                         )));
                     }
                 }
@@ -2594,6 +2596,7 @@ fn make_scroll_wheel_event(
     position: Point<Pixels>,
     scroll_delta: Point<f32>,
     modifiers: Modifiers,
+    source: ScrollSource,
 ) -> gpui::ScrollEvent {
     // When shift is held down, vertical scrolling turns into horizontal scrolling.
     let delta = if modifiers.shift {
@@ -2609,7 +2612,7 @@ fn make_scroll_wheel_event(
         delta: ScrollDelta::Lines(delta),
         modifiers,
         touch_phase: TouchPhase::default(),
-        source: gpui::ScrollSource::Pointer,
+        source,
     }
 }
 

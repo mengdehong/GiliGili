@@ -11,7 +11,7 @@ use std::{
 use app_core::{
     Application, RequestError,
     accounts::Purpose,
-    history::WatchPoint,
+    history::{RemotePlaybackActivity, WatchPoint},
     watch_sync::{WatchReport, same_checkpoint},
 };
 use gpui_kit::{App, Context, Entity, Global, Subscription, Task, prelude::*};
@@ -19,6 +19,7 @@ use gpui_kit::{App, Context, Entity, Global, Subscription, Task, prelude::*};
 use crate::{CurrentSettings, MainView, account_view::AccountChanges, incognito::Incognito};
 
 const SHADOW_TTL: Duration = Duration::from_secs(45);
+const RECENT_HISTORY_TTL: Duration = Duration::from_secs(15);
 const REPORT_RETRY_DELAY: Duration = Duration::from_secs(2);
 const MAX_PENDING: usize = 32;
 
@@ -51,6 +52,19 @@ pub(crate) struct Scope {
     version: u64,
 }
 
+pub(crate) struct RecentWatchSnapshot {
+    pub(crate) uid: NonZeroU64,
+    pub(crate) loaded_at: Instant,
+    pub(crate) entries: Vec<RemotePlaybackActivity>,
+}
+
+struct RecentWatchHistory {
+    uid: NonZeroU64,
+    requested_at: Instant,
+    snapshot: Option<RecentWatchSnapshot>,
+    request: Option<Task<()>>,
+}
+
 struct WatchSyncGlobal(Entity<WatchSync>);
 
 impl Global for WatchSyncGlobal {}
@@ -62,6 +76,7 @@ pub(crate) fn init(cx: &mut App) {
         permit: Arc::new(AtomicBool::new(true)),
         pending: Pending::default(),
         shadow: None,
+        recent: None,
         refresh_shadow: false,
         report_error: None,
         active: None,
@@ -133,6 +148,70 @@ pub(crate) fn scope(cx: &App) -> Option<Scope> {
     let sync = global(cx).read(cx);
     let policy = Policy::read(cx);
     (policy.allows_sync() && policy == sync.policy).then(|| sync.scope())
+}
+
+pub(crate) fn recent_watch_history(cx: &App) -> Option<&RecentWatchSnapshot> {
+    scope(cx)?;
+    global(cx).read(cx).recent.as_ref()?.snapshot.as_ref()
+}
+
+pub(crate) fn refresh_recent_watch_history(uid: NonZeroU64, cx: &mut App) {
+    let Some(scope) = scope(cx) else { return };
+    global(cx).clone().update(cx, |sync, cx| {
+        if sync.recent.as_ref().is_some_and(|recent| {
+            recent.uid == uid
+                && (recent.request.is_some() || recent.requested_at.elapsed() < RECENT_HISTORY_TTL)
+        }) {
+            return;
+        }
+        let api = crate::application(cx);
+        let permit = sync.permit.clone();
+        let request = cx
+            .background_executor()
+            .spawn(async move { api.recent_watch_history(uid, || permit.load(Ordering::Acquire)) });
+        let task = cx.spawn(async move |sync, cx| {
+            let result = request.await;
+            let _ = sync.update(cx, |sync, cx| {
+                if scope != sync.scope() || Policy::read(cx) != sync.policy {
+                    return;
+                }
+                let Some(recent) = sync.recent.as_mut().filter(|recent| recent.uid == uid) else {
+                    return;
+                };
+                recent.request.take();
+                match result {
+                    Ok(entries) => {
+                        recent.snapshot = Some(RecentWatchSnapshot {
+                            uid,
+                            loaded_at: Instant::now(),
+                            entries,
+                        });
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        if matches!(error, RequestError::SignIn(_))
+                            && recent.snapshot.take().is_some()
+                        {
+                            cx.notify();
+                        }
+                        crate::local_data(cx)
+                            .record_error("无法读取 B 站观看历史", &error.to_string());
+                    }
+                }
+            });
+        });
+        let snapshot = sync
+            .recent
+            .take()
+            .filter(|recent| recent.uid == uid)
+            .and_then(|recent| recent.snapshot);
+        sync.recent = Some(RecentWatchHistory {
+            uid,
+            requested_at: Instant::now(),
+            snapshot,
+            request: Some(task),
+        });
+    });
 }
 
 pub(crate) fn enqueue(scope: Scope, uid: NonZeroU64, report: WatchReport, cx: &mut App) {
@@ -412,6 +491,7 @@ pub(crate) struct WatchSync {
     permit: Arc<AtomicBool>,
     pending: Pending,
     shadow: Option<CachedShadow>,
+    recent: Option<RecentWatchHistory>,
     refresh_shadow: bool,
     report_error: Option<RequestError>,
     active: Option<Active>,
@@ -462,6 +542,7 @@ impl WatchSync {
         }
         self.policy = next;
         self.version = self.version.wrapping_add(1);
+        self.recent = None;
         self.permit.store(false, Ordering::Release);
         self.permit = Arc::new(AtomicBool::new(true));
         self.pending.0.clear();
@@ -563,6 +644,9 @@ impl WatchSync {
                     }
                     if result.is_ok() {
                         self.bump_data_revision(uid);
+                        if self.recent.as_ref().is_some_and(|recent| recent.uid == uid) {
+                            self.recent = None;
+                        }
                     }
                 }
                 let _ = reply.try_send(result);

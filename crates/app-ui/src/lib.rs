@@ -54,7 +54,7 @@ use gpui_kit::{
     AnyWindowHandle, Context, DispatchPhase, Entity, ExternalPaths, FocusHandle, Global,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, NavigationDirection, PinchEvent, QuitMode,
     ScrollEvent, ScrollHandle, Subscription, Task, WeakEntity, Window, WindowVisibility, actions,
-    base::input::{InputEvent, InputState},
+    base::input::{Escape as InputEscape, InputEvent, InputState},
     canvas,
     component::WindowExt,
     div,
@@ -65,6 +65,7 @@ use gpui_kit::{
 use app_core::history::{History as HistoryRepository, ResumePoint};
 use app_core::{
     Application, Episode, VideoCard,
+    accounts::Identity,
     article::ArticleSource,
     comments::Source as CommentSource,
     dynamics::{DetailTarget, DynamicId},
@@ -105,7 +106,7 @@ use playback::SuspendedPlayback;
 use preferences::AppearanceMode;
 pub use preferences::Settings;
 use preferences::media::MediaChange;
-use search_view::{OpenContent, SearchView, SetFiltersOpen};
+use search_view::{OpenContent, SearchSeasonFollowChanged, SearchView, SetFiltersOpen};
 use settings_view::{OpenSettings, Section as SettingsSection};
 use space_view::{SpaceEvent, SpaceView};
 use ui::Palette;
@@ -195,6 +196,38 @@ pub(crate) struct ShareMessage(pub(crate) ShareCard);
 #[action(no_json)]
 pub(crate) struct MessageUser(pub(crate) NonZeroU64, pub(crate) String);
 
+#[derive(Clone)]
+pub struct ListPlayback {
+    playlist: Playlist<Episode>,
+    from_beginning: bool,
+}
+
+impl ListPlayback {
+    pub(crate) fn new(
+        entries: Vec<Episode>,
+        action: app_core::list::ListAction,
+        cx: &gpui_kit::App,
+    ) -> Option<Self> {
+        let reverse_from_first = cx
+            .global::<LocalHistory>()
+            .store()
+            .ok()
+            .and_then(|store| store.player_options().ok())
+            .unwrap_or_default()
+            .reverse_from_first;
+        let start = action.start(
+            &entries,
+            None,
+            reverse_from_first,
+            LocalHistory::recent_playback(cx),
+        )?;
+        Some(Self {
+            playlist: Playlist::new(entries, start.index, start.order)?,
+            from_beginning: start.from_beginning,
+        })
+    }
+}
+
 struct LocalHistory(Result<Box<dyn HistoryRepository>, String>);
 
 impl Global for LocalHistory {}
@@ -273,16 +306,25 @@ impl LocalHistory {
         self.0.as_deref().map_err(String::clone)
     }
 
+    fn playback_identity(api: &Application) -> Identity {
+        api.watch_sync_uid()
+            .ok()
+            .flatten()
+            .map_or(Identity::Guest, Identity::Saved)
+    }
+
     fn recent_playback(cx: &gpui_kit::App) -> impl Fn(&Bvid) -> Option<(i64, ResumePoint)> + '_ {
         let store = (!cx.global::<Incognito>().is_enabled())
             .then(|| cx.global::<LocalHistory>().store().ok())
             .flatten();
-        let account = store.and_then(|_| application(cx).watch_sync_uid().ok().flatten());
+        let identity = store.map_or(Identity::Guest, |_| {
+            Self::playback_identity(&application(cx))
+        });
         move |bvid| {
             let store = store?;
-            match account {
-                Some(uid) => store.resume_for_account(uid, bvid),
-                None => store.resume_with_recency(bvid),
+            match identity {
+                Identity::Saved(uid) => store.resume_for_account(uid, bvid),
+                Identity::Guest => store.resume_with_recency(bvid),
             }
             .ok()
             .flatten()
@@ -388,6 +430,7 @@ struct MainView {
     background_playback: Option<BackgroundPlayback>,
     last_home_tab: HomeTab,
     home_feeds: HomeFeeds,
+    pgc_library: pgc_browse::PgcLibrary,
     browse_resize: content::BrowseResize,
     messages: Entity<MessagesView>,
     message_settings: Entity<settings_view::MessageSettings>,
@@ -415,6 +458,8 @@ struct MainView {
     appearance_observer: (AnyWindowHandle, Subscription),
     window_events: Option<[Subscription; 5]>,
     _shared_settings: Subscription,
+    _search_season_follow_changes: Subscription,
+    _incognito: Subscription,
     _app_update: Subscription,
     _sponsor: Subscription,
     #[cfg(any(target_os = "linux", windows))]
@@ -627,6 +672,7 @@ impl MainView {
             background_playback: None,
             last_home_tab: startup.home_tab,
             home_feeds: startup.home_feeds,
+            pgc_library: pgc_browse::PgcLibrary::default(),
             browse_resize: content::BrowseResize::default(),
             messages,
             message_settings,
@@ -654,6 +700,9 @@ impl MainView {
             appearance_observer: Self::observe_appearance(window, cx),
             window_events: None,
             _shared_settings: shared_settings,
+            _search_season_follow_changes: cx
+                .observe_global::<SearchSeasonFollowChanged>(Self::refresh_pgc_follows),
+            _incognito: cx.observe_global::<Incognito>(|_, cx| cx.notify()),
             _app_update: cx.observe_global::<settings_view::AppUpdate>(|_, cx| cx.notify()),
             _sponsor: cx.observe(&sponsor::connection(cx), |_, _, cx| cx.notify()),
             #[cfg(any(target_os = "linux", windows))]
@@ -1265,6 +1314,7 @@ impl MainView {
                     view.open_content_url(url.as_str(), window, cx)
                 }
                 DynamicsEvent::Share(card) => view.share_message(card.clone(), window, cx),
+                DynamicsEvent::Playlist(playback) => view.open_list_playback(playback, window, cx),
             }
         });
         let toolbar = cx.observe_in(&dynamics, window, |view, dynamics, _, cx| {
@@ -1317,6 +1367,7 @@ impl MainView {
                     ),
                     SpaceEvent::Profile(uid) => view.open_space(SpaceLink::home(*uid), window, cx),
                     SpaceEvent::Content(target) => view.open_link_target(target, window, cx),
+                    SpaceEvent::Playlist(playback) => view.open_list_playback(playback, window, cx),
                     SpaceEvent::Favorites(location) => {
                         view.open_favorites(location.clone(), window, cx)
                     }
@@ -1328,6 +1379,23 @@ impl MainView {
             },
         );
         (space, events)
+    }
+
+    fn open_list_playback(
+        &mut self,
+        playback: &ListPlayback,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_detail(
+            playback.playlist.current().playback_link(playback.from_beginning),
+            None,
+            Some(playback.playlist.clone()),
+            None,
+            true,
+            window,
+            cx,
+        );
     }
 
     fn open_detail(
@@ -1391,6 +1459,7 @@ impl MainView {
         &mut self,
         season: Season,
         start: Option<Duration>,
+        open: navigation::links::SeasonOpen,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1402,7 +1471,7 @@ impl MainView {
         };
         self.leave_current_for_playback(window, cx);
         let detail = cx.new(|cx| {
-            let mut detail = DetailView::season(playback, start, self.timer.clone(), window, cx);
+            let mut detail = DetailView::season(playback, start, open, self.timer.clone(), window, cx);
             detail.set_danmaku_preferences(self.settings.danmaku.clone(), None, cx);
             detail
         });
@@ -1598,7 +1667,7 @@ impl MainView {
         );
         let season_event = cx.subscribe_in(&detail, window, |view, detail, event: &SeasonEvent, window, cx| {
             if matches!(event, SeasonEvent::FollowChanged) {
-                view.refresh_pgc_account(cx);
+                view.refresh_pgc_follows(cx);
             }
             if !matches!(view.history.current(), Route::Detail { view: current, .. } if current == detail) {
                 return;
@@ -1682,8 +1751,14 @@ impl MainView {
         self.cover_press.take();
         self.stop_feed_preview(window, cx);
         self.close_gallery(Some(window), cx);
-        if let Route::Article { view, .. } = self.history.current() {
-            view.update(cx, |article, _| article.deactivate());
+        match self.history.current() {
+            Route::Article { view, .. } => view.update(cx, |article, _| article.deactivate()),
+            Route::Space { view, .. } => view.update(cx, |space, _| space.deactivate()),
+            _ => {
+                if let Some(view) = self.mine_profile() {
+                    view.update(cx, |space, _| space.deactivate());
+                }
+            }
         }
         self.cancel_pending_link(cx);
         self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
@@ -1980,13 +2055,21 @@ impl MainView {
                 .current_favorites()
                 .is_some_and(|view| view.update(cx, FavoritesView::dismiss_panel)),
         };
-        if !dismissed {
-            if self.focus.contains_focused(window, cx) && shortcuts::has_context(window, "Input") {
-                self.restore_page_focus(window, cx);
-            } else {
-                self.cancel_history_swipe(cx);
-                self.dismiss_route_panel(window, cx);
-            }
+        if dismissed {
+            return;
+        }
+        if self
+            .current_search()
+            .is_some_and(|search| search.read(cx).back_on_escape())
+            && !window.has_active_dialog(cx)
+        {
+            self.travel(-1, window, cx);
+        } else if self.focus.contains_focused(window, cx) && shortcuts::has_context(window, "Input")
+        {
+            self.restore_page_focus(window, cx);
+        } else {
+            self.cancel_history_swipe(cx);
+            self.dismiss_route_panel(window, cx);
         }
     }
 
@@ -2204,16 +2287,22 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        ui::begin_image_cache_frame(window, self.history.current_visit_id(), cx);
+        let image_scope = if matches!(self.history.current(), Route::Dynamics { .. }) {
+            ui::ImageClaimScope::Frame
+        } else {
+            ui::ImageClaimScope::Visit
+        };
+        ui::begin_image_cache_frame(window, self.history.current_visit_id(), image_scope, cx);
         let feed_cover_frame = match self.history.current() {
             Route::List(Page::Home(_), _) => ui::FeedCoverFrame::Home,
+            Route::List(Page::Section(Destination::Search), _) => ui::FeedCoverFrame::Search,
             Route::Detail { .. } | Route::Live { .. }
                 if matches!(
                     self.history.route_at_offset(-1).and_then(Route::list_page),
-                    Some(Page::Home(_))
+                    Some(Page::Home(_) | Page::Section(Destination::Search))
                 ) =>
             {
-                ui::FeedCoverFrame::AdjacentToHome
+                ui::FeedCoverFrame::AdjacentPlayback
             }
             _ => ui::FeedCoverFrame::Other,
         };
@@ -2258,7 +2347,7 @@ impl Render for MainView {
                 cx,
             );
         }
-        window.set_rem_size(px(14. * self.settings.scale()));
+        window.set_rem_size(ui::BASE_REM_SIZE * scale);
         if self.appearance_observer.0 != window.window_handle() {
             self.appearance_observer = Self::observe_appearance(window, cx);
             cx.defer_in(window, |view, window, cx| view.apply_theme(window, cx));
@@ -2339,10 +2428,16 @@ impl Render for MainView {
                 view.into_any_element()
             }
             Route::Dynamics { view, .. } => {
-                let reading_scroll = view.read(cx).reading_scroll();
-                let (column_width, rails) = if let Some((page, scroll)) = reading_scroll {
-                    let (width, rails) =
-                        self.reading_width_and_rails(page, width, &scroll, palette, window, cx);
+                let reading = view.read(cx).reading_resize();
+                let (column_width, rails) = if let Some((page, scroll)) = reading {
+                    let (width, rails) = self.reading_width_and_rails(
+                        page,
+                        width,
+                        scroll.as_ref(),
+                        palette,
+                        window,
+                        cx,
+                    );
                     (Some(width), Some(rails))
                 } else {
                     self.cancel_browse_resize();
@@ -2608,6 +2703,13 @@ impl Render for MainView {
                     messages.update(cx, |messages, cx| {
                         messages.message_user(action.0, action.1.clone(), window, cx)
                     });
+                }
+            }))
+            .capture_action(cx.listener(|view, _: &InputEscape, window, cx| {
+                if let Some(search) = view.current_search()
+                    && search.update(cx, |search, cx| search.dismiss_composition(window, cx))
+                {
+                    cx.stop_propagation();
                 }
             }))
             .on_action(cx.listener(|view, _: &Dismiss, window, cx| view.dismiss(window, cx)))

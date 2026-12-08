@@ -3,19 +3,19 @@ use std::{cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc};
 use app_core::comments::{Emote, EmoteSize};
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId, HitboxBehavior,
-    InspectorElementId, IntoElement, LayoutId, Pixels, SharedString, StyledText, Subscription,
-    Window,
+    InspectorElementId, IntoElement, LayoutId, Pixels, Rems, SharedString, StyledText,
+    Subscription, Window,
     base::{TextSelectionHandle, TextSelectionRegistration, TextSelectionRun},
     div, img, point,
     prelude::*,
     px, quad, rgb, size, transparent_black,
 };
 
-use crate::ui::{self, Palette};
+use crate::ui::{self, Palette, rem};
 
 use super::render::highlights;
 
-const PADDING: Pixels = px(1.);
+const PADDING: Rems = rem(1.);
 
 struct Slot {
     offset: usize,
@@ -23,15 +23,12 @@ struct Slot {
 }
 
 impl Slot {
-    fn size(&self) -> Pixels {
+    fn size(&self, rem_size: Pixels) -> Pixels {
         match self.emote.size {
-            EmoteSize::Small => px(20.),
-            EmoteSize::Large => px(28.),
+            EmoteSize::Small => rem(20.),
+            EmoteSize::Large => rem(28.),
         }
-    }
-
-    fn width(&self) -> Pixels {
-        self.size() + PADDING * 2.
+        .to_pixels(rem_size)
     }
 }
 
@@ -39,10 +36,11 @@ pub(crate) struct Message {
     text: SharedString,
     slots: Vec<Slot>,
     widths: Vec<(usize, Pixels)>,
+    rem_size: Pixels,
 }
 
 impl Message {
-    pub(crate) fn new(message: &str, emotes: &BTreeMap<String, Emote>) -> Self {
+    pub(crate) fn new(message: &str, emotes: &BTreeMap<String, Emote>, rem_size: Pixels) -> Self {
         let mut matches: Vec<_> = emotes
             .values()
             .filter(|emote| !emote.token.is_empty())
@@ -56,6 +54,7 @@ impl Message {
             (*offset, std::cmp::Reverse(emote.token.len()))
         });
         let (mut text, mut slots, mut widths) = (String::new(), Vec::new(), Vec::new());
+        let padding = PADDING.to_pixels(rem_size);
         let mut consumed = 0;
         for (offset, emote) in matches {
             if offset < consumed {
@@ -66,7 +65,7 @@ impl Message {
                 offset: text.len(),
                 emote: emote.clone(),
             };
-            widths.push((slot.offset, slot.width()));
+            widths.push((slot.offset, slot.size(rem_size) + padding * 2.));
             slots.push(slot);
             text.push(ui::INLINE_OBJECT);
             consumed = offset + emote.token.len();
@@ -76,6 +75,7 @@ impl Message {
             text: text.into(),
             slots,
             widths,
+            rem_size,
         }
     }
 
@@ -89,10 +89,12 @@ impl Message {
             .iter()
             .any(|slot| slot.emote.size == EmoteSize::Large)
         {
-            px(30.)
+            rem(30.)
         } else {
-            px(22.)
+            rem(22.)
         }
+        .to_pixels(self.rem_size)
+        .round()
     }
 
     pub(super) fn has_emotes(&self) -> bool {
@@ -108,7 +110,7 @@ impl Message {
             .text_system()
             .shape_text_with_inline_widths(
                 self.text.clone(),
-                px(14.),
+                self.rem_size,
                 &[style.to_run(self.text.len())],
                 Some(width),
                 Some(limit + 1),
@@ -140,6 +142,7 @@ impl Message {
             text: self.text,
             slots: self.slots,
             styled,
+            rem_size: self.rem_size,
             hints,
             palette,
         }
@@ -151,6 +154,7 @@ struct InlineText {
     text: SharedString,
     slots: Vec<Slot>,
     styled: StyledText,
+    rem_size: Pixels,
     hints: bool,
     palette: Palette,
 }
@@ -182,12 +186,14 @@ impl InlineText {
     fn emote_bounds(&self, slot: &Slot) -> Option<Bounds<Pixels>> {
         let layout = self.styled.layout();
         let end = layout.position_for_index(slot.offset + ui::INLINE_OBJECT.len_utf8())?;
+        let diameter = slot.size(self.rem_size);
+        let padding = PADDING.to_pixels(self.rem_size);
         Some(Bounds::new(
             point(
-                end.x - slot.width() + PADDING,
-                end.y + (layout.line_height() - slot.size()) / 2.,
+                end.x - diameter - padding,
+                end.y + (layout.line_height() - diameter) / 2.,
             ),
-            size(slot.size(), slot.size()),
+            size(diameter, diameter),
         ))
     }
 }
@@ -375,7 +381,7 @@ impl Render for Preview {
             .bg(rgb(self.palette.surface))
             .text_color(rgb(self.palette.ink))
             .shadow_md()
-            .child(div().size(px(72.)).children(
+            .child(div().size(rem(72.)).children(
                 ui::load_original_image(&self.emote.url, window, cx).map(|image| {
                     img(image)
                         .size_full()

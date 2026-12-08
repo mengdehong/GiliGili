@@ -1,14 +1,17 @@
-use media_core::playlist::{Order, Playlist};
 use std::{collections::BTreeSet, future::Future, num::NonZeroU64};
 
 use app_core::{
     Application, RequestError,
     favorites::Folder,
-    list::{HistoryKey, List, ListItem, ListKey, Progress, WatchLaterCleanup, WatchLaterTransfer},
+    list::{HistoryKey, List, ListAction, ListItem, ListKey, Progress, WatchLaterCleanup, WatchLaterTransfer},
 };
-use gpui_kit::{Context, PromptLevel, Task, Window, component::WindowExt};
+use gpui_kit::{Context, SharedString, Task, Window, component::WindowExt};
 
-use crate::{account_view::AccountChanges, watch_sync};
+use crate::{
+    account_view::AccountChanges,
+    ui::{ConfirmAction, confirm},
+    watch_sync,
+};
 
 use super::{LibraryAccount, LibraryEvent, LibraryList, LibraryView};
 
@@ -41,28 +44,41 @@ pub(super) enum Change {
 }
 
 impl Change {
-    fn confirm(&self) -> Option<(String, &'static str)> {
-        let (title, action) = match self {
-            Self::RemoveLater(aids) => (format!("从稍后再看删除 {} 项？", aids.len()), "删除"),
+    fn confirm(&self) -> Option<(String, Option<SharedString>, ConfirmAction)> {
+        let (title, detail, action) = match self {
+            Self::RemoveLater(aids) => (
+                format!("从稍后再看删除 {} 项？", aids.len()),
+                None,
+                ConfirmAction::Danger("删除"),
+            ),
             Self::ClearLater(cleanup) => {
                 let title = match cleanup {
                     WatchLaterCleanup::Invalid => "清空稍后再看中的失效视频？",
                     WatchLaterCleanup::Completed => "清空稍后再看中已看完的视频？",
                     WatchLaterCleanup::All => "清空整个稍后再看列表？",
                 };
-                (title.into(), "清空")
+                (title.into(), None, ConfirmAction::Danger("清空"))
             }
             Self::TransferLater(aids, folder, WatchLaterTransfer::Move) => (
                 format!("将 {} 项移动到「{}」？", aids.len(), folder.title),
-                "移动",
+                Some("这些视频将从稍后再看移除。".into()),
+                ConfirmAction::Primary("移动"),
             ),
-            Self::RemoveHistory(keys) => (format!("删除 {} 条观看记录？", keys.len()), "删除"),
-            Self::ClearHistory => ("清空账号的全部观看记录？".into(), "清空"),
+            Self::RemoveHistory(keys) => (
+                format!("删除 {} 条观看记录？", keys.len()),
+                None,
+                ConfirmAction::Danger("删除"),
+            ),
+            Self::ClearHistory => (
+                "清空账号的全部观看记录？".into(),
+                None,
+                ConfirmAction::Danger("清空"),
+            ),
             Self::PauseHistory(_) | Self::TransferLater(_, _, WatchLaterTransfer::Copy) => {
                 return None;
             }
         };
-        Some((title, action))
+        Some((title, detail, action))
     }
 
     fn submit(&self, api: &Application, account: &LibraryAccount) -> Result<(), RequestError> {
@@ -317,14 +333,14 @@ impl LibraryView {
             Change::RemoveHistory(keys) if keys.is_empty() => return,
             _ => {}
         }
-        let Some((title, action)) = change.confirm() else {
+        let Some((title, detail, action)) = change.confirm() else {
             self.submit_change(change, account, window, cx);
             return;
         };
         let revision = self.account_revision;
-        let answer = window.prompt(PromptLevel::Warning, &title, None, &[action, "取消"], cx);
+        let answer = confirm(window, cx, title, detail, action);
         self.actions.work = Some(cx.spawn_in(window, async move |view, cx| {
-            let confirmed = answer.await.ok() == Some(0);
+            let confirmed = answer.recv().await == Ok(true);
             let _ = view.update_in(cx, |view, window, cx| {
                 if revision != AccountChanges::revision(cx, view.list.purpose()) {
                     view.refresh_account(cx);
@@ -413,7 +429,7 @@ impl LibraryView {
         }
     }
 
-    pub(super) fn play_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn play_list(&mut self, action: ListAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(account) = self.action_account(cx) else {
             return;
         };
@@ -442,12 +458,14 @@ impl LibraryView {
                     };
                     cursor = Some(next);
                 }
-                Playlist::new(episodes, 0, Order::Forward).ok_or_else(|| {
-                    RequestError::Unavailable("当前列表没有可加入播放队列的普通视频。".into())
-                })
+                Ok(episodes)
             },
-            |view, result, _, cx| match result {
-                Ok(playlist) => cx.emit(LibraryEvent::Playlist(playlist)),
+            move |view, result, _, cx| match result {
+                Ok(episodes) => match crate::ListPlayback::new(episodes, action, cx) {
+                    Some(playback) => cx.emit(LibraryEvent::Playlist(playback)),
+                    None => view.actions.notice =
+                        Some("当前列表没有可连续播放的普通视频。".into()),
+                },
                 Err(error) => view.actions.notice = Some(error.to_string()),
             },
         );

@@ -10,19 +10,20 @@ use std::{
 
 use gpui_kit::{
     AnyElement, App, Asset, DispatchPhase, Div, ElementId, FontFeatures, FontWeight,
-    HighlightStyle, Hsla, ImageSource, ListState, ObjectFit, Pixels, RenderImage, RenderOnce,
+    HighlightStyle, Hsla, ImageSource, ListState, ObjectFit, Pixels, Rems, RenderImage, RenderOnce,
     ScrollEvent, ScrollHandle, SharedString, Stateful, StyledText, Task, Window,
     assets::IconName,
     canvas, combine_highlights,
     component::{
-        ActiveTheme, Disableable, Icon, Selectable, Sizable,
+        ActiveTheme, Disableable, Icon, Selectable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
+        dialog::{Dialog, DialogEntrance, DialogFooter},
         scroll::{Scrollbar, ScrollbarHandle},
         spinner::Spinner,
     },
     div, img, list,
     prelude::*,
-    px, rgb,
+    px, rems, rgb,
 };
 use image::{DynamicImage, imageops::FilterType};
 use smallvec::smallvec;
@@ -47,11 +48,19 @@ pub(crate) mod theme;
 pub(crate) mod tick_slider;
 pub(crate) use auth_gate::AuthGateEmptyState;
 pub(crate) use feed_cover::{
-    FeedCoverFrame, begin_feed_cover_frame, feed_cover, release_home_covers,
+    FeedCoverFrame, begin_feed_cover_frame, feed_cover, load_feed_cover, present_feed_cover,
+    release_home_covers,
 };
 use image_cache::{ImageCache, ImageKey, PageImage};
-pub(crate) use image_cache::{begin_image_cache_frame, release_visit_images};
+pub(crate) use image_cache::{ImageClaimScope, begin_image_cache_frame, release_visit_images};
 pub use theme::Palette;
+
+const BASE_REM_PX: f32 = 14.;
+pub(crate) const BASE_REM_SIZE: Pixels = px(BASE_REM_PX);
+
+pub(crate) const fn rem(px_at_default: f32) -> Rems {
+    rems(px_at_default / BASE_REM_PX)
+}
 
 pub(crate) const INLINE_OBJECT: char = '\u{fffc}';
 
@@ -368,6 +377,7 @@ pub(crate) struct CoverSource {
 enum CoverVariant {
     Thumbnail,
     RelatedTile(CoverSize),
+    Sized(CoverSize),
     CommentAvatar(CoverSize),
     Original,
 }
@@ -412,8 +422,10 @@ impl Asset for CoverImage {
                 |result: Result<Vec<u8>, RequestError>| image::load_from_memory(&result.ok()?).ok();
             let picture = match source.variant {
                 CoverVariant::Thumbnail => decode(catalog.cover(&source.url)),
-                CoverVariant::RelatedTile(size) => decode(catalog.sized_cover(&source.url, size))
-                    .map(|picture| fit_cover(picture, size)),
+                CoverVariant::RelatedTile(size) | CoverVariant::Sized(size) => {
+                    decode(catalog.sized_cover(&source.url, size))
+                        .map(|picture| fit_cover(picture, size))
+                }
                 CoverVariant::CommentAvatar(size) => decode(catalog.sized_cover(&source.url, size))
                     .or_else(|| decode(catalog.original_cover(&source.url)))
                     .map(|picture| fit_cover(picture, size)),
@@ -537,6 +549,18 @@ pub(crate) fn cover_with_radius(url: Option<&String>, fit: ObjectFit, radius: Pi
     cover_image(
         url.map(|url| CoverVariant::Thumbnail.source(url)),
         fit,
+        radius,
+    )
+}
+
+pub(crate) fn sized_cover_with_radius(
+    url: Option<&String>,
+    size: CoverSize,
+    radius: Pixels,
+) -> Div {
+    cover_image(
+        url.map(|url| CoverVariant::Sized(size).source(url)),
+        ObjectFit::Cover,
         radius,
     )
 }
@@ -771,27 +795,100 @@ pub(crate) enum DialogSize {
     Large,
 }
 
-pub(crate) fn dialog(
-    dialog: gpui_kit::component::dialog::Dialog,
-    window: &Window,
-    size: DialogSize,
-) -> gpui_kit::component::dialog::Dialog {
-    use gpui_kit::component::dialog::DialogEntrance;
-    let width = match size {
-        DialogSize::Small => 420.,
-        #[cfg(target_os = "macos")]
-        DialogSize::Uninstall => 440.,
-        DialogSize::Large => 720.,
-    };
-    let viewport = window.viewport_size();
-    dialog
-        .centered()
-        .entrance(DialogEntrance::Fade)
-        .width(px(width).min((viewport.width - px(48.)).max(px(1.))))
-        .max_h((viewport.height - px(48.)).max(px(1.)))
-        .p(px(24.))
-        .rounded(px(6.))
-        .border_1()
+impl DialogSize {
+    fn width(self, window: &Window) -> Pixels {
+        let width = match self {
+            Self::Small => 420.,
+            #[cfg(target_os = "macos")]
+            Self::Uninstall => 440.,
+            Self::Large => 720.,
+        };
+        px(width).min((window.viewport_size().width - px(48.)).max(px(1.)))
+    }
+}
+
+fn dialog_surface<E: Styled>(surface: E) -> E {
+    surface.p(px(24.)).rounded(px(6.)).border_1()
+}
+
+pub(crate) fn dialog(dialog: Dialog, window: &Window, size: DialogSize) -> Dialog {
+    dialog_surface(
+        dialog
+            .centered()
+            .entrance(DialogEntrance::Fade)
+            .width(size.width(window))
+            .max_h((window.viewport_size().height - px(48.)).max(px(1.))),
+    )
+}
+
+pub(crate) enum ConfirmAction {
+    Danger(&'static str),
+    Primary(&'static str),
+}
+
+pub(crate) fn confirm(
+    window: &mut Window,
+    cx: &mut App,
+    title: impl Into<SharedString>,
+    detail: Option<SharedString>,
+    action: ConfirmAction,
+) -> async_channel::Receiver<bool> {
+    let title = title.into();
+    let (answer, response) = async_channel::bounded(1);
+    let cancel_focus = cx.focus_handle();
+    let submit_focus = cx.focus_handle();
+    window.open_alert_dialog(cx, move |dialog, window, cx| {
+        let cancel = answer.clone();
+        let submit = answer.clone();
+        let dismiss = answer.clone();
+        let keyboard = answer.clone();
+        let cancel_key = cancel_focus.clone();
+        let submit_key = submit_focus.clone();
+        let submit_button = match action {
+            ConfirmAction::Danger(label) => button("confirm-submit", label, false).danger(),
+            ConfirmAction::Primary(label) => button("confirm-submit", label, true),
+        }
+        .track_focus(&submit_focus);
+        dialog_surface(
+            dialog
+                .centered()
+                .entrance(DialogEntrance::Fade)
+                .width(DialogSize::Small.width(window))
+                .bg(cx.theme().tokens.popover)
+                .title(title.clone())
+                .when_some(detail.clone(), |dialog, detail| dialog.description(detail))
+                .on_ok(move |_, window, _| {
+                    let confirmed = if cancel_key.is_focused(window) {
+                        false
+                    } else if submit_key.is_focused(window) {
+                        true
+                    } else {
+                        return false;
+                    };
+                    let _ = keyboard.try_send(confirmed);
+                    true
+                })
+                .on_close(move |_, _, _| {
+                    let _ = dismiss.try_send(false);
+                })
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            button("confirm-cancel", "取消", false)
+                                .track_focus(&cancel_focus)
+                                .on_click(move |_, window, cx| {
+                                    let _ = cancel.try_send(false);
+                                    window.close_dialog(cx);
+                                }),
+                        )
+                        .child(submit_button.on_click(move |_, window, cx| {
+                            let _ = submit.try_send(true);
+                            window.close_dialog(cx);
+                        })),
+                ),
+        )
+    });
+    response
 }
 
 #[derive(Clone, Copy)]

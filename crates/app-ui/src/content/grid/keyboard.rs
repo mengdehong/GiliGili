@@ -205,8 +205,9 @@ impl<K: Clone + Eq> GridSelection<K> {
         ));
     }
 
-    pub(crate) fn track_measured(
+    pub(crate) fn track_measured_segment(
         &mut self,
+        start: usize,
         columns: usize,
         scroll: &ScrollHandle,
         bounds: &[Bounds<Pixels>],
@@ -214,9 +215,8 @@ impl<K: Clone + Eq> GridSelection<K> {
         let Some(first) = bounds.first() else { return };
         let mut origin = first.origin;
         origin.y -= scroll.offset().y;
-        self.segments.clear();
-        self.track(KeyboardRows {
-            first: 0,
+        let segment = KeyboardRows {
+            first: start,
             count: bounds.len(),
             columns,
             rows: bounds
@@ -236,7 +236,14 @@ impl<K: Clone + Eq> GridSelection<K> {
                 .collect(),
             bounds: Rc::new(Cell::new(Some(Bounds::new(origin, first.size)))),
             scroll: scroll.clone(),
-        });
+        };
+        match self
+            .segments
+            .binary_search_by_key(&start, |rows| rows.first)
+        {
+            Ok(index) => self.segments[index] = segment,
+            Err(index) => self.segments.insert(index, segment),
+        }
     }
 
     pub(super) fn track(&mut self, segment: KeyboardRows) {

@@ -2,8 +2,8 @@ use std::{cell::Cell, sync::Arc, time::Duration};
 
 use app_core::danmaku::{Action, ActionResult, Danmaku, Mode, UserHash, segment_index};
 use gpui_kit::{
-    App, Bounds, BoxShadow, ClipboardItem, Context, Div, Entity, MouseButton, Pixels, PromptButton,
-    PromptLevel, ScrollStrategy, UniformListScrollHandle, WeakEntity, Window,
+    App, Bounds, BoxShadow, ClipboardItem, Context, Div, Entity, MouseButton, Pixels,
+    ScrollStrategy, UniformListScrollHandle, WeakEntity, Window,
     base::input::InputState,
     black,
     component::{
@@ -30,7 +30,7 @@ use crate::{
     },
     shortcuts::{Shortcut, SidebarCommand},
     ui::{
-        Load,
+        self, ConfirmAction, Load,
         player::{
             self, SIDEBAR_COLUMN_GAP, SIDEBAR_ROW_HEIGHT, sidebar_tool_button, sidebar_toolbar, vod,
         },
@@ -1073,15 +1073,15 @@ impl DetailView {
         let Some(owner) = self.own_danmaku_uid(row) else {
             return;
         };
-        let response = window.prompt(
-            PromptLevel::Warning,
-            "删除这条弹幕？",
-            Some(row.display_text()),
-            &[PromptButton::ok("删除"), PromptButton::cancel("取消")],
+        let response = ui::confirm(
+            window,
             cx,
+            "删除这条弹幕？",
+            Some(row.display_text().to_owned().into()),
+            ConfirmAction::Danger("删除"),
         );
         self.danmaku.write = Some(cx.spawn_in(window, async move |view, cx| {
-            let confirmed = response.await.ok() == Some(0);
+            let confirmed = response.recv().await == Ok(true);
             let _ = view.update_in(cx, |view, window, cx| {
                 view.danmaku.write = None;
                 if confirmed && view.danmaku.uid() == Some(owner) {

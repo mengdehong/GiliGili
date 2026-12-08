@@ -3,9 +3,11 @@ mod response;
 use std::num::{NonZeroU32, NonZeroU64};
 
 use app_core::list::{
-    AddedOrder, Cursor, HistoryCategory, HistoryKey, HistoryPosition, Library, List, ListPage,
-    WatchLaterCleanup, WatchLaterFilter, WatchLaterQuery, WatchLaterTransfer,
+    AddedOrder, Cursor, HistoryBusiness, HistoryCategory, HistoryKey, HistoryPosition, Library,
+    List, ListPage, WatchLaterCleanup, WatchLaterFilter, WatchLaterQuery, WatchLaterTransfer,
 };
+use app_core::pgc_browse::PgcWatchPage;
+use app_core::watch_sync::RecentWatchPage;
 use http::HeaderValue;
 use serde::de::DeserializeOwned;
 
@@ -59,10 +61,53 @@ impl Api {
         position: Option<HistoryPosition>,
         cookie: &HeaderValue,
     ) -> Result<ListPage, RequestError> {
-        let mut data: History = self.list_get(
+        let mut data = self.history_response(category_name(category), position, cookie)?;
+        let next = data.next_after(position).map(Cursor::History);
+        Ok(ListPage {
+            categories: if category.is_none() && position.is_none() {
+                data.take_categories()
+            } else {
+                None
+            },
+            items: data.into_items(),
+            next,
+        })
+    }
+
+    pub(super) fn recent_video_history(
+        &self,
+        after: Option<HistoryPosition>,
+        cookie: &HeaderValue,
+    ) -> Result<RecentWatchPage, RequestError> {
+        let data = self.history_response("archive", after, cookie)?;
+        Ok(RecentWatchPage {
+            next: data.next_after(after),
+            entries: data.into_watch_activity(),
+        })
+    }
+
+    pub(super) fn season_watch_history(
+        &self,
+        after: Option<HistoryPosition>,
+        cookie: &HeaderValue,
+    ) -> Result<PgcWatchPage, RequestError> {
+        let data = self.history_response("archive", after, cookie)?;
+        Ok(PgcWatchPage {
+            next: data.next_after(after),
+            items: data.into_pgc_watches(),
+        })
+    }
+
+    fn history_response(
+        &self,
+        category: &str,
+        position: Option<HistoryPosition>,
+        cookie: &HeaderValue,
+    ) -> Result<History, RequestError> {
+        self.list_get(
             "/x/web-interface/history/cursor",
             [
-                ("type", category_name(category).into()),
+                ("type", category.into()),
                 ("ps", PAGE_SIZE.to_string()),
                 (
                     "max",
@@ -74,24 +119,21 @@ impl Api {
                         .map_or(0, |position| position.viewed_at.get())
                         .to_string(),
                 ),
+                (
+                    "business",
+                    match position.and_then(|position| position.business) {
+                        Some(HistoryBusiness::Video) => "archive",
+                        Some(HistoryBusiness::Season) => "pgc",
+                        Some(HistoryBusiness::Live) => "live",
+                        Some(HistoryBusiness::Article) => "article",
+                        Some(HistoryBusiness::ArticleSeries) => "article-list",
+                        None => "",
+                    }
+                    .into(),
+                ),
             ],
             cookie,
-        )?;
-        let next = data
-            .has_more()
-            .then(|| data.next_position())
-            .flatten()
-            .filter(|next| Some(*next) != position)
-            .map(Cursor::History);
-        Ok(ListPage {
-            categories: if category.is_none() && position.is_none() {
-                data.take_categories()
-            } else {
-                None
-            },
-            items: data.into_items(),
-            next,
-        })
+        )
     }
 
     fn search_history(

@@ -4,6 +4,7 @@ mod account;
 mod actions;
 mod preview;
 mod render;
+mod reveal;
 mod weekly;
 
 use std::{
@@ -39,6 +40,7 @@ use super::grid::{BrowseColumns, CardGrid};
 use account::Reader;
 pub(crate) use account::platform_blocks;
 use actions::CardActions;
+use reveal::CoverReveal;
 
 const RECOMMENDATION_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_FEED_CARDS: usize = 384;
@@ -143,6 +145,8 @@ struct FeedState {
     next: Option<u32>,
     loaded_cursors: VecDeque<u32>,
     retained: Option<Range<usize>>,
+    refresh_buffer: Vec<Card>,
+    cover_reveal: RefCell<CoverReveal>,
     selected: Option<VideoId>,
     status: Status,
     request_started: Instant,
@@ -169,7 +173,13 @@ impl FeedState {
             .is_none_or(|count| visible_cards > count)
     }
 
-    fn accept(&mut self, page: CardPage, operation: LoadKind, retain: bool) {
+    fn accept(
+        &mut self,
+        page: CardPage,
+        operation: LoadKind,
+        retained_columns: Option<usize>,
+        allows: impl Fn(&Card) -> bool,
+    ) -> bool {
         match operation {
             LoadKind::More(cursor) => {
                 if self.loaded_cursors.len() == MAX_RECENT_CURSORS {
@@ -189,30 +199,60 @@ impl FeedState {
         let mut seen = HashSet::new();
         if matches!(operation, LoadKind::More(_)) {
             seen.extend(self.cards.iter().map(|card| card.target.clone()));
+            seen.extend(self.refresh_buffer.iter().map(|card| card.target.clone()));
         }
         let mut unique = |card: &Card| seen.insert(card.target.clone());
         match operation {
             LoadKind::More(_) => {
                 self.cards.extend(page.cards.into_iter().filter(unique));
+                false
             }
-            LoadKind::Refresh(_) if retain => {
-                let mut fresh: Vec<_> = page.cards.into_iter().filter(&mut unique).collect();
+            LoadKind::Refresh(_) if let Some(columns) = retained_columns => {
+                let candidates: Vec<_> = self
+                    .refresh_buffer
+                    .drain(..)
+                    .chain(page.cards)
+                    .filter(&mut unique)
+                    .collect();
+                let visible = candidates.iter().filter(|card| allows(card)).count();
+                let mut remaining = visible / columns * columns;
+                let mut fresh = Vec::new();
+                for card in candidates {
+                    if !allows(&card) {
+                        fresh.push(card);
+                    } else if remaining > 0 {
+                        remaining -= 1;
+                        fresh.push(card);
+                    } else {
+                        self.refresh_buffer.push(card);
+                    }
+                }
+                let mut seen: HashSet<_> = fresh.iter().map(|card| card.target.clone()).collect();
+                let changed = self.has_new_cards(&fresh);
                 if !fresh.is_empty() {
                     let boundary = fresh.len();
                     fresh.extend(
                         self.cards
                             .drain(..)
-                            .filter(unique)
+                            .filter(|card| seen.insert(card.target.clone()))
                             .take(MAX_FEED_CARDS.saturating_sub(boundary)),
                     );
                     self.retained = (fresh.len() > boundary).then_some(boundary..fresh.len());
                     self.cards = fresh;
+                    *self.cover_reveal.get_mut() = CoverReveal::new(boundary);
                 }
+                changed
             }
             _ => {
-                self.cards = page.cards.into_iter().filter(unique).collect();
+                let cards: Vec<_> = page.cards.into_iter().filter(unique).collect();
+                let changed =
+                    matches!(operation, LoadKind::Refresh(_)) && self.has_new_cards(&cards);
+                self.cards = cards;
                 self.retained = None;
+                self.refresh_buffer.clear();
+                *self.cover_reveal.get_mut() = CoverReveal::new(self.cards.len());
                 self.selected = None;
+                changed
             }
         }
     }
@@ -246,6 +286,7 @@ impl FeedState {
         let offset = scroll.offset();
         scroll.set_offset(point(offset.x, offset.y + height));
         self.cards.drain(..removed);
+        self.cover_reveal.get_mut().trim(removed);
         self.retained = self.retained.take().and_then(|range| {
             let start = range.start.saturating_sub(removed);
             let end = range.end.saturating_sub(removed);
@@ -725,10 +766,11 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         let mut state = page.feed().borrow_mut();
-        if state
-            .lists
-            .get(&feed)
-            .is_some_and(|state| matches!(state.status, Status::Loading { .. }))
+        if !matches!(operation, LoadKind::Refresh(_))
+            && state
+                .lists
+                .get(&feed)
+                .is_some_and(|state| matches!(state.status, Status::Loading { .. }))
         {
             return;
         }
@@ -755,22 +797,25 @@ impl MainView {
                 let mut home = target.feed().borrow_mut();
                 let current = matches!(view.history.current(), Route::List(Page::Home(tab), page)
                     if Rc::ptr_eq(page, &target) && home.current(*tab) == Some(feed));
+                let columns = home.columns.count();
                 let Some(state) = home.lists.get_mut(&feed) else {
                     return;
                 };
                 if !matches!(state.status, Status::Loading { id: active, .. } if active == id) {
                     return;
                 }
-                let retain =
-                    matches!(feed, Feed::Recommended(_)) && view.settings.feed.keep_on_refresh;
+                let retained_columns = (matches!(feed, Feed::Recommended(_))
+                    && view.settings.feed.keep_on_refresh
+                    && !state.cards.is_empty())
+                .then_some(columns);
                 match result {
                     Ok(page) => {
-                        if matches!(operation, LoadKind::Refresh(_))
-                            && !state.has_new_cards(&page.cards)
-                        {
+                        let changed = state.accept(page, operation, retained_columns, |card| {
+                            view.home_feeds.allows(&view.settings.feed, feed, card)
+                        });
+                        if matches!(operation, LoadKind::Refresh(_)) && !changed {
                             state.refreshed_unchanged = Some(Feedback::pulse(cx));
                         }
-                        state.accept(page, operation, retain);
                         if current && matches!(operation, LoadKind::More(_)) {
                             state.trim_appended_cards(&target.scroll);
                         }
@@ -834,6 +879,8 @@ impl MainView {
                     next: None,
                     loaded_cursors: VecDeque::new(),
                     retained: None,
+                    refresh_buffer: Vec::new(),
+                    cover_reveal: RefCell::default(),
                     selected: None,
                     status,
                     request_started,
@@ -944,6 +991,7 @@ impl MainView {
         let entries: Vec<_> = cards
             .iter()
             .map(|(card, id)| Episode {
+                cid: None,
                 link: VideoLink {
                     id: (*id).clone(),
                     part: None,
@@ -1057,6 +1105,8 @@ mod tests {
             next: None,
             loaded_cursors: VecDeque::new(),
             retained: None,
+            refresh_buffer: Vec::new(),
+            cover_reveal: RefCell::default(),
             selected: None,
             status: Status::Ready,
             request_started: Instant::now(),
@@ -1098,7 +1148,8 @@ mod tests {
                 next: Some(5),
             },
             LoadKind::Refresh(4),
-            true,
+            Some(2),
+            |_| true,
         );
         assert_eq!(state.cards.len(), MAX_FEED_CARDS);
         assert_eq!(state.retained, Some(2..MAX_FEED_CARDS));
@@ -1118,13 +1169,47 @@ mod tests {
             next: Some(next),
         };
 
-        state.accept(page(1), LoadKind::Initial, false);
-        state.accept(page(2), LoadKind::More(1), false);
+        state.accept(page(1), LoadKind::Initial, None, |_| true);
+        state.accept(page(2), LoadKind::More(1), None, |_| true);
         assert_eq!(state.ready_cursor(), Some(2));
-        state.accept(page(1), LoadKind::More(2), false);
+        state.accept(page(1), LoadKind::More(2), None, |_| true);
         assert_eq!(state.ready_cursor(), None);
-        state.accept(page(1), LoadKind::Refresh(2), false);
+        state.accept(page(1), LoadKind::Refresh(2), None, |_| true);
         assert_eq!(state.ready_cursor(), Some(1));
+    }
+
+    #[test]
+    fn refreshed_rows_use_visible_cards_and_reuse_overflow_before_the_next_batch() {
+        let mut state = ready_feed();
+        state.cards.push(card(20));
+        let allows = |item: &Card| item.target != card(2).target;
+        state.accept(
+            CardPage {
+                cards: (1..=10).map(card).collect(),
+                next: Some(2),
+            },
+            LoadKind::Refresh(1),
+            Some(4),
+            allows,
+        );
+        assert_eq!(state.retained, Some(9..10));
+        assert_eq!(state.cards[..9].iter().filter(|item| allows(item)).count(), 8);
+        assert_eq!(state.refresh_buffer[0].target, card(10).target);
+
+        state.accept(
+            CardPage {
+                cards: (10..=17).map(card).collect(),
+                next: Some(3),
+            },
+            LoadKind::Refresh(2),
+            Some(3),
+            allows,
+        );
+        assert_eq!(state.retained, Some(6..16));
+        assert_eq!(state.cards[0].target, card(10).target);
+        assert_eq!(state.cards[1].target, card(11).target);
+        assert_eq!(state.refresh_buffer[0].target, card(16).target);
+        assert_eq!(state.refresh_buffer.len(), 2);
     }
 
     #[test]
@@ -1135,16 +1220,16 @@ mod tests {
             next: Some(next),
         };
 
-        state.accept(page(1), LoadKind::Initial, false);
+        state.accept(page(1), LoadKind::Initial, None, |_| true);
         assert!(state.can_prefetch(0));
         state.last_prefetch_card_count = Some(0);
-        state.accept(page(2), LoadKind::More(1), false);
+        state.accept(page(2), LoadKind::More(1), None, |_| true);
         assert!(!state.can_prefetch(0));
         assert!(state.can_prefetch(1));
         state.last_prefetch_card_count = Some(1);
         assert!(!state.can_prefetch(1));
         assert!(!state.can_prefetch(0));
-        state.accept(page(1), LoadKind::Refresh(2), false);
+        state.accept(page(1), LoadKind::Refresh(2), None, |_| true);
         assert!(state.can_prefetch(1));
     }
 }

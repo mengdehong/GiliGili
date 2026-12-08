@@ -48,7 +48,7 @@ pub(crate) const INSET: f32 = 24.;
 pub(crate) const CARD_GAP: f32 = 16.;
 pub(crate) const TOP_HEIGHT: f32 = 48.;
 const TOOLBAR_INSET: f32 = 8.;
-pub(crate) const TOOLBAR_BUTTON: f32 = 32.;
+const TOOLBAR_BUTTON: f32 = 32.;
 const TOOLBAR_GAP: f32 = 4.;
 const TITLEBAR_START_INSET: f32 = if cfg!(target_os = "macos") { 80. } else { 12. };
 const SEGMENT_INSET: f32 = 3.;
@@ -788,113 +788,67 @@ impl MainView {
         };
         let title_search = search.is_some() || topic_search.is_some();
         let titlebar_controls = titlebar && cfg!(target_os = "windows");
-        let home_menu = match route {
-            Route::List(Page::Home(tab), _) => self.home_feed_menu(*tab, cx),
-            _ => None,
-        };
-        let mut actions = Vec::new();
-        if !title_search
-            && self.settings.navigation.layout == NavigationLayout::Sidebar
-            && self
-                .settings
-                .navigation
-                .destinations
-                .iter()
-                .any(|entry| entry.visible && entry.item.sidebar_slot() == SidebarSlot::Toolbar)
-        {
-            actions.push(ToolbarButton::icon(
-                Self::icon_button("global-search", IconName::Search, "搜索", TOOLBAR_BUTTON)
-                    .tooltip_with_action("搜索", &Search, Some("Global"))
-                    .on_click(cx.listener(|view, _, window, cx| view.open_search(window, cx))),
-            ));
-        }
         let tabs = if matches!(route, Route::List(Page::Section(Destination::Anime), _)) {
             Vec::new()
         } else {
             self.toolbar_tabs(cx)
         };
-        match route {
+        let can_refresh = self.page_can_refresh(cx);
+        let (refreshed, refreshing) = match route {
             Route::List(Page::Home(tab), state) => {
-                if self.settings.home_refresh
-                    && (!self.settings.hide_top_on_scroll || !state.chrome_hidden.get())
-                {
-                    actions.push(ToolbarButton::icon(
-                        Self::icon_button(
-                            "home-refresh",
-                            if Self::home_refresh_unchanged(state, *tab, cx) {
-                                IconName::Check
-                            } else {
-                                IconName::RefreshCw
-                            },
-                            "刷新首页",
-                            TOOLBAR_BUTTON,
-                        )
-                        .tooltip_with_action("刷新当前页面", &crate::RefreshPage, Some("Global"))
-                        .on_click(cx.listener(|view, _, window, cx| view.refresh_page(window, cx))),
-                    ));
-                }
+                (Self::home_refresh_unchanged(state, *tab, cx), false)
             }
-            Route::List(Page::Section(Destination::Live), _) => {
-                actions.extend(self.live_toolbar_actions(cx));
-            }
-            Route::List(Page::Section(Destination::Anime), _) => {
-                actions.push(self.pgc_refresh_action(cx));
-            }
-            Route::Dynamics { view, .. } => {
-                actions.extend(view.read(cx).toolbar_actions(view, cx));
-            }
-            Route::Detail { .. } => {
-                actions.push(ToolbarButton::icon(
-                    Self::icon_button(
-                        "playback-page-refresh",
-                        IconName::RefreshCw,
-                        "刷新页面和视频",
-                        TOOLBAR_BUTTON,
-                    )
-                    .tooltip_with_action("刷新页面和视频", &crate::RefreshPage, Some("Global"))
-                    .on_click(cx.listener(|view, _, window, cx| view.refresh_page(window, cx))),
-                ));
-            }
-            _ => {}
-        }
-        if let Some(search) = search {
-            actions.extend(search.read(cx).toolbar_refresh(cx));
-        }
-        let search_options = search.cloned();
-        let owner = cx.weak_entity();
+            Route::Dynamics { view, .. } => view.read(cx).refresh_feedback(cx),
+            _ => (false, false),
+        };
+        let refresh_label = if can_refresh {
+            "刷新当前页面"
+        } else {
+            "当前页面无需刷新"
+        };
         let incognito = *cx.global::<Incognito>();
-        actions.push(
+        let enabled = incognito.is_enabled();
+        let accent = rgb(palette.accent);
+        let actions = [
+            ToolbarButton::icon(
+                Self::icon_button("global-search", IconName::Search, "搜索", TOOLBAR_BUTTON)
+                    .tooltip_with_action("搜索", &Search, Some("Global"))
+                    .on_click(cx.listener(|view, _, window, cx| view.open_search(window, cx))),
+            ),
             ToolbarButton::icon(
                 Self::icon_button(
-                    "window-options",
-                    if incognito.is_enabled() {
-                        IconName::EyeOff
-                    } else {
-                        IconName::Ellipsis
-                    },
-                    if incognito.is_enabled() {
-                        incognito.label()
-                    } else {
-                        "更多选项"
-                    },
+                    "global-refresh",
+                    if refreshed { IconName::Check } else { IconName::RefreshCw },
+                    refresh_label,
                     TOOLBAR_BUTTON,
                 )
-                .selected(incognito.is_enabled()),
-            )
-            .menu(move |menu, window, cx| {
-                let menu = match &home_menu {
-                    Some(build) => build(menu, window, cx).separator(),
-                    None => menu,
-                };
-                let menu = match &search_options {
-                    Some(search) => menu
-                        .item(crate::search_view::SearchView::toolbar_options(search, cx))
-                        .separator(),
-                    None => menu,
-                };
-                Self::incognito_menu(menu, &owner, cx)
-            }),
-        );
+                .when(can_refresh, |button| {
+                    button.tooltip_with_action(refresh_label, &crate::RefreshPage, Some("Global"))
+                })
+                .disabled(!can_refresh)
+                .loading(refreshing)
+                .on_click(cx.listener(|view, _, window, cx| view.refresh_page(window, cx))),
+            ),
+            ToolbarButton::icon(
+                Self::icon_button(
+                    "global-incognito",
+                    if enabled { IconName::EyeOff } else { IconName::Eye },
+                    if enabled { incognito.label() } else { "开启无痕模式" },
+                    TOOLBAR_BUTTON,
+                )
+                .custom(ui::browse::ghost_colors(
+                    if enabled { palette.accent } else { palette.muted },
+                    palette,
+                    cx,
+                ))
+                .when(enabled, |button| button.bg(accent.opacity(0.14)))
+                .toggled(enabled)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    let mode = cx.global::<Incognito>().toggled();
+                    view.set_incognito(mode, window, cx);
+                })),
+            ),
+        ];
 
         let viewport = f32::from(window.viewport_size().width);
         let (start, end) = if titlebar {

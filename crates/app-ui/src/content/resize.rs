@@ -41,11 +41,12 @@ pub(crate) enum ReadingPage {
 }
 
 impl ReadingPage {
-    pub(crate) fn default_width(self) -> f32 {
-        match self {
+    pub(crate) fn default_width(self, scale: f32) -> f32 {
+        let width = match self {
             Self::DynamicsFeed => 644.,
             Self::DynamicDetail => 720.,
-        }
+        };
+        width * scale
     }
     fn preference(self, settings: &Settings) -> Option<BrowseWidth> {
         match self {
@@ -89,12 +90,12 @@ impl BrowsePane {
         }
     }
 
-    fn reading(page: ReadingPage, pane: f32) -> Self {
-        let maximum = (pane - 2. * INSET).max(1.);
+    fn reading(page: ReadingPage, pane: f32, scale: f32) -> Self {
+        let maximum = (pane - 2. * INSET * scale).max(1.);
         Self {
             target: ResizeTarget::Reading(page),
             viewport: pane,
-            minimum: READING_MIN_WIDTH.min(maximum),
+            minimum: (READING_MIN_WIDTH * scale).min(maximum),
             maximum,
         }
     }
@@ -104,7 +105,7 @@ impl BrowsePane {
             ResizeTarget::Grid if settings.feed_max_width.is_auto() => self.maximum,
             ResizeTarget::Grid => settings.feed_max_width.custom_width(),
             ResizeTarget::Reading(page) => page.preference(settings).map_or_else(
-                || page.default_width(),
+                || page.default_width(settings.scale()),
                 |width| self.viewport * width.fraction(),
             ),
         };
@@ -196,8 +197,7 @@ struct Press {
     position: Point<Pixels>,
     width: f32,
     pointer: Option<Pixels>,
-    scroll: ScrollHandle,
-    scroll_offset: Point<Pixels>,
+    scroll_position: Option<(ScrollHandle, Point<Pixels>)>,
 }
 
 #[derive(Default)]
@@ -253,8 +253,9 @@ impl MainView {
             || self.browse_resize.released;
         if let Some(press) = self.browse_resize.press.take()
             && press.pointer.is_some()
+            && let Some((scroll, offset)) = press.scroll_position
         {
-            press.scroll.set_offset(press.scroll_offset);
+            scroll.set_offset(offset);
         }
         self.browse_resize = BrowseResize::default();
         active
@@ -400,7 +401,7 @@ impl MainView {
                     side,
                 },
                 width,
-                scroll,
+                Some(scroll),
                 palette,
                 window,
                 cx,
@@ -413,12 +414,12 @@ impl MainView {
         &mut self,
         page: ReadingPage,
         available: f32,
-        scroll: &ScrollHandle,
+        scroll: Option<&ScrollHandle>,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<MainView>,
     ) -> (f32, Div) {
-        let pane = BrowsePane::reading(page, available);
+        let pane = BrowsePane::reading(page, available, self.settings.scale());
         let available = self.prepare_resize(pane, window, cx);
         let width = self.browse_resize.width(pane, &self.settings);
         let mut overlay = div().absolute().inset_0();
@@ -487,7 +488,7 @@ impl MainView {
         rail: Div,
         key: Rail,
         width: f32,
-        scroll: &ScrollHandle,
+        scroll: Option<&ScrollHandle>,
         palette: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -512,7 +513,7 @@ impl MainView {
         rail = rail.children(
             resize_rail(Axis::Horizontal, None, palette, state).map(|line| line.opacity(opacity)),
         );
-        let scroll = scroll.clone();
+        let scroll = scroll.cloned();
         rail.cursor(CursorStyle::ResizeLeftRight)
             .on_mouse_down(
                 MouseButton::Left,
@@ -527,8 +528,9 @@ impl MainView {
                         position: event.position,
                         width,
                         pointer: None,
-                        scroll_offset: scroll.offset(),
-                        scroll: scroll.clone(),
+                        scroll_position: scroll
+                            .as_ref()
+                            .map(|scroll| (scroll.clone(), scroll.offset())),
                     });
                     cx.notify();
                 }),
@@ -619,8 +621,10 @@ impl MainView {
             return;
         };
         if press.target != pane.target || !self.browse_resize_available(window, cx) {
-            if press.pointer.is_some() {
-                press.scroll.set_offset(press.scroll_offset);
+            if press.pointer.is_some()
+                && let Some((scroll, offset)) = press.scroll_position
+            {
+                scroll.set_offset(offset);
             }
             self.browse_resize.hover = None;
             cx.notify();
@@ -697,6 +701,25 @@ mod tests {
 
         settings.feed_max_width = settings.feed_max_width.with_auto(false);
         assert_eq!(wide.width(&settings), 900.);
+    }
+
+    #[test]
+    fn reading_width_scales_defaults_and_respects_available_space() {
+        let mut settings = Settings::default();
+        let page = ReadingPage::DynamicsFeed;
+        let baseline = BrowsePane::reading(page, 1200., settings.scale()).width(&settings);
+        settings.scale = 130;
+        let scale = settings.scale();
+        let wide = BrowsePane::reading(page, 1200., scale);
+        let narrow = BrowsePane::reading(page, 620., scale);
+
+        assert_eq!(wide.width(&settings), baseline * scale);
+        assert_eq!(narrow.width(&settings), 620. - 2. * INSET * scale);
+
+        page.save(&mut settings, Some(BrowseWidth::from_fraction(0.75)));
+        assert_eq!(wide.width(&settings), 900.);
+        page.save(&mut settings, Some(BrowseWidth::FILL));
+        assert_eq!(narrow.width(&settings), 620. - 2. * INSET * scale);
     }
 
     #[test]

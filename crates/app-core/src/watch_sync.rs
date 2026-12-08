@@ -9,13 +9,15 @@ use media_core::playback::{Phase, Status};
 use crate::{
     Application, RequestError,
     accounts::{AccountScope, Buvid, Identity, Purpose, Session},
-    history::{WatchPoint, WatchProgress},
+    history::{RemotePlaybackActivity, WatchPoint, WatchProgress},
     links::Bvid,
+    list::HistoryPosition,
 };
 
 const MINIMUM_PLAYBACK: Duration = Duration::from_secs(4);
 const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(30);
 const SAMPLE_JITTER: Duration = Duration::from_millis(150);
+const RECENT_WATCH_PAGES: usize = 8;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WatchReport {
@@ -24,7 +26,18 @@ pub struct WatchReport {
     pub point: WatchPoint,
 }
 
+pub struct RecentWatchPage {
+    pub entries: Vec<RemotePlaybackActivity>,
+    pub next: Option<HistoryPosition>,
+}
+
 pub trait WatchRemote {
+    fn recent_watch_page(
+        &self,
+        after: Option<HistoryPosition>,
+        cookie: &HeaderValue,
+    ) -> Result<RecentWatchPage, RequestError>;
+
     fn read_watch_point(
         &self,
         uid: NonZeroU64,
@@ -46,6 +59,32 @@ impl Application {
         Ok(self
             .history_account()?
             .map(|(session, _)| session.account().mid))
+    }
+
+    pub fn recent_watch_history(
+        &self,
+        uid: NonZeroU64,
+        should_continue: impl Fn() -> bool,
+    ) -> Result<Vec<RemotePlaybackActivity>, RequestError> {
+        let (session, buvid) = self.watch_account(uid)?;
+        let cookie = session.cookie_header(buvid.as_ref());
+        let mut history = Vec::new();
+        let mut positions = Vec::with_capacity(RECENT_WATCH_PAGES);
+        for _ in 0..RECENT_WATCH_PAGES {
+            if !should_continue() {
+                return Ok(history);
+            }
+            let page = self
+                .remote
+                .recent_watch_page(positions.last().copied(), &cookie)?;
+            history.extend(page.entries);
+            let Some(next) = page.next.filter(|next| !positions.contains(next)) else {
+                break;
+            };
+            positions.push(next);
+        }
+        self.watch_account(uid)?;
+        Ok(history)
     }
 
     pub fn watch_shadow(&self, uid: NonZeroU64) -> Result<bool, RequestError> {

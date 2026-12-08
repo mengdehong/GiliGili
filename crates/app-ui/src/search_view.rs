@@ -1,6 +1,8 @@
 use app_core::list::{ListAction, PlaylistStart};
 use media_core::playlist::{Order, Playlist};
+mod cards;
 mod filters;
+mod follow;
 mod hints;
 mod render;
 
@@ -12,8 +14,8 @@ use std::{
 };
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Pixels, ScrollHandle,
-    Subscription, Task, Window,
+    App, AppContext, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    Pixels, Point, ScrollHandle, Subscription, Task, Window,
     base::input::{InputEvent, InputState},
     px,
 };
@@ -33,9 +35,11 @@ use crate::{
     content::{CardGrid, GridSelection, adjacent_category},
     preferences::Settings,
     shortcuts::GridCommand,
-    ui::Palette,
+    ui::{Palette, browse::near_scroll_end},
 };
 use filters::{FilterVisit, SearchFilters};
+use follow::SearchFollows;
+pub(crate) use follow::SearchSeasonFollowChanged;
 use hints::BrowseHints;
 
 const PLACEHOLDER: &str = "搜索视频、番剧、UP主...";
@@ -65,7 +69,7 @@ pub(crate) struct SearchVisit {
     input: String,
     category: Category,
     filters: FilterVisit,
-    results: Option<(String, NonZeroU32, SearchAccount)>,
+    results: Option<ResultsVisit>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -84,55 +88,99 @@ impl SearchAccount {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct SearchKey {
     keyword: String,
     category: Category,
-    page: NonZeroU32,
     account: SearchAccount,
     filters: Result<Filters, &'static str>,
 }
 
 struct Results {
     key: SearchKey,
+    ready: ReadyResults,
     state: ResultsState,
 }
 
 enum ResultsState {
+    Waiting(NonZeroU32),
     Loading {
-        snapshot: Option<ReadyResults>,
+        page: NonZeroU32,
         delay: Option<Task<()>>,
         _request: Task<()>,
     },
-    Ready(ReadyResults),
+    Failed {
+        page: NonZeroU32,
+        error: RequestError,
+    },
+    End,
     InvalidFilters(&'static str),
-    Failed(RequestError),
 }
 
+#[derive(Default)]
 struct ReadyResults {
-    page: SearchPage,
+    items: Rc<Vec<SearchItem>>,
     selected_video: Option<usize>,
     keyboard: Rc<RefCell<GridSelection<usize>>>,
-    card_focus: RefCell<Vec<(usize, FocusHandle)>>,
+}
+
+#[derive(Clone)]
+struct ResultsVisit {
+    key: SearchKey,
+    items: Rc<Vec<SearchItem>>,
+    selected_video: Option<usize>,
+    state: ResultsVisitState,
+    offset: Point<Pixels>,
+}
+
+#[derive(Clone)]
+enum ResultsVisitState {
+    Waiting(NonZeroU32),
+    Failed(NonZeroU32, RequestError),
+    End,
+    InvalidFilters(&'static str),
+}
+
+impl ResultsVisitState {
+    fn capture(state: &ResultsState) -> Self {
+        match state {
+            ResultsState::Waiting(page) | ResultsState::Loading { page, .. } => {
+                Self::Waiting(*page)
+            }
+            ResultsState::Failed { page, error } => Self::Failed(*page, error.clone()),
+            ResultsState::End => Self::End,
+            ResultsState::InvalidFilters(message) => Self::InvalidFilters(message),
+        }
+    }
+
+    fn restore(self) -> ResultsState {
+        match self {
+            Self::Waiting(page) => ResultsState::Waiting(page),
+            Self::Failed(page, error) => ResultsState::Failed { page, error },
+            Self::End => ResultsState::End,
+            Self::InvalidFilters(message) => ResultsState::InvalidFilters(message),
+        }
+    }
 }
 
 impl Results {
-    fn previous_page(&self) -> Option<NonZeroU32> {
-        NonZeroU32::new(self.key.page.get() - 1)
-    }
-
-    fn is_loading(&self) -> bool {
-        matches!(self.state, ResultsState::Loading { .. })
-    }
-
-    fn has_next(&self) -> bool {
-        match &self.state {
-            ResultsState::Ready(ready)
-            | ResultsState::Loading {
-                snapshot: Some(ready),
-                ..
-            } => ready.page.has_next,
-            _ => false,
+    fn accept(&mut self, page: NonZeroU32, result: Result<SearchPage, RequestError>) {
+        match result {
+            Ok(next) => {
+                let items = Rc::make_mut(&mut self.ready.items);
+                for item in next.items {
+                    if !items.iter().any(|existing| existing.target == item.target) {
+                        items.push(item);
+                    }
+                }
+                self.state = if next.has_next {
+                    page.checked_add(1)
+                        .map_or(ResultsState::End, ResultsState::Waiting)
+                } else {
+                    ResultsState::End
+                };
+            }
+            Err(error) => self.state = ResultsState::Failed { page, error },
         }
     }
 }
@@ -142,8 +190,7 @@ impl ReadyResults {
         &'a self,
         history: Option<&'a History>,
     ) -> impl Iterator<Item = (usize, &'a SearchItem)> + Clone {
-        self.page
-            .items
+        self.items
             .iter()
             .enumerate()
             .filter(move |(_, item)| history.is_none_or(|history| history.shows(item)))
@@ -160,9 +207,10 @@ impl ReadyResults {
             Some((
                 row,
                 Episode {
+                    cid: None,
                     link: link.clone(),
                     title: item.title.clone(),
-                    duration: item.video.as_ref().and_then(|video| video.duration),
+                    duration: item.video().and_then(|video| video.duration),
                 },
             ))
         })
@@ -177,7 +225,7 @@ fn video_preview(item: &SearchItem) -> Option<VideoCard> {
     crate::video_card_preview(
         link,
         &item.title,
-        item.video.as_ref()?.author.as_deref().unwrap_or_default(),
+        item.video()?.author.as_deref().unwrap_or_default(),
         item.uid,
         item.cover.as_deref(),
     )
@@ -223,6 +271,7 @@ struct SearchLayout {
     inset: Pixels,
     width: Pixels,
     grid: CardGrid,
+    posters: CardGrid,
     filters_open: bool,
 }
 
@@ -243,6 +292,7 @@ impl SearchLayout {
             inset: px(if grid_width.is_some() { 0. } else { inset }),
             width: px(width),
             grid: CardGrid::list(width, settings),
+            posters: CardGrid::pgc(width, settings),
             filters_open: settings.search_filters_open,
         }
     }
@@ -255,6 +305,7 @@ pub struct SearchView {
     filters: SearchFilters,
     results: Option<Results>,
     suggestions: Suggestions,
+    back_on_escape: bool,
     options_open: bool,
     history: Result<History, String>,
     account_revision: u64,
@@ -265,6 +316,7 @@ pub struct SearchView {
     layout: SearchLayout,
     _input_events: Subscription,
     _browse_hints: Subscription,
+    _follow_changes: Subscription,
 }
 
 impl EventEmitter<OpenContent> for SearchView {}
@@ -276,12 +328,12 @@ impl SearchView {
             input: self.input.read(cx).value().to_string(),
             category: self.category,
             filters: self.filters.visit(cx),
-            results: self.results.as_ref().map(|results| {
-                (
-                    results.key.keyword.clone(),
-                    results.key.page,
-                    results.key.account,
-                )
+            results: self.results.as_ref().map(|results| ResultsVisit {
+                key: results.key.clone(),
+                items: results.ready.items.clone(),
+                selected_video: results.ready.selected_video,
+                state: ResultsVisitState::capture(&results.state),
+                offset: self.scroll.offset(),
             }),
         }
     }
@@ -296,13 +348,31 @@ impl SearchView {
         self.filters.restore(visit.filters, window, cx);
         self.input
             .update(cx, |input, cx| input.set_value(visit.input, window, cx));
-        if let Some((keyword, page, account)) = visit.results {
-            let page = if account == SearchAccount::current(cx) {
-                page
+        self.suggestions = Suggestions::default();
+        if let Some(results) = visit.results {
+            if results.key.account == SearchAccount::current(cx) {
+                self.scroll.set_offset(results.offset);
+                self.results = Some(Results {
+                    key: results.key,
+                    ready: ReadyResults {
+                        items: results.items,
+                        selected_video: results.selected_video,
+                        ..ReadyResults::default()
+                    },
+                    state: results.state.restore(),
+                });
+                if let Some(Results {
+                    state: ResultsState::Waiting(page),
+                    ready,
+                    ..
+                }) = &self.results
+                    && ready.items.is_empty()
+                {
+                    self.load_page(*page, cx);
+                }
             } else {
-                NonZeroU32::MIN
-            };
-            self.load_page(keyword, page, cx);
+                self.start_results(results.key.keyword, cx);
+            }
         }
     }
 
@@ -322,6 +392,7 @@ impl SearchView {
             filters: SearchFilters::new(window, cx),
             results: None,
             suggestions: Suggestions::default(),
+            back_on_escape: false,
             options_open: false,
             history: cx
                 .global::<LocalHistory>()
@@ -335,7 +406,30 @@ impl SearchView {
             layout: SearchLayout::new(f32::from(window.viewport_size().width), None, settings),
             _input_events: input_events,
             _browse_hints: browse_hints,
+            _follow_changes: cx.observe_global::<SearchFollows>(|_, cx| cx.notify()),
         }
+    }
+
+    pub(crate) fn enable_back_on_escape(&mut self) {
+        self.back_on_escape = true;
+    }
+
+    pub(crate) fn back_on_escape(&self) -> bool {
+        self.back_on_escape
+    }
+
+    pub(crate) fn dismiss_composition(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let input = [&self.input, &self.block_input].into_iter().find(|input| {
+            let input = input.read(cx);
+            input.focus_handle(cx).is_focused(window) && input.is_composing()
+        });
+        if self.back_on_escape
+            && let Some(input) = input
+        {
+            input.update(cx, |input, cx| input.unmark_text(window, cx));
+            return true;
+        }
+        false
     }
 
     pub(crate) fn set_layout(
@@ -388,7 +482,7 @@ impl SearchView {
         let input = self.input.read(cx).value();
         self.load_suggestions(input.trim(), cx);
         if let Some(results) = &self.results {
-            self.load_page(results.key.keyword.clone(), NonZeroU32::MIN, cx);
+            self.start_results(results.key.keyword.clone(), cx);
         }
         cx.notify();
     }
@@ -396,7 +490,7 @@ impl SearchView {
     pub(crate) fn incognito_changed(&mut self, cx: &mut Context<Self>) {
         self.suggestions = Suggestions::default();
         if let Some(results) = &self.results {
-            self.load_page(results.key.keyword.clone(), NonZeroU32::MIN, cx);
+            self.start_results(results.key.keyword.clone(), cx);
         }
         cx.notify();
     }
@@ -461,11 +555,12 @@ impl SearchView {
     }
 
     fn search_keyword(&mut self, keyword: String, cx: &mut Context<Self>) {
+        self.back_on_escape = false;
         self.clear_input_feedback(cx);
         if !cx.global::<Incognito>().is_enabled() {
             self.change_history(|store| store.record_search(&keyword), cx);
         }
-        self.load_page(keyword, NonZeroU32::MIN, cx);
+        self.start_results(keyword, cx);
     }
 
     pub(crate) fn results_focused(&self, window: &Window) -> bool {
@@ -474,7 +569,7 @@ impl SearchView {
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         if let Some(results) = &self.results {
-            self.load_page(results.key.keyword.clone(), results.key.page, cx);
+            self.start_results(results.key.keyword.clone(), cx);
         } else {
             BrowseHints::entity(cx)
                 .clone()
@@ -488,9 +583,10 @@ impl SearchView {
         };
         match command {
             GridCommand::PreviousCategory | GridCommand::NextCategory | GridCommand::Top => true,
-            _ => matches!(&results.state, ResultsState::Ready(ready)
-            if results.key.account == SearchAccount::current(cx)
-                && ready.visible_items(self.history.as_ref().ok()).next().is_some()),
+            _ => {
+                results.key.account == SearchAccount::current(cx)
+                    && results.ready.keyboard.borrow().has_items()
+            }
         }
     }
 
@@ -505,14 +601,7 @@ impl SearchView {
         }
         match command {
             GridCommand::Top => {
-                self.scroll.set_offset(Default::default());
-                if let Some(Results {
-                    state: ResultsState::Ready(ready),
-                    ..
-                }) = &self.results
-                {
-                    ready.keyboard.borrow_mut().clear();
-                }
+                self.scroll_to_top(cx);
             }
             GridCommand::PreviousCategory | GridCommand::NextCategory => {
                 if let Some(category) = adjacent_category(
@@ -524,27 +613,16 @@ impl SearchView {
                 }
             }
             _ => {
-                let Some(Results {
-                    state: ResultsState::Ready(ready),
-                    ..
-                }) = &self.results
-                else {
+                let Some(ready) = self.results.as_ref().map(|results| &results.ready) else {
                     return false;
                 };
                 let mut keyboard = ready.keyboard.borrow_mut();
-                if let Some((index, _)) = ready
-                    .card_focus
-                    .borrow()
-                    .iter()
-                    .find(|(_, focus)| focus.is_focused(window))
-                {
-                    keyboard.select(index);
-                }
+                keyboard.sync_focus(window);
                 let Some(index) = keyboard.navigate(command) else {
                     return false;
                 };
                 drop(keyboard);
-                let target = ready.page.items[index].target.clone();
+                let target = ready.items[index].target.clone();
                 match command {
                     GridCommand::Open => self.open_result(index, &target, true, cx),
                     GridCommand::OpenInNewWindow => cx.emit(OpenContent::NewWindow(target)),
@@ -564,90 +642,122 @@ impl SearchView {
     }
 
     fn reload_results(&mut self, cx: &mut Context<Self>) {
-        self.change_page(NonZeroU32::MIN, cx);
-    }
-
-    fn change_page(&mut self, page: NonZeroU32, cx: &mut Context<Self>) {
         self.clear_input_feedback(cx);
         if let Some(results) = &self.results {
-            self.load_page(results.key.keyword.clone(), page, cx);
+            self.start_results(results.key.keyword.clone(), cx);
         }
     }
 
-    fn load_page(&mut self, keyword: String, page: NonZeroU32, cx: &mut Context<Self>) {
+    fn scroll_to_top(&self, cx: &mut Context<Self>) {
+        self.scroll.set_offset(Default::default());
+        if let Some(results) = &self.results {
+            results.ready.keyboard.borrow_mut().clear();
+        }
+        cx.notify();
+    }
+
+    fn start_results(&mut self, keyword: String, cx: &mut Context<Self>) {
         let category = self.category;
         let filters = self.filters.read(category, cx);
-        let account = SearchAccount::current(cx);
         let key = SearchKey {
             keyword,
             category,
-            page,
-            account,
+            account: SearchAccount::current(cx),
             filters,
         };
-        let previous = self.results.take();
-        let snapshot = previous
-            .filter(|previous| filters.is_ok() && key == previous.key)
-            .and_then(|previous| match previous.state {
-                ResultsState::Ready(ready) => Some(ready),
-                ResultsState::Loading { snapshot, .. } => snapshot,
-                _ => None,
-            });
-        if snapshot.is_none() {
-            self.scroll.set_offset(Default::default());
+        self.scroll.set_offset(Default::default());
+        self.results = Some(Results {
+            key,
+            ready: ReadyResults::default(),
+            state: match filters {
+                Ok(_) => ResultsState::Waiting(NonZeroU32::MIN),
+                Err(message) => ResultsState::InvalidFilters(message),
+            },
+        });
+        if filters.is_ok() {
+            self.load_page(NonZeroU32::MIN, cx);
+        } else {
+            cx.notify();
         }
-        let state = match filters {
-            Ok(filters) => {
-                let api = crate::application(cx);
-                let term = key.keyword.clone();
-                let request = cx.spawn(async move |view, cx| {
-                    let result = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let cookie = api.search_cookie(account == SearchAccount::Incognito)?;
-                            api.search()
-                                .search(&term, category, filters, page, cookie.as_ref())
-                        })
-                        .await;
-                    let _ = view.update(cx, |view, cx| {
-                        if let Some(Results { state, .. }) = &mut view.results
-                            && matches!(state, ResultsState::Loading { .. })
-                        {
-                            *state = match result {
-                                Ok(page) => ResultsState::Ready(ReadyResults {
-                                    page,
-                                    selected_video: None,
-                                    keyboard: Rc::default(),
-                                    card_focus: RefCell::default(),
-                                }),
-                                Err(error) => ResultsState::Failed(error),
-                            };
-                            cx.notify();
-                        }
-                    });
-                });
-                let delay = cx.spawn(async move |view, cx| {
-                    cx.background_executor().timer(SEARCH_WAIT_DELAY).await;
-                    let _ = view.update(cx, |view, cx| {
-                        if let Some(Results {
-                            state: ResultsState::Loading { delay, .. },
-                            ..
-                        }) = &mut view.results
-                        {
-                            delay.take();
-                            cx.notify();
-                        }
-                    });
-                });
-                ResultsState::Loading {
-                    snapshot,
-                    delay: Some(delay),
-                    _request: request,
-                }
-            }
-            Err(message) => ResultsState::InvalidFilters(message),
+    }
+
+    fn prefetch_next_page(&mut self, cx: &mut Context<Self>) {
+        let Some(Results {
+            key,
+            state: ResultsState::Waiting(page),
+            ..
+        }) = &self.results
+        else {
+            return;
         };
-        self.results = Some(Results { key, state });
+        if key.account == SearchAccount::current(cx) && near_scroll_end(&self.scroll) {
+            self.load_page(*page, cx);
+        }
+    }
+
+    fn retry_page(&mut self, cx: &mut Context<Self>) {
+        if let Some(Results {
+            key,
+            state: ResultsState::Failed { page, error },
+            ..
+        }) = &self.results
+            && key.account == SearchAccount::current(cx)
+            && error.can_retry()
+        {
+            self.load_page(*page, cx);
+        }
+    }
+
+    fn load_page(&mut self, page: NonZeroU32, cx: &mut Context<Self>) {
+        let Some(results) = &mut self.results else {
+            return;
+        };
+        let Ok(filters) = results.key.filters else {
+            return;
+        };
+        let api = crate::application(cx);
+        let SearchKey {
+            keyword,
+            category,
+            account,
+            ..
+        } = results.key.clone();
+        let request = cx.spawn(async move |view, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let cookie = api.search_cookie(account == SearchAccount::Incognito)?;
+                    api.search()
+                        .search(&keyword, category, filters, page, cookie.as_ref())
+                })
+                .await;
+            let _ = view.update(cx, |view, cx| {
+                if let Some(results) = &mut view.results
+                    && results.key.account == SearchAccount::current(cx)
+                {
+                    results.accept(page, result);
+                    cx.notify();
+                }
+            });
+        });
+        let delay = cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(SEARCH_WAIT_DELAY).await;
+            let _ = view.update(cx, |view, cx| {
+                if let Some(Results {
+                    state: ResultsState::Loading { delay, .. },
+                    ..
+                }) = &mut view.results
+                {
+                    delay.take();
+                    cx.notify();
+                }
+            });
+        });
+        results.state = ResultsState::Loading {
+            page,
+            delay: Some(delay),
+            _request: request,
+        };
         cx.notify();
     }
 
@@ -658,18 +768,14 @@ impl SearchView {
         play_now: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(Results {
-            key,
-            state: ResultsState::Ready(ready),
-        }) = &mut self.results
-        else {
+        let Some(Results { key, ready, .. }) = &mut self.results else {
             return;
         };
         if key.account != SearchAccount::current(cx) {
             return;
         }
         let history = self.history.as_ref().ok();
-        let Some(item) = ready.page.items.get(index).filter(|item| {
+        let Some(item) = ready.items.get(index).filter(|item| {
             item.target == *target && history.is_none_or(|history| history.shows(item))
         }) else {
             return;
@@ -700,11 +806,7 @@ impl SearchView {
     }
 
     fn play_results(&mut self, action: ListAction, cx: &mut Context<Self>) {
-        let Some(Results {
-            key,
-            state: ResultsState::Ready(ready),
-        }) = &mut self.results
-        else {
+        let Some(Results { key, ready, .. }) = &mut self.results else {
             return;
         };
         if key.account != SearchAccount::current(cx) {
@@ -737,7 +839,7 @@ impl SearchView {
             ready.selected_video = rows.get(index).copied();
             let card = ready
                 .selected_video
-                .and_then(|row| ready.page.items.get(row))
+                .and_then(|row| ready.items.get(row))
                 .and_then(video_preview);
             self.clear_input_feedback(cx);
             cx.emit(OpenContent::Video {
@@ -759,6 +861,7 @@ impl SearchView {
         play_now: bool,
         cx: &mut Context<Self>,
     ) {
+        self.back_on_escape = false;
         self.clear_input_feedback(cx);
         match target {
             LinkTarget::Video(link) => cx.emit(OpenContent::Video {
@@ -887,4 +990,63 @@ fn numeric_uid(term: &str) -> Option<NonZeroU64> {
 
 fn looks_like_url(term: &str) -> bool {
     term.contains("://") || term.starts_with("//") || term.starts_with("www.")
+}
+
+#[cfg(test)]
+mod tests {
+    use app_core::search::SearchKind;
+
+    use super::*;
+
+    #[test]
+    fn a_failed_append_preserves_results_and_retries_the_same_page() {
+        let page = |uids: &[u64], has_next| SearchPage {
+            items: uids
+                .iter()
+                .map(|&uid| {
+                    let uid = NonZeroU64::new(uid).unwrap();
+                    SearchItem {
+                        target: LinkTarget::Page(LinkTarget::user_home(uid)),
+                        title: uid.to_string(),
+                        kind: SearchKind::Article {
+                            subtitle: String::new(),
+                        },
+                        cover: None,
+                        uid: Some(uid),
+                    }
+                })
+                .collect(),
+            has_next,
+        };
+        let first = NonZeroU32::MIN;
+        let second = first.checked_add(1).unwrap();
+        let mut results = Results {
+            key: SearchKey {
+                keyword: "孤独".into(),
+                category: Category::All,
+                account: SearchAccount::Incognito,
+                filters: Ok(Filters::default()),
+            },
+            ready: ReadyResults::default(),
+            state: ResultsState::Waiting(first),
+        };
+        results.accept(first, Ok(page(&[1, 2], true)));
+        assert!(matches!(results.state, ResultsState::Waiting(page) if page == second));
+        let snapshot = results.ready.items.clone();
+        results.accept(second, Err(RequestError::Retryable("连接中断".into())));
+        let restored = ResultsVisitState::capture(&results.state).restore();
+        assert!(matches!(restored, ResultsState::Failed { page, .. } if page == second));
+        assert_eq!(results.ready.items.len(), 2);
+
+        results.accept(second, Ok(page(&[2, 3], false)));
+        let ids: Vec<_> = results
+            .ready
+            .items
+            .iter()
+            .filter_map(|item| item.uid.map(NonZeroU64::get))
+            .collect();
+        assert_eq!(ids, [1, 2, 3]);
+        assert_eq!(snapshot.len(), 2);
+        assert!(matches!(results.state, ResultsState::End));
+    }
 }

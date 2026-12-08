@@ -9,7 +9,8 @@ pub(crate) use grid::{BrowseCardLayout, CardGrid, GridSelection};
 pub(crate) use resize::{BrowseResize, ReadingPage};
 
 use gpui_kit::{
-    App, Context, Div, ScrollEvent, Window, component::menu::PopupMenu, div, prelude::*, px, rgb,
+    App, Context, Div, ScrollEvent, Window, assets::IconName, component::menu::PopupMenu, div,
+    prelude::*, px, rgb,
 };
 
 use crate::{
@@ -59,6 +60,7 @@ pub(crate) fn copy_link_menu(
 pub(crate) enum PaginationTrigger {
     AtBottom,
     HalfViewportBeforeBottom,
+    OneViewportBeforeBottom,
 }
 
 impl MainView {
@@ -137,6 +139,7 @@ impl MainView {
                 PaginationTrigger::HalfViewportBeforeBottom => {
                     (viewport.size.height / 2.).max(bottom_threshold)
                 }
+                PaginationTrigger::OneViewportBeforeBottom => viewport.size.height,
             };
             if viewport.size.height <= px(0.)
                 || children
@@ -202,6 +205,7 @@ impl MainView {
                 .into_any_element(),
             _ => unreachable!(),
         };
+        let recommended = page == Page::Home(HomeTab::Recommend);
         let scroll = div()
             .id(format!("{page:?}"))
             .pb(inset)
@@ -218,8 +222,28 @@ impl MainView {
                     }
                 }))
             })
-            .child(pane.column().child(body));
+            .child(
+                pane.column()
+                    .when(recommended, |column| {
+                        column.relative().child(ui::browse::section_divider(
+                            div().absolute().top(inset / 2.).left_0().right_0(),
+                            palette,
+                        ))
+                    })
+                    .child(body),
+            );
+        let show_actions = recommended && ui::browse::scroll_actions_visible(&state.scroll);
+        let scroll_area = ui::scroll_area(&state.scroll, scroll).when(recommended, |scroll_area| {
+            let scroll = state.scroll.clone();
+            let view = cx.entity_id();
+            scroll_area.on_children_prepainted(move |_, window, _| {
+                if ui::browse::scroll_actions_visible(&scroll) != show_actions {
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+            })
+        });
         let content = div()
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
@@ -230,7 +254,31 @@ impl MainView {
                     .map(|bar| pane.column().child(bar)),
                 _ => None,
             })
-            .child(ui::scroll_area(&state.scroll, scroll));
+            .child(scroll_area)
+            .when(show_actions, |content| {
+                content.child(ui::browse::scroll_actions(
+                    palette,
+                    Some(
+                        ui::page::icon_button("refresh-recommendations", IconName::RefreshCw, "换一批")
+                            .label("换一批")
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.refresh_home_tab(HomeTab::Recommend, cx)
+                            })),
+                    ),
+                    ui::page::icon_button("feed-scroll-top", IconName::ArrowUp, "回到顶部")
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if let Some(page) = view.current_page() {
+                                page.reset_scroll();
+                            }
+                            cx.notify();
+                        })),
+                    cx,
+                ))
+            })
+            .children(match page {
+                Page::Section(Destination::Anime) => self.follow_feedback(palette, cx),
+                _ => None,
+            });
         self.grid_surface(pane, grid, &state.scroll, content, palette, window, cx)
             .into_any_element()
     }

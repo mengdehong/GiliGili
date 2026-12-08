@@ -1,17 +1,18 @@
 use std::time::Duration;
 
-use app_core::list::Progress;
+use app_core::list::{ListAction, Progress};
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, Entity, FontWeight, Pixels, RenderOnce, ScrollHandle,
+    AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Pixels, RenderOnce, ScrollHandle,
     SharedString, Stateful, Window,
     assets::IconName,
     base::{Tab, Tabs, input::InputState},
     black,
     component::{
-        ActiveTheme, Icon, Selectable, Sizable,
-        button::{Button, ButtonVariants},
+        ActiveTheme, Disableable, Icon, Selectable, Sizable,
+        button::{Button, ButtonVariants, DropdownButton},
         checkbox::Checkbox,
         input::Input,
+        menu::PopupMenuItem,
         tab::TabBar,
     },
     div,
@@ -278,6 +279,47 @@ pub(crate) fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'sta
         .accessibility_label(label)
 }
 
+pub(crate) fn list_playback_button<V: 'static>(
+    id: &'static str,
+    enabled: bool,
+    tooltip: &'static str,
+    cx: &Context<V>,
+    play: impl Fn(&mut V, ListAction, &mut Window, &mut Context<V>) + 'static,
+) -> DropdownButton {
+    let play = std::rc::Rc::new(play);
+    let play_all = play.clone();
+    let view = cx.weak_entity();
+    DropdownButton::new(id)
+        .flex_none()
+        .small()
+        .secondary()
+        .outline()
+        .disabled(!enabled)
+        .button(
+            Button::new("play-all")
+                .icon(Icon::empty().path("iconoir/play-outline.svg"))
+                .label("播放全部")
+                .tooltip(tooltip)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    play_all(view, ListAction::All, window, cx);
+                })),
+        )
+        .menu_accessibility_label("更多播放方式")
+        .dropdown_menu(move |mut menu, _, _| {
+            for (action, label) in [
+                (ListAction::Continue, "继续播放"),
+                (ListAction::Reverse, "倒序播放"),
+            ] {
+                let view = view.clone();
+                let play = play.clone();
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |view, cx| play(view, action, window, cx));
+                }));
+            }
+            menu
+        })
+}
+
 pub(crate) fn more_button(id: impl Into<ElementId>) -> Button {
     icon_button(id, IconName::Ellipsis, "更多操作")
 }
@@ -500,10 +542,13 @@ pub(crate) enum AttachmentBadge {
 }
 
 pub(crate) fn attachment_cover(url: &String, badge: Option<AttachmentBadge>) -> Div {
+    const WIDTH: f32 = 120.;
+    const HEIGHT: f32 = 68.;
     div()
         .relative()
-        .w(px(120.))
-        .h(px(68.))
+        .w(super::rem(WIDTH))
+        .max_w_full()
+        .aspect_ratio(WIDTH / HEIGHT)
         .flex_none()
         .rounded_md()
         .overflow_hidden()
@@ -521,9 +566,9 @@ pub(crate) fn attachment_cover(url: &String, badge: Option<AttachmentBadge>) -> 
                 .text_xs()
                 .font_features(super::tabular_numbers())
                 .child(match badge {
-                    AttachmentBadge::Play => {
-                        Icon::new(IconName::Play).size(px(13.)).into_any_element()
-                    }
+                    AttachmentBadge::Play => Icon::new(IconName::Play)
+                        .size(super::rem(13.))
+                        .into_any_element(),
                     AttachmentBadge::Duration(duration) => {
                         duration_label(duration).into_any_element()
                     }

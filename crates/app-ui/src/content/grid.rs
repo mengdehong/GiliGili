@@ -134,6 +134,10 @@ impl GridFit {
 pub(super) struct BrowseColumns(Option<(GridFit, u16)>);
 
 impl BrowseColumns {
+    pub(super) fn count(&self) -> usize {
+        self.0.map_or(1, |(_, columns)| usize::from(columns))
+    }
+
     pub(super) fn layout(&mut self, width: f32, settings: &Settings) -> CardGrid {
         let fit = GridFit::new(settings.home_card_width, settings);
         let previous = self
@@ -272,19 +276,27 @@ impl VisibleRows<'_> {
         &self,
         mut card: impl FnMut(usize, Pixels) -> AnyElement,
     ) -> Vec<AnyElement> {
+        self.render_rows(|indices, height, row| {
+            row.children(indices.map(|index| card(index, height)))
+        })
+    }
+
+    pub(crate) fn render_rows(
+        &self,
+        mut cards: impl FnMut(Range<usize>, Pixels, Div) -> Div,
+    ) -> Vec<AnyElement> {
         let columns = usize::from(self.grid.columns);
         self.rows
             .clone()
             .map(|row| {
                 let first = row * columns;
                 let height = self.layout[row].height;
-                self.grid
-                    .container()
-                    .h(height)
-                    .children(
-                        (first..self.count.min(first + columns)).map(|index| card(index, height)),
-                    )
-                    .into_any_element()
+                cards(
+                    first..self.count.min(first + columns),
+                    height,
+                    self.grid.container().h(height),
+                )
+                .into_any_element()
             })
             .collect()
     }

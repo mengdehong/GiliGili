@@ -10,6 +10,7 @@ use crate::{
     Application, RequestError,
     accounts::{AccountScope, Purpose, account_cookie},
     links::LinkTarget,
+    pgc_browse::BrowseKind,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -171,20 +172,64 @@ impl PublishedRange {
     }
 }
 
+#[derive(Clone)]
 pub struct SearchItem {
     pub target: LinkTarget,
     pub title: String,
-    pub subtitle: String,
-    pub video: Option<SearchVideo>,
+    pub kind: SearchKind,
     pub cover: Option<String>,
     pub uid: Option<NonZeroU64>,
 }
 
+impl SearchItem {
+    pub fn video(&self) -> Option<&SearchVideo> {
+        match &self.kind {
+            SearchKind::Video(video) => Some(video),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum SearchKind {
+    Video(SearchVideo),
+    Season(SearchSeason),
+    Live(SearchLive),
+    User(SearchUser),
+    Article { subtitle: String },
+}
+
+#[derive(Clone)]
 pub struct SearchVideo {
     pub author: Option<String>,
     pub duration: Option<Duration>,
     pub views: Option<u64>,
     pub published: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone)]
+pub struct SearchSeason {
+    pub category: BrowseKind,
+    pub kind: Option<String>,
+    pub episodes: Option<String>,
+    pub synopsis: Option<String>,
+    pub score: Option<f64>,
+    pub year: Option<i32>,
+}
+
+#[derive(Clone)]
+pub struct SearchLive {
+    pub is_live: Option<bool>,
+    pub viewers: Option<u64>,
+    pub author: Option<String>,
+    pub category: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct SearchUser {
+    pub followers: Option<u64>,
+    pub videos: Option<u64>,
+    pub bio: Option<String>,
 }
 
 pub struct SearchPage {

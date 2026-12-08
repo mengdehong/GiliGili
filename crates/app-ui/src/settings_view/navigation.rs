@@ -43,7 +43,7 @@ impl PlacementGroup {
         match self {
             Self::SidebarMain => &[SidebarSlot::Main],
             Self::SidebarUtilities => &[SidebarSlot::Utilities],
-            Self::SidebarOther => &[SidebarSlot::Profile, SidebarSlot::Toolbar],
+            Self::SidebarOther => &[SidebarSlot::Profile],
             Self::Bottom => &[],
         }
     }
@@ -52,7 +52,6 @@ impl PlacementGroup {
         match (self, item.sidebar_slot()) {
             (_, _) if item == Destination::Settings => Some("常驻"),
             (Self::SidebarOther, SidebarSlot::Profile) => Some("侧栏底部头像"),
-            (Self::SidebarOther, SidebarSlot::Toolbar) => Some("顶栏右侧"),
             _ => None,
         }
     }
@@ -201,38 +200,6 @@ impl MainView {
             rows.extend(entries);
         }
 
-        rows.extend(
-            [
-                row(
-                    Card::Home,
-                    "首页刷新按钮",
-                    "",
-                    self.settings_toggle(
-                        "home-refresh",
-                        "首页刷新按钮",
-                        settings.home_refresh,
-                        |settings| &mut settings.home_refresh,
-                        cx,
-                    )
-                    .into_any_element(),
-                ),
-                row(
-                    Card::Home,
-                    "首页滚动时隐藏刷新",
-                    "",
-                    self.settings_toggle(
-                        "hide-top",
-                        "首页滚动时隐藏刷新",
-                        settings.hide_top_on_scroll,
-                        |settings| &mut settings.hide_top_on_scroll,
-                        cx,
-                    )
-                    .into_any_element(),
-                ),
-            ]
-            .into_iter()
-            .flatten(),
-        );
         if navigation.layout == NavigationLayout::Bottom {
             rows.extend(row(
                 Card::Home,

@@ -1,8 +1,8 @@
-use std::cell::Cell;
+use std::{cell::Cell, time::Duration};
 
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, Pixels, Rems, RenderOnce, Rgba, ScrollHandle,
-    SharedString, Window,
+    Animation, AnimationExt, AnyElement, App, ClickEvent, Div, ElementId, Pixels, Rems, RenderOnce,
+    Rgba, ScrollHandle, SharedString, Window,
     assets::IconName,
     base::{Tab, Tabs},
     component::{
@@ -21,6 +21,68 @@ const ROW_HEIGHT: Rems = rems(32. / 14.);
 pub(crate) const CONTROL_HEIGHT: Rems = rems(2.);
 const SCROLL_ARROW_WIDTH: Rems = rems(1.25);
 
+pub(crate) fn near_scroll_end(scroll: &ScrollHandle) -> bool {
+    let height = scroll.bounds().size.height;
+    height > px(0.) && scroll.max_offset().y + scroll.offset().y <= height
+}
+
+pub(crate) fn scroll_actions_visible(scroll: &ScrollHandle) -> bool {
+    let height = scroll.bounds().size.height;
+    height > px(0.) && -scroll.offset().y > height * 1.5
+}
+
+pub(crate) fn pagination_footer(palette: Palette) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .justify_center()
+        .items_center()
+        .gap_2()
+        .py_2()
+        .text_sm()
+        .text_color(rgb(palette.muted))
+}
+
+pub(crate) fn scroll_actions(
+    palette: Palette,
+    refresh: Option<Button>,
+    top: Button,
+    cx: &App,
+) -> AnyElement {
+    let capsule = div()
+        .absolute()
+        .right(rems(1.5))
+        .bottom(rems(1.5))
+        .flex()
+        .items_center()
+        .gap_1()
+        .p_1()
+        .rounded_full()
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.popover))
+        .shadow_md()
+        .children(refresh)
+        .child(top);
+    if cx.reduce_motion() {
+        capsule.into_any_element()
+    } else {
+        capsule
+            .with_animation(
+                "browse-scroll-actions",
+                Animation::new(Duration::from_millis(140)),
+                |capsule, progress| capsule.opacity(progress),
+            )
+            .into_any_element()
+    }
+}
+
+pub(crate) fn section_divider(section: Div, palette: Palette) -> Div {
+    section
+        .border_b_1()
+        .border_color(rgb(palette.border).opacity(0.65))
+}
+
 pub(crate) struct BrowseSections {
     column: Div,
     header: Option<Div>,
@@ -35,13 +97,7 @@ impl BrowseSections {
     }
 
     pub(crate) fn tabbed(header: impl IntoElement, palette: Palette) -> Self {
-        let header = div()
-            .flex()
-            .flex_col()
-            .pb_2()
-            .border_b_1()
-            .border_color(rgb(palette.border).opacity(0.65))
-            .child(header);
+        let header = section_divider(div().flex().flex_col().pb_2(), palette).child(header);
         Self {
             header: Some(header),
             ..Self::new()
@@ -507,7 +563,7 @@ fn reveal_item(scroll: &ScrollHandle, index: usize, arrow: Pixels) -> bool {
     true
 }
 
-fn scroll_by(scroll: &ScrollHandle, delta: Pixels, window: &mut Window) -> bool {
+pub(crate) fn scroll_by(scroll: &ScrollHandle, delta: Pixels, window: &mut Window) -> bool {
     if !f32::from(delta).is_finite() {
         return false;
     }

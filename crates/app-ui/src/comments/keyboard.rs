@@ -1,5 +1,5 @@
 use app_core::comments::{Comment, Sort, Vote};
-use gpui_kit::{Bounds, Context, FocusHandle, Pixels, Subscription, Window, canvas, point, px};
+use gpui_kit::{Bounds, Context, FocusHandle, Pixels, Subscription, Window, canvas, px};
 
 use crate::{
     shortcuts::{CommentCommand, MovePlayerPane},
@@ -344,11 +344,11 @@ impl CommentsView {
     ) -> gpui_kit::Canvas<()> {
         let owner = cx.weak_entity();
         let presentation = self.scroll.presentation;
-        let scroll = self.scroll.active().handle.clone();
+        let scroll = self.scroll.active().target.clone();
         canvas(
             |_, _, _| (),
             move |bounds, (), window, _| {
-                let offset = scroll.offset();
+                let offset = scroll.position();
                 window.on_next_frame(move |window, cx| {
                     let _ = owner.update(cx, |view, _| {
                         if view.scroll.presentation != presentation
@@ -357,13 +357,10 @@ impl CommentsView {
                             return;
                         }
                         view.keyboard.clear_reveal();
-                        if scroll.offset() == offset
+                        if scroll.position() == offset
                             && let Some(delta) = reveal_delta(bounds, scroll.bounds())
                         {
-                            scroll.set_offset(point(
-                                offset.x,
-                                (offset.y + delta).clamp(-scroll.max_offset().y, px(0.)),
-                            ));
+                            scroll.shift(delta);
                             window.refresh();
                         }
                     });

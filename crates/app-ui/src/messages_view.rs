@@ -19,8 +19,8 @@ use app_core::{
     messages::{MessagesClient, NoticeKind, UnreadCounts},
 };
 use gpui_kit::{
-    Context, Div, ElementId, Entity, EventEmitter, FontWeight, Pixels, PromptLevel, ScrollHandle,
-    Subscription, Task, Window,
+    Context, Div, ElementId, Entity, EventEmitter, FontWeight, Pixels, ScrollHandle, Subscription,
+    Task, Window,
     assets::IconName,
     base::input::InputState,
     component::{
@@ -36,7 +36,7 @@ use crate::{
     account_view::{AccountChanges, AccountView, offer_login},
     navigation::MessageTab,
     preferences::MessagePrefs,
-    ui::{self, Load, Palette},
+    ui::{self, ConfirmAction, Load, Palette},
 };
 
 use self::{badge::shown_count, contacts::Contacts, inbox::InboxState, notices::Notices};
@@ -484,7 +484,7 @@ impl MessagesView {
     fn confirm(
         &mut self,
         (title, detail): (&'static str, Option<&'static str>),
-        action: &'static str,
+        action: ConfirmAction,
         window: &mut Window,
         cx: &mut Context<Self>,
         request: impl FnOnce(&MessagesClient) -> Result<(), RequestError> + Clone + Send + 'static,
@@ -493,9 +493,9 @@ impl MessagesView {
         if self.work.is_some() {
             return;
         }
-        let response = window.prompt(PromptLevel::Warning, title, detail, &[action, "取消"], cx);
+        let response = ui::confirm(window, cx, title, detail.map(Into::into), action);
         self.work = Some(cx.spawn_in(window, async move |view, cx| {
-            let accepted = response.await.ok() == Some(0);
+            let accepted = response.recv().await == Ok(true);
             let _ = view.update_in(cx, |view, window, cx| {
                 view.work = None;
                 if accepted {
@@ -657,9 +657,11 @@ impl Render for MessagesView {
                         cx,
                         |view, _, cx| view.retry_client(cx),
                     )
+                    .into_any_element()
                 } else {
                     self.refresh_button("retry-messages-client", "重试")
                         .on_click(cx.listener(|view, _, _, cx| view.retry_client(cx)))
+                        .into_any_element()
                 };
                 return div().flex_1().p_4().child(
                     ui::status(

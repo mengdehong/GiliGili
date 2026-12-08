@@ -1,10 +1,12 @@
 use crate::{
+    accounts::Identity,
     comments::{Source, Subject, SubjectKind},
     links::{Bvid, CommentAnchor, VideoId, VideoLink},
     messages::ConversationId,
 };
+use chrono::{DateTime, Utc};
 use media_core::playback::{PlayerOptions, SEEK_SECONDS};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::{
     num::{NonZeroU32, NonZeroU64},
     time::Duration,
@@ -44,6 +46,24 @@ pub struct ResumePoint {
 pub enum WatchProgress {
     At(Duration),
     Completed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PlaybackActivity {
+    pub part: NonZeroU32,
+    pub cid: Option<NonZeroU64>,
+    pub recency: i64,
+    pub watched_at: Option<DateTime<Utc>>,
+    pub progress: WatchProgress,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RemotePlaybackActivity {
+    pub bvid: Bvid,
+    pub part: Option<NonZeroU32>,
+    pub cid: Option<NonZeroU64>,
+    pub watched_at: DateTime<Utc>,
+    pub progress: WatchProgress,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -164,7 +184,18 @@ pub trait PlaybackHistory {
         uid: NonZeroU64,
         bvid: &Bvid,
     ) -> HistoryResult<Option<(i64, ResumePoint)>>;
+    fn playback_activity(
+        &self,
+        identity: Identity,
+        bvids: &[Bvid],
+    ) -> HistoryResult<HashMap<Bvid, Vec<PlaybackActivity>>>;
     fn save_resume(&self, bvid: &Bvid, point: ResumePoint) -> HistoryResult<()>;
+    fn save_guest_completion(
+        &self,
+        bvid: &Bvid,
+        cid: NonZeroU64,
+        part: NonZeroU32,
+    ) -> HistoryResult<()>;
     fn clear_resume(&self, bvid: &Bvid, cid: NonZeroU64) -> HistoryResult<()>;
     fn account_resume(&self, uid: NonZeroU64, bvid: &Bvid) -> HistoryResult<AccountResume>;
     fn save_account_resume(

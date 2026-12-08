@@ -82,11 +82,7 @@ impl CommentsView {
         cx: &Context<Self>,
     ) -> Vec<ViewportRow> {
         let viewport_width = window.viewport_size().width;
-        let width = if self.source.is_none() {
-            px(self.width)
-        } else {
-            (viewport_width - px(32.)).min(px(940.))
-        };
+        let width = self.content_width(window);
         let root = self.inline_thread().map(|thread| thread.root);
         let keyboard_target = self.keyboard_row_to_reveal(window);
         let mut cached = self.feed_layout.rows.borrow_mut();
@@ -233,10 +229,8 @@ impl Element for ViewportRow {
                             .take_if(|(anchor, _)| *anchor == id)
                             .is_some()
                     {
-                        let scroll = &view.scroll.active().handle;
-                        let mut offset = scroll.offset();
-                        offset.y += px(top) - (current_top - scroll.bounds().top());
-                        scroll.set_offset(offset);
+                        let scroll = &view.scroll.active().target;
+                        scroll.shift(px(top) - (current_top - scroll.bounds().top()));
                         window.refresh();
                         cx.notify();
                     }

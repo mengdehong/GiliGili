@@ -3,8 +3,14 @@ mod actions;
 pub(crate) mod compose;
 mod feed;
 mod render;
+mod snapshot;
+mod viewport;
 
-use std::{collections::HashSet, num::NonZeroU64, time::Duration};
+use std::{
+    collections::{HashMap, HashSet, VecDeque, hash_map::Entry},
+    num::NonZeroU64,
+    time::Duration,
+};
 
 use app_core::{
     Application, RequestError,
@@ -32,11 +38,13 @@ use crate::{
     ui::{Load, Palette},
 };
 
+const PREPARED_POST_LIMIT: usize = 600;
 const TOPIC_SEARCH_DELAY: Duration = Duration::from_millis(260);
 
 use self::actions::{Panel, ReactionKind, plain_text};
 use self::compose::{ComposeMode, ComposerEvent, ComposerView};
 use self::feed::Feed;
+use self::snapshot::{FeedRow, PostSnapshot};
 
 #[derive(Clone)]
 pub enum Screen {
@@ -55,6 +63,7 @@ pub enum DynamicsEvent {
     User(NonZeroU64),
     Search(String),
     Link(Url),
+    Playlist(crate::ListPlayback),
     Share(ShareCard),
 }
 
@@ -140,18 +149,20 @@ struct PageError {
     append: bool,
 }
 
-struct Pages<T> {
-    rows: Vec<T>,
+struct Paged<Rows> {
+    rows: Rows,
     next: Option<String>,
     loaded: bool,
     request: Option<Task<()>>,
     error: Option<PageError>,
 }
 
-impl<T> Default for Pages<T> {
+type Pages<T> = Paged<Vec<T>>;
+
+impl<Rows: Default> Default for Paged<Rows> {
     fn default() -> Self {
         Self {
-            rows: Vec::new(),
+            rows: Rows::default(),
             next: None,
             loaded: false,
             request: None,
@@ -160,7 +171,7 @@ impl<T> Default for Pages<T> {
     }
 }
 
-impl<T> Pages<T> {
+impl<Rows> Paged<Rows> {
     fn offset(&mut self, append: bool) -> Option<Option<String>> {
         if append && self.request.is_some() {
             return None;
@@ -175,39 +186,146 @@ impl<T> Pages<T> {
         Some(offset)
     }
 
-    fn receive(&mut self, result: Result<Page<T>, RequestError>, offset: Option<&str>) {
+    fn finish<T>(
+        &mut self,
+        result: Result<Page<T>, RequestError>,
+        offset: Option<&str>,
+    ) -> Option<Vec<T>> {
         self.request.take();
         match result {
             Ok(Page { items, next }) => {
-                if offset.is_none() {
-                    self.rows.clear();
-                }
-                self.rows.extend(items);
                 self.next = next.filter(|next| Some(next.as_str()) != offset);
                 self.loaded = true;
+                Some(items)
             }
             Err(error) => {
                 self.error = Some(PageError {
                     error,
                     append: offset.is_some(),
-                })
+                });
+                None
             }
         }
     }
 }
 
+impl<T> Paged<Vec<T>> {
+    fn receive(&mut self, result: Result<Page<T>, RequestError>, offset: Option<&str>) {
+        if let Some(items) = self.finish(result, offset) {
+            if offset.is_none() {
+                self.rows.clear();
+            }
+            self.rows.extend(items);
+        }
+    }
+}
+
+#[derive(Default)]
+struct FeedRows {
+    items: Vec<FeedRow>,
+    positions: HashMap<DynamicId, usize>,
+    prepared: VecDeque<DynamicId>,
+}
+
+impl FeedRows {
+    fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    fn from_position(&self, position: usize) -> impl Iterator<Item = (usize, &FeedRow)> {
+        (position..).zip(&self.items[position..])
+    }
+
+    fn get(&self, position: usize) -> Option<&FeedRow> {
+        self.items.get(position)
+    }
+
+    fn contains(&self, id: DynamicId) -> bool {
+        self.positions.contains_key(&id)
+    }
+
+    fn post_mut(&mut self, id: DynamicId) -> Option<&mut PostSnapshot> {
+        let position = *self.positions.get(&id)?;
+        match &mut self.items[position] {
+            FeedRow::Post(post) => Some(post),
+            FeedRow::Folded(_) => unreachable!(),
+        }
+    }
+
+    fn prepare(&mut self, position: usize) {
+        let Some(FeedRow::Post(post)) = self.items.get_mut(position) else {
+            return;
+        };
+        if !post.prepare() {
+            return;
+        }
+        let id = post.id;
+        if self.prepared.len() == PREPARED_POST_LIMIT
+            && let Some(oldest) = self.prepared.pop_front()
+            && let Some(post) = self.post_mut(oldest)
+        {
+            post.discard_prepared();
+        }
+        self.prepared.push_back(id);
+    }
+
+    fn extend(&mut self, items: Vec<FeedItem>) {
+        for item in items {
+            if let FeedItem::Post(post) = &item {
+                let position = self.len();
+                match self.positions.entry(post.id) {
+                    Entry::Occupied(_) => continue,
+                    Entry::Vacant(entry) => {
+                        entry.insert(position);
+                    }
+                }
+            }
+            self.items.push(FeedRow::from(item));
+        }
+    }
+
+    fn clear(&mut self) {
+        self.items.clear();
+        self.positions.clear();
+        self.prepared.clear();
+    }
+
+    fn retain(&mut self, keep: impl FnMut(&FeedRow) -> bool) -> bool {
+        let previous = self.len();
+        self.items.retain(keep);
+        if self.len() == previous {
+            return false;
+        }
+        self.positions.clear();
+        self.positions
+            .extend(
+                self.items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(position, row)| match row {
+                        FeedRow::Post(post) => Some((post.id, position)),
+                        FeedRow::Folded(_) => None,
+                    }),
+            );
+        self.prepared.retain(|id| self.positions.contains_key(id));
+        true
+    }
+}
+
 struct Listing {
     source: Source,
-    posts: Pages<FeedItem>,
+    posts: Paged<FeedRows>,
     sorts: Vec<TopicSort>,
+    viewport: viewport::Viewport,
 }
 
 impl Listing {
     fn new(source: Source) -> Self {
         Self {
             source,
-            posts: Pages::default(),
+            posts: Paged::default(),
             sorts: Vec::new(),
+            viewport: viewport::Viewport::default(),
         }
     }
 
@@ -229,11 +347,20 @@ impl Listing {
                 next: page.next,
             }
         });
-        self.posts.receive(result, offset);
-        let mut ids = HashSet::new();
-        self.posts.rows.retain(|row| match row {
-            FeedItem::Post(post) => ids.insert(post.id),
-            FeedItem::Folded(_) => true,
+        let Some(items) = self.posts.finish(result, offset) else {
+            return;
+        };
+        if offset.is_none() {
+            self.posts.rows.clear();
+            self.viewport.invalidate();
+        }
+        self.posts.rows.extend(items);
+    }
+
+    fn sync(&mut self, allows: impl Fn(&Post) -> bool) {
+        self.viewport.sync(&self.posts.rows, |row| match row {
+            FeedRow::Post(post) => allows(post),
+            FeedRow::Folded(_) => true,
         });
     }
 }
@@ -278,7 +405,7 @@ enum Body {
         listing: Listing,
     },
     Folded(Topic, Listing),
-    Post(DetailTarget, Load<Box<Post>>, Discussion),
+    Post(DetailTarget, Load<PostSnapshot>, Discussion),
     Topics {
         query: Entity<InputState>,
         keyword: String,
@@ -287,6 +414,16 @@ enum Body {
 }
 
 impl Body {
+    fn listing(&self) -> Option<&Listing> {
+        match self {
+            Self::Feed(feed) => Some(&feed.active.listing),
+            Self::User(_, listing) | Self::Topic { listing, .. } | Self::Folded(_, listing) => {
+                Some(listing)
+            }
+            _ => None,
+        }
+    }
+
     fn listing_mut(&mut self) -> Option<&mut Listing> {
         match self {
             Self::Feed(feed) => Some(&mut feed.active.listing),
@@ -307,14 +444,28 @@ impl Body {
         }
     }
 
-    fn update_posts(&mut self, mut update: impl FnMut(&mut Post)) {
+    fn update_post(&mut self, id: DynamicId, mut update: impl FnMut(&mut PostSnapshot)) {
         if let Self::Post(_, Load::Ready(post), _) = self {
-            update(post);
+            if post.id == id {
+                update(post);
+            }
         } else {
             self.for_each_listing(|listing| {
-                for row in &mut listing.posts.rows {
-                    if let FeedItem::Post(post) = row {
-                        update(post);
+                if let Some(post) = listing.posts.rows.post_mut(id) {
+                    update(post);
+                }
+            });
+        }
+    }
+
+    fn for_each_post(&mut self, mut visit: impl FnMut(&mut PostSnapshot)) {
+        if let Self::Post(_, Load::Ready(post), _) = self {
+            visit(post);
+        } else {
+            self.for_each_listing(|listing| {
+                for row in &mut listing.posts.rows.items {
+                    if let FeedRow::Post(post) = row {
+                        visit(post);
                     }
                 }
             });
@@ -323,10 +474,12 @@ impl Body {
 
     fn retain_posts(&mut self, mut keep: impl FnMut(&Post) -> bool) {
         self.for_each_listing(|listing| {
-            listing.posts.rows.retain(|row| match row {
-                FeedItem::Post(post) => keep(post),
-                FeedItem::Folded(_) => true,
-            });
+            if listing.posts.rows.retain(|row| match row {
+                FeedRow::Post(post) => keep(post),
+                FeedRow::Folded(_) => true,
+            }) {
+                listing.viewport.invalidate();
+            }
         });
     }
 }
@@ -358,6 +511,7 @@ pub struct DynamicsView {
     palette: Palette,
     width: f32,
     column_width: Option<f32>,
+    scale: f32,
     prefs: DynamicsPrefs,
     blocked_authors: HashSet<NonZeroU64>,
     comment_prefs: CommentPrefs,
@@ -467,6 +621,7 @@ impl DynamicsView {
             palette: Palette::LIGHT,
             width: 800.,
             column_width: None,
+            scale: 1.,
             prefs: DynamicsPrefs::default(),
             blocked_authors: HashSet::new(),
             comment_prefs: CommentPrefs::default(),
@@ -516,8 +671,10 @@ impl DynamicsView {
         settings: &Settings,
         cx: &mut Context<Self>,
     ) {
+        let scale = settings.scale();
         if self.width == width
             && self.column_width == column_width
+            && self.scale == scale
             && self.palette == palette
             && self.prefs == settings.dynamics
             && self.comment_prefs == settings.comments
@@ -525,9 +682,24 @@ impl DynamicsView {
         {
             return;
         }
+        if self.width != width
+            || self.column_width != column_width
+            || self.scale != scale
+            || self.prefs != settings.dynamics
+        {
+            self.body
+                .for_each_listing(|listing| listing.viewport.state.remeasure());
+        }
         self.width = width;
         self.column_width = column_width;
+        self.scale = scale;
         self.palette = palette;
+        if self.prefs.hide_commercial != settings.dynamics.hide_commercial
+            || self.prefs.keywords != settings.dynamics.keywords
+        {
+            self.body
+                .for_each_listing(|listing| listing.viewport.invalidate());
+        }
         self.prefs = settings.dynamics.clone();
         self.comment_prefs = settings.comments.clone();
         self.interactions = settings.interactions;
@@ -548,23 +720,19 @@ impl DynamicsView {
         cx.notify();
     }
 
-    pub(crate) fn reading_scroll(&self) -> Option<(ReadingPage, ScrollHandle)> {
+    pub(crate) fn reading_resize(&self) -> Option<(ReadingPage, Option<ScrollHandle>)> {
         if self.composer.is_some() || self.panel.is_some() {
             return None;
         }
-        let page = match self.body {
-            Body::Feed(_) if self.signed_in().is_some() => ReadingPage::DynamicsFeed,
-            Body::Post(..) => ReadingPage::DynamicDetail,
-            _ => return None,
-        };
-        Some((page, self.scroll_handle().clone()))
+        match self.body {
+            Body::Feed(_) if self.signed_in().is_some() => Some((ReadingPage::DynamicsFeed, None)),
+            Body::Post(..) => Some((ReadingPage::DynamicDetail, Some(self.scroll.clone()))),
+            _ => None,
+        }
     }
 
     fn scroll_handle(&self) -> &ScrollHandle {
-        match &self.body {
-            Body::Feed(feed) => &feed.active.scroll,
-            _ => &self.scroll,
-        }
+        &self.scroll
     }
 
     fn revision(cx: &gpui_kit::App) -> u64 {
@@ -630,7 +798,12 @@ impl DynamicsView {
 
     pub(super) fn refresh_local_blocks(&mut self, cx: &Context<Self>) {
         if let Ok(blocked) = local_blocks(cx) {
-            self.blocked_authors = blocked.into_keys().collect();
+            let blocked = blocked.into_keys().collect();
+            if self.blocked_authors != blocked {
+                self.body
+                    .for_each_listing(|listing| listing.viewport.invalidate());
+                self.blocked_authors = blocked;
+            }
         }
     }
 
@@ -784,7 +957,7 @@ impl DynamicsView {
                                     ..Discussion::default()
                                 };
                             }
-                            *state = result.into();
+                            *state = result.map(|post| PostSnapshot::from(*post)).into();
                             let active = discussion.active;
                             view.select_discussion(active, cx);
                         }
@@ -836,6 +1009,9 @@ impl DynamicsView {
         let Some(offset) = listing.posts.offset(append) else {
             return;
         };
+        if !append {
+            listing.viewport.reset();
+        }
         let source = listing.source;
         let cursor = offset.clone();
         listing.posts.request = Some(cx.spawn(async move |view, cx| {
@@ -911,7 +1087,8 @@ impl DynamicsView {
             };
             if listing.source != source {
                 listing.source = source;
-                listing.posts = Pages::default();
+                listing.posts = Paged::default();
+                listing.viewport.reset();
                 self.load_feed(false, cx);
             }
         }
@@ -1009,7 +1186,7 @@ impl DynamicsView {
         }
     }
 
-    fn open_edit(&mut self, post: Post, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_edit(&mut self, post: &Post, window: &mut Window, cx: &mut Context<Self>) {
         if self.work.is_some() {
             return;
         }
@@ -1023,6 +1200,7 @@ impl DynamicsView {
         {
             return;
         }
+        let id = post.id;
         let api = self.api.clone();
         self.notice = Some("正在读取动态原文…".into());
         self.work = Some(cx.spawn_in(window, async move |view, cx| {
@@ -1030,7 +1208,7 @@ impl DynamicsView {
                 .background_executor()
                 .spawn(async move {
                     api.dynamic_feed()
-                        .dynamic_detail(DetailTarget::Dynamic(post.id), Some(&writer.cookie))
+                        .dynamic_detail(DetailTarget::Dynamic(id), Some(&writer.cookie))
                 })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
