@@ -1,0 +1,49 @@
+name: Publish to Microsoft Store
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Microsoft Store operation
+        type: choice
+        default: check-store
+        options:
+          - check-store
+          - submit-store
+      source_build_run_id:
+        description: Successful Release builds run ID on main (required for submit-store)
+        type: string
+      source_build_run_attempt:
+        description: Expected attempt number of the source build
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  store:
+    name: Microsoft Store
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: microsoft-store
+    concurrency:
+      group: microsoft-store-9NWJWFPPWDZQ
+      cancel-in-progress: false
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Check or submit the Store package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE_OPERATION: ${{ inputs.operation }}
+          STORE_SOURCE_BUILD_RUN_ID: ${{ inputs.source_build_run_id }}
+          STORE_SOURCE_BUILD_RUN_ATTEMPT: ${{ inputs.source_build_run_attempt }}
+          AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
+          AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+        run: python3 scripts/release/store.py

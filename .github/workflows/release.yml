@@ -31,6 +31,7 @@ jobs:
     env:
       RUST_TARGET: ${{ matrix.target }}
       ARTIFACT_NAME: giligili-${{ matrix.package }}
+      WINDOWS_MSIX_NAME: giligili-windows-x64.msix
       RELEASE_PROFILE: dist
       CARGO_BUILD_JOBS: '2'
 
@@ -124,7 +125,7 @@ jobs:
           mkdir -p dist
           sh scripts/macos/bundle.sh "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
 
-      - name: Build Windows installer
+      - name: Build Windows packages
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -142,12 +143,21 @@ jobs:
             throw "Inno Setup installation exited with code $($install.ExitCode)."
           }
           $binaryDir = [System.IO.Path]::GetDirectoryName($env:RELEASE_BINARY)
-          ./scripts/windows/bundle.ps1 -BinaryDir $binaryDir -ResourcesDir $env:RELEASE_RESOURCES -MpvDir $env:MPV_DIR -MingwBin $env:MINGW_BIN -OutputPath "dist/$env:ARTIFACT_NAME"
+          ./scripts/windows/bundle.ps1 -BinaryDir $binaryDir -ResourcesDir $env:RELEASE_RESOURCES -MpvDir $env:MPV_DIR -MingwBin $env:MINGW_BIN -OutputPath "dist/$env:ARTIFACT_NAME" -MsixOutputPath "dist/$env:WINDOWS_MSIX_NAME"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ env.ARTIFACT_NAME }}
           path: dist/${{ env.ARTIFACT_NAME }}
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os == 'Windows'
+        with:
+          name: ${{ env.WINDOWS_MSIX_NAME }}
+          path: dist/${{ env.WINDOWS_MSIX_NAME }}
           archive: false
           overwrite: true
           if-no-files-found: error
@@ -233,6 +243,8 @@ jobs:
     permissions:
       actions: read
       contents: write
+    outputs:
+      build_run: ${{ steps.stage.outputs.build_run }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -248,6 +260,7 @@ jobs:
           fi
 
       - name: Stage verified packages
+        id: stage
         shell: bash
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -255,7 +268,8 @@ jobs:
         run: |
           commit=$(git rev-parse HEAD)
           packages=$RUNNER_TEMP/giligili-release
-          bash scripts/release/download.sh "$GITHUB_REPOSITORY" release.yml "$DEFAULT_BRANCH" "$commit" "$packages"
+          build_run=$(bash scripts/release/download.sh "$GITHUB_REPOSITORY" release.yml "$DEFAULT_BRANCH" "$commit" "$packages")
+          printf 'build_run=%s\n' "$build_run" >> "$GITHUB_OUTPUT"
 
       - name: Upload verified AUR recipes
         if: ${{ !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
@@ -282,7 +296,9 @@ jobs:
             fi
           }
           verify_tag
-          draft_url=$(gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --generate-notes -- "$packages"/release/*)
+          store_note='[从 Microsoft Store 安装 GiliGili](https://apps.microsoft.com/detail/9nwjwfppwdzq)'
+          draft_url=$(gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --generate-notes --notes "$store_note" -- "$packages"/release/*)
           draft_id=$(gh api --method GET --paginate --slurp "repos/$GITHUB_REPOSITORY/releases" -f per_page=100 \
             | jq -er --arg url "$draft_url" --arg tag "$GITHUB_REF_NAME" '
                 [.[][] | select(.draft and .html_url == $url and .tag_name == $tag)]
@@ -291,6 +307,62 @@ jobs:
           verify_tag
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$draft_id" \
             -F draft=false --jq .html_url
+
+  mirror_r2:
+    name: Mirror GitHub Release to Cloudflare R2
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: cloudflare-r2
+    env:
+      RELEASE_ASSETS_DIR: giligili-r2-release
+
+    steps:
+      - name: Download published release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --dir "$RUNNER_TEMP/$RELEASE_ASSETS_DIR"
+
+      - name: Upload release assets to R2
+        shell: bash
+        env:
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          : "${R2_BUCKET:?Set the R2_BUCKET environment variable.}"
+          : "${R2_ENDPOINT:?Set the R2_ENDPOINT environment variable.}"
+          : "${AWS_ACCESS_KEY_ID:?Set the R2_ACCESS_KEY_ID environment secret.}"
+          : "${AWS_SECRET_ACCESS_KEY:?Set the R2_SECRET_ACCESS_KEY environment secret.}"
+          aws s3 cp "$RUNNER_TEMP/$RELEASE_ASSETS_DIR/" "s3://$R2_BUCKET/releases/$GITHUB_REF_NAME/" \
+            --endpoint-url "$R2_ENDPOINT" --region auto --recursive --no-progress
+
+  submit_store:
+    name: Dispatch Microsoft Store submission
+    needs: publish
+    if: ${{ !contains(github.ref_name, '-') && !contains(github.ref_name, '+') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Submit the verified build to Microsoft Store
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ needs.publish.outputs.build_run }}
+        run: |
+          if [[ ! $BUILD_RUN =~ ^([1-9][0-9]*):([1-9][0-9]*)$ ]]; then
+            printf 'Missing or invalid verified release build run and attempt.\n' >&2
+            exit 1
+          fi
+          gh workflow run microsoft-store.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            --raw-field operation=submit-store \
+            --raw-field "source_build_run_id=${BASH_REMATCH[1]}" \
+            --raw-field "source_build_run_attempt=${BASH_REMATCH[2]}"
 
   publish_aur:
     name: Publish AUR packages

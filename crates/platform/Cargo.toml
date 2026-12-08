@@ -83,5 +83,7 @@ windows = { version = "0.62.2", features = [
     "Win32_System_Variant", "Win32_System_WinRT",
 ] }
 raw-window-handle.workspace = true
-windows-sys = { workspace = true, features = ["Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Shell"] }
+windows-sys = { workspace = true, features = [
+    "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_Packaging_Appx", "Win32_UI_Shell",
+] }
 winreg.workspace = true

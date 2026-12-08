@@ -21,7 +21,8 @@ asset_destinations='{
     "giligili-bin-aur.tar.gz": "aur",
     "giligili-linux-x64.AppImage": "release",
     "giligili-macos-arm64.dmg": "release",
-    "giligili-windows-x64.exe": "release"
+    "giligili-windows-x64.exe": "release",
+    "giligili-windows-x64.msix": null
 }'
 
 run=$(
@@ -39,7 +40,7 @@ run=$(
         '
 )
 IFS=$'\t' read -r run_id run_attempt <<< "$run"
-printf 'Using build run %s, attempt %s, for %s\n' "$run_id" "$run_attempt" "$commit"
+printf 'Using build run %s, attempt %s, for %s\n' "$run_id" "$run_attempt" "$commit" >&2
 
 artifacts=$(
     gh api --method GET --paginate --slurp "repos/$repo/actions/runs/$run_id/artifacts" -f per_page=100 \
@@ -54,7 +55,7 @@ artifacts=$(
                   elif (.id | positive_integer) and (.size_in_bytes | positive_integer) and (.digest | sha256) then .
                   else error("Invalid artifact ID, size or digest: \(.name)") end)
             | if (map(.id) | unique | length) != length then error("Duplicate build artifact IDs")
-              else .[] | [.name, $destinations[.name], .id, .size_in_bytes, (.digest | ltrimstr("sha256:") | ascii_downcase)] | @tsv end
+              else .[] | select($destinations[.name] != null) | [.name, $destinations[.name], .id, .size_in_bytes, (.digest | ltrimstr("sha256:") | ascii_downcase)] | @tsv end
         '
 )
 
@@ -78,3 +79,4 @@ gh api --method GET "repos/$repo/actions/runs/$run_id" \
     || fail "Build run $run_id is no longer successful at attempt $run_attempt"
 
 mv -T -- "$staging" "$destination"
+printf '%s:%s\n' "$run_id" "$run_attempt"
