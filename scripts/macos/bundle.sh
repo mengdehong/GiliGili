@@ -23,7 +23,11 @@ cp "$script_dir/Info.plist" "$contents/Info.plist"
 iconutil -c icns "$3/GiliGili.iconset" -o "$contents/Resources/GiliGili.icns"
 dylibbundler -b -cd -ns -x "$contents/MacOS/giligili" \
     -d "$contents/Frameworks/" -p '@executable_path/../Frameworks/'
+architectures=$(lipo -archs "$contents/MacOS/giligili")
 for library in "$contents"/Frameworks/*.dylib; do
+    for architecture in $architectures; do
+        lipo "$library" -verify_arch "$architecture"
+    done
     otool -l "$library" | awk '
         $1 == "cmd" { rpath = ($2 == "LC_RPATH") }
         rpath && $1 == "path" {
@@ -40,3 +44,4 @@ codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 
 uvx dmgbuild@2.0.0 -s "$script_dir/installer.py" -D "staging=$staging" GiliGili "$2"
+hdiutil verify "$2"

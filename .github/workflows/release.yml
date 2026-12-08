@@ -25,6 +25,9 @@ jobs:
           - runner: macos-15
             target: aarch64-apple-darwin
             package: macos-arm64.dmg
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            package: macos-x64.dmg
           - runner: windows-2025
             target: x86_64-pc-windows-gnu
             package: windows-x64.exe
@@ -48,9 +51,27 @@ jobs:
             desktop-file-utils file libfontconfig-dev libgbm-dev libglib2.0-dev libmpv-dev \
             libssl-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev pkg-config
 
-      - name: Install macOS build tools
-        if: runner.os == 'macOS'
+      - name: Install Apple Silicon build tools
+        if: matrix.target == 'aarch64-apple-darwin'
         run: brew install mpv dylibbundler uv
+
+      - name: Install Intel macOS build tools
+        if: matrix.target == 'x86_64-apple-darwin'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          MACPORTS_URL: https://github.com/macports/macports-base/releases/download/v2.12.7/MacPorts-2.12.7-15-Sequoia.pkg
+          MACPORTS_SHA256: 87b2e87ed7adc4aca947b42eb7ff991614cc0edfccb486237f2bbc75f28aae63
+        run: |
+          installer="$RUNNER_TEMP/macports.pkg"
+          curl --fail --location --retry 3 --output "$installer" "$MACPORTS_URL"
+          printf '%s  %s\n' "$MACPORTS_SHA256" "$installer" | shasum -a 256 --check
+          sudo installer -pkg "$installer" -target /
+          sudo /opt/local/bin/port -N sync
+          sudo /opt/local/bin/port -N install mpv
+          lipo /opt/local/lib/libmpv.dylib -verify_arch x86_64
+          brew install dylibbundler uv
+          printf 'CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS=-Lnative=/opt/local/lib\n' >> "$GITHUB_ENV"
+          printf 'CARGO_PROFILE_DIST_LTO=thin\n' >> "$GITHUB_ENV"
 
       - name: Install MinGW and Vulkan loader
         if: runner.os == 'Windows'
@@ -118,10 +139,11 @@ jobs:
           mkdir -p dist
           sh scripts/linux/bundle.sh "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
 
-      - name: Build Apple Silicon DMG
+      - name: Build macOS DMG
         if: runner.os == 'macOS'
         shell: bash
         run: |
+          lipo "$RELEASE_BINARY" -verify_arch "${RUST_TARGET%%-*}"
           mkdir -p dist
           sh scripts/macos/bundle.sh "$RELEASE_BINARY" "dist/$ARTIFACT_NAME" "$RELEASE_RESOURCES"
 

@@ -21,6 +21,7 @@ asset_destinations='{
     "giligili-bin-aur.tar.gz": "aur",
     "giligili-linux-x64.AppImage": "release",
     "giligili-macos-arm64.dmg": "release",
+    "giligili-macos-x64.dmg": "release",
     "giligili-windows-x64.exe": "release",
     "giligili-windows-x64.msix": null
 }'
