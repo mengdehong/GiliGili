@@ -45,14 +45,28 @@ pub enum TrayItem<A> {
     },
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct TrayContent<A> {
+    pub items: Vec<TrayItem<A>>,
+    pub tooltip: Option<String>,
+}
+
+impl<A> TrayContent<A> {
+    fn tooltip(&self) -> &str {
+        self.tooltip.as_deref().unwrap_or(crate::APP_NAME)
+    }
+}
+
 enum Event<A> {
     Command(TrayCommand<A>),
+    #[cfg(windows)]
+    OpenMenu,
     #[cfg(target_os = "linux")]
     Offline,
 }
 
 struct Menu<A> {
-    items: Vec<TrayItem<A>>,
+    content: TrayContent<A>,
     online: Arc<AtomicBool>,
 }
 
@@ -75,10 +89,10 @@ pub(super) struct Tray<A> {
 }
 
 impl<A> Tray<A> {
-    pub(super) fn update(&mut self, items: Option<Vec<TrayItem<A>>>) {
-        let menu = if let Some(items) = items {
+    pub(super) fn update(&mut self, content: Option<TrayContent<A>>) {
+        let menu = if let Some(content) = content {
             let online = self.online.get_or_insert_with(Arc::default).clone();
-            Some(Menu { items, online })
+            Some(Menu { content, online })
         } else {
             self.online = None;
             None
@@ -97,22 +111,36 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
     cx: &App,
     dispatch: impl Fn(TrayCommand<A>, &mut App) + 'static,
     on_unavailable: impl Fn(&mut App) + 'static,
+    #[cfg(windows)] menu_is_dark: impl Fn(&App) -> bool + 'static,
 ) -> Tray<A> {
     let (updates, changes) = async_channel::bounded::<Option<Menu<A>>>(1);
     let task = cx.spawn(async move |cx| {
+        #[cfg(windows)]
+        let mut hidden_tray: Option<NativeTray<A>> = None;
         let mut next = changes.recv().await;
         while let Ok(desired) = next {
             let Some(mut menu) = desired else {
                 next = changes.recv().await;
                 continue;
             };
-            let retry = match NativeTray::create(&menu.items, &menu.online).await {
+            let native = async {
+                #[cfg(windows)]
+                if let Some(mut tray) = hidden_tray.take()
+                    && tray.resume(&menu.content).await
+                {
+                    menu.online.store(true, Ordering::Release);
+                    return Ok(tray);
+                }
+                NativeTray::create(&menu.content, &menu.online).await
+            }
+            .await;
+            let retry = match native {
                 Ok(mut tray) => {
                     let end = loop {
                         futures_util::select_biased! {
                             next = changes.recv().fuse() => match next {
                                 Ok(Some(next)) if menu.same_session(&next) => {
-                                    if next.items != menu.items && tray.set_items(&next.items).await {
+                                    if next.content != menu.content && tray.set_content(&next.content).await {
                                         menu = next;
                                     }
                                 }
@@ -121,6 +149,11 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
                             },
                             event = tray.recv().fuse() => match event {
                                 Ok(Event::Command(command)) => cx.update(|cx| dispatch(command, cx)),
+                                #[cfg(windows)]
+                                Ok(Event::OpenMenu) => {
+                                    let dark = cx.update(|cx| menu_is_dark(cx));
+                                    tray.show_menu(dark);
+                                }
                                 #[cfg(target_os = "linux")]
                                 Ok(Event::Offline) => break SessionEnd::Unavailable,
                                 Err(_) => break SessionEnd::Unavailable,
@@ -128,16 +161,22 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
                         }
                     };
                     menu.online.store(false, Ordering::Release);
-                    if matches!(end, SessionEnd::Unavailable) {
-                        cx.update(&on_unavailable);
-                    }
-                    tray.shutdown().await;
                     match end {
                         SessionEnd::Changed(change) => {
+                            #[cfg(windows)]
+                            if tray.set_visible(false) {
+                                hidden_tray = Some(tray);
+                            }
+                            #[cfg(not(windows))]
+                            tray.shutdown().await;
                             next = Ok(changes.try_recv().unwrap_or(change));
                             continue;
                         }
-                        SessionEnd::Unavailable => cfg!(target_os = "linux"),
+                        SessionEnd::Unavailable => {
+                            cx.update(&on_unavailable);
+                            tray.shutdown().await;
+                            cfg!(target_os = "linux")
+                        }
                         SessionEnd::Closed => return,
                     }
                 }
@@ -146,7 +185,7 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
                 Err(error) => {
                     eprintln!("无法显示托盘图标：{error}");
                     cx.update(&on_unavailable);
-                    false
+                    cfg!(windows)
                 }
             };
             let mut delay = if retry {
@@ -202,11 +241,11 @@ mod linux {
 
     use async_channel::{Receiver, RecvError, Sender};
     use ksni::{
-        Handle, Icon, MenuItem, OfflineReason, TrayMethods as _,
+        Handle, Icon, MenuItem, OfflineReason, ToolTip, TrayMethods as _,
         menu::{CheckmarkItem, StandardItem, SubMenu},
     };
 
-    use super::{Event, TrayCommand, TrayItem, icon_rgba};
+    use super::{Event, TrayCommand, TrayContent, TrayItem, icon_rgba};
     use crate::{APP_ID, APP_NAME};
 
     pub(super) struct NativeTray<A> {
@@ -217,14 +256,14 @@ mod linux {
 
     impl<A: Clone + Send + 'static> NativeTray<A> {
         pub(super) async fn create(
-            items: &[TrayItem<A>],
+            content: &TrayContent<A>,
             online: &Arc<AtomicBool>,
         ) -> Result<Self, ksni::Error> {
             let (sender, events) = async_channel::unbounded();
             let lost = Arc::new(Mutex::new(false));
             let handle = StatusNotifier {
                 sender,
-                items: items.to_vec(),
+                content: content.clone(),
                 revision: 0,
                 online: online.clone(),
                 lost: lost.clone(),
@@ -259,13 +298,13 @@ mod linux {
             }
         }
 
-        pub(super) async fn set_items(&mut self, items: &[TrayItem<A>]) -> bool {
+        pub(super) async fn set_content(&mut self, content: &TrayContent<A>) -> bool {
             let revision = self.revision.wrapping_add(1);
             if self
                 .handle
                 .update(|tray| {
                     tray.revision = revision;
-                    tray.items = items.to_vec();
+                    tray.content = content.clone();
                 })
                 .await
                 .is_some()
@@ -294,7 +333,7 @@ mod linux {
 
     struct StatusNotifier<A> {
         sender: Sender<Selection<A>>,
-        items: Vec<TrayItem<A>>,
+        content: TrayContent<A>,
         revision: u64,
         online: Arc<AtomicBool>,
         lost: Arc<Mutex<bool>>,
@@ -307,6 +346,13 @@ mod linux {
 
         fn title(&self) -> String {
             APP_NAME.into()
+        }
+
+        fn tool_tip(&self) -> ToolTip {
+            ToolTip {
+                title: self.content.tooltip().into(),
+                ..Default::default()
+            }
         }
 
         fn icon_pixmap(&self) -> Vec<Icon> {
@@ -331,7 +377,7 @@ mod linux {
         }
 
         fn menu(&self) -> Vec<MenuItem<Self>> {
-            menu_items(&self.items, self.revision)
+            menu_items(&self.content.items, self.revision)
         }
 
         fn watcher_offline(&self, _: OfflineReason) -> bool {
@@ -416,8 +462,7 @@ mod muda {
         },
     };
 
-    use super::{Event, TrayCommand, TrayItem, icon_rgba};
-    use crate::APP_NAME;
+    use super::{Event, TrayCommand, TrayContent, TrayItem, icon_rgba};
 
     pub(super) struct NativeTray<A> {
         icon: TrayIcon,
@@ -440,7 +485,7 @@ mod muda {
 
     impl<A: Clone> NativeTray<A> {
         pub(super) async fn create(
-            items: &[TrayItem<A>],
+            content: &TrayContent<A>,
             online: &Arc<AtomicBool>,
         ) -> Result<Self, Box<dyn std::error::Error>> {
             let (sender, events) = async_channel::unbounded();
@@ -466,14 +511,17 @@ mod muda {
                 builder.with_icon(Icon::from_rgba(icon_rgba(size), size, size)?)
             };
             let mut commands = HashMap::new();
-            let menu = make_menu(items, &mut commands)?;
+            let menu = make_menu(&content.items, &mut commands)?;
+            let tooltip = tooltip_text(content.tooltip());
             install_click_handler();
             let icon = builder
-                .with_tooltip(APP_NAME)
+                .with_tooltip(tooltip.as_ref())
                 .with_menu(Box::new(menu))
                 .with_menu_on_left_click(false)
                 .with_menu_on_right_click(false)
                 .build()?;
+            #[cfg(windows)]
+            icon.set_tooltip(Some(tooltip.as_ref()))?;
             *CLICK_TARGET.lock().unwrap() = Some((icon.id().clone(), sender.clone()));
             let previous_menu_handler =
                 MenuEvent::set_event_handler(Some(Arc::new(move |event| {
@@ -495,7 +543,10 @@ mod muda {
         pub(super) async fn recv(&self) -> Result<Event<A>, RecvError> {
             loop {
                 match self.events.recv().await? {
+                    #[cfg(target_os = "macos")]
                     Selection::OpenMenu => self.icon.show_menu(),
+                    #[cfg(windows)]
+                    Selection::OpenMenu => return Ok(Event::OpenMenu),
                     Selection::Menu(id) => {
                         if let Some(binding) = self.commands.get(&id) {
                             if let Some((item, checked)) = &binding.check {
@@ -510,10 +561,43 @@ mod muda {
             }
         }
 
-        pub(super) async fn set_items(&mut self, items: &[TrayItem<A>]) -> bool {
+        #[cfg(windows)]
+        pub(super) fn show_menu(&self, dark: bool) {
+            use gpui_kit::component::native_menu::apply_menu_theme;
+            use windows::Win32::Foundation::HWND;
+
+            unsafe { apply_menu_theme(HWND(self.icon.window_handle()), dark) };
+            self.icon.show_menu();
+        }
+
+        #[cfg(windows)]
+        pub(super) fn set_visible(&self, visible: bool) -> bool {
+            match self.icon.set_visible(visible) {
+                Ok(()) => true,
+                Err(error) => {
+                    eprintln!("无法切换托盘图标可见性：{error}");
+                    false
+                }
+            }
+        }
+
+        #[cfg(windows)]
+        pub(super) async fn resume(&mut self, content: &TrayContent<A>) -> bool {
+            while self.events.try_recv().is_ok() {}
+            self.set_content(content).await && self.set_visible(true)
+        }
+
+        pub(super) async fn set_content(&mut self, content: &TrayContent<A>) -> bool {
             let mut commands = HashMap::new();
-            match make_menu(items, &mut commands) {
+            match make_menu(&content.items, &mut commands) {
                 Ok(menu) => {
+                    if let Err(error) = self
+                        .icon
+                        .set_tooltip(Some(tooltip_text(content.tooltip()).as_ref()))
+                    {
+                        eprintln!("无法更新托盘提示：{error}");
+                        return false;
+                    }
                     self.icon.set_menu(Some(Box::new(menu)));
                     self.commands = commands;
                     true
@@ -524,6 +608,34 @@ mod muda {
                 }
             }
         }
+    }
+
+    fn tooltip_text(text: &str) -> std::borrow::Cow<'_, str> {
+        #[cfg(windows)]
+        {
+            const TOOLTIP_LIMIT: usize = 127;
+            if text.encode_utf16().count() > TOOLTIP_LIMIT {
+                let mut units = 0;
+                for (index, character) in text.char_indices() {
+                    units += character.len_utf16();
+                    if units >= TOOLTIP_LIMIT {
+                        return format!("{}…", &text[..index]).into();
+                    }
+                }
+            }
+        }
+        text.into()
+    }
+
+    #[cfg(all(test, windows))]
+    #[test]
+    fn tooltip_preserves_windows_utf16_limit() {
+        let fits = format!("{}🎞", "片".repeat(125));
+        assert_eq!(tooltip_text(&fits), fits);
+        assert_eq!(
+            tooltip_text(&format!("{fits}段")),
+            format!("{}…", "片".repeat(125))
+        );
     }
 
     impl<A> Drop for NativeTray<A> {

@@ -10,7 +10,7 @@
     <Properties>
         <DisplayName>GiliGili</DisplayName>
         <PublisherDisplayName>wenmou</PublisherDisplayName>
-        <Logo>msix-logo-50.png</Logo>
+        <Logo>msix-assets\msix-logo-50.png</Logo>
     </Properties>
     <Resources>
         <Resource Language="zh-CN" />
@@ -23,7 +23,7 @@
     </Capabilities>
     <Applications>
         <Application Id="GiliGili" Executable="giligili.exe" uap10:RuntimeBehavior="packagedClassicApp" uap10:TrustLevel="mediumIL">
-            <uap:VisualElements DisplayName="GiliGili" Description="GiliGili" BackgroundColor="transparent" Square44x44Logo="msix-logo-44.png" Square150x150Logo="msix-logo-150.png" />
+            <uap:VisualElements DisplayName="GiliGili" Description="GiliGili" BackgroundColor="transparent" Square44x44Logo="msix-assets\msix-logo-44.png" Square150x150Logo="msix-assets\msix-logo-150.png" />
             <Extensions>
                 <uap:Extension Category="windows.protocol">
                     <uap3:Protocol Name="bilibili" Parameters="&quot;%1&quot;" />

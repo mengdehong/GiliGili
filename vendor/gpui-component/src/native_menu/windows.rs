@@ -142,7 +142,7 @@ fn run_menu(
 /// Windows does not expose a documented dark-mode API for `HMENU`. These
 /// dynamically resolved uxtheme entry points are used by Windows itself and
 /// degrade to the normal system menu when unavailable.
-unsafe fn apply_menu_theme(hwnd: HWND, dark_mode: bool) {
+pub unsafe fn apply_menu_theme(hwnd: HWND, dark_mode: bool) {
     type AllowDarkModeForWindow = unsafe extern "system" fn(HWND, BOOL) -> BOOL;
     type SetPreferredAppMode = unsafe extern "system" fn(i32) -> i32;
     type FlushMenuThemes = unsafe extern "system" fn();

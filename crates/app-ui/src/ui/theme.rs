@@ -237,7 +237,7 @@ impl Palette {
     }
 
     pub(crate) fn for_theme(theme: ThemeSettings, window: &Window) -> Self {
-        Self::for_mode(theme, theme.effective_mode(window))
+        Self::for_mode(theme, theme.effective_mode(window.appearance()))
     }
 
     fn for_mode(theme: ThemeSettings, mode: ThemeMode) -> Self {
@@ -264,7 +264,7 @@ pub(crate) fn font_family(cx: &App) -> String {
 }
 
 pub(crate) fn apply(theme: ThemeSettings, window: &Window, family: &str, cx: &mut App) {
-    let mode = theme.effective_mode(window);
+    let mode = theme.effective_mode(window.appearance());
     let palette = Palette::for_mode(theme, mode);
     if Theme::global(cx).mode != mode {
         Theme::change(mode, None, cx);

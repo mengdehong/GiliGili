@@ -1,6 +1,6 @@
 use app_core::accounts::{Identity, Purpose};
 use gpui_kit::{App, Global, Subscription, Task};
-use platform::desktop::{TrayCommand, TrayItem};
+use platform::desktop::{TrayCommand, TrayContent, TrayItem};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -159,30 +159,51 @@ fn item(
     }
 }
 
-fn tray_title(title: &str) -> std::borrow::Cow<'_, str> {
-    const TITLE_COLUMNS: usize = 36;
+fn tray_title(title: &str, columns: usize) -> std::borrow::Cow<'_, str> {
+    const ELLIPSIS: &str = "…";
 
     let mut width = 0;
+    let mut end = 0;
     for (index, cluster) in title.grapheme_indices(true) {
         width += cluster.width();
-        if width > TITLE_COLUMNS {
-            return format!("{}…", &title[..index]).into();
+        if width > columns {
+            return format!("{}{ELLIPSIS}", &title[..end]).into();
+        }
+        if width + ELLIPSIS.width() <= columns {
+            end = index + cluster.len();
         }
     }
     title.into()
 }
 
-pub(super) fn tray_items(frontmost: bool, cx: &App) -> Vec<TrayItem<ShellAction>> {
+fn tray_playback_label(status: &str, title: &str) -> String {
+    if cfg!(windows) {
+        const TITLE_COLUMNS: usize = 32;
+        tray_title(title, TITLE_COLUMNS).into_owned()
+    } else {
+        format!("{status} · {}", tray_title(title, 36))
+    }
+}
+
+pub(super) fn tray_content(frontmost: bool, cx: &App) -> TrayContent<ShellAction> {
     let mut items = Vec::new();
+    let mut tooltip = None;
     if let Some(playback) = media_session::menu_playback(cx) {
-        let title = tray_title(&playback.title);
         let (status, toggle) = match playback.playback {
             Playback::Playing => ("正在播放", "暂停播放"),
             Playback::Paused => ("已暂停", "继续播放"),
             Playback::Ended => ("播放已结束", "重新播放"),
         };
+        let title = playback
+            .title
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let label = tray_playback_label(status, &title);
+        if !label.is_empty() {
+            items.push(TrayItem::Status(label));
+        }
         items.extend([
-            TrayItem::Status(format!("{status} · {title}")),
             item(
                 toggle,
                 ShellAction::Player(playback.id, MenuAction::PlayPause),
@@ -194,9 +215,15 @@ pub(super) fn tray_items(frontmost: bool, cx: &App) -> Vec<TrayItem<ShellAction>
                 Some(playback.controls.muted),
             ),
         ]);
-        if let MenuItemState::Toggle(in_pip) = playback.controls.item(MenuAction::PictureInPicture) {
+        tooltip = (!title.is_empty()).then_some(title);
+        if let MenuItemState::Toggle(in_pip) = playback.controls.item(MenuAction::PictureInPicture)
+        {
             items.push(item(
-                if in_pip { "退出画中画" } else { "开启画中画" },
+                if in_pip {
+                    "退出画中画"
+                } else {
+                    "开启画中画"
+                },
                 ShellAction::Player(playback.id, MenuAction::PictureInPicture),
                 Some(in_pip),
             ));
@@ -241,9 +268,8 @@ pub(super) fn tray_items(frontmost: bool, cx: &App) -> Vec<TrayItem<ShellAction>
             checked: None,
         },
     ]);
-    items
+    TrayContent { items, tooltip }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -252,12 +278,31 @@ mod tests {
     #[test]
     fn tray_titles_fit_by_display_width_without_splitting_graphemes() {
         let cjk = "片".repeat(18);
-        assert_eq!(tray_title(&cjk), cjk);
-        assert_eq!(tray_title(&format!("{cjk}段")), format!("{cjk}…"));
+        assert_eq!(tray_title(&cjk, 36), cjk);
+        assert_eq!(
+            tray_title(&format!("{cjk}段"), 36),
+            format!("{}…", "片".repeat(17))
+        );
 
         let mixed = format!("{}abc", "片".repeat(16));
-        assert_eq!(tray_title(&format!("{mixed}é")), format!("{mixed}é"));
-        assert_eq!(tray_title(&format!("{mixed}👩‍🚀")), format!("{mixed}…"));
-        assert_eq!(tray_title(&"a".repeat(37)), format!("{}…", "a".repeat(36)));
+        assert_eq!(tray_title(&format!("{mixed}é"), 36), format!("{mixed}é"));
+        assert_eq!(tray_title(&format!("{mixed}👩‍🚀"), 36), format!("{mixed}…"));
+        assert_eq!(
+            tray_title(&"a".repeat(37), 36),
+            format!("{}…", "a".repeat(35))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_tray_playback_label_uses_all_columns_for_the_title() {
+        use super::tray_playback_label;
+
+        let short_title = "最后再拍一次【九肥一瘦】";
+        assert_eq!(tray_playback_label("正在播放", short_title), short_title);
+        assert_eq!(
+            tray_playback_label("已暂停", &"片".repeat(17)),
+            format!("{}…", "片".repeat(15))
+        );
     }
 }

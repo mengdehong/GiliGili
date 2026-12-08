@@ -8,7 +8,7 @@ use app_core::NetworkPrefs;
 use app_core::backup::{BackupSettings, WebDavPrefs};
 use app_core::pgc_browse::FollowFilter;
 use chrono::{DateTime, Utc};
-use gpui_kit::{Window, component::ThemeMode};
+use gpui_kit::{WindowAppearance, component::ThemeMode};
 use serde::{Deserialize, Deserializer, Serialize, de::value::StringDeserializer};
 
 use crate::{
@@ -219,9 +219,9 @@ impl ThemeSettings {
         }
     }
 
-    pub(crate) fn effective_mode(self, window: &Window) -> ThemeMode {
+    pub(crate) fn effective_mode(self, appearance: WindowAppearance) -> ThemeMode {
         match self.mode() {
-            AppearanceMode::System => ThemeMode::from(window.appearance()),
+            AppearanceMode::System => ThemeMode::from(appearance),
             AppearanceMode::Light => ThemeMode::Light,
             AppearanceMode::Dark => ThemeMode::Dark,
         }

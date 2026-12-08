@@ -32,7 +32,7 @@ pub use native_window::{
 };
 pub use native_window::{pip_bounds, pip_work_area, set_pip_bounds};
 pub use topmost::set_topmost;
-pub use tray::{TrayCommand, TrayItem};
+pub use tray::{TrayCommand, TrayContent, TrayItem};
 
 gpui_kit::actions!(giligili, [Quit]);
 
@@ -149,7 +149,9 @@ impl<T: DesktopView> Global for Desktop<T> {}
 pub trait DesktopView: Render {
     type TrayAction: Clone + Eq + Send + 'static;
 
-    fn tray_items(main_frontmost: bool, cx: &App) -> Vec<TrayItem<Self::TrayAction>>;
+    fn tray_content(main_frontmost: bool, cx: &App) -> TrayContent<Self::TrayAction>;
+    #[cfg(windows)]
+    fn tray_menu_is_dark(cx: &App) -> bool;
     fn on_tray_action(action: Self::TrayAction, cx: &mut App);
     fn attach_window(&mut self, window: &mut Window, cx: &mut Context<Self>);
     fn prepare_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>);
@@ -182,11 +184,17 @@ impl<T: DesktopView> Desktop<T> {
                 Self::save(cx);
                 async {}
             })),
-            tray: tray::start(cx, Self::on_tray_command, |cx| {
-                if cx.global::<Self>().prefs.tray {
-                    Self::recover_main(cx);
-                }
-            }),
+            tray: tray::start(
+                cx,
+                Self::on_tray_command,
+                |cx| {
+                    if cx.global::<Self>().prefs.tray {
+                        Self::recover_main(cx);
+                    }
+                },
+                #[cfg(windows)]
+                T::tray_menu_is_dark,
+            ),
         });
         Self::attach(cx, build)?;
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -406,8 +414,8 @@ impl<T: DesktopView> Desktop<T> {
         {
             cx.defer(|cx| {
                 if cx.global::<Self>().prefs.tray {
-                    let items = T::tray_items(Self::main_frontmost(cx), cx);
-                    cx.global_mut::<Self>().tray.update(Some(items));
+                    let content = T::tray_content(Self::main_frontmost(cx), cx);
+                    cx.global_mut::<Self>().tray.update(Some(content));
                 }
             });
         }
