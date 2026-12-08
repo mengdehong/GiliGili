@@ -6,7 +6,8 @@ use url::Url;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PackageKind {
     AppImage,
-    Dmg,
+    DmgArm64,
+    DmgX64,
     WindowsInstaller,
 }
 
@@ -14,7 +15,8 @@ impl PackageKind {
     pub fn asset_name(self) -> &'static str {
         match self {
             Self::AppImage => "giligili-linux-x64.AppImage",
-            Self::Dmg => "giligili-macos-arm64.dmg",
+            Self::DmgArm64 => "giligili-macos-arm64.dmg",
+            Self::DmgX64 => "giligili-macos-x64.dmg",
             Self::WindowsInstaller => "giligili-windows-x64.exe",
         }
     }
