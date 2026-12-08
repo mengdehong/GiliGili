@@ -5,7 +5,7 @@ use std::{
 };
 
 use app_core::comments::{Comment, Replies, Sort};
-use gpui_kit::{Context, ListAlignment, ListOffset, ListState, px};
+use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Pixels, px};
 
 use super::{CommentsView, Id, Panel, ReturnToComments, append_unique};
 use crate::ui::Load;
@@ -38,6 +38,7 @@ pub(super) struct Thread {
     target: Option<ThreadTarget>,
     pub(super) list: ListState,
     list_order: RefCell<Vec<Id>>,
+    list_rem_size: Cell<Option<Pixels>>,
     pub(super) reveal: Cell<Option<Id>>,
 }
 
@@ -59,6 +60,7 @@ impl Thread {
             target,
             list: ListState::new(0, ListAlignment::Top, px(160.)),
             list_order: RefCell::new(Vec::new()),
+            list_rem_size: Cell::new(None),
             reveal: Cell::new(None),
         }
     }
@@ -103,7 +105,19 @@ impl Thread {
         (data.next.filter(|_| scan), selection)
     }
 
-    pub(super) fn layout_rows(&self, rows: &[Row<'_>], keyboard_reveal: Option<Id>) {
+    pub(super) fn layout_rows(
+        &self,
+        rows: &[Row<'_>],
+        keyboard_reveal: Option<Id>,
+        rem_size: Pixels,
+    ) {
+        if self
+            .list_rem_size
+            .replace(Some(rem_size))
+            .is_some_and(|previous| previous != rem_size)
+        {
+            self.list.remeasure();
+        }
         let mut order = self.list_order.borrow_mut();
         let unchanged = order
             .iter()

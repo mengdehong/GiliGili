@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, num::NonZeroU64, path::PathBuf};
 
 use app_core::NetworkPrefs;
 use app_core::backup::{BackupSettings, WebDavPrefs};
+use app_core::pgc_browse::FollowFilter;
 use chrono::{DateTime, Utc};
 use gpui_kit::{Window, component::ThemeMode};
 use serde::{Deserialize, Deserializer, Serialize, de::value::StringDeserializer};
@@ -499,6 +500,7 @@ pub struct Settings {
     pub(crate) home_card_width: u16,
     pub(crate) list_card_width: u16,
     pub(crate) search_filters_open: bool,
+    pub(crate) pgc_follow_filter: FollowFilter,
     pub(crate) hide_bottom_on_scroll: bool,
     pub(crate) interactions: InteractionPrefs,
     pub(crate) comments: CommentPrefs,
@@ -537,6 +539,7 @@ impl Default for Settings {
             home_card_width: 232,
             list_card_width: 260,
             search_filters_open: true,
+            pgc_follow_filter: FollowFilter::default(),
             hide_bottom_on_scroll: false,
             interactions: InteractionPrefs::default(),
             comments: CommentPrefs::default(),

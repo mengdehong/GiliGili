@@ -68,6 +68,15 @@ impl VideoTile {
         preview: Option<AnyElement>,
         duration: Option<Duration>,
     ) -> Div {
+        self.cover_content(ui::feed_cover(image), preview, duration)
+    }
+
+    pub(crate) fn cover_content(
+        self,
+        cover: Div,
+        preview: Option<AnyElement>,
+        duration: Option<Duration>,
+    ) -> Div {
         let scale = self.scale;
         div()
             .relative()
@@ -75,7 +84,7 @@ impl VideoTile {
             .h(self.cover_height)
             .rounded(ui::COVER_RADIUS)
             .overflow_hidden()
-            .child(ui::feed_cover(image))
+            .child(cover)
             .children(preview.map(|frame| div().absolute().inset_0().child(frame)))
             .child(ui::CoverOutline(ui::COVER_RADIUS))
             .children(duration.map(|time| {
@@ -101,6 +110,10 @@ impl VideoTile {
         height: Pixels,
         palette: Palette,
     ) -> Div {
+        self.title_container(height, palette).child(title.into())
+    }
+
+    pub(crate) fn title_container(self, height: Pixels, palette: Palette) -> Div {
         div()
             .mt(self.title_margin)
             .w_full()
@@ -112,7 +125,6 @@ impl VideoTile {
             .line_height(self.title_line)
             .line_clamp(2)
             .text_overflow(TextOverflow::Truncate("...".into()))
-            .child(title.into())
     }
 
     pub(crate) fn metadata(self, palette: Palette) -> Div {

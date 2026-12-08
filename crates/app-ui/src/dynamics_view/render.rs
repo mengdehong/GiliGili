@@ -110,19 +110,9 @@ impl Render for DynamicsView {
             },
         );
         let content = panel.map_or_else(|| self.content(cx), |panel| self.panel(panel, cx));
-        let inset = INSET;
         let feed = panel.is_none() && matches!(self.body, Body::Feed(_));
         let detail = panel.is_none() && matches!(self.body, Body::Post(..));
-        let max_width = px(if detail {
-            self.column_width
-                .unwrap_or(ReadingPage::DynamicDetail.default_width())
-        } else if feed {
-            self.feed_column_width()
-        } else if matches!(self.body, Body::Topics { .. }) {
-            920.
-        } else {
-            ReadingPage::DynamicDetail.default_width()
-        });
+        let max_width = px(self.reading_width());
         let scroll = if panel.is_some() {
             &self.panel_scroll
         } else {
@@ -142,13 +132,13 @@ impl Render for DynamicsView {
                     .when_else(
                         feed || detail,
                         |header| {
-                            header.max_w(max_width).mx_auto().px(px(if feed {
+                            header.max_w(max_width).mx_auto().px(ui::rem(if feed {
                                 FEED_PADDING
                             } else {
                                 DETAIL_GUTTER
                             }))
                         },
-                        |header| header.px(px(inset)),
+                        |header| header.px(ui::rem(INSET)),
                     )
                     .py_2()
                     .border_b_1()
@@ -181,7 +171,7 @@ impl Render for DynamicsView {
                         "dynamic-feed-scroll"
                     })
                     .w_full()
-                    .when(!feed && !detail, |viewport| viewport.px(px(inset)))
+                    .when(!feed && !detail, |viewport| viewport.px(ui::rem(INSET)))
                     .child(
                         div()
                             .flex()
@@ -191,7 +181,7 @@ impl Render for DynamicsView {
                             .max_w(max_width)
                             .mx_auto()
                             .when(!detail, |column| column.py_3())
-                            .when(feed, |column| column.px(px(FEED_PADDING)))
+                            .when(feed, |column| column.px(ui::rem(FEED_PADDING)))
                             .child(content),
                     ),
             ))
@@ -204,6 +194,7 @@ const AVATAR_SIZE: f32 = 36.;
 const AUTHOR_GAP: f32 = 12.;
 const DETAIL_GUTTER: f32 = 16.;
 const FEED_PADDING: f32 = 17.;
+const INLINE_COMMENTS_PADDING: f32 = 10.5;
 
 impl DynamicsView {
     pub(crate) fn topic_query(&self) -> Option<&Entity<gpui_kit::base::input::InputState>> {
@@ -213,33 +204,39 @@ impl DynamicsView {
         }
     }
 
-    fn feed_column_width(&self) -> f32 {
-        self.column_width.unwrap_or_else(|| {
-            (self.width - 2. * INSET).clamp(1., ReadingPage::DynamicsFeed.default_width())
-        })
-    }
-
-    fn detail_content_width(&self) -> f32 {
-        let width = self
-            .column_width
-            .unwrap_or(self.width.min(ReadingPage::DynamicDetail.default_width()));
-        (width - 2. * DETAIL_GUTTER).max(1.)
-    }
-
-    fn indented_content_width(&self) -> f32 {
-        let width = if matches!(self.body, Body::Feed(_)) {
-            self.feed_column_width() - 2. * FEED_PADDING
-        } else {
-            (self.width - 2. * INSET).min(ReadingPage::DynamicDetail.default_width())
+    fn reading_width(&self) -> f32 {
+        let (reference, inset) = match (&self.panel, &self.body) {
+            (None, Body::Feed(_)) => (ReadingPage::DynamicsFeed.default_width(self.scale), 0.),
+            (None, Body::Post(..)) => (ReadingPage::DynamicDetail.default_width(self.scale), 0.),
+            (None, Body::Topics { .. }) => (920. * self.scale, INSET),
+            _ => (ReadingPage::DynamicDetail.default_width(self.scale), INSET),
         };
-        width - AVATAR_SIZE - AUTHOR_GAP
+        let available = (self.width - 2. * inset * self.scale).max(1.);
+        self.column_width.unwrap_or(reference).min(available)
+    }
+
+    fn post_body_width(&self, detail: bool) -> f32 {
+        let inset = if detail {
+            2. * DETAIL_GUTTER
+        } else {
+            let padding = if matches!(self.body, Body::Feed(_)) {
+                2. * FEED_PADDING
+            } else {
+                0.
+            };
+            padding + AVATAR_SIZE + AUTHOR_GAP
+        };
+        (self.reading_width() - inset * self.scale).max(1.)
     }
 
     pub(super) fn comments_width(&self) -> f32 {
-        if matches!(self.body, Body::Post(..)) {
-            return self.detail_content_width();
-        }
-        (self.indented_content_width() - 24.).max(1.)
+        let detail = matches!(self.body, Body::Post(..));
+        let inset = if detail {
+            0.
+        } else {
+            2. * (INLINE_COMMENTS_PADDING * self.scale + 1.)
+        };
+        (self.post_body_width(detail) - inset).max(1.)
     }
 
     pub(crate) fn toolbar_tabs(&self, entity: &Entity<Self>) -> Vec<ToolbarTab> {
@@ -430,12 +427,14 @@ impl DynamicsView {
                                                 },
                                             )
                                             .secondary()
+                                            .into_any_element()
                                         } else {
-                                            Button::new("dynamic-up-retry").label("重试").on_click(
-                                                cx.listener(move |view, _, _, cx| {
+                                            Button::new("dynamic-up-retry")
+                                                .label("重试")
+                                                .on_click(cx.listener(move |view, _, _, cx| {
                                                     view.load_followed(append, cx);
-                                                }),
-                                            )
+                                                }))
+                                                .into_any_element()
                                         };
                                         flow()
                                             .child(self.muted(error.error.to_string()))
@@ -475,18 +474,18 @@ impl DynamicsView {
             Body::User(_, listing) | Body::Folded(_, listing) => self.listing(listing, None, cx),
             Body::Post(_, post, discussion) => match post {
                 Load::Loading => ui::notice(self.palette, "正在加载动态…", None)
-                    .mx(px(DETAIL_GUTTER))
+                    .mx(ui::rem(DETAIL_GUTTER))
                     .my_3(),
                 Load::Ready(post) => div()
                     .child(
                         div()
-                            .px(px(DETAIL_GUTTER))
+                            .px(ui::rem(DETAIL_GUTTER))
                             .child(self.post_card(post, true, cx)),
                     )
                     .child(self.discussion(post, discussion, cx)),
                 Load::Failed(error) => {
                     ui::notice(self.palette, "无法打开动态", Some(&error.to_string()))
-                        .mx(px(DETAIL_GUTTER))
+                        .mx(ui::rem(DETAIL_GUTTER))
                         .my_3()
                         .child(self.refresh_button(cx))
                 }
@@ -509,7 +508,11 @@ impl DynamicsView {
                     None,
                 ),
                 Load::Ready(items) => {
-                    let columns = if self.width >= 560. { 2 } else { 1 };
+                    let columns = if self.width >= 560. * self.scale {
+                        2
+                    } else {
+                        1
+                    };
                     self.section()
                         .p_4()
                         .rounded_lg()
@@ -693,7 +696,7 @@ impl DynamicsView {
             .min_h(self.scroll.bounds().size.height)
             .border_t_1()
             .border_color(rgb(self.palette.border))
-            .px(px(DETAIL_GUTTER))
+            .px(ui::rem(DETAIL_GUTTER))
             .py_3();
         if let Some(comments) = self.visible_comments() {
             return section.child(comments.view.clone());
@@ -801,10 +804,12 @@ impl DynamicsView {
                         },
                     )
                     .secondary()
+                    .into_any_element()
                 } else {
                     Button::new("dynamic-feed-retry")
                         .label("重试")
                         .on_click(cx.listener(move |view, _, _, cx| view.load_feed(append, cx)))
+                        .into_any_element()
                 };
                 ui::notice(self.palette, "无法加载动态", Some(&error.error.to_string()))
                     .child(retry)
@@ -903,7 +908,7 @@ impl DynamicsView {
 
     fn avatar(&self, person: Option<&Person>) -> Div {
         div()
-            .size(px(AVATAR_SIZE))
+            .size(ui::rem(AVATAR_SIZE))
             .flex_none()
             .rounded_full()
             .overflow_hidden()
@@ -919,7 +924,7 @@ impl DynamicsView {
             .flex()
             .flex_col()
             .gap_3()
-            .py(px(12.))
+            .py(ui::rem(12.))
     }
 
     fn muted(&self, text: impl Into<gpui_kit::SharedString>) -> Div {

@@ -1,4 +1,7 @@
-use std::{rc::Rc, time::Duration};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use app_core::{
     feed::{Card, CardTarget, RankCategory, Source},
@@ -12,7 +15,6 @@ use gpui_kit::{
         Disableable, Sizable,
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
-        skeleton::Skeleton,
     },
     div,
     prelude::*,
@@ -508,18 +510,56 @@ impl MainView {
                         view.update(cx, |view, cx| {
                             let home = view.home_feed().borrow();
                             let state = &home.lists[&feed];
-                            rows.render_with_height(|position, height| {
-                                let index = indices[position];
-                                view.feed_card(
-                                    feed,
-                                    &state.cards[index],
-                                    card,
-                                    height - card.height_without_title(),
-                                    palette,
-                                    window,
-                                    cx,
-                                )
-                            })
+                            let mut covers = state.cover_reveal.borrow_mut();
+                            let mut reveal = covers.frame(Instant::now(), !cx.reduce_motion());
+                            let elements = rows.render_rows(|positions, height, row| {
+                                let indices = &indices[positions];
+                                let ordered = indices.iter().any(|&index| reveal.tracks(index));
+                                let images = ordered.then(|| {
+                                    indices
+                                        .iter()
+                                        .map(|&index| {
+                                            state.cards[index]
+                                                .cover
+                                                .as_deref()
+                                                .map(|url| ui::load_feed_cover(url, window, cx))
+                                        })
+                                        .collect::<Vec<_>>()
+                                });
+                                if let Some(images) = &images {
+                                    reveal.row(
+                                        indices,
+                                        images
+                                            .iter()
+                                            .map(|image| image.as_ref().map(Option::is_some)),
+                                    );
+                                }
+                                row.children(indices.iter().enumerate().map(|(column, &index)| {
+                                    let item = &state.cards[index];
+                                    let cover = if let Some(images) = &images {
+                                        let image = images[column].as_ref().and_then(Clone::clone);
+                                        let opacity =
+                                            image.as_ref().map_or(0., |_| reveal.opacity(index));
+                                        ui::present_feed_cover(image, opacity, cx)
+                                    } else {
+                                        ui::feed_cover(item.cover.as_deref())
+                                    };
+                                    view.feed_card(
+                                        feed,
+                                        item,
+                                        card,
+                                        cover,
+                                        height - card.height_without_title(),
+                                        palette,
+                                        window,
+                                        cx,
+                                    )
+                                }))
+                            });
+                            if first == 0 {
+                                reveal.finish(window, cx);
+                            }
+                            elements
                         })
                         .unwrap_or_default()
                     },
@@ -566,6 +606,19 @@ impl MainView {
                 body = body.child(ui::append_loading(cx));
             }
             Status::Loading { visible: false, .. } => {}
+            Status::Failed(kind, error) if matches!(feed, Feed::Recommended(_)) && any => {
+                let kind = *kind;
+                body =
+                    body.child(
+                        ui::browse::pagination_footer(palette)
+                            .child(format!("加载失败 · {error}"))
+                            .child(ui::button("retry-feed", "点击重试", false).on_click(
+                                cx.listener(move |view, _, _, cx| {
+                                    Self::load_home_feed(view.feed_page(), feed, kind, cx)
+                                }),
+                            )),
+                    );
+            }
             Status::Failed(kind, error) => {
                 let kind = *kind;
                 body = body.child(
@@ -589,13 +642,21 @@ impl MainView {
             Status::Ready if !any => {
                 body = body.child(ui::notice(palette, "暂无符合条件的内容", None))
             }
+            Status::Ready if matches!(feed, Feed::Recommended(_)) && state.next.is_none() => {
+                body =
+                    body.child(ui::browse::pagination_footer(palette).child("— 已显示全部结果 —"));
+            }
             Status::Ready => {}
         }
         if let Some(cursor) = state.ready_cursor() {
             if !matches!(feed, Feed::Recommended(_)) || state.can_prefetch(visible_cards) {
                 body = self.on_list_near_bottom(
                     body,
-                    PaginationTrigger::HalfViewportBeforeBottom,
+                    if matches!(feed, Feed::Recommended(_)) {
+                        PaginationTrigger::OneViewportBeforeBottom
+                    } else {
+                        PaginationTrigger::HalfViewportBeforeBottom
+                    },
                     cx,
                     move |view, page, cx| {
                         view.append_home_feed(
@@ -608,14 +669,24 @@ impl MainView {
                     },
                 );
             } else {
-                body = body.child(div().flex().justify_center().child(
-                    ui::button("more-recommendations", "继续加载", false).on_click(cx.listener(
-                        move |view, _, _, cx| {
-                            let page = view.feed_page().clone();
-                            view.append_home_feed(&page, feed, cursor, AppendTrigger::Button, cx);
-                        },
-                    )),
-                ));
+                body = body.child(
+                    ui::browse::pagination_footer(palette)
+                        .child("这批没有可显示的新推荐")
+                        .child(
+                            ui::button("more-recommendations", "点击重试", false).on_click(
+                                cx.listener(move |view, _, _, cx| {
+                                    let page = view.feed_page().clone();
+                                    view.append_home_feed(
+                                        &page,
+                                        feed,
+                                        cursor,
+                                        AppendTrigger::Button,
+                                        cx,
+                                    );
+                                }),
+                            ),
+                        ),
+                );
             }
         }
         body
@@ -625,20 +696,11 @@ impl MainView {
         let card_width = grid.width;
         let scale = self.settings.scale();
         let placeholder = |width: f32, height: f32| {
-            if cx.reduce_motion() {
-                div()
-                    .w(px(width))
-                    .h(px(height))
-                    .rounded(px(4.))
-                    .bg(rgb(palette.hover))
-                    .into_any_element()
-            } else {
-                Skeleton::new()
-                    .w(px(width))
-                    .h(px(height))
-                    .rounded(px(4.))
-                    .into_any_element()
-            }
+            div()
+                .w(px(width))
+                .h(px(height))
+                .rounded(px(4.))
+                .bg(rgb(palette.hover))
         };
         div()
             .flex()
@@ -667,6 +729,7 @@ impl MainView {
         feed: Feed,
         card: &Card,
         layout: VideoTile,
+        cover: Div,
         title_height: Pixels,
         palette: Palette,
         window: &Window,
@@ -795,8 +858,8 @@ impl MainView {
         );
         let open_cover = open.clone();
         let cover = layout
-            .cover(
-                card.cover.as_deref(),
+            .cover_content(
+                cover,
                 preview.map(IntoElement::into_any_element),
                 card.duration.map(Duration::from_secs),
             )

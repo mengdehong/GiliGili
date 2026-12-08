@@ -121,6 +121,13 @@ struct WireEpisode {
 #[derive(Deserialize)]
 struct WireAreaAccess {
     area_limit: Option<serde_json::Value>,
+    progress: Option<WireSeasonResume>,
+}
+
+#[derive(Deserialize)]
+struct WireSeasonResume {
+    last_ep_id: Option<NonZeroU64>,
+    last_time: Option<i64>,
 }
 
 impl WireAreaAccess {
@@ -255,6 +262,16 @@ impl WireSeason {
                 .collect(),
             sections,
             selected,
+            resume: self.user_status.and_then(|status| {
+                let progress = status.progress?;
+                Some(SeasonResume {
+                    episode: progress.last_ep_id?,
+                    elapsed: progress
+                        .last_time
+                        .filter(|seconds| *seconds >= -1)
+                        .map(|seconds| std::time::Duration::from_secs(seconds.max(0) as u64)),
+                })
+            }),
             owner: self.up_info.map(|owner| SeasonOwner {
                 id: owner.mid,
                 name: owner.uname,

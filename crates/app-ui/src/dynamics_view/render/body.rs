@@ -3,7 +3,7 @@ use std::{num::NonZeroU64, ops::Range, sync::LazyLock};
 use app_core::dynamics::{DynamicId, Post, Segment, Topic};
 use gpui_kit::{
     App, Bounds, Context, HighlightStyle, InteractiveText, ObjectFit, WeakEntity, Window, canvas,
-    div, point, prelude::*, px, rgb, size,
+    div, point, prelude::*, rgb, size,
 };
 use regex::Regex;
 use url::Url;
@@ -14,8 +14,8 @@ use crate::{
     ui,
 };
 
-const EMOJI_SIZE: gpui_kit::Pixels = px(20.);
-const EMOJI_PADDING: gpui_kit::Pixels = px(1.);
+const EMOJI_SIZE: gpui_kit::Rems = ui::rem(20.);
+const EMOJI_PADDING: gpui_kit::Rems = ui::rem(1.);
 
 static TOPICS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"#[\p{L}\p{N}_·]+(?:\.[\p{L}\p{N}_·]+)*#?").expect("dynamic topic")
@@ -90,7 +90,9 @@ impl RenderOnce for BodyText {
             color: Some(rgb(self.accent).into()),
             ..Default::default()
         };
-        let emoji_width = EMOJI_SIZE + EMOJI_PADDING * 2.;
+        let emoji_size = EMOJI_SIZE.to_pixels(window.rem_size());
+        let emoji_padding = EMOJI_PADDING.to_pixels(window.rem_size());
+        let emoji_width = emoji_size + emoji_padding * 2.;
         for segment in &self.segments {
             let start = text.len();
             if let Segment::Emoji {
@@ -191,10 +193,10 @@ impl RenderOnce for BodyText {
                                 };
                                 let bounds = Bounds::new(
                                     point(
-                                        end.x - emoji_width + EMOJI_PADDING,
-                                        end.y + (layout.line_height() - EMOJI_SIZE) / 2.,
+                                        end.x - emoji_width + emoji_padding,
+                                        end.y + (layout.line_height() - emoji_size) / 2.,
                                     ),
-                                    size(EMOJI_SIZE, EMOJI_SIZE),
+                                    size(emoji_size, emoji_size),
                                 );
                                 if bounds.intersects(&clip) {
                                     let image_bounds =

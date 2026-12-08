@@ -69,7 +69,8 @@ struct LoadingCover {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum FeedCoverFrame {
     Home,
-    AdjacentToHome,
+    Search,
+    AdjacentPlayback,
     #[default]
     Other,
 }
@@ -83,7 +84,7 @@ struct CoverWindow {
 
 impl CoverWindow {
     fn begin_frame(&mut self, frame: FeedCoverFrame) {
-        if frame != FeedCoverFrame::AdjacentToHome || self.frame == FeedCoverFrame::Other {
+        if frame != FeedCoverFrame::AdjacentPlayback || self.frame == FeedCoverFrame::Other {
             self.active.clear();
         }
         self.frame = frame;
@@ -442,43 +443,84 @@ pub(crate) fn feed_cover(url: Option<&str>) -> Div {
     div().size_full().child(FeedCover(url.map(Arc::from)))
 }
 
+pub(crate) fn load_feed_cover(
+    url: &str,
+    window: &Window,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let tier = CoverTier::for_scale_factor(window.scale_factor());
+    FeedCovers::image(
+        CoverKey {
+            url: Arc::from(url),
+            tier,
+        },
+        window,
+        cx,
+    )
+}
+
+pub(crate) fn present_feed_cover(image: Option<Arc<RenderImage>>, opacity: f32, cx: &App) -> Div {
+    let cover = cover_placeholder(cx);
+    if let Some(image) = image.filter(|_| opacity > 0.) {
+        cover.child(
+            div()
+                .size_full()
+                .opacity(opacity)
+                .child(canvas(move |_, _, _| image, paint_cover).size_full()),
+        )
+    } else {
+        cover
+    }
+}
+
+fn cover_placeholder(cx: &App) -> Div {
+    div()
+        .size_full()
+        .rounded(super::COVER_RADIUS)
+        .bg(cx.theme().skeleton)
+}
+
+fn paint_cover(
+    bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+    image: Arc<RenderImage>,
+    window: &mut Window,
+    _: &mut App,
+) {
+    if bounds.intersects(&window.content_mask().bounds) {
+        let image_bounds = ObjectFit::Cover.get_bounds(bounds, image.size(0));
+        let _ = window.paint_image(
+            bounds,
+            image_bounds,
+            super::COVER_RADIUS.into(),
+            image,
+            0,
+            false,
+        );
+    }
+}
+
 #[derive(IntoElement)]
 struct FeedCover(Option<Arc<str>>);
 
 impl RenderOnce for FeedCover {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let radius = super::COVER_RADIUS;
-        div()
+        cover_placeholder(cx).children(self.0.map(|url| {
+            canvas(
+                move |bounds, window, cx| {
+                    if bounds.is_empty() {
+                        return None;
+                    }
+                    let tier = CoverTier::for_scale_factor(window.scale_factor());
+                    FeedCovers::image(CoverKey { url, tier }, window, cx)
+                },
+                |bounds, image, window, cx| {
+                    if let Some(image) = image {
+                        paint_cover(bounds, image, window, cx);
+                    }
+                },
+            )
             .size_full()
-            .rounded(radius)
-            .bg(cx.theme().skeleton)
-            .children(self.0.map(|url| {
-                canvas(
-                    move |bounds, window, cx| {
-                        if bounds.is_empty() {
-                            return None;
-                        }
-                        let tier = CoverTier::for_scale_factor(window.scale_factor());
-                        FeedCovers::image(CoverKey { url, tier }, window, cx)
-                    },
-                    move |bounds, image, window, _| {
-                        if let Some(image) = image
-                            && bounds.intersects(&window.content_mask().bounds)
-                        {
-                            let image_bounds = ObjectFit::Cover.get_bounds(bounds, image.size(0));
-                            let _ = window.paint_image(
-                                bounds,
-                                image_bounds,
-                                radius.into(),
-                                image,
-                                0,
-                                false,
-                            );
-                        }
-                    },
-                )
-                .size_full()
-            }))
+        }))
     }
 }
 
@@ -496,22 +538,24 @@ mod tests {
     }
 
     #[test]
-    fn one_playback_step_keeps_the_last_home_frame_covers_active() {
-        let mut window = CoverWindow::default();
-        window.begin_frame(FeedCoverFrame::Home);
-        let cover = CoverKey {
-            url: Arc::from("home"),
-            tier: CoverTier::High,
-        };
-        window.use_cover(cover.clone());
+    fn adjacent_playback_keeps_the_browse_frame_covers_active() {
+        for frame in [FeedCoverFrame::Home, FeedCoverFrame::Search] {
+            let mut window = CoverWindow::default();
+            window.begin_frame(frame);
+            let cover = CoverKey {
+                url: Arc::from("browse"),
+                tier: CoverTier::High,
+            };
+            window.use_cover(cover.clone());
 
-        window.begin_frame(FeedCoverFrame::AdjacentToHome);
-        window.begin_frame(FeedCoverFrame::AdjacentToHome);
-        assert!(window.active.contains(&cover));
+            window.begin_frame(FeedCoverFrame::AdjacentPlayback);
+            window.begin_frame(FeedCoverFrame::AdjacentPlayback);
+            assert!(window.active.contains(&cover));
 
-        window.begin_frame(FeedCoverFrame::Other);
-        assert!(!window.active.contains(&cover));
-        assert!(window.home.contains(&cover));
+            window.begin_frame(FeedCoverFrame::Other);
+            assert!(!window.active.contains(&cover));
+            assert_eq!(window.home.contains(&cover), frame == FeedCoverFrame::Home);
+        }
     }
 
     #[test]

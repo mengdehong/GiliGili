@@ -8,7 +8,7 @@ use app_core::{
     video::AiSummary,
 };
 use gpui_kit::{
-    Context, PromptLevel, Task, Window,
+    Context, Task, Window,
     component::{
         Sizable, WindowExt,
         button::Button,
@@ -16,7 +16,10 @@ use gpui_kit::{
     },
 };
 
-use crate::{LocalHistory, MainView};
+use crate::{
+    LocalHistory, MainView,
+    ui::{ConfirmAction, confirm},
+};
 
 use super::{AccountRevision, Feed, account::Reader};
 
@@ -175,16 +178,16 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         let revision = AccountRevision::read(cx);
-        let prompt = window.prompt(
-            PromptLevel::Warning,
-            &format!("在哔哩哔哩拉黑 {name}？"),
-            Some("此操作会更新当前主账号的平台黑名单。"),
-            &["拉黑", "取消"],
+        let response = confirm(
+            window,
             cx,
+            format!("在哔哩哔哩拉黑 {name}？"),
+            Some("此操作会更新当前主账号的平台黑名单。".into()),
+            ConfirmAction::Primary("拉黑"),
         );
         let name = name.to_owned();
         cx.spawn_in(window, async move |view, cx| {
-            if prompt.await == Ok(0) {
+            if response.recv().await == Ok(true) {
                 let _ = view.update_in(cx, |view, window, cx| {
                     if view.card_accounts_current(revision, cx) {
                         view.platform_block_creator(uid, name, window, cx);

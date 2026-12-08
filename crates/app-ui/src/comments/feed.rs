@@ -82,11 +82,7 @@ impl CommentsView {
         cx: &Context<Self>,
     ) -> Vec<ViewportRow> {
         let viewport_width = window.viewport_size().width;
-        let width = if self.source.is_none() {
-            px(self.width)
-        } else {
-            (viewport_width - px(32.)).min(px(940.))
-        };
+        let width = self.content_width(window);
         let root = self.inline_thread().map(|thread| thread.root);
         let keyboard_target = self.keyboard_row_to_reveal(window);
         let mut cached = self.feed_layout.rows.borrow_mut();

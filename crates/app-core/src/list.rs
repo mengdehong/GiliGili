@@ -130,6 +130,16 @@ impl ListItem {
 pub struct HistoryPosition {
     pub item_id: u64,
     pub viewed_at: NonZeroU64,
+    pub business: Option<HistoryBusiness>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HistoryBusiness {
+    Video,
+    Season,
+    Live,
+    Article,
+    ArticleSeries,
 }
 
 pub trait Library {

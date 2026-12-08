@@ -9,6 +9,7 @@ use app_core::{
         CommentAnchor, FavoriteFolderLink, LinkTarget, PageLink, SpaceLink, SpaceSection, VideoLink,
     },
     pgc::SeasonLink,
+    pgc_browse::FollowResume,
     space::content::{CollectionId, ContentKind, SpaceTab},
 };
 use gpui_kit::{Context, Window};
@@ -24,6 +25,14 @@ use super::{Destination, Library, MineTab, Page, Route, Subpage};
 pub(crate) enum PlaybackLink {
     Live(NonZeroU64),
     Season(SeasonLink, Option<Duration>),
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) enum SeasonOpen {
+    #[default]
+    Default,
+    Resume(FollowResume),
+    Episodes,
 }
 
 impl PlaybackLink {
@@ -365,14 +374,26 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.cancel_pending_link(cx);
         let (source, offset) = match link {
             PlaybackLink::Live(room) => {
+                self.cancel_pending_link(cx);
                 self.open_live(room, window, cx);
                 return;
             }
             PlaybackLink::Season(source, offset) => (source, offset),
         };
+        self.load_season(source, start.or(offset), SeasonOpen::Default, window, cx);
+    }
+
+    pub(crate) fn load_season(
+        &mut self,
+        source: SeasonLink,
+        start: Option<Duration>,
+        open: SeasonOpen,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_pending_link(cx);
         let name = if source.is_course() {
             "课堂"
         } else {
@@ -385,13 +406,18 @@ impl MainView {
                 .background_executor()
                 .spawn(async move {
                     let account = api.playback_account()?;
-                    api.seasons().season(source, account.cookie.as_ref())
+                    let mut season = api.seasons().season(source, account.cookie.as_ref())?;
+                    let start = match open {
+                        SeasonOpen::Resume(resume) => resume.select(&mut season, account.uid),
+                        _ => start,
+                    };
+                    Ok::<_, app_core::RequestError>((season, start))
                 })
                 .await;
             let _ = view.update_in(cx, |view, window, cx| {
                 view.link_request.take();
                 match season {
-                    Ok(season) => view.open_season(season, start.or(offset), window, cx),
+                    Ok((season, start)) => view.open_season(season, start, open, window, cx),
                     Err(error) => {
                         view.link_status = Some(format!("无法打开{name}。{error}"));
                         cx.notify();

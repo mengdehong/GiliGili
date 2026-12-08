@@ -15,7 +15,8 @@ GiliGili is a Bilibili desktop client built with Rust and GPUI.
 * Choose GPUI Kit controls by function and reuse them across pages. Keep frequent actions visible near their content and group secondary actions in menus. Remove duplicate controls and repeated copy. Give icon-only actions tooltips. Show feedback where the user acts and keep the layout steady.
 * Group settings by task and put common options first. When space allows, align labels and short explanations on the left and controls on the right. Show when changes take effect, with one note for settings that share the same timing.
 * Anchor popovers to their trigger and keep them reachable by pointer and keyboard. Close them with Escape and return keyboard focus to the trigger. Show the result as the user drags. Use brief motion to clarify a change and respect reduced-motion preferences.
-* Start from the running app. Preserve useful interactions and refine a representative screen before reusing its controls on related screens. Compare visual changes with screenshots taken under the same conditions. Verify real entry points across window widths and themes with the relevant keyboard, mouse, or trackpad input.
+* Start from the running app. Preserve useful interactions and refine a representative screen before reusing its controls on related screens. 
+* For changes that affect UI appearance or interaction, verify the affected entry point in the running app under representative conditions.Ccheck additional window widths, themes, or input methods only when relevant to the change. Skip validation of trivial items that have already been repeatedly verified.
 * Feedback Hierarchy: Keep feedback local and minimize disruption. Routine operation outcomes and expected state changes should use inline feedback rather than global toasts. Reserve global notifications for critical errors, blocking conditions, and asynchronous results requiring user attention.
 
 ## Coding Style
@@ -28,7 +29,7 @@ GiliGili is a Bilibili desktop client built with Rust and GPUI.
 * When relying on GPUI `Task` cancellation to prevent stale result backfills, perform synchronous backfill in foreground tasks after the final `await`. Background work that has already entered a blocking call may still finish. Manage write, subscription, and download queues according to their own lifecycles.
 * Validate and convert page numbers, cursors, identifiers, and timestamps at input and protocol boundaries. Express GPUI-independent application rules in `app-core`, manage controls and tasks in `app-ui`, and map external protocols in `adapter`.
 * Distinguish between invalid input, malformed responses, failed requests, and normal empty results, letting the UI decide prompts and retry entry points. Log operation context and safe-to-expose error sources for diagnostics while excluding credentials and response bodies.
-* Multiple agents may develop in parallel.
+* Multiple agents may work in parallel in the repository.
 
 ## Architecture
 

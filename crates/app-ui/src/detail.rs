@@ -604,6 +604,7 @@ impl DetailView {
     pub(crate) fn season(
         (season, mut link): (SeasonPlayback, VideoLink),
         start: Option<Duration>,
+        open: crate::navigation::links::SeasonOpen,
         timer: Entity<shutdown::Timer>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -614,15 +615,21 @@ impl DetailView {
             None,
             None,
             None,
-            start.is_some(),
+            start.is_some() || matches!(open, crate::navigation::links::SeasonOpen::Resume(_)),
             timer,
             window,
             cx,
         );
         view.season = Some(season);
+        if matches!(open, crate::navigation::links::SeasonOpen::Episodes) {
+            view.sidebar_tab = Some(SidebarTab::Season);
+        }
         view.prepare_season_episode(cx);
         view.refresh_season_follow(false, cx);
-        if view.play_on_load || view.options.autoplay {
+        if view.play_on_load
+            || (view.options.autoplay
+                && !matches!(open, crate::navigation::links::SeasonOpen::Episodes))
+        {
             view.play_on_load = true;
             cx.defer_in(window, |view, window, cx| {
                 if std::mem::take(&mut view.play_on_load) {

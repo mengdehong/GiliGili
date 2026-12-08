@@ -2,8 +2,8 @@ use std::{io::Cursor, sync::Arc};
 
 use app_core::{CoverSize, comments::Picture};
 use gpui_kit::{
-    App, Asset, AvailableSpace, CursorStyle, ObjectFit, RenderImage, RenderOnce, Window, canvas,
-    div, prelude::*, px, rgb, rgba,
+    App, Asset, AvailableSpace, CursorStyle, ObjectFit, Rems, RenderImage, RenderOnce, Window,
+    canvas, div, prelude::*, px, rgb, rgba,
 };
 
 use image::{DynamicImage, ImageDecoder as _, imageops::FilterType};
@@ -11,11 +11,13 @@ use image::{DynamicImage, ImageDecoder as _, imageops::FilterType};
 use crate::{
     gallery::{OpenLightbox, PicturePresentation},
     ui::{
-        Palette, cover_size,
+        BASE_REM_SIZE, Palette, cover_size,
         image_cache::{ImageCache, ImageKey, PageImage},
-        render_cover,
+        rem, render_cover,
     },
 };
+
+const THUMBNAIL_RADIUS: Rems = rem(8.);
 
 #[derive(IntoElement)]
 pub(super) struct Thumbnail {
@@ -205,6 +207,9 @@ impl RenderOnce for Thumbnail {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let picture = &self.pictures[self.index];
         let single = self.pictures.len() == 1;
+        let rem_size = window.rem_size();
+        let radius = THUMBNAIL_RADIUS.to_pixels(rem_size);
+        let raster_scale = window.scale_factor() * (rem_size / BASE_REM_SIZE);
         let dimensions =
             (picture.width > 0 && picture.height > 0).then_some((picture.width, picture.height));
         let url: Arc<str> = picture.url.as_str().into();
@@ -215,7 +220,7 @@ impl RenderOnce for Thumbnail {
                         url: url.clone(),
                         target: ThumbnailTarget::Single {
                             dimensions,
-                            scale_bits: window.scale_factor().to_bits(),
+                            scale_bits: raster_scale.to_bits(),
                         },
                     },
                     window,
@@ -239,11 +244,11 @@ impl RenderOnce for Thumbnail {
         div()
             .id(("picture", self.index))
             .relative()
-            .w(px(width))
-            .h(px(height))
+            .w(rem(width))
+            .h(rem(height))
             .max_w_full()
             .flex_none()
-            .rounded(px(8.))
+            .rounded(THUMBNAIL_RADIUS)
             .overflow_hidden()
             .cursor(CursorStyle::ZoomIn)
             .group("comment-picture")
@@ -283,7 +288,7 @@ impl RenderOnce for Thumbnail {
                                         .absolute()
                                         .right_1()
                                         .bottom_1()
-                                        .rounded(px(4.))
+                                        .rounded(rem(4.))
                                         .bg(rgba(0x0a0c10a6))
                                         .px_1()
                                         .text_xs()
@@ -311,7 +316,7 @@ impl RenderOnce for Thumbnail {
                             let _ = window.paint_image(
                                 bounds,
                                 image_bounds,
-                                px(8.).into(),
+                                radius.into(),
                                 preview.image.clone(),
                                 0,
                                 false,
@@ -328,7 +333,7 @@ impl RenderOnce for Thumbnail {
                 div()
                     .absolute()
                     .inset_0()
-                    .rounded(px(8.))
+                    .rounded(THUMBNAIL_RADIUS)
                     .border_1()
                     .border_color(rgba(0xffffff1a))
                     .group_hover("comment-picture", |style| style.bg(rgba(0xffffff16))),

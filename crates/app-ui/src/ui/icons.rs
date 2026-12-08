@@ -13,6 +13,7 @@ gpui_kit::assets::icon_assets!(
     AdditionalIcons,
     [
         ArrowUpDown,
+        Circle,
         Hash,
         ImageDown,
         Link2,

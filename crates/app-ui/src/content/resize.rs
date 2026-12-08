@@ -41,11 +41,12 @@ pub(crate) enum ReadingPage {
 }
 
 impl ReadingPage {
-    pub(crate) fn default_width(self) -> f32 {
-        match self {
+    pub(crate) fn default_width(self, scale: f32) -> f32 {
+        let width = match self {
             Self::DynamicsFeed => 644.,
             Self::DynamicDetail => 720.,
-        }
+        };
+        width * scale
     }
     fn preference(self, settings: &Settings) -> Option<BrowseWidth> {
         match self {
@@ -89,12 +90,12 @@ impl BrowsePane {
         }
     }
 
-    fn reading(page: ReadingPage, pane: f32) -> Self {
-        let maximum = (pane - 2. * INSET).max(1.);
+    fn reading(page: ReadingPage, pane: f32, scale: f32) -> Self {
+        let maximum = (pane - 2. * INSET * scale).max(1.);
         Self {
             target: ResizeTarget::Reading(page),
             viewport: pane,
-            minimum: READING_MIN_WIDTH.min(maximum),
+            minimum: (READING_MIN_WIDTH * scale).min(maximum),
             maximum,
         }
     }
@@ -104,7 +105,7 @@ impl BrowsePane {
             ResizeTarget::Grid if settings.feed_max_width.is_auto() => self.maximum,
             ResizeTarget::Grid => settings.feed_max_width.custom_width(),
             ResizeTarget::Reading(page) => page.preference(settings).map_or_else(
-                || page.default_width(),
+                || page.default_width(settings.scale()),
                 |width| self.viewport * width.fraction(),
             ),
         };
@@ -418,7 +419,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<MainView>,
     ) -> (f32, Div) {
-        let pane = BrowsePane::reading(page, available);
+        let pane = BrowsePane::reading(page, available, self.settings.scale());
         let available = self.prepare_resize(pane, window, cx);
         let width = self.browse_resize.width(pane, &self.settings);
         let mut overlay = div().absolute().inset_0();
@@ -697,6 +698,25 @@ mod tests {
 
         settings.feed_max_width = settings.feed_max_width.with_auto(false);
         assert_eq!(wide.width(&settings), 900.);
+    }
+
+    #[test]
+    fn reading_width_scales_defaults_and_respects_available_space() {
+        let mut settings = Settings::default();
+        let page = ReadingPage::DynamicsFeed;
+        let baseline = BrowsePane::reading(page, 1200., settings.scale()).width(&settings);
+        settings.scale = 130;
+        let scale = settings.scale();
+        let wide = BrowsePane::reading(page, 1200., scale);
+        let narrow = BrowsePane::reading(page, 620., scale);
+
+        assert_eq!(wide.width(&settings), baseline * scale);
+        assert_eq!(narrow.width(&settings), 620. - 2. * INSET * scale);
+
+        page.save(&mut settings, Some(BrowseWidth::from_fraction(0.75)));
+        assert_eq!(wide.width(&settings), 900.);
+        page.save(&mut settings, Some(BrowseWidth::FILL));
+        assert_eq!(narrow.width(&settings), 620. - 2. * INSET * scale);
     }
 
     #[test]

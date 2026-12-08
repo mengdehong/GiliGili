@@ -10,14 +10,15 @@ use app_core::{
     messages::{ShareCard, ShareSource},
 };
 use gpui_kit::{
-    AppContext, Context, Entity, PromptLevel, Window, base::input::InputState, component::WindowExt,
+    AppContext, Context, Entity, SharedString, Window, base::input::InputState,
+    component::WindowExt,
 };
 
 use crate::{
     LocalHistory,
     comments::{CommentCountChanged, CommentsView},
     ui::{
-        Load,
+        ConfirmAction, Load, confirm,
         export::{ExportRow, save_png},
     },
 };
@@ -511,7 +512,7 @@ impl DynamicsView {
         self.confirm(
             "删除这条动态？",
             None,
-            "删除",
+            ConfirmAction::Danger("删除"),
             window,
             cx,
             move |view, window, cx| {
@@ -529,9 +530,9 @@ impl DynamicsView {
     ) {
         let blocked_name = name.to_owned();
         self.confirm(
-            "屏蔽动态作者？",
-            Some(name),
-            "屏蔽",
+            format!("在哔哩哔哩拉黑 {name}？"),
+            Some("此操作会更新当前账号在哔哩哔哩的黑名单。".into()),
+            ConfirmAction::Primary("拉黑"),
             window,
             cx,
             move |view, window, cx| {
@@ -827,9 +828,9 @@ impl DynamicsView {
 
     fn confirm(
         &mut self,
-        title: &str,
-        message: Option<&str>,
-        action: &str,
+        title: impl Into<SharedString>,
+        detail: Option<SharedString>,
+        action: ConfirmAction,
         window: &mut Window,
         cx: &mut Context<Self>,
         apply: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
@@ -837,9 +838,9 @@ impl DynamicsView {
         if self.work.is_some() || self.writer(cx).is_none() {
             return;
         }
-        let prompt = window.prompt(PromptLevel::Warning, title, message, &[action, "取消"], cx);
+        let response = confirm(window, cx, title, detail, action);
         self.work = Some(cx.spawn_in(window, async move |view, cx| {
-            let confirmed = prompt.await == Ok(0);
+            let confirmed = response.recv().await == Ok(true);
             let _ = view.update_in(cx, |view, window, cx| {
                 view.work.take();
                 if confirmed {

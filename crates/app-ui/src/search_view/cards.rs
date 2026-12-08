@@ -1,0 +1,607 @@
+use std::{ops::Range, time::Duration};
+
+use app_core::{
+    pgc_browse::BrowseKind,
+    search::{Category, SearchItem, SearchKind, SearchSeason, SearchUser},
+};
+use gpui_kit::{
+    Animation, AnimationExt, AnyElement, Context, Div, FocusHandle, FontWeight, HighlightStyle,
+    IntoElement, Stateful, StyledText, Window,
+    accesskit::Role,
+    assets::IconName,
+    component::{
+        Icon, Sizable,
+        button::{Button, ButtonVariants},
+    },
+    div,
+    prelude::*,
+    px, rems, rgb,
+};
+
+use crate::{
+    content::{CardGrid, selection_outline},
+    gallery::VideoTile,
+    ui::{self, theme::StatusColor},
+};
+
+use super::{Results, SearchView, follow::FollowTarget};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CardKind {
+    User,
+    Season,
+    Live,
+    Video,
+    Article,
+}
+
+impl CardKind {
+    fn of(item: &SearchItem) -> Self {
+        match item.kind {
+            SearchKind::User(_) => Self::User,
+            SearchKind::Season(_) => Self::Season,
+            SearchKind::Live(_) => Self::Live,
+            SearchKind::Video(_) => Self::Video,
+            SearchKind::Article { .. } => Self::Article,
+        }
+    }
+}
+
+struct ResultGroup<'a> {
+    grid: CardGrid,
+    heading: Option<&'static str>,
+    more: Option<Category>,
+    items: Vec<(usize, &'a SearchItem)>,
+}
+
+impl SearchView {
+    pub(super) fn results_grid(
+        &self,
+        results: &Results,
+        interactive: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let combined = results.key.category == Category::All;
+        let scale = f32::from(window.rem_size()) / 16.;
+        let width = f32::from(self.layout.width);
+        let columns = |minimum: f32, maximum: u16| {
+            let gap = self.layout.grid.gap;
+            let columns = ((width + gap) / (minimum * scale + gap))
+                .floor()
+                .clamp(1., f32::from(maximum)) as u16;
+            CardGrid {
+                columns,
+                gap,
+                width: ((width - gap * f32::from(columns - 1)) / f32::from(columns)).max(1.),
+            }
+        };
+        let items = results.ready.visible_items(self.history.as_ref().ok());
+        let groups: Vec<_> = [
+            CardKind::User,
+            CardKind::Season,
+            CardKind::Live,
+            CardKind::Video,
+            CardKind::Article,
+        ]
+        .into_iter()
+        .filter_map(|kind| {
+            let mut items: Vec<_> = items
+                .clone()
+                .filter(|(_, item)| CardKind::of(item) == kind)
+                .collect();
+            if items.is_empty() {
+                return None;
+            }
+            let grid = match (kind, combined) {
+                (CardKind::User, true) => columns(width / scale, 1),
+                (CardKind::User, false) => columns(312., 3),
+                (CardKind::Season, true) => columns(304., 2),
+                (CardKind::Season, false) => self.layout.posters,
+                _ => self.layout.grid,
+            };
+            let heading = combined
+                .then(|| match kind {
+                    CardKind::Season => Some("番剧 / 影视"),
+                    CardKind::Live => Some("相关直播"),
+                    CardKind::Video => Some("相关视频"),
+                    CardKind::Article => Some("相关专栏"),
+                    CardKind::User => Some("相关用户"),
+                })
+                .flatten();
+            let more =
+                match (kind, combined) {
+                    (CardKind::User, true) => {
+                        items.truncate(1);
+                        Some(Category::User)
+                    }
+                    (CardKind::Season, true) => {
+                        let limit = usize::from(grid.columns) * 2;
+                        let more = items.get(limit).or_else(|| items.get(limit - 1)).and_then(
+                            |(_, item)| match &item.kind {
+                                SearchKind::Season(season) => Some(match season.category {
+                                    BrowseKind::Anime => Category::Bangumi,
+                                    BrowseKind::Film => Category::Film,
+                                }),
+                                _ => None,
+                            },
+                        );
+                        items.truncate(limit);
+                        more
+                    }
+                    _ => None,
+                };
+            Some(ResultGroup {
+                grid,
+                heading,
+                more,
+                items,
+            })
+        })
+        .collect();
+        let keyboard = &results.ready.keyboard;
+        keyboard.borrow_mut().layout(
+            groups
+                .iter()
+                .flat_map(|group| group.items.iter().map(|(index, _)| *index)),
+        );
+        let active = keyboard.borrow().active().copied();
+        let mut start = 0;
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .children(groups.into_iter().map(|group| {
+                let first = start;
+                start += group.items.len();
+                let grid = group.grid;
+                let keyboard = keyboard.clone();
+                let scroll = self.scroll.clone();
+                let section = grid
+                    .container()
+                    .items_stretch()
+                    .gap_y(px(if group.heading == Some("相关视频") {
+                        24. * scale
+                    } else {
+                        grid.gap
+                    }))
+                    .on_children_prepainted({
+                        let keyboard = keyboard.clone();
+                        move |bounds, _, _| {
+                            keyboard.borrow_mut().track_measured_segment(
+                                first,
+                                usize::from(grid.columns),
+                                &scroll,
+                                &bounds,
+                            );
+                        }
+                    })
+                    .children(group.items.into_iter().map(|(index, item)| {
+                        let focus =
+                            interactive.then(|| keyboard.borrow_mut().card_focus(&index, cx));
+                        let keyword = &results.key.keyword;
+                        let selected = active == Some(index);
+                        let tile = VideoTile::new(grid.width, scale, window);
+                        match &item.kind {
+                            SearchKind::Video(video) => self.video_result(
+                                index, item, video, tile, keyword, focus, selected, cx,
+                            ),
+                            SearchKind::Article { subtitle } => {
+                                self.result_row(index, item, subtitle, keyword, focus, selected, cx)
+                            }
+                            _ => self.distinct_card(
+                                index, item, tile, keyword, focus, selected, combined, window, cx,
+                            ),
+                        }
+                    }));
+                let heading = (group.heading.is_some() || group.more.is_some()).then(|| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(self.palette.muted))
+                                .font_weight(FontWeight::MEDIUM)
+                                .children(group.heading),
+                        )
+                        .children(group.more.map(|category| {
+                            Button::new(format!("more-search-results-{}", category.label()))
+                                .small()
+                                .ghost()
+                                .label("查看更多")
+                                .child(Icon::new(IconName::ChevronRight).xsmall())
+                                .tooltip(format!("查看更多{}", category.label()))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.select_category(category, cx)
+                                }))
+                        }))
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(heading)
+                    .child(section)
+            }))
+    }
+
+    pub(super) fn highlighted_title(&self, title: &str, keyword: &str) -> StyledText {
+        let color = rgb(self.palette.accent).into();
+        ui::inline_text(
+            title.to_owned(),
+            match_ranges(title, keyword)
+                .into_iter()
+                .map(|range| {
+                    (
+                        range,
+                        HighlightStyle {
+                            color: Some(color),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect(),
+            Vec::new(),
+        )
+    }
+
+    pub(super) fn open_card(
+        &self,
+        card: Stateful<Div>,
+        index: usize,
+        item: &SearchItem,
+        focus: Option<FocusHandle>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let Some(focus) = focus else {
+            return card;
+        };
+        let target = item.target.clone();
+        let palette = self.palette;
+        card.role(Role::Link)
+            .aria_label(format!("打开 {}", item.title))
+            .track_focus(&focus)
+            .cursor_pointer()
+            .hover(move |card| card.bg(rgb(palette.hover)))
+            .focus_visible(move |card| card.bg(rgb(palette.selection)))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.open_result(index, &target, false, cx);
+            }))
+    }
+
+    fn distinct_card(
+        &self,
+        index: usize,
+        item: &SearchItem,
+        tile: VideoTile,
+        keyword: &str,
+        focus: Option<FocusHandle>,
+        selected: bool,
+        combined: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let palette = self.palette;
+        let title = || {
+            div()
+                .min_w_0()
+                .line_clamp(2)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(palette.ink))
+                .child(self.highlighted_title(&item.title, keyword))
+        };
+        let card = match &item.kind {
+            SearchKind::User(user) => {
+                let avatar_size =
+                    rems(if combined { 4.0 } else { 3.3 }).to_pixels(window.rem_size());
+                let profile = div()
+                    .flex()
+                    .items_center()
+                    .w_full()
+                    .min_w_0()
+                    .gap_3()
+                    .child(
+                        ui::comment_avatar(item.cover.as_ref(), avatar_size, window)
+                            .size(avatar_size)
+                            .flex_none(),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .items_start()
+                            .child(title().line_clamp(1))
+                            .child(self.card_metadata(user_metadata(user)))
+                            .children(user.bio.as_ref().map(|bio| self.card_description(bio, 2))),
+                    );
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .p_3()
+                    .rounded_md()
+                    .bg(rgb(palette.surface))
+                    .child(profile.flex_1())
+                    .children(focus.as_ref().and(item.uid).map(|uid| {
+                        card_action(
+                            "search-user-follow-action",
+                            self.follow_control(FollowTarget::User(uid), "关注", cx),
+                        )
+                        .flex_none()
+                        .self_center()
+                    }))
+            }
+            SearchKind::Season(season) => {
+                let cover_width = if combined {
+                    px(88. * tile.scale)
+                } else {
+                    px(tile.width)
+                };
+                let cover_height = cover_width * (4. / 3.);
+                let size = ui::cover_size(cover_width, cover_height, window.scale_factor());
+                let cover =
+                    ui::sized_cover_with_radius(item.cover.as_ref(), size, px(7. * tile.scale))
+                        .flex_none()
+                        .w(cover_width)
+                        .h(cover_height);
+                let badge = self.season_badge(season);
+                let metadata = self.card_metadata(season_metadata(season));
+                let follow = focus
+                    .as_ref()
+                    .and(FollowTarget::season(&item.target))
+                    .map(|target| {
+                        card_action(
+                            "search-season-follow-action",
+                            self.follow_control(
+                                target,
+                                match season.category {
+                                    BrowseKind::Anime => "追番",
+                                    BrowseKind::Film => "追剧",
+                                },
+                                cx,
+                            ),
+                        )
+                    });
+                if combined {
+                    let header = div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(badge.flex_none())
+                                .child(title().flex_1().line_clamp(1).text_ellipsis()),
+                        )
+                        .children(follow.map(|action| action.flex_none()));
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_3()
+                        .p_2()
+                        .rounded_md()
+                        .bg(rgb(palette.surface))
+                        .child(cover)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(header)
+                                .child(metadata)
+                                .children(
+                                    season
+                                        .synopsis
+                                        .as_ref()
+                                        .map(|synopsis| self.card_description(synopsis, 2)),
+                                ),
+                        )
+                } else {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(cover)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .items_start()
+                                .child(badge)
+                                .child(title())
+                                .child(metadata),
+                        )
+                        .children(follow.map(|action| action.mt_auto().self_start().max_w_full()))
+                }
+            }
+            SearchKind::Live(live) => {
+                let cover = tile
+                    .cover(item.cover.as_deref(), None, None)
+                    .when(live.is_live == Some(true), |cover| {
+                        cover.child(self.live_badge(cx))
+                    })
+                    .when(live.is_live == Some(false), |cover| {
+                        cover.child(div().absolute().top_2().left_2().child(ui::badge(
+                            palette,
+                            "未开播",
+                            None,
+                            true,
+                        )))
+                    })
+                    .children(live.viewers.map(|count| {
+                        div()
+                            .absolute()
+                            .bottom_2()
+                            .right_2()
+                            .px_1()
+                            .rounded_sm()
+                            .bg(rgb(0x151719).opacity(0.84))
+                            .text_color(rgb(ui::theme::player::INK))
+                            .text_xs()
+                            .child(format!("{} 人观看", ui::abbreviated_count(count)))
+                    }));
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(cover)
+                    .child(title())
+                    .child(self.card_metadata(live.author.iter().chain(&live.category).cloned()))
+            }
+            _ => unreachable!(),
+        };
+        let card = card
+            .id(("search-card", index))
+            .relative()
+            .min_w_0()
+            .w_full()
+            .when(selected, |card| card.child(selection_outline(palette)));
+        self.open_card(card, index, item, focus, cx)
+            .into_any_element()
+    }
+
+    fn card_metadata(&self, values: impl IntoIterator<Item = String>) -> Div {
+        let content = values.into_iter().collect::<Vec<_>>().join(" · ");
+        div()
+            .min_w_0()
+            .max_w_full()
+            .truncate()
+            .text_sm()
+            .text_color(rgb(self.palette.muted))
+            .child(content)
+    }
+
+    fn card_description(&self, text: &str, lines: usize) -> Div {
+        div()
+            .w_full()
+            .min_w_0()
+            .whitespace_normal()
+            .line_clamp(lines)
+            .text_ellipsis()
+            .text_sm()
+            .text_color(rgb(self.palette.muted))
+            .child(text.split_whitespace().collect::<Vec<_>>().join(" "))
+    }
+
+    fn season_badge(&self, season: &SearchSeason) -> Div {
+        let palette = self.palette;
+        let (label, tone): (&str, StatusColor) = match (season.category, season.kind.as_deref()) {
+            (BrowseKind::Anime, kind) => (kind.unwrap_or("番剧"), palette.info),
+            (_, Some(kind @ "电影")) => (kind, palette.warning),
+            (_, kind) => (kind.unwrap_or("影视"), palette.success),
+        };
+        ui::badge(palette, label.to_owned(), Some(tone), false)
+    }
+
+    fn live_badge(&self, cx: &Context<Self>) -> Div {
+        let tone = self.palette.danger;
+        let dot = div().size(px(6.)).rounded_full().bg(rgb(tone.ink));
+        let dot = if cx.reduce_motion() {
+            dot.into_any_element()
+        } else {
+            dot.with_animation(
+                "search-live-dot",
+                Animation::new(Duration::from_millis(1400))
+                    .repeat_synced()
+                    .with_max_fps(12.),
+                |dot, progress| dot.opacity(0.45 + 0.55 * (1. - (2. * progress - 1.).abs())),
+            )
+            .into_any_element()
+        };
+        div()
+            .absolute()
+            .top_2()
+            .left_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_0p5()
+            .rounded_sm()
+            .bg(rgb(tone.tint))
+            .text_color(rgb(tone.ink))
+            .text_xs()
+            .child(dot)
+            .child("直播中")
+    }
+}
+
+pub(super) fn card_action(id: &'static str, child: impl IntoElement) -> Stateful<Div> {
+    div()
+        .id(id)
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(child)
+}
+
+fn season_metadata(season: &SearchSeason) -> impl Iterator<Item = String> {
+    [
+        season.score.map(|score| format!("{score:.1} 分")),
+        season.episodes.clone(),
+        season.year.map(|year| year.to_string()),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+fn user_metadata(user: &SearchUser) -> impl Iterator<Item = String> {
+    [
+        user.followers
+            .map(|count| format!("{} 粉丝", ui::abbreviated_count(count))),
+        user.videos
+            .map(|count| format!("{} 视频", ui::abbreviated_count(count))),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+fn match_ranges(title: &str, keyword: &str) -> Vec<Range<usize>> {
+    let title = title.to_ascii_lowercase();
+    let mut matches = Vec::new();
+    for term in keyword.split_whitespace() {
+        matches.extend(
+            title
+                .match_indices(&term.to_ascii_lowercase())
+                .map(|(start, term)| start..start + term.len()),
+        );
+    }
+    matches.sort_unstable_by_key(|range| range.start);
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in matches {
+        if let Some(last) = merged.last_mut()
+            && range.start <= last.end
+        {
+            last.end = last.end.max(range.end);
+        } else {
+            merged.push(range);
+        }
+    }
+    merged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::match_ranges;
+
+    #[test]
+    fn highlights_every_match_with_utf8_ranges() {
+        let title = "孤独摇滚 · BOCCHI，孤独";
+        let matches = match_ranges(title, "孤独 孤独摇滚 bocchi");
+        let matched: Vec<_> = matches.into_iter().map(|range| &title[range]).collect();
+        assert_eq!(matched, ["孤独摇滚", "BOCCHI", "孤独"]);
+    }
+}

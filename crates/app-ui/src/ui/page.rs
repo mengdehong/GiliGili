@@ -542,10 +542,13 @@ pub(crate) enum AttachmentBadge {
 }
 
 pub(crate) fn attachment_cover(url: &String, badge: Option<AttachmentBadge>) -> Div {
+    const WIDTH: f32 = 120.;
+    const HEIGHT: f32 = 68.;
     div()
         .relative()
-        .w(px(120.))
-        .h(px(68.))
+        .w(super::rem(WIDTH))
+        .max_w_full()
+        .aspect_ratio(WIDTH / HEIGHT)
         .flex_none()
         .rounded_md()
         .overflow_hidden()
@@ -563,9 +566,9 @@ pub(crate) fn attachment_cover(url: &String, badge: Option<AttachmentBadge>) -> 
                 .text_xs()
                 .font_features(super::tabular_numbers())
                 .child(match badge {
-                    AttachmentBadge::Play => {
-                        Icon::new(IconName::Play).size(px(13.)).into_any_element()
-                    }
+                    AttachmentBadge::Play => Icon::new(IconName::Play)
+                        .size(super::rem(13.))
+                        .into_any_element(),
                     AttachmentBadge::Duration(duration) => {
                         duration_label(duration).into_any_element()
                     }

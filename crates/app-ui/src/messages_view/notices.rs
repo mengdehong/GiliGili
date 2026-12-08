@@ -231,7 +231,7 @@ impl MessagesView {
         let kind = notice.kind;
         self.confirm(
             ("删除这条通知？", None),
-            "删除通知",
+            ui::ConfirmAction::Danger("删除通知"),
             window,
             cx,
             move |client| client.delete_notification(&notice),
@@ -310,7 +310,11 @@ impl MessagesView {
         let empty = Default::default();
         let emotes = self.notice_emotes.as_ref().unwrap_or(&empty);
         let tokens = mention.into_iter().map(|name| format!("@{name}")).collect();
-        crate::comments::inline::Message::new(text, emotes).into_text(tokens, false, self.palette)
+        crate::comments::inline::Message::new(text, emotes, ui::BASE_REM_SIZE).into_text(
+            tokens,
+            false,
+            self.palette,
+        )
     }
 
     fn notice_quote(&self, quote: &str, yours: bool) -> Div {

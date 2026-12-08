@@ -102,7 +102,14 @@ pub struct Season {
     pub seasons: Vec<SeasonChoice>,
     pub sections: Vec<EpisodeSection>,
     pub selected: Option<(usize, usize)>,
+    pub resume: Option<SeasonResume>,
     pub owner: Option<SeasonOwner>,
+}
+
+#[derive(Clone, Copy)]
+pub struct SeasonResume {
+    pub episode: NonZeroU64,
+    pub elapsed: Option<std::time::Duration>,
 }
 
 pub struct SeasonOwner {

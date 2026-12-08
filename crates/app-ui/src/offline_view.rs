@@ -16,7 +16,7 @@ use app_core::{
 };
 use gpui_kit::{
     Anchor, AnyElement, Context, Div, ElementId, Entity, Focusable, FontWeight, ObjectFit,
-    PathPromptOptions, PromptLevel, ScrollHandle, Subscription, Window,
+    PathPromptOptions, ScrollHandle, Subscription, Window,
     assets::IconName,
     base::input::{InputEvent, InputState},
     component::{
@@ -37,7 +37,7 @@ use crate::{
     mine::MineSubpage,
     navigation::{Library, MineTab, Page, Subpage},
     settings_view::DataSettings,
-    ui::{self, Palette, page},
+    ui::{self, ConfirmAction, Palette, page},
 };
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -739,15 +739,15 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &format!("删除 {} 项离线缓存？", keys.len()),
-            Some("下载任务和本地文件将一并删除。"),
-            &["删除", "取消"],
+        let answer = ui::confirm(
+            window,
             cx,
+            format!("删除 {} 项离线缓存？", keys.len()),
+            Some("下载任务和本地文件将一并删除。".into()),
+            ConfirmAction::Danger("删除"),
         );
         cx.spawn(async move |_, cx| {
-            if answer.await.ok() == Some(0) {
+            if answer.recv().await == Ok(true) {
                 let _ = cx.update(|cx| {
                     downloads::global(cx).update(cx, |queue, cx| queue.remove(keys, cx))
                 });

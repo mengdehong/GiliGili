@@ -12,12 +12,13 @@ use app_core::{
     space::account::{Membership, MembershipTier, ProfileSummary},
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Global, Hsla, Pixels,
-    PromptLevel, SharedString, Subscription, Task, Window,
+    Anchor, AnyElement, App, Context, Div, ElementId, Entity, EntityId, FontWeight, Global, Hsla,
+    Pixels, RenderOnce, SharedString, Subscription, Task, Window,
     assets::IconName,
     base::input::InputState,
     component::{
         Disableable, Icon, Sizable, WindowExt,
+        alert::Alert,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         input::Input,
         menu::{DropdownMenu, PopupMenuItem},
@@ -312,29 +313,66 @@ pub(crate) fn login_and_resume<T: 'static>(
     );
 }
 
+#[derive(IntoElement)]
+pub(crate) struct LoginButton {
+    id: &'static str,
+    owner: EntityId,
+    button: Button,
+    login: Box<dyn Fn(&mut Window, &mut App) -> Result<(), String>>,
+}
+
+impl LoginButton {
+    pub(crate) fn secondary(mut self) -> Self {
+        self.button = self.button.secondary();
+        self
+    }
+}
+
+impl RenderOnce for LoginButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let error = window.use_keyed_state((self.id, self.owner), cx, |_, _| None::<String>);
+        let notice = error.read(cx).clone().map(|message| {
+            Alert::error((ElementId::from(self.id), "error"), message)
+                .title("无法读取登录账号")
+                .small()
+                .max_w(px(360.))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .min_w_0()
+            .gap_2()
+            .child(self.button.on_click(move |_, window, cx| {
+                let result = (self.login)(window, cx);
+                error.update(cx, |error, cx| {
+                    *error = result.err();
+                    cx.notify();
+                });
+            }))
+            .children(notice)
+    }
+}
+
 pub(crate) fn login_button<T: 'static>(
     id: &'static str,
     purpose: Purpose,
     cx: &Context<T>,
     resume: impl Fn(&mut T, &mut Window, &mut Context<T>) + Clone + 'static,
-) -> Button {
-    Button::new(id)
-        .primary()
-        .label("重新登录")
-        .on_click(cx.listener(move |_, _, window, cx| {
-            match LoginTarget::selected(&crate::application(cx), purpose) {
-                Ok(target) => login_and_resume(target, window, cx, resume.clone()),
-                Err(error) => {
-                    let _ = window.prompt(
-                        PromptLevel::Warning,
-                        "无法读取登录账号",
-                        Some(&error),
-                        &["关闭"],
-                        cx,
-                    );
-                }
-            }
-        }))
+) -> LoginButton {
+    let view = cx.weak_entity();
+    LoginButton {
+        id,
+        owner: cx.entity_id(),
+        button: Button::new(id).primary().label("重新登录"),
+        login: Box::new(move |window, cx| {
+            let target = LoginTarget::selected(&crate::application(cx), purpose)?;
+            let _ = view.update(cx, |_, cx| {
+                login_and_resume(target, window, cx, resume.clone())
+            });
+            Ok(())
+        }),
+    }
 }
 
 pub(crate) fn open_add_account(window: &mut Window, cx: &mut App) {

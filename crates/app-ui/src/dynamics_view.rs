@@ -369,6 +369,7 @@ pub struct DynamicsView {
     palette: Palette,
     width: f32,
     column_width: Option<f32>,
+    scale: f32,
     prefs: DynamicsPrefs,
     blocked_authors: HashSet<NonZeroU64>,
     comment_prefs: CommentPrefs,
@@ -478,6 +479,7 @@ impl DynamicsView {
             palette: Palette::LIGHT,
             width: 800.,
             column_width: None,
+            scale: 1.,
             prefs: DynamicsPrefs::default(),
             blocked_authors: HashSet::new(),
             comment_prefs: CommentPrefs::default(),
@@ -527,8 +529,10 @@ impl DynamicsView {
         settings: &Settings,
         cx: &mut Context<Self>,
     ) {
+        let scale = settings.scale();
         if self.width == width
             && self.column_width == column_width
+            && self.scale == scale
             && self.palette == palette
             && self.prefs == settings.dynamics
             && self.comment_prefs == settings.comments
@@ -538,6 +542,7 @@ impl DynamicsView {
         }
         self.width = width;
         self.column_width = column_width;
+        self.scale = scale;
         self.palette = palette;
         self.prefs = settings.dynamics.clone();
         self.comment_prefs = settings.comments.clone();

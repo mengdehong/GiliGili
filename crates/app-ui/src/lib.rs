@@ -106,7 +106,7 @@ use playback::SuspendedPlayback;
 use preferences::AppearanceMode;
 pub use preferences::Settings;
 use preferences::media::MediaChange;
-use search_view::{OpenContent, SearchView, SetFiltersOpen};
+use search_view::{OpenContent, SearchSeasonFollowChanged, SearchView, SetFiltersOpen};
 use settings_view::{OpenSettings, Section as SettingsSection};
 use space_view::{SpaceEvent, SpaceView};
 use ui::Palette;
@@ -430,6 +430,7 @@ struct MainView {
     background_playback: Option<BackgroundPlayback>,
     last_home_tab: HomeTab,
     home_feeds: HomeFeeds,
+    pgc_library: pgc_browse::PgcLibrary,
     browse_resize: content::BrowseResize,
     messages: Entity<MessagesView>,
     message_settings: Entity<settings_view::MessageSettings>,
@@ -457,6 +458,7 @@ struct MainView {
     appearance_observer: (AnyWindowHandle, Subscription),
     window_events: Option<[Subscription; 5]>,
     _shared_settings: Subscription,
+    _search_season_follow_changes: Subscription,
     _incognito: Subscription,
     _app_update: Subscription,
     _sponsor: Subscription,
@@ -670,6 +672,7 @@ impl MainView {
             background_playback: None,
             last_home_tab: startup.home_tab,
             home_feeds: startup.home_feeds,
+            pgc_library: pgc_browse::PgcLibrary::default(),
             browse_resize: content::BrowseResize::default(),
             messages,
             message_settings,
@@ -697,6 +700,8 @@ impl MainView {
             appearance_observer: Self::observe_appearance(window, cx),
             window_events: None,
             _shared_settings: shared_settings,
+            _search_season_follow_changes: cx
+                .observe_global::<SearchSeasonFollowChanged>(Self::refresh_pgc_follows),
             _incognito: cx.observe_global::<Incognito>(|_, cx| cx.notify()),
             _app_update: cx.observe_global::<settings_view::AppUpdate>(|_, cx| cx.notify()),
             _sponsor: cx.observe(&sponsor::connection(cx), |_, _, cx| cx.notify()),
@@ -1454,6 +1459,7 @@ impl MainView {
         &mut self,
         season: Season,
         start: Option<Duration>,
+        open: navigation::links::SeasonOpen,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1465,7 +1471,7 @@ impl MainView {
         };
         self.leave_current_for_playback(window, cx);
         let detail = cx.new(|cx| {
-            let mut detail = DetailView::season(playback, start, self.timer.clone(), window, cx);
+            let mut detail = DetailView::season(playback, start, open, self.timer.clone(), window, cx);
             detail.set_danmaku_preferences(self.settings.danmaku.clone(), None, cx);
             detail
         });
@@ -1661,7 +1667,7 @@ impl MainView {
         );
         let season_event = cx.subscribe_in(&detail, window, |view, detail, event: &SeasonEvent, window, cx| {
             if matches!(event, SeasonEvent::FollowChanged) {
-                view.refresh_pgc_account(cx);
+                view.refresh_pgc_follows(cx);
             }
             if !matches!(view.history.current(), Route::Detail { view: current, .. } if current == detail) {
                 return;
@@ -2282,13 +2288,14 @@ impl Render for MainView {
         ui::begin_image_cache_frame(window, self.history.current_visit_id(), cx);
         let feed_cover_frame = match self.history.current() {
             Route::List(Page::Home(_), _) => ui::FeedCoverFrame::Home,
+            Route::List(Page::Section(Destination::Search), _) => ui::FeedCoverFrame::Search,
             Route::Detail { .. } | Route::Live { .. }
                 if matches!(
                     self.history.route_at_offset(-1).and_then(Route::list_page),
-                    Some(Page::Home(_))
+                    Some(Page::Home(_) | Page::Section(Destination::Search))
                 ) =>
             {
-                ui::FeedCoverFrame::AdjacentToHome
+                ui::FeedCoverFrame::AdjacentPlayback
             }
             _ => ui::FeedCoverFrame::Other,
         };
@@ -2333,7 +2340,7 @@ impl Render for MainView {
                 cx,
             );
         }
-        window.set_rem_size(px(14. * self.settings.scale()));
+        window.set_rem_size(ui::BASE_REM_SIZE * scale);
         if self.appearance_observer.0 != window.window_handle() {
             self.appearance_observer = Self::observe_appearance(window, cx);
             cx.defer_in(window, |view, window, cx| view.apply_theme(window, cx));

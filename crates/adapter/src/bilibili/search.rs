@@ -5,13 +5,15 @@ use std::{
 
 use app_core::{
     article::ArticleSource,
+    bili_image_host, original_image_url,
+    pgc_browse::BrowseKind,
     search::{
         ArticleRegion, Category, ContentSort, Filters, PublishedRange, Search, SearchDefault,
-        SearchDefaultAction, SearchItem, SearchPage, SearchVideo, UserKind, UserSort,
-        VideoDuration, VideoRegion,
+        SearchDefaultAction, SearchItem, SearchKind, SearchLive, SearchPage, SearchSeason,
+        SearchUser, SearchVideo, UserKind, UserSort, VideoDuration, VideoRegion,
     },
 };
-use chrono::DateTime;
+use chrono::{DateTime, Datelike, FixedOffset, NaiveDate};
 
 use serde::{
     Deserialize,
@@ -447,6 +449,7 @@ enum Group {
         alias = "media_bangumi",
         alias = "media_ft",
         alias = "live_room",
+        alias = "live",
         alias = "bili_user",
         alias = "article"
     )]
@@ -469,14 +472,10 @@ enum Entry {
         pic: Option<String>,
         mid: Option<u64>,
     },
-    #[serde(rename = "media_bangumi", alias = "media_ft")]
-    Season {
-        season_id: Option<u64>,
-        title: Option<String>,
-        season_type_name: Option<String>,
-        index_show: Option<String>,
-        cover: Option<String>,
-    },
+    #[serde(rename = "media_bangumi")]
+    Anime(SeasonEntry),
+    #[serde(rename = "media_ft")]
+    Film(SeasonEntry),
     #[serde(rename = "live_room")]
     Live {
         roomid: Option<u64>,
@@ -484,8 +483,11 @@ enum Entry {
         uname: Option<String>,
         cate_name: Option<String>,
         cover: Option<String>,
+        user_cover: Option<String>,
         pic: Option<String>,
         uid: Option<u64>,
+        live_status: Option<i32>,
+        online: Option<u64>,
     },
     #[serde(rename = "bili_user")]
     User {
@@ -493,7 +495,8 @@ enum Entry {
         uname: Option<String>,
         upic: Option<String>,
         fans: Option<u64>,
-        level: Option<u32>,
+        videos: Option<u64>,
+        usign: Option<String>,
     },
     #[serde(rename = "article")]
     Article {
@@ -508,9 +511,78 @@ enum Entry {
     Ignored,
 }
 
+#[derive(Deserialize)]
+struct SeasonEntry {
+    season_id: Option<u64>,
+    title: Option<String>,
+    season_type_name: Option<String>,
+    index_show: Option<String>,
+    desc: Option<String>,
+    media_score: Option<MediaScore>,
+    pubtime: Option<i64>,
+    fix_pubtime_str: Option<String>,
+    cover: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MediaScore {
+    score: Option<f64>,
+}
+
+impl SeasonEntry {
+    fn into_item(self, category: BrowseKind) -> Option<SearchItem> {
+        let season_id = NonZeroU64::new(self.season_id?)?;
+        let episodes = self.index_show.as_deref().and_then(nonempty);
+        let year = self.year().filter(|_| {
+            episodes
+                .as_deref()
+                .and_then(|label| label.get(..10))
+                .and_then(|date| NaiveDate::parse_from_str(date, "%Y-%m-%d").ok())
+                .is_none()
+        });
+        Some(SearchItem {
+            target: LinkTarget::parse(&format!(
+                "https://www.bilibili.com/bangumi/play/ss{season_id}"
+            ))?,
+            title: nonempty(self.title.as_deref()?)?,
+            kind: SearchKind::Season(SearchSeason {
+                category,
+                kind: self.season_type_name.as_deref().and_then(nonempty),
+                episodes,
+                synopsis: self.desc.as_deref().and_then(nonempty),
+                score: self
+                    .media_score
+                    .as_ref()
+                    .and_then(|rating| rating.score)
+                    .filter(|&score| score > 0. && score <= 10.),
+                year,
+            }),
+            cover: self.cover.as_deref().and_then(search_original_image),
+            uid: None,
+        })
+    }
+
+    fn year(&self) -> Option<i32> {
+        self.fix_pubtime_str
+            .as_deref()
+            .and_then(|date| date.trim().get(..4))
+            .and_then(|year| year.parse::<i32>().ok())
+            .filter(|year| (1000..=9999).contains(year))
+            .or_else(|| {
+                let time = self.pubtime.filter(|&time| time > 0)?;
+                let china = FixedOffset::east_opt(8 * 3600)?;
+                Some(
+                    DateTime::from_timestamp(time, 0)?
+                        .with_timezone(&china)
+                        .year(),
+                )
+            })
+    }
+}
+
 impl Entry {
     fn into_item(self) -> Option<SearchItem> {
-        let (target, title, subtitle, cover, uid) = match self {
+        let (target, title, kind, cover, uid) = match self {
             Self::Video {
                 bvid,
                 title,
@@ -520,62 +592,57 @@ impl Entry {
                 pubdate,
                 pic,
                 mid,
-            } => {
-                return Some(SearchItem {
-                    target: LinkTarget::Video(VideoLink {
-                        id: VideoId::Bv(Bvid::parse(bvid.as_deref()?)?),
-                        part: None,
-                        start: None,
-                    }),
-                    title: nonempty(title.as_deref()?)?,
-                    subtitle: String::new(),
-                    video: Some(SearchVideo {
-                        author: author.as_deref().and_then(nonempty),
-                        duration: duration.as_deref().and_then(search_duration),
-                        views: play,
-                        published: pubdate
-                            .filter(|&timestamp| timestamp > 0)
-                            .and_then(|timestamp| DateTime::from_timestamp(timestamp, 0)),
-                    }),
-                    cover: pic.as_deref().and_then(search_cover),
-                    uid: mid.and_then(NonZeroU64::new),
-                });
-            }
-            Self::Season {
-                season_id,
-                title,
-                season_type_name,
-                index_show,
-                cover,
             } => (
-                LinkTarget::parse(&format!(
-                    "https://www.bilibili.com/bangumi/play/ss{}",
-                    NonZeroU64::new(season_id?)?
-                ))?,
+                LinkTarget::Video(VideoLink {
+                    id: VideoId::Bv(Bvid::parse(bvid.as_deref()?)?),
+                    part: None,
+                    start: None,
+                }),
                 title,
-                [season_type_name, index_show],
-                cover.as_deref().and_then(search_cover),
-                None,
+                SearchKind::Video(SearchVideo {
+                    author: author.as_deref().and_then(nonempty),
+                    duration: duration.as_deref().and_then(search_duration),
+                    views: play,
+                    published: pubdate
+                        .filter(|&timestamp| timestamp > 0)
+                        .and_then(|timestamp| DateTime::from_timestamp(timestamp, 0)),
+                }),
+                pic.as_deref().and_then(search_cover),
+                mid.and_then(NonZeroU64::new),
             ),
+            Self::Anime(season) => return season.into_item(BrowseKind::Anime),
+            Self::Film(season) => return season.into_item(BrowseKind::Film),
             Self::Live {
                 roomid,
                 title,
                 uname,
                 cate_name,
                 cover,
+                user_cover,
                 pic,
                 uid,
+                live_status,
+                online,
             } => (
                 LinkTarget::parse(&format!(
                     "https://live.bilibili.com/{}",
                     NonZeroU64::new(roomid?)?
                 ))?,
                 title,
-                [uname, cate_name],
-                cover
-                    .as_deref()
-                    .and_then(search_cover)
-                    .or_else(|| pic.as_deref().and_then(search_cover)),
+                SearchKind::Live(SearchLive {
+                    is_live: match live_status {
+                        Some(1) => Some(true),
+                        Some(0 | 2) => Some(false),
+                        _ => None,
+                    },
+                    viewers: online,
+                    author: uname.as_deref().and_then(nonempty),
+                    category: cate_name.as_deref().and_then(nonempty),
+                }),
+                [cover, user_cover, pic]
+                    .iter()
+                    .flatten()
+                    .find_map(|url| search_cover(url)),
                 uid.and_then(NonZeroU64::new),
             ),
             Self::User {
@@ -583,17 +650,19 @@ impl Entry {
                 uname,
                 upic,
                 fans,
-                level,
+                videos,
+                usign,
             } => {
                 let uid = NonZeroU64::new(mid?)?;
                 (
                     LinkTarget::Page(LinkTarget::user_home(uid)),
                     uname,
-                    [
-                        fans.map(|fans| format!("{fans} 粉丝")),
-                        level.map(|level| format!("Lv{level}")),
-                    ],
-                    upic.as_deref().and_then(search_cover),
+                    SearchKind::User(SearchUser {
+                        followers: fans,
+                        videos,
+                        bio: usign.as_deref().and_then(nonempty),
+                    }),
+                    upic.as_deref().and_then(search_original_image),
                     Some(uid),
                 )
             }
@@ -607,7 +676,14 @@ impl Entry {
             } => (
                 LinkTarget::Page(ArticleSource::Read(NonZeroU64::new(id?)?).url()),
                 title,
-                [author, category_name],
+                SearchKind::Article {
+                    subtitle: [author, category_name]
+                        .iter()
+                        .flatten()
+                        .filter_map(|text| nonempty(text))
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                },
                 image_urls
                     .into_iter()
                     .flatten()
@@ -618,14 +694,8 @@ impl Entry {
         };
         Some(SearchItem {
             target,
-            video: None,
             title: nonempty(title.as_deref()?)?,
-            subtitle: subtitle
-                .iter()
-                .flatten()
-                .filter_map(|text| nonempty(text))
-                .collect::<Vec<_>>()
-                .join(" · "),
+            kind,
             cover,
             uid,
         })
@@ -661,10 +731,15 @@ fn search_duration(value: &str) -> Option<Duration> {
 }
 
 fn search_cover(url: &str) -> Option<String> {
-    let url = cover_url(url)?;
-    let host = url.host_str()?;
-    (url.port().is_none() && (host == "hdslb.com" || host.ends_with(".hdslb.com")))
-        .then(|| url.into())
+    checked_search_image(cover_url(url)?)
+}
+
+fn search_original_image(url: &str) -> Option<String> {
+    checked_search_image(original_image_url(url)?)
+}
+
+fn checked_search_image(url: Url) -> Option<String> {
+    (url.port().is_none() && bili_image_host(&url)).then(|| url.into())
 }
 
 #[derive(Default, Deserialize)]
@@ -793,12 +868,136 @@ mod tests {
         )
         .unwrap();
         let item = entry.into_item().unwrap();
-        let video = item.video.unwrap();
+        let video = item.video().unwrap();
         assert_eq!(item.title, "杜比");
         assert_eq!(video.author.as_deref(), Some("影迷"));
         assert_eq!(video.duration, Some(Duration::from_secs(2884)));
         assert_eq!(video.views, Some(84000));
         assert_eq!(video.published.unwrap().timestamp(), 1754006400);
+    }
+
+    #[test]
+    fn grouped_results_keep_each_category_and_its_metadata() {
+        let input = r#"{
+            "code": 0,
+            "data": {
+                "numPages": 3,
+                "result": [
+                    {"result_type":"bili_user","data":[
+                        {"type":"bili_user","mid":42,"uname":"<em>作者</em>","upic":"//i0.hdslb.com/avatar.jpg@640w_360h_1c.webp","fans":12,"videos":0,"usign":" 动画 &amp; 游戏 "}
+                    ]},
+                    {"result_type":"media_bangumi","data":[
+                        {"type":"media_bangumi","season_id":43,"title":"番剧","cover":"//i0.hdslb.com/poster.jpg","season_type_name":"番剧","index_show":"全 13 话","media_score":{"score":9.8},"pubtime":1578240000}
+                    ]},
+                    {"result_type":"live","data":[
+                        {"type":"live_room","roomid":44,"title":"直播","user_cover":"//i0.hdslb.com/room.jpg","uid":42,"live_status":1,"online":123,"uname":"作者","cate_name":"动画"}
+                    ]},
+                    {"result_type":"unsupported","data":[{"type":"not_supported"}]}
+                ]
+            }
+        }"#;
+        let page = decode::<Results>(serde_json::from_str(input).unwrap())
+            .unwrap()
+            .unwrap()
+            .into_page(2);
+        assert!(page.has_next);
+        let [user, season, live] = page.items.as_slice() else {
+            panic!("expected user, season, and live results");
+        };
+        let SearchKind::User(user_metadata) = &user.kind else {
+            panic!("expected a user result");
+        };
+        assert_eq!(user.title, "作者");
+        assert_eq!(
+            user.cover.as_deref(),
+            Some("https://i0.hdslb.com/avatar.jpg")
+        );
+        assert_eq!(user.uid, NonZeroU64::new(42));
+        assert_eq!(user_metadata.followers, Some(12));
+        assert_eq!(user_metadata.videos, Some(0));
+        assert_eq!(user_metadata.bio.as_deref(), Some("动画 & 游戏"));
+        assert!(user.video().is_none());
+
+        let SearchKind::Season(season_metadata) = &season.kind else {
+            panic!("expected a season result");
+        };
+        assert_eq!(season_metadata.category, BrowseKind::Anime);
+        assert_eq!(season_metadata.kind.as_deref(), Some("番剧"));
+        assert_eq!(season_metadata.episodes.as_deref(), Some("全 13 话"));
+        assert_eq!(season_metadata.score, Some(9.8));
+        assert_eq!(season_metadata.year, Some(2020));
+        assert_eq!(
+            season.cover.as_deref(),
+            Some("https://i0.hdslb.com/poster.jpg")
+        );
+
+        let SearchKind::Live(live_metadata) = &live.kind else {
+            panic!("expected a live result");
+        };
+        assert_eq!(live_metadata.is_live, Some(true));
+        assert_eq!(live_metadata.viewers, Some(123));
+        assert_eq!(live_metadata.author.as_deref(), Some("作者"));
+        assert_eq!(live_metadata.category.as_deref(), Some("动画"));
+        assert_eq!(
+            live.cover.as_deref(),
+            Some("https://i0.hdslb.com/room.jpg@640w_360h_1c.webp")
+        );
+    }
+
+    #[test]
+    fn a_full_release_date_already_supplies_the_display_year() {
+        let film = serde_json::from_str::<Entry>(
+            r#"{"type":"media_ft","season_id":46,"title":"电影","index_show":"2025-04-18上映","fix_pubtime_str":"2025年","desc":" 海边 &amp; 小镇 "}"#,
+        )
+        .unwrap()
+        .into_item()
+        .unwrap();
+        let SearchKind::Season(film) = film.kind else {
+            panic!("expected a film");
+        };
+        assert_eq!(film.episodes.as_deref(), Some("2025-04-18上映"));
+        assert_eq!(film.synopsis.as_deref(), Some("海边 & 小镇"));
+        assert_eq!(film.year, None);
+    }
+
+    #[test]
+    fn ungrouped_results_keep_missing_metadata_and_offline_status_distinct() {
+        let input = r#"{"result":[
+            {"type":"media_ft","season_id":46,"title":"电影","media_score":null,"pubtime":1578240000,"fix_pubtime_str":"1998年"},
+            {"type":"live_room","roomid":47,"title":"休息中","live_status":0,"online":0},
+            {"type":"live_room","roomid":48,"title":"主播"},
+            {"type":"article","id":49,"title":"专栏","author":" 作者 ","category_name":"动画"}
+        ],"next":2}"#;
+        let page = serde_json::from_str::<Results>(input).unwrap().into_page(2);
+        assert!(!page.has_next);
+        let [film, offline, unknown, article] = page.items.as_slice() else {
+            panic!("expected film, two rooms, and article results");
+        };
+        let SearchKind::Season(film) = &film.kind else {
+            panic!("expected a season result");
+        };
+        assert_eq!(film.category, BrowseKind::Film);
+        assert_eq!(film.kind, None);
+        assert_eq!(film.episodes, None);
+        assert_eq!(film.score, None);
+        assert_eq!(film.year, Some(1998));
+
+        let SearchKind::Live(offline) = &offline.kind else {
+            panic!("expected a live result");
+        };
+        assert_eq!(offline.is_live, Some(false));
+        assert_eq!(offline.viewers, Some(0));
+
+        let SearchKind::Live(unknown) = &unknown.kind else {
+            panic!("expected a live result");
+        };
+        assert_eq!(unknown.is_live, None);
+        assert_eq!(unknown.viewers, None);
+
+        let SearchKind::Article { subtitle } = &article.kind else {
+            panic!("expected an article result");
+        };
+        assert_eq!(subtitle, "作者 · 动画");
     }
 
     #[test]

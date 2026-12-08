@@ -1,20 +1,26 @@
-use app_core::pgc_browse::{
-    AirDay, BrowseKind, CardPage, FilmCategory, IndexCategory, IndexField, IndexFilters,
-    IndexGroup, IndexOption, PgcCard, SeasonDirectory,
+use app_core::{
+    list::HistoryPosition,
+    pgc_browse::{
+        AirDay, BrowseKind, CardPage, FilmCategory, FollowPage, FollowPosition, FollowedSeason,
+        IndexCategory, IndexField, IndexFilters, IndexGroup, IndexOption, PgcCard, PgcWatchPage,
+        SeasonDirectory,
+    },
 };
 use std::{
     collections::BTreeMap,
     num::{NonZeroU32, NonZeroU64},
+    time::Duration,
 };
 
 use crate::bilibili::network::ResponseRead;
 
 use super::{
-    API, Api, RequestError, SITE, api_error, http_error,
+    API, Api, Flag, RequestError, SITE, api_error, http_error,
     pgc::{FollowStatus, SeasonLink},
     sized_cover_url,
 };
 
+use chrono::{FixedOffset, NaiveDateTime};
 use serde::Deserialize;
 
 use http::HeaderValue;
@@ -122,17 +128,18 @@ impl SeasonDirectory for Api {
         uid: NonZeroU64,
         cookie: &HeaderValue,
         status: Option<FollowStatus>,
-    ) -> Result<CardPage, RequestError> {
+    ) -> Result<FollowPage, RequestError> {
         const PAGE_SIZE: u64 = 20;
-        let mut query = vec![
+        let query = [
             ("vmid", uid.to_string()),
             ("type", follow_type(kind).to_owned()),
             ("pn", page.to_string()),
             ("ps", PAGE_SIZE.to_string()),
+            (
+                "follow_status",
+                status.map_or(0, super::pgc::follow_code).to_string(),
+            ),
         ];
-        if let Some(status) = status {
-            query.push(("follow_status", super::pgc::follow_code(status).to_string()));
-        }
         let response: FollowResponse = self
             .get_envelope("/x/space/bangumi/follow/list", SITE, query, Some(cookie))?
             .into_data()?;
@@ -143,13 +150,21 @@ impl SeasonDirectory for Api {
                 .map_or(items.len() >= PAGE_SIZE as usize, |total| {
                     page.saturating_mul(PAGE_SIZE) < total
                 });
-        Ok(CardPage {
+        Ok(FollowPage {
             has_next,
-            cards: items
+            items: items
                 .into_iter()
-                .filter_map(FollowItem::into_card)
-                .collect(),
+                .map(|item| item.into_follow(status))
+                .collect::<Result<_, _>>()?,
         })
+    }
+
+    fn pgc_watch_page(
+        &self,
+        after: Option<HistoryPosition>,
+        cookie: &HeaderValue,
+    ) -> Result<PgcWatchPage, RequestError> {
+        self.season_watch_history(after, cookie)
     }
 
     fn pgc_schedule(&self) -> Result<Vec<AirDay>, RequestError> {
@@ -308,8 +323,10 @@ struct IndexItem {
 
 impl IndexItem {
     fn into_card(self) -> Option<PgcCard> {
+        let season = self.season_id.and_then(NonZeroU64::new)?;
         Some(PgcCard {
-            target: SeasonLink::Season(self.season_id.and_then(NonZeroU64::new)?),
+            target: SeasonLink::Season(season),
+            season_id: Some(season),
             title: self.title,
             cover: self
                 .cover
@@ -337,30 +354,108 @@ struct FollowItem {
     new_ep: Option<FollowEpisode>,
     progress: Option<String>,
     renewal_time: Option<String>,
+    follow_status: Option<u8>,
+    is_finish: Option<Flag>,
+    is_new: Option<Flag>,
+    total_count: Option<i64>,
 }
 
 #[derive(Deserialize)]
 struct FollowEpisode {
     index_show: Option<String>,
+    title: Option<String>,
+    pub_time: Option<String>,
 }
 
 impl FollowItem {
-    fn into_card(self) -> Option<PgcCard> {
-        Some(PgcCard {
-            target: SeasonLink::Season(self.season_id.and_then(NonZeroU64::new)?),
-            title: self.title,
-            cover: self
-                .cover
-                .as_deref()
-                .and_then(|cover| sized_cover_url(cover, 300, 400))
-                .map(Into::into),
-            badge: nonempty(self.badge),
-            details: details([
-                self.new_ep.and_then(|episode| episode.index_show),
-                self.progress.or(self.renewal_time),
-            ]),
+    fn into_follow(self, requested: Option<FollowStatus>) -> Result<FollowedSeason, RequestError> {
+        let id = self.season_id.and_then(NonZeroU64::new).ok_or_else(|| {
+            RequestError::InvalidResponse("哔哩哔哩返回了没有作品编号的追番。".into())
+        })?;
+        let status = match self.follow_status {
+            Some(1) => Some(FollowStatus::Plan),
+            Some(2) => Some(FollowStatus::Watching),
+            Some(3) => Some(FollowStatus::Finished),
+            _ => requested,
+        }
+        .ok_or_else(|| RequestError::InvalidResponse("哔哩哔哩返回了未知的追番状态。".into()))?;
+        let episode = self.new_ep.as_ref();
+        let index = episode.and_then(|ep| ep.index_show.as_deref());
+        let complete = index.and_then(|text| episode_number(text.strip_prefix('全')?));
+        let latest = index
+            .and_then(|text| episode_number(text.strip_prefix("更新至第")?))
+            .or_else(|| episode.and_then(|ep| ep.title.as_deref()?.parse().ok()));
+        let updated_at = episode.and_then(|ep| {
+            let time =
+                NaiveDateTime::parse_from_str(ep.pub_time.as_deref()?, "%Y-%m-%d %H:%M:%S").ok()?;
+            let offset = FixedOffset::east_opt(8 * 3600)?;
+            Some(time.and_local_timezone(offset).single()?.to_utc())
+        });
+        Ok(FollowedSeason {
+            id,
+            status,
+            total: complete.or_else(|| NonZeroU32::new(u32::try_from(self.total_count?).ok()?)),
+            latest,
+            ongoing: complete.is_none() && self.is_finish.is_none_or(|flag| !flag.enabled()),
+            unread: self.is_new.is_some_and(Flag::enabled),
+            updated_at,
+            position: self.progress.as_deref().and_then(follow_position),
+            watch: None,
+            card: PgcCard {
+                target: SeasonLink::Season(id),
+                season_id: Some(id),
+                title: self.title,
+                cover: self
+                    .cover
+                    .as_deref()
+                    .and_then(|cover| sized_cover_url(cover, 300, 400))
+                    .map(Into::into),
+                badge: nonempty(self.badge),
+                details: details([
+                    self.new_ep.and_then(|episode| episode.index_show),
+                    nonempty(self.progress).or(self.renewal_time),
+                ]),
+            },
         })
     }
+}
+
+pub(super) fn episode_number(text: &str) -> Option<NonZeroU32> {
+    let end = text.find(['话', '集', '期', '節', '节'])?;
+    text[..end].trim().parse().ok()
+}
+
+fn follow_position(text: &str) -> Option<FollowPosition> {
+    let text = text.trim().strip_prefix("看到第")?;
+    let episode = episode_number(text)?;
+    let elapsed = text
+        .split_once(['话', '集', '期', '節', '节'])
+        .and_then(|(_, time)| {
+            let parts = time.trim().split(':').collect::<Vec<_>>();
+            let (hours, minutes, seconds) = match parts.as_slice() {
+                [minutes, seconds] => (
+                    0,
+                    minutes.parse::<u64>().ok()?,
+                    seconds.parse::<u64>().ok()?,
+                ),
+                [hours, minutes, seconds] => (
+                    hours.parse::<u64>().ok()?,
+                    minutes.parse::<u64>().ok()?,
+                    seconds.parse::<u64>().ok()?,
+                ),
+                _ => return None,
+            };
+            if seconds >= 60 || (parts.len() == 3 && minutes >= 60) {
+                return None;
+            }
+            Some(Duration::from_secs(
+                hours
+                    .checked_mul(3600)?
+                    .checked_add(minutes.checked_mul(60)?)?
+                    .checked_add(seconds)?,
+            ))
+        });
+    Some(FollowPosition { episode, elapsed })
 }
 
 #[derive(Clone, Copy)]
@@ -409,16 +504,18 @@ struct AirEpisode {
 
 impl AirEpisode {
     fn into_card(self) -> Option<PgcCard> {
+        let season_id = self.season_id.and_then(NonZeroU64::new);
         let episode = self
             .episode_id
             .and_then(NonZeroU64::new)
             .filter(|_| self.published != Some(0));
         let target = match episode {
             Some(episode) => SeasonLink::Episode(episode),
-            None => SeasonLink::Season(self.season_id.and_then(NonZeroU64::new)?),
+            None => SeasonLink::Season(season_id?),
         };
         Some(PgcCard {
             target,
+            season_id,
             title: self.title,
             cover: self
                 .cover
@@ -448,6 +545,50 @@ fn nonempty(value: Option<String>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scheduled_episode_keeps_its_season_for_follow_badges() {
+        let episode: AirEpisode = serde_json::from_value(serde_json::json!({
+            "season_id": 23, "episode_id": 42, "title": "追番测试", "published": 1,
+        }))
+        .unwrap();
+        let card = episode.into_card().unwrap();
+        assert_eq!(card.season_id, NonZeroU64::new(23));
+        assert_eq!(
+            card.target,
+            SeasonLink::Episode(NonZeroU64::new(42).unwrap())
+        );
+    }
+
+    #[test]
+    fn followed_season_distinguishes_unwatched_updates_from_caught_up_and_ended_seasons() {
+        for (finished, latest, expected) in [
+            (false, "更新至第8话", true),
+            (false, "更新至第7话", false),
+            (true, "全12话", false),
+        ] {
+            let wire: FollowItem = serde_json::from_value(serde_json::json!({
+                "season_id": 42,
+                "title": "追番测试",
+                "follow_status": 2,
+                "total_count": 12,
+                "is_finish": finished,
+                "is_new": 1,
+                "new_ep": {"index_show": latest, "pub_time": "2026-12-08 09:00:00"},
+                "progress": "看到第07话 07:51"
+            }))
+            .unwrap();
+            let item = wire.into_follow(None).unwrap();
+            assert_eq!(item.status, FollowStatus::Watching);
+            assert_eq!(item.total.unwrap().get(), 12);
+            assert_eq!(item.position().unwrap().episode.get(), 7);
+            assert_eq!(
+                item.position().unwrap().elapsed,
+                Some(Duration::from_secs(471))
+            );
+            assert_eq!(item.has_update(), expected);
+        }
+    }
 
     #[test]
     fn directory_filters_keep_dynamic_fields_and_reset_without_changing_sort() {
