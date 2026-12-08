@@ -270,7 +270,9 @@ pub(crate) unsafe fn platform_input_from_native(
                 let precise = native_event.hasPreciseScrollingDeltas();
                 let contact = native_event.phase();
                 let momentum = native_event.momentumPhase();
-                let source = if precise && NSEvent::isSwipeTrackingFromScrollEventsEnabled() {
+                let source = if !precise && momentum.is_empty() {
+                    ScrollSource::Wheel
+                } else if precise && NSEvent::isSwipeTrackingFromScrollEventsEnabled() {
                     if !momentum.is_empty() {
                         ScrollSource::TrackpadMomentum
                     } else if contact.intersects(

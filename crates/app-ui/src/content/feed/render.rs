@@ -513,16 +513,19 @@ impl MainView {
                             let mut covers = state.cover_reveal.borrow_mut();
                             let mut reveal = covers.frame(Instant::now(), !cx.reduce_motion());
                             let elements = rows.render_rows(|positions, height, row| {
+                                let row_index = positions.start / columns;
                                 let indices = &indices[positions];
-                                let ordered = indices.iter().any(|&index| reveal.tracks(index));
+                                let ordered = rows.cover_visible(row_index, card.cover_height)
+                                    && indices.iter().any(|&index| reveal.tracks(index));
                                 let images = ordered.then(|| {
+                                    let cover_size =
+                                        gpui_kit::size(px(card.width), card.cover_height);
                                     indices
                                         .iter()
                                         .map(|&index| {
-                                            state.cards[index]
-                                                .cover
-                                                .as_deref()
-                                                .map(|url| ui::load_feed_cover(url, window, cx))
+                                            state.cards[index].cover.as_deref().map(|url| {
+                                                ui::load_feed_cover(url, cover_size, window, cx)
+                                            })
                                         })
                                         .collect::<Vec<_>>()
                                 });

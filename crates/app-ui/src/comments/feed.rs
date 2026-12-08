@@ -229,10 +229,8 @@ impl Element for ViewportRow {
                             .take_if(|(anchor, _)| *anchor == id)
                             .is_some()
                     {
-                        let scroll = &view.scroll.active().handle;
-                        let mut offset = scroll.offset();
-                        offset.y += px(top) - (current_top - scroll.bounds().top());
-                        scroll.set_offset(offset);
+                        let scroll = &view.scroll.active().target;
+                        scroll.shift(px(top) - (current_top - scroll.bounds().top()));
                         window.refresh();
                         cx.notify();
                     }

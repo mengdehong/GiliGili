@@ -2792,7 +2792,17 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                         _ => frame.continuous.map(ScrollDelta::Pixels),
                     };
                     if let Some(delta) = delta {
-                        events.push((delta, TouchPhase::Moved, ScrollSource::Pointer));
+                        let source = if !delta.precise()
+                            && matches!(
+                                frame.source,
+                                None | Some(AxisSource::Wheel | AxisSource::WheelTilt)
+                            )
+                        {
+                            ScrollSource::Wheel
+                        } else {
+                            ScrollSource::Pointer
+                        };
+                        events.push((delta, TouchPhase::Moved, source));
                     }
                 }
 

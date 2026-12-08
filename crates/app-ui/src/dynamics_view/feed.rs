@@ -8,11 +8,11 @@ use app_core::{
     RequestError,
     dynamics::{DynamicId, FeedItem, FeedPage, Person, Source},
 };
-use gpui_kit::{Context, Entity, ScrollHandle, Task, px};
+use gpui_kit::{Context, Entity, Task};
 
 use crate::ui::feedback::Feedback;
 
-use super::{Body, DynamicsView, FeedTab, Listing, PageError, Pages};
+use super::{Body, DynamicsView, FeedRow, FeedTab, Listing, PageError, Pages};
 
 const FRESH_FOR: Duration = Duration::from_mins(3);
 const RETAINED_FEEDS: usize = 5;
@@ -91,12 +91,12 @@ impl Feed {
 pub(super) struct FeedEntry {
     pub(super) listing: Listing,
     pub(super) person: Option<Person>,
-    pub(super) scroll: ScrollHandle,
     pub(super) refresh_error: Option<RequestError>,
     pub(super) refreshed_unchanged: Option<Entity<Feedback>>,
     fetched_at: Option<Instant>,
     checked_at: Option<Instant>,
     baseline: Option<String>,
+    newest: Option<DynamicId>,
     pending: Option<PendingPage>,
     head: Option<HeadRequest>,
 }
@@ -123,12 +123,12 @@ impl FeedEntry {
         Self {
             listing: Listing::new(source),
             person,
-            scroll: ScrollHandle::new(),
             refresh_error: None,
             refreshed_unchanged: None,
             fetched_at: None,
             checked_at: None,
             baseline: None,
+            newest: None,
             pending: None,
             head: None,
         }
@@ -159,34 +159,26 @@ impl FeedEntry {
 
     fn replace(&mut self, page: FeedPage, fetched_at: Instant, reset_scroll: bool) {
         self.baseline.clone_from(&page.update_baseline);
+        self.newest = newest_post(&page.items);
         self.listing.posts.error = None;
         self.listing.receive(Ok(page), None);
         self.pending = None;
         self.refresh_error = None;
         self.fetched_at = Some(fetched_at);
         if reset_scroll {
-            self.scroll.set_offset(Default::default());
+            self.listing.viewport.reset();
         }
     }
 
     fn has_new_items(&self, items: &[FeedItem]) -> bool {
-        use std::collections::HashSet;
-
-        #[derive(PartialEq, Eq, Hash)]
-        enum Identity<'a> {
-            Post(DynamicId),
-            Folded(&'a str),
-        }
-
-        fn identity(item: &FeedItem) -> Identity<'_> {
-            match item {
-                FeedItem::Post(post) => Identity::Post(post.id),
-                FeedItem::Folded(id) => Identity::Folded(id),
-            }
-        }
-
-        let existing: HashSet<_> = self.listing.posts.rows.iter().map(identity).collect();
-        items.iter().any(|item| !existing.contains(&identity(item)))
+        let rows = &self.listing.posts.rows;
+        items.iter().any(|item| match item {
+            FeedItem::Post(post) => !rows.contains(post.id),
+            FeedItem::Folded(label) => !rows
+                .items
+                .iter()
+                .any(|row| matches!(row, FeedRow::Folded(existing) if existing == label)),
+        })
     }
 
     fn load_failed(&mut self, error: RequestError) {
@@ -201,7 +193,7 @@ impl FeedEntry {
     }
 
     fn stage(&mut self, page: Option<FeedPage>, fetched_at: Instant) {
-        let newest = newest_post(&self.listing.posts.rows);
+        let newest = self.newest;
         self.pending = page
             .filter(|page| {
                 newest_post(&page.items)
@@ -262,8 +254,20 @@ impl DynamicsView {
             return;
         }
         let Body::Feed(feed) = &self.body else { return };
-        if feed.active.scroll.offset().y < px(0.) {
-            feed.active.scroll.set_offset(Default::default());
+        if feed
+            .active
+            .listing
+            .viewport
+            .state
+            .scroll_px_offset_for_scrollbar()
+            .y
+            < gpui_kit::Pixels::ZERO
+        {
+            feed.active
+                .listing
+                .viewport
+                .state
+                .scroll_to(Default::default());
             cx.notify();
         } else {
             self.refresh_feed(cx);
@@ -439,39 +443,53 @@ impl DynamicsView {
 
 #[cfg(test)]
 mod tests {
-    use app_core::dynamics::Post;
-    use gpui_kit::point;
+    use std::{rc::Rc, sync::Arc};
 
+    use app_core::{
+        comments::Picture,
+        dynamics::{Post, Segment},
+    };
+    use gpui_kit::{ListOffset, px};
+
+    use super::super::{FeedRows, PREPARED_POST_LIMIT};
     use super::*;
+
+    fn post(id: u64) -> Post {
+        Post {
+            id: DynamicId(NonZeroU64::new(id).unwrap()),
+            author: None,
+            published: String::new(),
+            published_action: None,
+            title: String::new(),
+            body: Vec::new(),
+            caption: None,
+            commercial: false,
+            pictures: Vec::new(),
+            topic: None,
+            original: None,
+            media: None,
+            stats: Default::default(),
+            pinned: false,
+            private: false,
+            vote: None,
+            vote_title: None,
+            reservation: None,
+            comment_subject: None,
+            folded: None,
+            folded_ids: Vec::new(),
+            full_text_in_opus: false,
+            comments_closed: false,
+            comments_selected: false,
+        }
+    }
+
+    fn item(post: Post) -> FeedItem {
+        FeedItem::Post(Box::new(post))
+    }
 
     fn page(id: u64, cursor: &str) -> FeedPage {
         FeedPage {
-            items: vec![FeedItem::Post(Box::new(Post {
-                id: DynamicId(NonZeroU64::new(id).unwrap()),
-                author: None,
-                published: String::new(),
-                published_action: None,
-                title: String::new(),
-                body: Vec::new(),
-                caption: None,
-                commercial: false,
-                pictures: Vec::new(),
-                topic: None,
-                original: None,
-                media: None,
-                stats: Default::default(),
-                pinned: false,
-                private: false,
-                vote: None,
-                vote_title: None,
-                reservation: None,
-                comment_subject: None,
-                folded: None,
-                folded_ids: Vec::new(),
-                full_text_in_opus: false,
-                comments_closed: false,
-                comments_selected: false,
-            }))],
+            items: vec![item(post(id))],
             next: Some(cursor.into()),
             sorts: Vec::new(),
             default_sort: None,
@@ -508,20 +526,26 @@ mod tests {
         let mut entry = FeedEntry::new(Source::All, None);
         let now = Instant::now();
         entry.replace(page(10, "old"), now, false);
-        let offset = point(px(0.), px(-480.));
-        entry.scroll.set_offset(offset);
+        let offset = ListOffset {
+            item_ix: 1,
+            offset_in_item: px(480.),
+        };
+        entry.listing.viewport.state.scroll_to(offset);
         entry.stage(Some(page(9, "older")), now);
         assert!(!entry.has_new_page());
 
         entry.stage(Some(page(20, "new")), now);
         assert!(entry.has_new_page());
         assert_eq!(entry.listing.posts.next.as_deref(), Some("old"));
-        assert_eq!(entry.scroll.offset(), offset);
+        assert_eq!(entry.listing.viewport.state.logical_scroll_top(), offset);
 
         assert!(entry.apply_pending());
         assert_eq!(entry.listing.posts.next.as_deref(), Some("new"));
         assert_eq!(entry.baseline.as_deref(), Some("20"));
-        assert_eq!(entry.scroll.offset(), Default::default());
+        assert_eq!(
+            entry.listing.viewport.state.logical_scroll_top(),
+            Default::default()
+        );
         assert!(!entry.has_new_page());
     }
 
@@ -530,17 +554,23 @@ mod tests {
         let mut entry = FeedEntry::new(Source::Video, None);
         let now = Instant::now();
         entry.replace(page(10, "old"), now, false);
-        let offset = point(px(0.), px(-240.));
-        entry.scroll.set_offset(offset);
+        let offset = ListOffset {
+            item_ix: 1,
+            offset_in_item: px(240.),
+        };
+        entry.listing.viewport.state.scroll_to(offset);
         entry.load_failed(RequestError::Retryable("offline".into()));
 
         assert!(entry.refresh_error.as_ref().unwrap().can_retry());
         assert_eq!(entry.listing.posts.next.as_deref(), Some("old"));
-        assert_eq!(entry.scroll.offset(), offset);
+        assert_eq!(entry.listing.viewport.state.logical_scroll_top(), offset);
         entry.replace(page(20, "new"), now, true);
         assert!(entry.refresh_error.is_none());
         assert_eq!(entry.listing.posts.next.as_deref(), Some("new"));
-        assert_eq!(entry.scroll.offset(), Default::default());
+        assert_eq!(
+            entry.listing.viewport.state.logical_scroll_top(),
+            Default::default()
+        );
     }
 
     #[test]
@@ -548,8 +578,11 @@ mod tests {
         let mut feed = Feed::new(FeedTab::All, Some(NonZeroU64::MIN));
         let now = Instant::now();
         feed.active.replace(page(10, "all"), now, false);
-        let offset = point(px(0.), px(-260.));
-        feed.active.scroll.set_offset(offset);
+        let offset = ListOffset {
+            item_ix: 1,
+            offset_in_item: px(260.),
+        };
+        feed.active.listing.viewport.state.scroll_to(offset);
         for id in 2..=10 {
             feed.select(Source::Followed(NonZeroU64::new(id).unwrap()), None);
             feed.active.replace(page(id, "followed"), now, false);
@@ -560,7 +593,10 @@ mod tests {
         );
         assert!(feed.select(Source::All, None));
         assert_eq!(feed.active.listing.posts.next.as_deref(), Some("all"));
-        assert_eq!(feed.active.scroll.offset(), offset);
+        assert_eq!(
+            feed.active.listing.viewport.state.logical_scroll_top(),
+            offset
+        );
         assert!(feed.select(Source::Followed(NonZeroU64::new(10).unwrap()), None));
         assert_eq!(feed.active.listing.posts.next.as_deref(), Some("followed"));
     }
@@ -581,11 +617,338 @@ mod tests {
         feed.set_owner(NonZeroU64::new(2));
         assert_eq!(feed.active.listing.source, Source::All);
         assert_eq!(feed.active.on_entry(now), OnEntry::Load);
-        assert!(feed.active.listing.posts.rows.is_empty());
+        assert_eq!(feed.active.listing.posts.rows.len(), 0);
         assert!(!feed.active.has_new_page());
         assert!(feed.entry_mut(Source::Video).is_none());
         feed.active.replace(page(20, "new account"), now, false);
         feed.set_owner(None);
-        assert!(feed.active.listing.posts.rows.is_empty());
+        assert_eq!(feed.active.listing.posts.rows.len(), 0);
+    }
+
+    #[test]
+    fn appending_history_does_not_turn_an_unchanged_head_into_new_items() {
+        let mut entry = FeedEntry::new(Source::All, None);
+        let now = Instant::now();
+        entry.replace(page(30, "head"), now, false);
+        entry.listing.receive(Ok(page(10, "older")), Some("head"));
+        entry.stage(Some(page(30, "same")), now);
+        assert!(!entry.has_new_page());
+        entry.stage(Some(page(31, "new")), now);
+        assert!(entry.has_new_page());
+    }
+
+    #[test]
+    fn a_short_filtered_feed_can_keep_paginating_and_show_older_posts_after_refiltering() {
+        let mut listing = Listing::new(Source::All);
+        let late = post(605).id;
+        let visible = |post: &Post| post.id.0 == NonZeroU64::MIN || post.id == late;
+        listing.receive(Ok(page(1, "next")), None);
+        listing.sync(visible);
+
+        let mut older = page(2, "more");
+        older.items.extend((3..=640).map(|id| item(post(id))));
+        listing.receive(Ok(older), Some("next"));
+        assert_eq!(listing.posts.next.as_deref(), Some("more"));
+        listing.sync(visible);
+
+        listing.receive(Ok(page(2, "again")), Some("more"));
+        listing.sync(|_| panic!("duplicate pages add no new posts to project"));
+        assert_eq!(listing.viewport.len(), 2);
+        assert!(matches!(
+            listing.viewport.position(2).and_then(|pos| listing.posts.rows.get(pos)),
+            Some(FeedRow::Post(post)) if post.id == late
+        ));
+
+        listing.viewport.invalidate();
+        listing.sync(|_| true);
+        assert_eq!(listing.viewport.len(), 640);
+        assert!(matches!(
+            listing.viewport.position(2).and_then(|pos| listing.posts.rows.get(pos)),
+            Some(FeedRow::Post(post)) if post.id.0.get() == 2
+        ));
+    }
+
+    #[test]
+    fn pages_keep_first_posts_and_every_folded_row_in_input_order() {
+        let mut listing = Listing::new(Source::All);
+        let mut head = page(10, "older");
+        head.items.push(FeedItem::Folded("folded".into()));
+        listing.receive(Ok(head), None);
+        listing.sync(|_| true);
+
+        let mut duplicate = post(10);
+        duplicate.title = "duplicate from another page".into();
+        let mut same_page = post(11);
+        same_page.title = "duplicate from this page".into();
+        let mut tail = page(10, "more");
+        tail.items = vec![
+            item(duplicate),
+            FeedItem::Folded("folded".into()),
+            item(post(11)),
+            item(same_page),
+            FeedItem::Folded("folded".into()),
+            item(post(12)),
+        ];
+        listing.receive(Ok(tail), Some("older"));
+        let filtered = std::cell::Cell::new(0);
+        listing.sync(|_| {
+            filtered.set(filtered.get() + 1);
+            true
+        });
+        assert_eq!(filtered.get(), 2);
+        assert_eq!(listing.viewport.len(), 6);
+        let order: Vec<_> = (1..=listing.viewport.len())
+            .map(|index| {
+                let raw = listing.viewport.position(index).unwrap();
+                match listing.posts.rows.get(raw).unwrap() {
+                    FeedRow::Post(post) => {
+                        assert!(post.title.is_empty());
+                        Some(post.id.0.get())
+                    }
+                    FeedRow::Folded(label) => {
+                        assert_eq!(label, "folded");
+                        None
+                    }
+                }
+            })
+            .collect();
+        assert_eq!(order, [Some(10), None, None, Some(11), None, Some(12)]);
+    }
+
+    #[test]
+    fn scrolling_back_after_loading_older_posts_keeps_the_first_page_in_order() {
+        let mut listing = Listing::new(Source::All);
+        let mut head = page(1, "second");
+        head.items.extend((2..=600).map(|id| item(post(id))));
+        listing.receive(Ok(head), None);
+        listing.sync(|_| true);
+        let near_tail = ListOffset {
+            item_ix: 580,
+            offset_in_item: px(14.),
+        };
+        listing.viewport.state.scroll_to(near_tail);
+
+        let mut older = page(601, "third");
+        older.items.extend((602..=660).map(|id| item(post(id))));
+        listing.receive(Ok(older), Some("second"));
+        listing.sync(|_| true);
+        let offset_after_append = listing.viewport.state.logical_scroll_top();
+        listing.viewport.state.scroll_to(ListOffset {
+            item_ix: listing.viewport.len(),
+            offset_in_item: px(8.),
+        });
+
+        let mut duplicate = post(1);
+        duplicate.title = "duplicate from an older page".into();
+        let mut last_page = page(661, "end");
+        last_page.items.push(item(duplicate));
+        listing.receive(Ok(last_page), Some("third"));
+        listing.sync(|_| true);
+
+        listing.viewport.state.scroll_to(ListOffset {
+            item_ix: 1,
+            offset_in_item: px(0.),
+        });
+        let first = listing.viewport.state.logical_scroll_top().item_ix;
+        let post_id_at = |index| match listing
+            .viewport
+            .position(index)
+            .and_then(|position| listing.posts.rows.get(position))
+        {
+            Some(FeedRow::Post(post)) => {
+                assert!(post.title.is_empty());
+                post.id.0.get()
+            }
+            _ => panic!("expected a post at row {index}"),
+        };
+        assert_eq!(
+            [
+                post_id_at(first),
+                post_id_at(first + 1),
+                post_id_at(first + 2)
+            ],
+            [1, 2, 3]
+        );
+        assert_eq!(offset_after_append, near_tail);
+        assert_eq!(listing.viewport.len(), 661);
+        assert_eq!(post_id_at(661), 661);
+    }
+
+    #[test]
+    fn head_replaces_rows_and_the_index_only_on_success() {
+        let mut listing = Listing::new(Source::All);
+        let mut head = page(1, "older");
+        head.items.push(item(post(2)));
+        listing.receive(Ok(head), None);
+        listing.sync(|_| true);
+
+        let first = post(1).id;
+        listing.receive(Err(RequestError::Retryable("offline".into())), None);
+        assert!(listing.posts.rows.contains(first));
+        assert_eq!(listing.viewport.len(), 2);
+
+        let mut head = page(1, "new");
+        let FeedItem::Post(post) = &mut head.items[0] else {
+            unreachable!();
+        };
+        post.stats.likes = 5;
+        listing.receive(Ok(head), None);
+        listing.sync(|_| true);
+        assert_eq!(listing.viewport.len(), 1);
+        assert_eq!(listing.posts.rows.post_mut(first).unwrap().stats.likes, 5);
+        assert_eq!(listing.posts.rows.len(), 1);
+    }
+
+    #[test]
+    fn prepared_card_cache_releases_body_and_pictures_without_releasing_the_post() {
+        let mut rows = FeedRows::default();
+        let mut first = post(1);
+        first.body.push(Segment::Text("original body".into()));
+        first.pictures.push(Picture {
+            url: "http://localhost/first.png".into(),
+            width: 160,
+            height: 90,
+            motion: None,
+        });
+        rows.extend(
+            std::iter::once(item(first))
+                .chain((2..=PREPARED_POST_LIMIT as u64 + 1).map(|id| item(post(id))))
+                .collect(),
+        );
+        let mut bodies = Vec::new();
+        let mut pictures = Vec::new();
+        for position in 0..rows.len() {
+            rows.prepare(position);
+            let Some(FeedRow::Post(post)) = rows.get(position) else {
+                panic!("expected a post");
+            };
+            let content = post.content();
+            bodies.push(Rc::downgrade(content.body()));
+            pictures.push(Arc::downgrade(content.pictures()));
+        }
+        assert!(bodies[0].upgrade().is_none());
+        assert!(pictures[0].upgrade().is_none());
+        assert_eq!(
+            bodies
+                .iter()
+                .filter(|body| body.upgrade().is_some())
+                .count(),
+            PREPARED_POST_LIMIT
+        );
+        assert_eq!(
+            pictures
+                .iter()
+                .filter(|pictures| pictures.upgrade().is_some())
+                .count(),
+            PREPARED_POST_LIMIT
+        );
+
+        rows.prepare(2);
+        let Some(FeedRow::Post(cached)) = rows.get(2) else {
+            panic!("expected a cached post");
+        };
+        assert!(Rc::ptr_eq(
+            &bodies[2].upgrade().unwrap(),
+            cached.content().body()
+        ));
+        assert!(Arc::ptr_eq(
+            &pictures[2].upgrade().unwrap(),
+            cached.content().pictures()
+        ));
+
+        rows.prepare(0);
+        assert!(bodies[1].upgrade().is_none());
+        assert!(pictures[1].upgrade().is_none());
+        let Some(FeedRow::Post(first)) = rows.get(0) else {
+            panic!("expected to recover the first post");
+        };
+        let content = first.content();
+        assert_eq!(content.body().text.as_ref(), "original body");
+        assert_eq!(content.pictures()[0].url, "http://localhost/first.png");
+    }
+
+    #[test]
+    fn updating_stats_preserves_active_and_cached_projection_and_scroll() {
+        let mut feed = Feed::new(FeedTab::All, Some(NonZeroU64::MIN));
+        let now = Instant::now();
+        let offset = ListOffset {
+            item_ix: 1,
+            offset_in_item: px(27.),
+        };
+        for source in [Source::All, Source::Video] {
+            feed.select(source, None);
+            let mut page = page(10, "next");
+            page.items.push(item(post(11)));
+            feed.active.replace(page, now, false);
+            feed.active.listing.sync(|_| true);
+            feed.active.listing.viewport.state.scroll_to(offset);
+        }
+
+        let mut body = Body::Feed(feed);
+        let id = post(10).id;
+        body.update_post(id, |post| {
+            let stats = post.stats_mut();
+            stats.liked = true;
+            stats.likes += 1;
+            stats.comments += 2;
+        });
+        body.for_each_listing(|listing| {
+            listing.sync(|_| panic!("stats do not change visibility"));
+            assert_eq!(listing.viewport.state.logical_scroll_top(), offset);
+            let rows = &mut listing.posts.rows;
+            let updated = rows.post_mut(id).unwrap();
+            assert_eq!(
+                (
+                    updated.stats.liked,
+                    updated.stats.likes,
+                    updated.stats.comments
+                ),
+                (true, 1, 2)
+            );
+            assert_eq!(
+                rows.post_mut(post(11).id).unwrap().stats,
+                Default::default()
+            );
+        });
+
+        let mut detail = Body::Post(
+            super::super::DetailTarget::Dynamic(id),
+            super::super::Load::Ready(post(10).into()),
+            Default::default(),
+        );
+        detail.update_post(post(11).id, |_| {
+            panic!("other posts do not affect this detail")
+        });
+        detail.update_post(id, |post| post.stats_mut().comments += 1);
+        assert!(
+            matches!(detail, Body::Post(_, super::super::Load::Ready(post), _) if post.stats.comments == 1)
+        );
+    }
+
+    #[test]
+    fn changing_filters_rechecks_quoted_content_but_keeps_folded_rows() {
+        let mut listing = Listing::new(Source::All);
+        let mut quoted = post(20);
+        quoted.title = "Keyword in a quote".into();
+        let mut reshare = post(11);
+        reshare.original = Some(Box::new(quoted));
+        let mut head = page(10, "next");
+        head.items.push(item(reshare));
+        head.items.push(FeedItem::Folded("folded".into()));
+        listing.receive(Ok(head), None);
+        listing.sync(|_| true);
+        assert_eq!(listing.viewport.len(), 3);
+
+        let prefs = super::super::DynamicsPrefs {
+            keywords: vec!["keyword".into()],
+            ..Default::default()
+        };
+        listing.viewport.invalidate();
+        listing.sync(|post| super::super::allows_post(&prefs, &Default::default(), post));
+        assert_eq!(listing.viewport.len(), 2);
+        assert!(matches!(
+            listing.viewport.position(2).and_then(|pos| listing.posts.rows.get(pos)),
+            Some(FeedRow::Folded(label)) if label == "folded"
+        ));
     }
 }

@@ -52,7 +52,7 @@ pub(crate) use feed_cover::{
     release_home_covers,
 };
 use image_cache::{ImageCache, ImageKey, PageImage};
-pub(crate) use image_cache::{begin_image_cache_frame, release_visit_images};
+pub(crate) use image_cache::{ImageClaimScope, begin_image_cache_frame, release_visit_images};
 pub use theme::Palette;
 
 const BASE_REM_PX: f32 = 14.;

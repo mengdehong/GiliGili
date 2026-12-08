@@ -5,7 +5,7 @@ use app_core::{
     comments::Content,
     dynamics::{
         Access, DetailTarget, DynamicAction, DynamicId, OTHER_REPORT_REASON, Person, Post,
-        Reservation, ReservationControl, Segment, Topic, TopicAction, Vote,
+        Reservation, Segment, Topic, TopicAction, Vote,
     },
     messages::{ShareCard, ShareSource},
 };
@@ -23,7 +23,9 @@ use crate::{
     },
 };
 
-use super::{Body, DiscussionTab, DynamicsEvent, DynamicsView, InlineComments, Writer};
+use super::{
+    Body, DiscussionTab, DynamicsEvent, DynamicsView, InlineComments, PostSnapshot, Writer,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReactionKind {
@@ -41,7 +43,7 @@ impl ReactionKind {
 }
 
 pub(super) enum Panel {
-    Folded(Load<Vec<Post>>),
+    Folded(Load<Vec<PostSnapshot>>),
     Report {
         id: DynamicId,
         author: Person,
@@ -85,24 +87,8 @@ impl DynamicsView {
                 )
             },
             move |view, update, _, cx| {
-                view.body.update_posts(|post| {
-                    let mut row = Some(post);
-                    while let Some(post) = row {
-                        if let Some(reservation) = &mut post.reservation
-                            && reservation.id == id
-                            && let ReservationControl::Toggle(toggle) = &mut reservation.control
-                        {
-                            toggle.status = update.status;
-                            if let Some(total) = update.total {
-                                reservation.total = Some(total);
-                            }
-                            if let Some(text) = &update.participation {
-                                reservation.participation = Some(text.clone());
-                            }
-                        }
-                        row = post.original.as_deref_mut();
-                    }
-                });
+                view.body
+                    .for_each_post(|post| post.update_reservation(id, &update));
                 view.mark_changed(cx);
             },
             window,
@@ -175,14 +161,24 @@ impl DynamicsView {
         };
         let detail_owner = matches!(self.body, Body::Post(..)).then(|| cx.entity().downgrade());
         let view = cx.new(|cx| {
-            let mut comments = CommentsView::inline(
-                content,
-                id.url(),
-                None,
-                self.scroll_handle().clone(),
-                window,
-                cx,
-            );
+            let mut comments = if let Some(listing) = self.body.listing() {
+                CommentsView::inline_in_list(
+                    content,
+                    id.url(),
+                    listing.viewport.state.clone(),
+                    window,
+                    cx,
+                )
+            } else {
+                CommentsView::inline(
+                    content,
+                    id.url(),
+                    None,
+                    self.scroll_handle().clone(),
+                    window,
+                    cx,
+                )
+            };
             comments.set_layout(
                 self.comments_width(),
                 self.palette,
@@ -200,10 +196,9 @@ impl DynamicsView {
         });
         let count = cx.subscribe(&view, move |owner, _, event: &CommentCountChanged, cx| {
             if event.subject == subject {
-                owner.body.update_posts(|post| {
-                    if post.id == id {
-                        post.stats.comments = event.change.apply(post.stats.comments);
-                    }
+                owner.body.update_post(id, |post| {
+                    let stats = post.stats_mut();
+                    stats.comments = event.change.apply(stats.comments);
                 });
                 owner.mark_changed(cx);
                 cx.notify();
@@ -318,7 +313,11 @@ impl DynamicsView {
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.panel_request.take();
-                view.panel = Some(Panel::Folded(result.into()));
+                view.panel = Some(Panel::Folded(
+                    result
+                        .map(|posts| posts.into_iter().map(PostSnapshot::from).collect())
+                        .into(),
+                ));
                 cx.notify();
             });
         }));
@@ -472,23 +471,19 @@ impl DynamicsView {
             }
             return;
         }
-        self.body.update_posts(|post| {
-            if post.id != id {
-                return;
+        self.body.update_post(id, |post| match update {
+            PostUpdate::Like(liked) if post.stats.liked != liked => {
+                let stats = post.stats_mut();
+                stats.liked = liked;
+                stats.likes = if liked {
+                    stats.likes.saturating_add(1)
+                } else {
+                    stats.likes.saturating_sub(1)
+                };
             }
-            match update {
-                PostUpdate::Like(liked) if post.stats.liked != liked => {
-                    post.stats.liked = liked;
-                    post.stats.likes = if liked {
-                        post.stats.likes.saturating_add(1)
-                    } else {
-                        post.stats.likes.saturating_sub(1)
-                    };
-                }
-                PostUpdate::Pin(pinned) => post.pinned = pinned,
-                PostUpdate::Access(access) => post.private = access == Access::Private,
-                _ => {}
-            }
+            PostUpdate::Pin(pinned) => post.set_pinned(pinned),
+            PostUpdate::Access(access) => post.set_private(access == Access::Private),
+            _ => {}
         });
         if matches!(update, PostUpdate::Like(_))
             && let Body::Post(_, Load::Ready(post), discussion) = &mut self.body

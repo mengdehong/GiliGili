@@ -18,15 +18,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::{APP_ID, APP_NAME};
 pub use geometry::PipZoom;
-#[cfg(target_os = "linux")]
-pub use geometry::place_x11;
 use geometry::{Placement, Screen};
-#[cfg(windows)]
-pub use native_window::minimize_without_activation;
+#[cfg(target_os = "linux")]
+pub use geometry::{place_x11, x11_has_compositor};
 #[cfg(target_os = "macos")]
 pub use native_window::{
     WindowTransition, activate_for_transition, hide_after_transition, restore_window_opacity,
     transition_window,
+};
+#[cfg(windows)]
+pub use native_window::{
+    activate_without_restore_animation, minimize_without_activation, supports_window_transparency,
 };
 pub use native_window::{pip_bounds, pip_work_area, set_pip_bounds};
 pub use topmost::set_topmost;

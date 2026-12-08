@@ -67,7 +67,7 @@ impl Render for CommentsView {
         }
         if self.scroll.presentation == super::CommentsPresentation::PlayerSidebar {
             return ui::scroll_area(
-                &self.scroll.active().handle,
+                self.scroll.active().target.area(),
                 div()
                     .id("player-sidebar-comments-scroll")
                     .child(self.section(can_toggle_replies, window, cx)),
@@ -85,7 +85,7 @@ impl Render for CommentsView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.scroll.active().handle)
+            .track_scroll(self.scroll.active().target.area())
             .px(PAGE_PADDING)
             .py_5();
         let title = match self.source {
@@ -433,7 +433,7 @@ impl CommentsView {
             .on_action(cx.listener(|view, command: &CommentCommand, window, cx| {
                 view.keyboard_command(*command, window, cx);
             }))
-            .anchor_scroll(Some(self.scroll.active().top.clone()))
+            .map(|element| self.scroll.active().top.attach(element))
             .w_full()
             .min_w_0()
             .flex()
@@ -828,7 +828,10 @@ impl CommentsView {
                 card.child(self.keyboard_reveal_marker(id, cx).absolute().inset_0())
             })
             .when(selected, |card| {
-                card.anchor_scroll(Some(self.scroll.active().selected.clone()))
+                self.scroll
+                    .active()
+                    .selected
+                    .attach(card)
                     .bg(rgb(palette.hover))
             })
             .min_w_0()
@@ -1336,7 +1339,7 @@ impl CommentsView {
             .accessibility_id("comment-editor");
         let draft = div()
             .id("comment-draft")
-            .anchor_scroll(Some(self.scroll.active().draft.clone()))
+            .map(|element| self.scroll.active().draft.attach(element))
             .track_focus(&self.composer.focus)
             .flex()
             .flex_col()

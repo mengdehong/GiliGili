@@ -345,6 +345,49 @@ fn hwnd(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
 }
 
 #[cfg(windows)]
+pub fn supports_window_transparency(window: &Window) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, WS_EX_NOREDIRECTIONBITMAP,
+    };
+
+    hwnd(window).is_some_and(|hwnd| unsafe {
+        GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_NOREDIRECTIONBITMAP != 0
+    })
+}
+
+#[cfg(windows)]
+pub fn activate_without_restore_animation(window: &Window, cx: &App) {
+    use windows_sys::Win32::{
+        Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute},
+        UI::WindowsAndMessaging::{IsIconic, IsWindow, SW_RESTORE, ShowWindow},
+    };
+
+    let Some(hwnd) = hwnd(window).filter(|hwnd| unsafe { IsIconic(*hwnd) != 0 }) else {
+        window.activate_window();
+        return;
+    };
+    let window = window.window_handle();
+    cx.spawn(async move |cx| {
+        if unsafe { IsWindow(hwnd) != 0 && IsIconic(hwnd) != 0 } {
+            let set_disabled = |disabled: i32| unsafe {
+                DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_TRANSITIONS_FORCEDISABLED as u32,
+                    (&raw const disabled).cast(),
+                    size_of::<i32>() as u32,
+                )
+            };
+            if set_disabled(1) >= 0 {
+                unsafe { ShowWindow(hwnd, SW_RESTORE) };
+                set_disabled(0);
+            }
+        }
+        let _ = cx.update(|cx| window.update(cx, |_, window, _| window.activate_window()));
+    })
+    .detach();
+}
+
+#[cfg(windows)]
 pub(super) fn hide(window: &Window, _: &App) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindowAsync};
 
