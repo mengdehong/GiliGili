@@ -21,7 +21,7 @@ use gpui_kit::{
 use crate::{
     content::{CardGrid, selection_outline},
     gallery::VideoTile,
-    ui::{self, theme::StatusColor},
+    ui::{self, browse::ghost_colors, theme::StatusColor},
 };
 
 use super::{Results, SearchView, follow::FollowTarget};
@@ -210,9 +210,11 @@ impl SearchView {
                         .children(group.more.map(|category| {
                             Button::new(format!("more-search-results-{}", category.label()))
                                 .small()
-                                .ghost()
+                                .custom(ghost_colors(self.palette.muted, self.palette, cx))
+                                .h(ui::rem(26.))
+                                .cursor_pointer()
                                 .label("查看更多")
-                                .child(Icon::new(IconName::ChevronRight).xsmall())
+                                .child(Icon::new(IconName::ChevronRight).size(px(12.)))
                                 .tooltip(format!("查看更多{}", category.label()))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.select_category(category, cx)

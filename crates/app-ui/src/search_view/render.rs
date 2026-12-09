@@ -4,11 +4,10 @@ use gpui_kit::{
     assets::IconName,
     base::Button as BaseButton,
     component::{
-        Disableable, Icon, Sizable, Size,
-        button::{Button, ButtonCustomVariant, ButtonVariants, DropdownButton},
-        checkbox::Checkbox,
+        Sizable, Size,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
         input::Input,
-        menu::{DropdownMenu, PopupMenuItem},
+        menu::DropdownMenu,
     },
     div,
     prelude::*,
@@ -16,9 +15,7 @@ use gpui_kit::{
 };
 
 use app_core::{
-    history::SearchHint,
     links::LinkTarget,
-    list::ListAction,
     search::{Category, SearchItem, SearchVideo},
 };
 
@@ -28,18 +25,15 @@ use crate::{
     navigation::links::NativePageLink,
     ui::{
         self,
-        browse::{
-            BrowseSections, CONTROL_HEIGHT, SubTabAlignment, filter_button, filter_fill,
-            ghost_colors, sub_tab, sub_tab_bar, sub_tab_row,
-        },
+        browse::{BrowseSections, SubTabAlignment, sub_tab, sub_tab_bar, sub_tab_row},
     },
 };
 use chrono::Local;
 use url::Url;
 
 use super::{
-    BrowseHints, Results, ResultsState, SearchAccount, SearchView, SetFiltersOpen,
-    cards::card_action, filters::SearchFilters, hints::BrowseHint, numeric_uid,
+    BrowseHints, Results, ResultsState, SearchAccount, SearchView, cards::card_action,
+    filters::SearchFilters, hints::BrowseHint, numeric_uid,
 };
 
 const EMPTY_RESULTS_HEIGHT: f32 = 192.;
@@ -83,29 +77,17 @@ impl Render for SearchView {
                 )
         });
         let suggestions = &self.suggestions.words;
-        let sections = BrowseSections::new()
-            .leading(self.options_open.then(|| self.options_panel(cx)))
-            .leading((!suggestions.is_empty()).then(|| {
-                self.panel()
-                    .child(title("搜索联想"))
-                    .child(self.word_buttons("suggestions", suggestions, cx))
-            }));
+        let sections = BrowseSections::new().leading((!suggestions.is_empty()).then(|| {
+            self.panel()
+                .child(title("搜索联想"))
+                .child(self.word_buttons("suggestions", suggestions, cx))
+        }));
         let (header, body) = match &self.results {
             Some(results) => (
-                Some(self.results_header(results, window, cx)),
+                Some(self.results_header(window, cx)),
                 self.results_body(results, window, cx),
             ),
-            None => (
-                None,
-                div()
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .child(self.search_settings_control(cx)),
-                    )
-                    .child(self.home_panel(f32::from(width) / scale, cx)),
-            ),
+            None => (None, self.home_panel(f32::from(width) / scale, cx)),
         };
         let has_results = self.results.is_some();
         let show_actions = has_results && ui::browse::scroll_actions_visible(&self.scroll);
@@ -177,19 +159,6 @@ impl SearchView {
                 .tooltip("搜索")
                 .on_click(window.listener_for(view, |view, _, window, cx| view.submit(window, cx))),
         )
-    }
-
-    fn search_settings_control(&self, cx: &Context<Self>) -> Button {
-        let open = self.options_open;
-        ui::page::icon_button("search-options", IconName::Settings, "搜索设置")
-            .aria_expanded(open)
-            .on_click(cx.listener(|view, _, _, cx| {
-                view.options_open = !view.options_open;
-                if view.options_open {
-                    view.scroll.set_offset(Default::default());
-                }
-                cx.notify();
-            }))
     }
 
     fn home_panel(&self, width: f32, cx: &Context<Self>) -> Div {
@@ -360,7 +329,7 @@ impl SearchView {
             }))
     }
 
-    fn results_header(&self, results: &Results, window: &Window, cx: &Context<Self>) -> Div {
+    fn results_header(&self, window: &Window, cx: &Context<Self>) -> Div {
         let tabs = sub_tab_bar(
             "search-category-tabs",
             Category::ALL.map(|category| {
@@ -388,104 +357,27 @@ impl SearchView {
             self.palette,
             SubTabAlignment::Start,
         );
-        let has_filters = SearchFilters::available(self.category);
-        let header = sub_tab_row()
-            .child(div().flex_1().min_w_0().child(tabs))
-            .when(has_filters, |row| row.child(self.filter_control(cx)))
-            .when(self.category == Category::All, |row| {
-                row.child(self.playback_control(results, window, cx))
-            })
-            .child(self.search_settings_control(cx).flex_none());
-        let header = div().flex().flex_col().gap_3().child(header).children(
-            (has_filters && self.layout.filters_open)
-                .then(|| self.filters.render(self.category, self.palette, cx)),
-        );
-        BrowseSections::tabbed(header, self.palette).render()
-    }
-
-    fn filter_control(&self, cx: &Context<Self>) -> Button {
-        let count = self.filters.active_count(self.category);
-        let open = self.layout.filters_open;
-        let has_active_filters = count > 0;
-        let highlighted = open || has_active_filters;
-        filter_button("search-filter-toggle", highlighted, self.palette, cx)
-            .flex_none()
-            .icon(IconName::SlidersHorizontal)
-            .when(has_active_filters, |button| {
-                button
-                    .label(format!("筛选 · {count}"))
-                    .accessibility_label(format!("筛选，{count} 项非默认条件"))
-            })
-            .when(!has_active_filters, |button| button.label("筛选"))
-            .tooltip(if open { "收起筛选" } else { "展开筛选" })
-            .aria_expanded(open)
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(SetFiltersOpen(!open))))
-    }
-
-    fn playback_control(&self, results: &Results, window: &Window, cx: &Context<Self>) -> Div {
-        let enabled = results.key.account == SearchAccount::current(cx)
-            && results
-                .ready
-                .visible_items(self.history.as_ref().ok())
-                .any(|(_, item)| item.video().is_some());
-        let view = cx.weak_entity();
-        let rem = window.rem_size();
-        let height = CONTROL_HEIGHT.to_pixels(rem);
-        let divider = rems(1.).to_pixels(rem);
-        let palette = self.palette;
-        let split = DropdownButton::new("search-playback")
-            .flex_none()
-            .with_size(Size::Size(height))
-            .custom(ghost_colors(palette.muted, palette, cx))
-            .disabled(!enabled)
-            .button(
-                Button::new("search-play-all")
-                    .h(height)
-                    .accessibility_label("播放全部")
+        let header = if SearchFilters::available(self.category) {
+            let controls = self.filters.render(self.category, self.palette, cx);
+            let rem = window.rem_size();
+            if self.layout.width >= self.filters.inline_width(self.category).to_pixels(rem) {
+                let leading = sub_tab_row()
+                    .flex_none()
+                    .child(div().w(SearchFilters::TAB_WIDTH).child(tabs))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_sm()
-                            .child(
-                                Icon::empty()
-                                    .path("iconoir/play-outline.svg")
-                                    .size(rems(1.)),
-                            )
-                            .child("播放全部"),
-                    )
-                    .on_click(cx.listener(|view, _, _, cx| view.play_results(ListAction::All, cx))),
-            )
-            .menu_accessibility_label("更多播放方式")
-            .dropdown_menu(move |menu, _, _| {
-                [
-                    (ListAction::Reverse, "倒序播放"),
-                    (ListAction::Continue, "继续播放"),
-                ]
-                .into_iter()
-                .fold(menu, |menu, (action, label)| {
-                    let view = view.clone();
-                    menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |view, cx| view.play_results(action, cx));
-                    }))
-                })
-            });
-        div()
-            .relative()
-            .flex_none()
-            .rounded_md()
-            .bg(filter_fill(palette))
-            .child(split)
-            .child(
-                div()
-                    .absolute()
-                    .right(height)
-                    .top((height - divider) / 2.)
-                    .h(divider)
-                    .w(px(1.))
-                    .bg(rgb(palette.muted).opacity(0.23)),
-            )
+                            .h(rems(1.))
+                            .w(px(1.))
+                            .bg(rgb(self.palette.border).opacity(0.65)),
+                    );
+                div().child(controls.leading_filter(leading))
+            } else {
+                div().flex().flex_col().gap_2().child(tabs).child(controls)
+            }
+        } else {
+            div().child(tabs)
+        };
+        BrowseSections::tabbed(header, self.palette).render()
     }
 
     fn results_body(&self, results: &Results, window: &Window, cx: &Context<Self>) -> Div {
@@ -718,95 +610,6 @@ impl SearchView {
             });
         self.open_card(card, index, item, focus, cx)
             .into_any_element()
-    }
-
-    fn options_panel(&self, cx: &Context<Self>) -> Div {
-        let Ok(history) = &self.history else {
-            return self.panel().child(self.note("无法读取本地搜索设置。"));
-        };
-        let features = [
-            (SearchHint::Suggestions, "搜索联想"),
-            (SearchHint::Hot, "热搜"),
-            (SearchHint::Discovery, "搜索发现"),
-            (SearchHint::Default, "默认搜索词"),
-        ];
-        self.panel()
-            .child(title("搜索选项"))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_4()
-                    .child(
-                        Checkbox::new("record-search-history")
-                            .label("记录搜索历史")
-                            .checked(history.recording)
-                            .on_click(cx.listener(|view, checked: &bool, _, cx| {
-                                view.change_history(
-                                    |store| store.set_search_recording_enabled(*checked),
-                                    cx,
-                                );
-                            })),
-                    )
-                    .children(features.map(|(hint, label)| {
-                        Checkbox::new(("search-hint", hint as usize))
-                            .label(label)
-                            .checked(self.hint_visible(hint, cx))
-                            .on_click(cx.listener(move |view, checked: &bool, _, cx| {
-                                view.toggle_hint(hint, *checked, cx);
-                            }))
-                    })),
-            )
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(rgb(self.palette.border))
-                    .pt_3()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(title("本地搜索黑名单"))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .max_w(px(220.))
-                                    .child(Input::new(&self.block_input)),
-                            )
-                            .child(ui::button("block-search-uid", "屏蔽", false).on_click(
-                                cx.listener(|view, _, window, cx| view.block_user(window, cx)),
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .children(history.blocked.iter().map(|&uid| {
-                                ui::button(
-                                    ("unblock-search-uid", uid.get()),
-                                    &format!("{uid} ×"),
-                                    false,
-                                )
-                                .min_h_8()
-                                .accessibility_label(format!("解除对 UID {uid} 的屏蔽"))
-                                .on_click(cx.listener(
-                                    move |view, _, _, cx| {
-                                        view.change_history(
-                                            |store| store.set_search_user_blocked(uid, false),
-                                            cx,
-                                        );
-                                    },
-                                ))
-                            })),
-                    ),
-            )
     }
 
     fn panel(&self) -> Div {

@@ -2,7 +2,7 @@ use gpui_kit::{Context, Window};
 
 use crate::{MainView, background_playback::Departure, space_view::SpaceSubpage};
 
-use super::{MineTab, Page, Route, Subpage};
+use super::{Destination, MineTab, Page, Route, Subpage};
 
 impl MainView {
     pub(crate) fn open_subpage(
@@ -31,6 +31,9 @@ impl MainView {
         let subpage = match self.history.current() {
             Route::Space { view, .. } => view.read(cx).subpage(cx).map(Subpage::Space),
             Route::Dynamics { view, .. } => view.read(cx).feed_tab().map(Subpage::Dynamics),
+            Route::List(Page::Section(Destination::Search), _) => self
+                .current_search()
+                .map(|view| Subpage::Search(view.read(cx).category())),
             Route::List(Page::Mine(MineTab::Profile), _) => self
                 .mine_profile()
                 .and_then(|view| view.read(cx).subpage(cx))

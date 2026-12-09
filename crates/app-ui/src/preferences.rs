@@ -566,7 +566,6 @@ pub struct Settings {
     pub(crate) feed_max_width: FeedWidth,
     pub(crate) home_card_width: u16,
     pub(crate) list_card_width: u16,
-    pub(crate) search_filters_open: bool,
     pub(crate) pgc_follow_filter: FollowFilter,
     pub(crate) hide_bottom_on_scroll: bool,
     pub(crate) interactions: InteractionPrefs,
@@ -605,7 +604,6 @@ impl Default for Settings {
             feed_max_width: FeedWidth::default(),
             home_card_width: 232,
             list_card_width: 260,
-            search_filters_open: true,
             pgc_follow_filter: FollowFilter::default(),
             hide_bottom_on_scroll: false,
             interactions: InteractionPrefs::default(),
@@ -840,17 +838,16 @@ mod tests {
     }
 
     #[test]
-    fn settings_remember_search_filter_visibility() {
-        let defaults: Settings = serde_json::from_str("{}").unwrap();
-        assert!(defaults.search_filters_open);
-
-        let collapsed = Settings {
-            search_filters_open: false,
-            ..defaults
-        };
-        let saved = serde_json::to_vec(&collapsed).unwrap();
-        let restored: Settings = serde_json::from_slice(&saved).unwrap();
-        assert!(!restored.search_filters_open);
+    fn settings_ignore_the_retired_search_filter_visibility() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"search_filters_open":false,"wide_layout":false}"#).unwrap();
+        assert!(!settings.wide_layout);
+        assert!(
+            serde_json::to_value(settings)
+                .unwrap()
+                .get("search_filters_open")
+                .is_none()
+        );
     }
 
     #[test]

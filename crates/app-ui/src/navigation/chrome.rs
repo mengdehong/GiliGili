@@ -855,11 +855,20 @@ impl MainView {
         let enabled = incognito.is_enabled();
         let accent = rgb(palette.accent);
         let [search_button, refresh_button, incognito_button]: [ToolbarButton; GLOBAL_ACTION_COUNT] = [
-            ToolbarButton::icon(
+            ToolbarButton::icon(if search.is_some() {
+                Self::icon_button("search-settings", IconName::Settings, "搜索设置", TOOLBAR_BUTTON)
+                    .custom(
+                        ui::browse::ghost_colors(palette.muted, palette, cx)
+                            .hover(ui::browse::filter_fill(palette).into()),
+                    )
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        view.open_settings(OpenSettings::Section(Section::Search), window, cx);
+                    }))
+            } else {
                 Self::icon_button("global-search", IconName::Search, "搜索", TOOLBAR_BUTTON)
                     .tooltip_with_action("搜索", &Search, Some("Global"))
-                    .on_click(cx.listener(|view, _, window, cx| view.open_search(window, cx))),
-            ),
+                    .on_click(cx.listener(|view, _, window, cx| view.open_search(window, cx)))
+            }),
             ToolbarButton::icon(
                 Self::icon_button(
                     "global-refresh",

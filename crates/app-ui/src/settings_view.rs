@@ -11,6 +11,7 @@ mod media;
 mod messages;
 mod navigation;
 mod playback;
+mod search;
 mod sections;
 mod segments;
 mod shortcuts;
@@ -28,6 +29,7 @@ pub(crate) use feed::FeedSettings;
 pub(crate) use keywords::PreferenceKeywords;
 pub(crate) use maintenance::MaintenanceSettings;
 pub(crate) use messages::{EditMessagePrefs, MessageSettings};
+pub(crate) use search::{SearchSettings, SearchSettingsChanged};
 pub(crate) use sections::{OpenSettings, Section, Sections, more_settings};
 pub(crate) use segments::SegmentSettings;
 pub(crate) use shortcuts::{ShortcutEditor, render_caps, shortcut_keycaps};
@@ -116,6 +118,8 @@ enum Card {
     Recommendations,
     FeedPolicy,
     FeedFilters,
+    SearchOptions,
+    SearchBlacklist,
     Interactions,
     Comments,
     Dynamics,
@@ -153,6 +157,7 @@ impl Card {
             | Self::DanmakuDisplay
             | Self::DanmakuRules => Section::Danmaku,
             Self::Recommendations | Self::FeedPolicy | Self::FeedFilters => Section::Feed,
+            Self::SearchOptions | Self::SearchBlacklist => Section::Search,
             Self::Interactions | Self::Comments | Self::Dynamics => Section::Community,
             Self::WindowAndSystem | Self::AboutAndUpdates | Self::Diagnostics => Section::Desktop,
             Self::Transport | Self::ProxyAndRetry | Self::RequestCache => Section::Network,
@@ -185,6 +190,8 @@ impl Card {
             Self::Recommendations => "推荐行为",
             Self::FeedPolicy => "过滤策略",
             Self::FeedFilters => "视频过滤规则",
+            Self::SearchOptions => "搜索选项",
+            Self::SearchBlacklist => "本地搜索黑名单",
             Self::Interactions => "互动与通用",
             Self::Comments => "评论",
             Self::Dynamics => "动态",
@@ -208,6 +215,7 @@ impl Card {
             } else {
                 "作用于推荐、热门与分区"
             }),
+            Self::SearchOptions => Some("修改后立即生效"),
             Self::DanmakuDefaults => Some("播放器弹幕设置面板中的调整只影响当前分 P。"),
             Self::DanmakuFilters => Some("避开人物仅在支持的视频中生效"),
             Self::PlaybackQuality | Self::PlaybackAdvanced => Some("修改后下次播放生效"),
@@ -1277,6 +1285,7 @@ impl MainView {
             .into_iter()
             .flatten()
             .chain(navigation)
+            .chain(self.search_setting_rows(&matches, cx))
             .chain(player)
             .chain(danmaku_rules)
             .chain(rates)

@@ -374,6 +374,7 @@ pub struct History {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Subpage {
     Browse(crate::browse_nav::BrowseSubpage),
+    Search(app_core::search::Category),
     Dynamics(crate::dynamics_view::FeedTab),
     Mine(crate::mine::MineSubpage),
     Space(crate::space_view::SpaceSubpage),
@@ -383,6 +384,7 @@ impl Subpage {
     fn belongs_to(&self, route: &Route) -> bool {
         match (self, route) {
             (Self::Browse(tab), Route::List(page, _)) => *page == tab.page(),
+            (Self::Search(_), Route::List(Page::Section(Destination::Search), _)) => true,
             (Self::Mine(tab), Route::List(Page::Mine(page), _)) => *page == tab.page(),
             (Self::Dynamics(_), Route::Dynamics { .. })
             | (
@@ -846,4 +848,41 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn search_category_subpages_support_back_and_forward_before_leaving_search() {
+        use app_core::search::Category;
+
+        let anime = PageState::list(
+            Page::Section(Destination::Anime),
+            ScrollHandle::new(),
+            PageContent::Plain,
+        );
+        let search = PageState::list(
+            Page::Section(Destination::Search),
+            ScrollHandle::new(),
+            PageContent::Plain,
+        );
+        let mut history = History::new(anime);
+        history.push(search.clone());
+        history.remember_subpage(Subpage::Search(Category::All));
+        history.push_at(search.clone(), Some(Subpage::Search(Category::Bangumi)));
+        history.push_at(search, Some(Subpage::Search(Category::Film)));
+
+        assert!(history.travel(-1));
+        assert!(history.subpage() == Some(Subpage::Search(Category::Bangumi)));
+        assert!(history.travel(-1));
+        assert!(history.subpage() == Some(Subpage::Search(Category::All)));
+        assert!(history.travel(-1));
+        assert!(matches!(
+            history.current(),
+            Route::List(Page::Section(Destination::Anime), _)
+        ));
+
+        assert!(history.travel(1));
+        assert!(history.subpage() == Some(Subpage::Search(Category::All)));
+        assert!(history.travel(1));
+        assert!(history.subpage() == Some(Subpage::Search(Category::Bangumi)));
+        assert!(history.travel(1));
+        assert!(history.subpage() == Some(Subpage::Search(Category::Film)));
+    }
 }

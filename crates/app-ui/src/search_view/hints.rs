@@ -9,7 +9,11 @@ use gpui_kit::{
 use http::HeaderValue;
 
 use super::SearchAccount;
-use crate::{Incognito, LocalHistory, account_view::AccountChanges, settings_view::DataRestored};
+use crate::{
+    Incognito, LocalHistory,
+    account_view::AccountChanges,
+    settings_view::{DataRestored, SearchSettingsChanged},
+};
 
 struct GlobalBrowseHints(Entity<BrowseHints>);
 
@@ -45,6 +49,7 @@ pub(super) struct BrowseHints {
     _account_changes: Subscription,
     _incognito_changes: Subscription,
     _restored: Subscription,
+    _search_settings: Subscription,
 }
 
 impl BrowseHints {
@@ -60,6 +65,11 @@ impl BrowseHints {
             _account_changes: cx.observe_global::<AccountChanges>(Self::refresh_account),
             _incognito_changes: cx.observe_global::<Incognito>(Self::refresh_account),
             _restored: cx.observe_global::<DataRestored>(Self::refresh),
+            _search_settings: cx.observe_global::<SearchSettingsChanged>(|hints, cx| {
+                if cx.global::<SearchSettingsChanged>().affects_browse_hints() {
+                    hints.refresh(cx);
+                }
+            }),
         });
         cx.set_global(GlobalBrowseHints(hints.clone()));
         hints
@@ -113,15 +123,6 @@ impl BrowseHints {
             }
             | BrowseHint::Failed(Some(candidate)) => candidate.as_ref(),
             _ => None,
-        }
-    }
-
-    pub(super) fn visible(&self, hint: SearchHint) -> bool {
-        match hint {
-            SearchHint::Hot => self.hot.is_some(),
-            SearchHint::Discovery => self.discovery.is_some(),
-            SearchHint::Default => self.default.is_some(),
-            SearchHint::Suggestions => unreachable!(),
         }
     }
 

@@ -1,15 +1,16 @@
 use chrono::{Local, NaiveDate};
 
 use gpui_kit::{
-    Anchor, App, Context, Entity, Subscription, Window,
+    Anchor, App, Context, Entity, Rems, Subscription, Window,
     component::{
         Sizable,
         calendar::Date,
         date_picker::{DatePicker, DatePickerEvent, DatePickerState},
         menu::{DropdownMenu, PopupMenuItem},
     },
+    div,
     prelude::*,
-    px,
+    px, rems,
 };
 
 use app_core::search::UserSort as UserSortOrder;
@@ -18,7 +19,7 @@ use app_core::search::{
     VideoRegion,
 };
 
-use crate::ui::browse::{FilterBar, FilterSelection, filter_select, reset_filters};
+use crate::ui::browse::{FilterBar, FilterSelection, filter_select, reset_filters, sort_select};
 
 use super::SearchView;
 
@@ -38,10 +39,16 @@ enum Choice {
 type Choices = &'static [(&'static str, Choice)];
 use Choice::*;
 
-const FILTERS: &[(Category, &str, Choices)] = &[
+#[derive(Clone, Copy)]
+enum Control {
+    Filter(&'static str),
+    Sort,
+}
+
+const FILTERS: &[(Category, Control, Choices)] = &[
     (
         Category::All,
-        "视频排序",
+        Control::Sort,
         &[
             ("默认排序", Default),
             ("播放量", Sort(ContentSort::Views)),
@@ -53,7 +60,7 @@ const FILTERS: &[(Category, &str, Choices)] = &[
     ),
     (
         Category::All,
-        "视频时长",
+        Control::Filter("视频时长"),
         &[
             ("全部时长", Default),
             ("0–10 分钟", Duration(VideoDuration::UnderTenMinutes)),
@@ -64,7 +71,7 @@ const FILTERS: &[(Category, &str, Choices)] = &[
     ),
     (
         Category::All,
-        "视频分区",
+        Control::Filter("视频分区"),
         &[
             ("全部分区", Default),
             ("动画", VideoZone(VideoRegion::Animation)),
@@ -92,7 +99,7 @@ const FILTERS: &[(Category, &str, Choices)] = &[
     ),
     (
         Category::All,
-        "发布时间",
+        Control::Filter("发布时间"),
         &[
             ("全部日期", Default),
             ("最近一天", Recent(1)),
@@ -103,7 +110,7 @@ const FILTERS: &[(Category, &str, Choices)] = &[
     ),
     (
         Category::User,
-        "用户类型",
+        Control::Filter("用户类型"),
         &[
             ("全部用户", Default),
             ("UP 主", UserType(UserKind::Creator)),
@@ -113,7 +120,7 @@ const FILTERS: &[(Category, &str, Choices)] = &[
     ),
     (
         Category::User,
-        "用户排序",
+        Control::Sort,
         &[
             ("默认排序", Default),
             ("粉丝数从高到低", UserSort(UserSortOrder::MostFollowers)),
@@ -124,7 +131,7 @@ const FILTERS: &[(Category, &str, Choices)] = &[
     ),
     (
         Category::Article,
-        "专栏分区",
+        Control::Filter("专栏分区"),
         &[
             ("全部分区", Default),
             ("动画", ArticleZone(ArticleRegion::Animation)),
@@ -139,7 +146,7 @@ const FILTERS: &[(Category, &str, Choices)] = &[
     ),
     (
         Category::Article,
-        "专栏排序",
+        Control::Sort,
         &[
             ("综合排序", Default),
             ("最新发布", Sort(ContentSort::Published)),
@@ -163,6 +170,9 @@ pub(super) struct FilterVisit {
 }
 
 impl SearchFilters {
+    pub(super) const TAB_WIDTH: Rems = rems(22.);
+    const DATE_WIDTH: Rems = rems(14.);
+
     pub(super) fn visit(&self, cx: &App) -> FilterVisit {
         FilterVisit {
             selected: self.selected,
@@ -203,12 +213,27 @@ impl SearchFilters {
         FILTERS.iter().any(|(group, _, _)| *group == category)
     }
 
-    pub(super) fn active_count(&self, category: Category) -> usize {
+    fn has_changes(&self, category: Category) -> bool {
         FILTERS
             .iter()
             .zip(self.selected)
-            .filter(|((group, _, _), choice)| *group == category && *choice != Default)
-            .count()
+            .any(|((group, _, _), choice)| *group == category && choice != Default)
+    }
+
+    pub(super) fn inline_width(&self, category: Category) -> Rems {
+        let controls = match category {
+            Category::All => 28.,
+            Category::User => 19.,
+            Category::Article => 16.,
+            _ => 0.,
+        };
+        let reset = if self.has_changes(category) { 4. } else { 0. };
+        let date = if category == Category::All && self.selected.contains(&DateRange) {
+            Self::DATE_WIDTH + rems(0.5)
+        } else {
+            rems(0.)
+        };
+        Self::TAB_WIDTH + rems(controls + reset) + date
     }
 
     fn reset(&mut self, category: Category, window: &mut Window, cx: &mut App) {
@@ -276,7 +301,8 @@ impl SearchFilters {
         cx: &Context<SearchView>,
     ) -> FilterBar {
         let mut row = FilterBar::wrapping();
-        for (index, &(group, label, choices)) in FILTERS.iter().enumerate() {
+        let mut sort = None;
+        for (index, &(group, control, choices)) in FILTERS.iter().enumerate() {
             if group != category {
                 continue;
             }
@@ -287,50 +313,70 @@ impl SearchFilters {
                     (choice != Default && choice == selected).then_some(title)
                 }),
             };
+            let id = ("search-filter", index);
+            let button = match control {
+                Control::Filter(label) => filter_select(id, selection, palette, cx)
+                    .accessibility_label(format!("{label} · {}", selection.label())),
+                Control::Sort => sort_select(id, &selection.label(), palette, cx),
+            };
+            let anchor = match control {
+                Control::Filter(_) => Anchor::TopLeft,
+                Control::Sort => Anchor::TopRight,
+            };
             let view = cx.weak_entity();
-            row = row.filter(
-                filter_select(("search-filter", index), selection, palette, cx)
-                    .accessibility_label(format!("{label} · {}", selection.label()))
-                    .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, _, _| {
-                        menu = menu.scrollable(true).max_h(px(288.));
-                        for &(title, choice) in choices {
-                            let view = view.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(title)
-                                    .checked(choice == selected)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = view.update(cx, |view, cx| {
-                                            if view.category == group
-                                                && view.filters.selected[index] != choice
-                                            {
-                                                view.filters.selected[index] = choice;
-                                                view.reload_results(cx);
-                                            }
-                                        });
-                                    }),
-                            );
-                        }
-                        menu
-                    }),
-            );
+            let button = button.dropdown_menu_with_anchor(anchor, move |mut menu, _, _| {
+                menu = menu.scrollable(true).max_h(px(288.));
+                for &(title, choice) in choices {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(title)
+                            .checked(choice == selected)
+                            .on_click(move |_, _, cx| {
+                                let _ = view.update(cx, |view, cx| {
+                                    if view.category == group
+                                        && view.filters.selected[index] != choice
+                                    {
+                                        view.filters.selected[index] = choice;
+                                        view.reload_results(cx);
+                                    }
+                                });
+                            }),
+                    );
+                }
+                menu
+            });
+            match control {
+                Control::Filter(_) => row = row.filter(button),
+                Control::Sort => sort = Some(button),
+            }
             if selected == DateRange {
                 row = row.filter(
                     DatePicker::new(&self.dates)
                         .small()
+                        .w(Self::DATE_WIDTH)
+                        .max_w_full()
                         .placeholder("选择日期区间")
                         .cleanable(true),
                 );
             }
         }
-        if self.active_count(category) > 0 {
-            row = row.actions([reset_filters("reset-search-filters", palette, cx)
-                .label("重置筛选")
-                .ml_auto()
-                .on_click(cx.listener(move |view, _, window, cx| {
+        let reset = self.has_changes(category).then(|| {
+            reset_filters("reset-search-filters", palette, cx).on_click(cx.listener(
+                move |view, _, window, cx| {
                     view.filters.reset(category, window, cx);
                     view.reload_results(cx);
-                }))]);
-        }
-        row
+                },
+            ))
+        });
+        row.actions(sort.map(|sort| {
+            div()
+                .ml_auto()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .children(reset)
+                .child(sort)
+        }))
     }
 }

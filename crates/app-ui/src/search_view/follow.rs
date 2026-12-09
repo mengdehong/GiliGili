@@ -10,10 +10,13 @@ use app_core::{
 use gpui_kit::{
     App, Context, Div, Global,
     assets::IconName,
-    component::{Disableable, Sizable, button::Button},
+    component::{
+        Disableable, Sizable,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
+    },
     div,
     prelude::*,
-    rgb,
+    px, rgb,
 };
 
 use crate::{account_view::AccountChanges, detail::VideoIdentity};
@@ -155,12 +158,33 @@ impl SearchView {
         let state = SearchFollows::state(target, cx);
         let saving = matches!(state, Some(FollowState::Saving));
         let followed = state.is_some_and(FollowState::followed);
+        let accent = rgb(self.palette.accent);
+        let colors = if !saving && !followed {
+            ButtonCustomVariant::new(cx)
+                .color(accent.opacity(0.14).into())
+                .foreground(accent.into())
+                .hover(accent.opacity(0.22).into())
+                .active(accent.opacity(0.28).into())
+        } else {
+            ButtonCustomVariant::new(cx)
+                .color(rgb(self.palette.hover).into())
+                .foreground(rgb(self.palette.muted).into())
+                .hover(rgb(self.palette.pressed).into())
+                .active(rgb(self.palette.pressed).into())
+        };
+        let action_icon = match target {
+            FollowTarget::Season(_) => IconName::Heart,
+            FollowTarget::User(_) => IconName::Plus,
+        };
         let button = Button::new("follow-search-result")
             .small()
-            .outline()
+            .custom(colors)
+            .h(px(26.))
+            .px_2p5()
+            .rounded(px(6.))
             .disabled(saving)
             .when(!saving && !followed, |button| {
-                button.icon(IconName::Plus).label(label)
+                button.icon(action_icon).label(label)
             })
             .when(saving, |button| button.label("处理中"))
             .when(!saving && followed, |button| {

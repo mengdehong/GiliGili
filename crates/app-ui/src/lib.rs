@@ -106,7 +106,7 @@ use playback::SuspendedPlayback;
 use preferences::AppearanceMode;
 pub use preferences::Settings;
 use preferences::media::MediaChange;
-use search_view::{OpenContent, SearchSeasonFollowChanged, SearchView, SetFiltersOpen};
+use search_view::{OpenContent, SearchSeasonFollowChanged, SearchView};
 use settings_view::{OpenSettings, Section as SettingsSection};
 use space_view::{SpaceEvent, SpaceView};
 use ui::{Palette, player::PlaybackTitlePlacement};
@@ -360,7 +360,6 @@ enum PageContent {
     Search {
         view: Entity<SearchView>,
         _events: Subscription,
-        _filter_events: Subscription,
     },
     Messages {
         view: Entity<MessagesView>,
@@ -452,6 +451,7 @@ struct MainView {
     comment_keywords: settings_view::PreferenceKeywords,
     dynamic_keywords: settings_view::PreferenceKeywords,
     feed_settings: settings_view::FeedSettings,
+    search_settings: settings_view::SearchSettings,
     segment_settings: settings_view::SegmentSettings,
     timer: Entity<shutdown::Timer>,
     settings: Settings,
@@ -558,6 +558,7 @@ impl MainView {
         let maintenance = settings_view::MaintenanceSettings::new(&settings, window, cx);
         let segment_settings = settings_view::SegmentSettings::new(&settings.segments, window, cx);
         let feed_settings = settings_view::FeedSettings::new(&settings.feed.filters, window, cx);
+        let search_settings = settings_view::SearchSettings::new(window, cx);
         let blacklist = mine::Blacklist::new(window, cx);
         let account_view = cx.new(|cx| account_view::AccountView::new(window, cx));
         let messages =
@@ -705,6 +706,7 @@ impl MainView {
             comment_keywords,
             dynamic_keywords,
             feed_settings,
+            search_settings,
             segment_settings,
             timer,
             sidebar: Sidebar::default(),
@@ -1071,30 +1073,16 @@ impl MainView {
                                 view.cancel_pending_link(cx);
                                 view.open_link_in_new_window(target.clone(), window, cx);
                             }
+                            OpenContent::Category(category) => {
+                                view.open_subpage(Subpage::Search(*category), window, cx);
+                            }
                             OpenContent::CancelPendingLink => view.cancel_pending_link(cx),
                         }
-                    },
-                );
-                let filter_events = cx.subscribe_in(
-                    &search,
-                    window,
-                    |view, search, event: &SetFiltersOpen, window, cx| {
-                        if view.current_search() != Some(&search) {
-                            return;
-                        }
-                        let notice = view
-                            .try_edit_settings(window, cx, |settings| {
-                                settings.search_filters_open = event.0;
-                            })
-                            .err();
-                        search.update(cx, |search, cx| search.set_notice(notice, cx));
-                        cx.notify();
                     },
                 );
                 PageContent::Search {
                     view: search,
                     _events: events,
-                    _filter_events: filter_events,
                 }
             }
             Page::Messages(_) => {
@@ -2256,6 +2244,11 @@ impl MainView {
                     },
                     cx,
                 );
+                if let Some(Subpage::Search(category)) = subpage
+                    && let Some(search) = self.current_search()
+                {
+                    search.update(cx, |search, cx| search.restore_category(category, cx));
+                }
                 match page {
                     Page::Home(HomeTab::Recommend) => self.enter_recommendations(cx),
                     Page::Mine(MineTab::Library(Library::Offline)) => {

@@ -1,4 +1,3 @@
-use app_core::list::{ListAction, PlaylistStart};
 use media_core::playlist::{Order, Playlist};
 mod cards;
 mod filters;
@@ -14,8 +13,8 @@ use std::{
 };
 
 use gpui_kit::{
-    App, AppContext, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    Pixels, Point, ScrollHandle, Subscription, Task, Window,
+    App, Context, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Pixels, Point,
+    ScrollHandle, Subscription, Task, Window,
     base::input::{InputEvent, InputState},
     px,
 };
@@ -34,6 +33,7 @@ use crate::{
     account_view::AccountChanges,
     content::{CardGrid, GridSelection, adjacent_category},
     preferences::Settings,
+    settings_view::{DataRestored, SearchSettingsChanged},
     shortcuts::GridCommand,
     ui::{Palette, browse::near_scroll_end},
 };
@@ -59,10 +59,9 @@ pub(crate) enum OpenContent {
         play_now: bool,
     },
     NewWindow(LinkTarget),
+    Category(Category),
     CancelPendingLink,
 }
-
-pub(crate) struct SetFiltersOpen(pub(crate) bool);
 
 #[derive(Clone)]
 pub(crate) struct SearchVisit {
@@ -120,7 +119,6 @@ enum ResultsState {
 #[derive(Default)]
 struct ReadyResults {
     items: Rc<Vec<SearchItem>>,
-    selected_video: Option<usize>,
     keyboard: Rc<RefCell<GridSelection<usize>>>,
 }
 
@@ -128,7 +126,6 @@ struct ReadyResults {
 struct ResultsVisit {
     key: SearchKey,
     items: Rc<Vec<SearchItem>>,
-    selected_video: Option<usize>,
     state: ResultsVisitState,
     offset: Point<Pixels>,
 }
@@ -239,7 +236,6 @@ struct Suggestions {
 
 struct History {
     terms: Vec<String>,
-    recording: bool,
     suggestions_visible: bool,
     blocked: Vec<NonZeroU64>,
     local_blocks: Vec<NonZeroU64>,
@@ -249,7 +245,6 @@ impl History {
     fn read(store: &dyn HistoryRepository) -> app_core::history::HistoryResult<Self> {
         Ok(Self {
             terms: store.search_history(HISTORY_LIMIT)?,
-            recording: store.search_recording_enabled()?,
             suggestions_visible: store.search_hint_visible(SearchHint::Suggestions)?,
             blocked: store.search_blocked_users()?,
             local_blocks: store
@@ -272,7 +267,6 @@ struct SearchLayout {
     width: Pixels,
     grid: CardGrid,
     posters: CardGrid,
-    filters_open: bool,
 }
 
 impl SearchLayout {
@@ -293,20 +287,17 @@ impl SearchLayout {
             width: px(width),
             grid: CardGrid::list(width, settings),
             posters: CardGrid::pgc(width, settings),
-            filters_open: settings.search_filters_open,
         }
     }
 }
 
 pub struct SearchView {
     input: Entity<InputState>,
-    block_input: Entity<InputState>,
     category: Category,
     filters: SearchFilters,
     results: Option<Results>,
     suggestions: Suggestions,
     back_on_escape: bool,
-    options_open: bool,
     history: Result<History, String>,
     account_revision: u64,
     notice: Option<String>,
@@ -317,10 +308,11 @@ pub struct SearchView {
     _input_events: Subscription,
     _browse_hints: Subscription,
     _follow_changes: Subscription,
+    _search_settings: Subscription,
+    _data_restored: Subscription,
 }
 
 impl EventEmitter<OpenContent> for SearchView {}
-impl EventEmitter<SetFiltersOpen> for SearchView {}
 
 impl SearchView {
     pub(crate) fn visit(&self, cx: &App) -> SearchVisit {
@@ -331,7 +323,6 @@ impl SearchView {
             results: self.results.as_ref().map(|results| ResultsVisit {
                 key: results.key.clone(),
                 items: results.ready.items.clone(),
-                selected_video: results.ready.selected_video,
                 state: ResultsVisitState::capture(&results.state),
                 offset: self.scroll.offset(),
             }),
@@ -356,7 +347,6 @@ impl SearchView {
                     key: results.key,
                     ready: ReadyResults {
                         items: results.items,
-                        selected_video: results.selected_video,
                         ..ReadyResults::default()
                     },
                     state: results.state.restore(),
@@ -378,7 +368,6 @@ impl SearchView {
 
     pub(crate) fn new(window: &mut Window, settings: &Settings, cx: &mut Context<Self>) -> Self {
         let (input, browse_hints) = BrowseHints::input(PLACEHOLDER, window, cx);
-        let block_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入 UID"));
         let input_events =
             cx.subscribe_in(&input, window, |view, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => view.submit(window, cx),
@@ -387,13 +376,11 @@ impl SearchView {
             });
         Self {
             input,
-            block_input,
             category: Category::default(),
             filters: SearchFilters::new(window, cx),
             results: None,
             suggestions: Suggestions::default(),
             back_on_escape: false,
-            options_open: false,
             history: cx
                 .global::<LocalHistory>()
                 .store()
@@ -407,6 +394,8 @@ impl SearchView {
             _input_events: input_events,
             _browse_hints: browse_hints,
             _follow_changes: cx.observe_global::<SearchFollows>(|_, cx| cx.notify()),
+            _search_settings: cx.observe_global::<SearchSettingsChanged>(Self::refresh_history),
+            _data_restored: cx.observe_global::<DataRestored>(Self::refresh_history),
         }
     }
 
@@ -419,14 +408,11 @@ impl SearchView {
     }
 
     pub(crate) fn dismiss_composition(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let input = [&self.input, &self.block_input].into_iter().find(|input| {
-            let input = input.read(cx);
-            input.focus_handle(cx).is_focused(window) && input.is_composing()
-        });
-        if self.back_on_escape
-            && let Some(input) = input
+        let input = self.input.read(cx);
+        if self.back_on_escape && input.focus_handle(cx).is_focused(window) && input.is_composing()
         {
-            input.update(cx, |input, cx| input.unmark_text(window, cx));
+            self.input
+                .update(cx, |input, cx| input.unmark_text(window, cx));
             return true;
         }
         false
@@ -453,18 +439,8 @@ impl SearchView {
         self.results.as_ref().map(|_| &self.scroll)
     }
 
-    pub(crate) fn set_notice(&mut self, notice: Option<String>, cx: &mut Context<Self>) {
-        if self.notice != notice {
-            self.notice = notice;
-            cx.notify();
-        }
-    }
-
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.history = cx
-            .global::<LocalHistory>()
-            .store()
-            .and_then(|store| History::read(store).map_err(|error| error.to_string()));
+        self.refresh_history(cx);
         BrowseHints::entity(cx)
             .clone()
             .update(cx, BrowseHints::refresh);
@@ -634,10 +610,21 @@ impl SearchView {
         true
     }
 
-    fn select_category(&mut self, category: Category, cx: &mut Context<Self>) {
+    pub(crate) fn category(&self) -> Category {
+        self.category
+    }
+
+    pub(crate) fn restore_category(&mut self, category: Category, cx: &mut Context<Self>) {
         if self.category != category {
             self.category = category;
             self.reload_results(cx);
+            cx.notify();
+        }
+    }
+
+    fn select_category(&mut self, category: Category, cx: &mut Context<Self>) {
+        if self.category != category {
+            cx.emit(OpenContent::Category(category));
         }
     }
 
@@ -768,7 +755,7 @@ impl SearchView {
         play_now: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(Results { key, ready, .. }) = &mut self.results else {
+        let Some(Results { key, ready, .. }) = &self.results else {
             return;
         };
         if key.account != SearchAccount::current(cx) {
@@ -797,60 +784,11 @@ impl SearchView {
             let Some(selected) = selected else {
                 return;
             };
-            ready.selected_video = Some(index);
             Playlist::new(entries, selected, Order::Forward)
         } else {
             None
         };
         self.open_target(target, card, playlist, play_now, cx);
-    }
-
-    fn play_results(&mut self, action: ListAction, cx: &mut Context<Self>) {
-        let Some(Results { key, ready, .. }) = &mut self.results else {
-            return;
-        };
-        if key.account != SearchAccount::current(cx) {
-            return;
-        }
-        let (rows, entries): (Vec<_>, Vec<_>) =
-            ready.video_entries(self.history.as_ref().ok()).unzip();
-        let selected = ready
-            .selected_video
-            .and_then(|row| rows.iter().position(|entry| *entry == row));
-        let history = cx.global::<LocalHistory>().store().ok();
-        let reverse_from_first = history
-            .and_then(|store| store.player_options().ok())
-            .unwrap_or_default()
-            .reverse_from_first;
-        let Some(PlaylistStart {
-            index,
-            order,
-            from_beginning,
-        }) = action.start(
-            &entries,
-            selected,
-            reverse_from_first,
-            LocalHistory::recent_playback(cx),
-        )
-        else {
-            return;
-        };
-        if let Some(playlist) = Playlist::new(entries, index, order) {
-            ready.selected_video = rows.get(index).copied();
-            let card = ready
-                .selected_video
-                .and_then(|row| ready.items.get(row))
-                .and_then(video_preview);
-            self.clear_input_feedback(cx);
-            cx.emit(OpenContent::Video {
-                link: playlist.current().playback_link(from_beginning),
-                card,
-                playlist: Some(playlist),
-                anchor: None,
-                play_now: true,
-            });
-            cx.notify();
-        }
     }
 
     fn open_target(
@@ -885,21 +823,11 @@ impl SearchView {
         cx.notify();
     }
 
-    fn hint_visible(&self, hint: SearchHint, cx: &App) -> bool {
-        match hint {
-            SearchHint::Suggestions => self
-                .history
-                .as_ref()
-                .map_or(true, |history| history.suggestions_visible),
-            _ => BrowseHints::entity(cx).read(cx).visible(hint),
-        }
-    }
-
     fn load_suggestions(&mut self, term: &str, cx: &mut Context<Self>) {
         if term.is_empty()
             || looks_like_url(term)
             || LinkTarget::parse(term).is_some()
-            || !self.hint_visible(SearchHint::Suggestions, cx)
+            || !self.suggestions_visible()
         {
             return;
         }
@@ -923,26 +851,31 @@ impl SearchView {
         }));
     }
 
-    fn toggle_hint(&mut self, hint: SearchHint, visible: bool, cx: &mut Context<Self>) {
-        self.change_history(|store| store.set_search_hint_visible(hint, visible), cx);
-        if self.notice.is_some() {
-            return;
-        }
-        if hint == SearchHint::Suggestions {
+    fn suggestions_visible(&self) -> bool {
+        self.history
+            .as_ref()
+            .map_or(true, |history| history.suggestions_visible)
+    }
+
+    fn refresh_history(&mut self, cx: &mut Context<Self>) {
+        let was_visible = self.suggestions_visible();
+        self.history = cx
+            .global::<LocalHistory>()
+            .store()
+            .and_then(|store| History::read(store).map_err(|error| error.to_string()));
+        let visible = self.suggestions_visible();
+        if was_visible != visible {
             self.suggestions = Suggestions::default();
             if visible {
                 let input = self.input.read(cx).value();
                 self.load_suggestions(input.trim(), cx);
             }
-        } else {
-            BrowseHints::entity(cx)
-                .clone()
-                .update(cx, BrowseHints::refresh);
         }
+        cx.notify();
     }
 
     pub(crate) fn refresh_local_blocks(&mut self, cx: &mut Context<Self>) {
-        self.change_history(|_| Ok(()), cx);
+        self.refresh_history(cx);
     }
 
     fn change_history(
@@ -960,27 +893,13 @@ impl SearchView {
                 self.history = Ok(history);
                 self.notice = None;
             }
-            Err(error) => self.notice = Some(format!("无法更新搜索设置或历史记录。{error}")),
+            Err(error) => self.notice = Some(format!("无法更新搜索历史。{error}")),
         }
         cx.notify();
     }
-
-    fn block_user(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let value = self.block_input.read(cx).value();
-        let Some(uid) = numeric_uid(value.trim()) else {
-            self.notice = Some("请输入有效的数字 UID。".into());
-            cx.notify();
-            return;
-        };
-        self.change_history(|store| store.set_search_user_blocked(uid, true), cx);
-        if self.notice.is_none() {
-            self.block_input
-                .update(cx, |input, cx| input.set_value("", window, cx));
-        }
-    }
 }
 
-fn numeric_uid(term: &str) -> Option<NonZeroU64> {
+pub(crate) fn numeric_uid(term: &str) -> Option<NonZeroU64> {
     if term.bytes().all(|byte| byte.is_ascii_digit()) {
         term.parse().ok()
     } else {
@@ -997,6 +916,35 @@ mod tests {
     use app_core::search::SearchKind;
 
     use super::*;
+
+    #[test]
+    fn updating_the_search_blacklist_refilters_loaded_results_without_losing_them() {
+        let uid = NonZeroU64::MIN;
+        let ready = ReadyResults {
+            items: Rc::new(vec![SearchItem {
+                target: LinkTarget::Page(LinkTarget::user_home(uid)),
+                title: uid.to_string(),
+                kind: SearchKind::Article {
+                    subtitle: String::new(),
+                },
+                cover: None,
+                uid: Some(uid),
+            }]),
+            ..ReadyResults::default()
+        };
+        let mut history = History {
+            terms: Vec::new(),
+            suggestions_visible: true,
+            blocked: Vec::new(),
+            local_blocks: Vec::new(),
+        };
+
+        assert_eq!(ready.visible_items(Some(&history)).count(), 1);
+        history.blocked.push(uid);
+        assert_eq!(ready.visible_items(Some(&history)).count(), 0);
+        history.blocked.clear();
+        assert_eq!(ready.visible_items(Some(&history)).count(), 1);
+    }
 
     #[test]
     fn a_failed_append_preserves_results_and_retries_the_same_page() {
