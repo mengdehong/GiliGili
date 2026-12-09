@@ -35,6 +35,7 @@ struct Presentation {
     expanded: bool,
     separated: bool,
     has_thread: bool,
+    replying: bool,
     notice: Option<String>,
 }
 
@@ -103,6 +104,7 @@ impl CommentsView {
                     expanded: self.expanded.contains(&id),
                     separated,
                     has_thread,
+                    replying: self.composers.replying_to(id),
                     notice: self
                         .row_notice
                         .as_ref()
@@ -130,7 +132,7 @@ impl CommentsView {
                     layout: entry.layout.clone(),
                     relayout_pending: self.feed_layout.relayout_pending.clone(),
                     separated,
-                    live: has_thread || self.selected == Some(id),
+                    live: has_thread || self.composers.replying_to(id) || self.selected == Some(id),
                     reveal: keyboard_target == Some(id),
                     scroll_presentation: self.scroll.presentation,
                     history_top: self

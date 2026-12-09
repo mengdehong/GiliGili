@@ -30,7 +30,7 @@ use url::Url;
 
 use super::{
     CommentsView, Id, Panel, Thread, ThreadMode,
-    compose::{Picker, SendOrigin},
+    compose::{Destination, Editor, Picker, SendOrigin},
     format, scroll_to,
     sent::Sent,
 };
@@ -293,7 +293,7 @@ impl CommentsView {
         self.thread_request.take();
         self.sent = Sent::Idle;
         self.checks.clear();
-        self.composer = super::Composer::new(window, cx);
+        self.composers = super::Composers::new(window, cx);
         self.start(cx);
     }
 
@@ -440,7 +440,9 @@ impl CommentsView {
             .flex_col()
             .gap_3()
             .child(header)
-            .when(show_main, |body| body.child(self.editor(window, cx)))
+            .when(show_main, |body| {
+                body.child(self.editor(Destination::Main, window, cx))
+            })
             .children(self.notice.as_ref().map(|notice| {
                 div()
                     .text_sm()
@@ -1195,6 +1197,9 @@ impl CommentsView {
                 )
                 .child(content)
                 .child(operations)
+                .when(self.composers.replying_to(id), |body| {
+                    body.child(self.editor(Destination::Reply(id), window, cx))
+                })
                 .when(can_open, |body| {
                     let accent = rgb(palette.accent);
                     body.child(
@@ -1307,15 +1312,22 @@ impl CommentsView {
             })
     }
 
-    fn editor(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+    fn editor(
+        &self,
+        destination: Destination,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let editor = destination.editor();
+        let composer = &self.composers[editor];
         let busy = self.work.is_some();
-        let focused = self.composer.focus.contains_focused(window, cx);
+        let focused = composer.focus.contains_focused(window, cx);
         let expanded = focused
-            || !self.composer.input.read(cx).content().text().is_empty()
-            || self.composer.reply.is_some()
-            || self.composer.picker.is_some()
-            || !self.composer.paths.is_empty()
-            || self.composer.picking_files.is_some();
+            || !composer.input.read(cx).content().text().is_empty()
+            || editor == Editor::Reply
+            || composer.picker.is_some()
+            || !composer.paths.is_empty()
+            || composer.picking_files.is_some();
         let platform = cx.platform_info();
         let keys = cx
             .global::<CurrentSettings>()
@@ -1328,19 +1340,24 @@ impl CommentsView {
             .map(|caps| caps.join(if platform.is_mac() { "" } else { "+" }))
             .collect::<Vec<_>>()
             .join(" / ");
-        let math = if self.composer.math_on(cx) {
+        let math = if composer.math_on(cx) {
             "恢复 LaTeX 原文"
         } else {
             "LaTeX 转 Unicode"
         };
-        let field = Textarea::new(&self.composer.input)
+        let field = Textarea::new(&composer.input)
             .appearance(false)
             .disabled(busy)
-            .accessibility_id("comment-editor");
+            .accessibility_id(match editor {
+                Editor::Main => "comment-editor",
+                Editor::Reply => "comment-reply-editor",
+            });
         let draft = div()
             .id("comment-draft")
-            .map(|element| self.scroll.active().draft.attach(element))
-            .track_focus(&self.composer.focus)
+            .when(editor == Editor::Main, |element| {
+                self.scroll.active().draft.attach(element)
+            })
+            .track_focus(&composer.focus)
             .flex()
             .flex_col()
             .rounded_md()
@@ -1354,14 +1371,14 @@ impl CommentsView {
             .child(
                 div()
                     .key_context(COMMENT_INPUT_CONTEXT)
-                    .on_action(cx.listener(|view, _: &SendComment, window, cx| {
-                        if !view.composer.input.read(cx).is_composing() {
-                            view.send(SendOrigin::Shortcut, window, cx);
+                    .on_action(cx.listener(move |view, _: &SendComment, window, cx| {
+                        if !view.composers[editor].input.read(cx).is_composing() {
+                            view.send(destination, SendOrigin::Shortcut, window, cx);
                         }
                     }))
                     .child(field),
             )
-            .children(self.composer.reply.as_ref().map(|reply| {
+            .children(self.composers.for_editor(editor).map(|reply| {
                 flow()
                     .px_2()
                     .child(
@@ -1375,116 +1392,112 @@ impl CommentsView {
                             .ghost()
                             .label("取消回复")
                             .disabled(busy)
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.composer.reply = None;
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.composers.target = None;
                                 cx.notify();
                             })),
                     )
             }))
-            .when(!self.composer.paths.is_empty(), |draft| {
-                draft.child(
-                    flow()
-                        .p_2()
-                        .children(self.composer.paths.iter().enumerate().map(|(index, path)| {
-                            let name = path
-                                .file_name()
-                                .unwrap_or(path.as_os_str())
-                                .to_string_lossy()
-                                .into_owned();
-                            Button::new(("remove-picture", index))
-                                .secondary()
-                                .label(format!("{name} ×"))
-                                .disabled(busy)
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    if index < view.composer.paths.len() {
-                                        view.composer.paths.remove(index);
-                                    }
-                                    cx.notify();
-                                }))
-                        })),
-                )
+            .when(!composer.paths.is_empty(), |draft| {
+                draft.child(flow().p_2().children(composer.paths.iter().enumerate().map(
+                    |(index, path)| {
+                        let name = path
+                            .file_name()
+                            .unwrap_or(path.as_os_str())
+                            .to_string_lossy()
+                            .into_owned();
+                        Button::new(("remove-picture", index))
+                            .secondary()
+                            .label(format!("{name} ×"))
+                            .disabled(busy)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if index < view.composers[editor].paths.len() {
+                                    view.composers[editor].paths.remove(index);
+                                }
+                                cx.notify();
+                            }))
+                    },
+                )))
             });
-        let tools =
-            flow()
-                .w_full()
-                .gap_x_1()
-                .px_2()
-                .py_1()
-                .border_t_1()
-                .border_color(rgb(self.palette.border))
-                .child(
-                    self.action_icon("pick-pictures", "image", "添加图片", false)
-                        .disabled(
-                            busy || self.composer.picking_files.is_some()
-                                || self.composer.paths.len() >= 9,
-                        )
-                        .on_click(cx.listener(|view, _, _, cx| view.choose_pictures(cx))),
+        let tools = flow()
+            .w_full()
+            .gap_x_1()
+            .px_2()
+            .py_1()
+            .border_t_1()
+            .border_color(rgb(self.palette.border))
+            .child(
+                self.action_icon("pick-pictures", "image", "添加图片", false)
+                    .disabled(busy || composer.picking_files.is_some() || composer.paths.len() >= 9)
+                    .on_click(cx.listener(move |view, _, _, cx| view.choose_pictures(editor, cx))),
+            )
+            .child(
+                ui::chip(
+                    "pick-emotes",
+                    "",
+                    composer.picker == Some(Picker::Emotes),
+                    self.palette,
                 )
-                .child(
-                    ui::chip(
-                        "pick-emotes",
-                        "",
-                        self.composer.picker == Some(Picker::Emotes),
-                        self.palette,
-                    )
-                    .icon(
-                        Icon::empty()
-                            .path("iconoir/emoji-satisfied.svg")
-                            .size(rem(15.)),
-                    )
-                    .tooltip("表情")
-                    .accessibility_label("表情")
+                .icon(
+                    Icon::empty()
+                        .path("iconoir/emoji-satisfied.svg")
+                        .size(rem(15.)),
+                )
+                .tooltip("表情")
+                .accessibility_label("表情")
+                .disabled(busy)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.toggle_picker(editor, Picker::Emotes, window, cx)
+                })),
+            )
+            .child(
+                self.action_icon(
+                    "pick-user",
+                    "at-sign",
+                    "@ 用户",
+                    composer.picker == Some(Picker::Users),
+                )
+                .disabled(busy)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.toggle_picker(editor, Picker::Users, window, cx)
+                })),
+            )
+            .child(
+                self.action_icon("comment-math", "asterisk", math, composer.math_on(cx))
                     .disabled(busy)
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.toggle_picker(Picker::Emotes, window, cx)
-                    })),
-                )
-                .child(
-                    self.action_icon(
-                        "pick-user",
-                        "at-sign",
-                        "@ 用户",
-                        self.composer.picker == Some(Picker::Users),
-                    )
-                    .disabled(busy)
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        view.toggle_picker(Picker::Users, window, cx)
-                    })),
-                )
-                .child(
-                    self.action_icon("comment-math", "asterisk", math, self.composer.math_on(cx))
-                        .disabled(busy)
-                        .on_click(cx.listener(|view, _, window, cx| view.toggle_math(window, cx))),
-                )
-                .child(div().flex_1().min_w_0())
-                .when(!shortcut.is_empty(), |tools| {
-                    tools.child(
-                        div()
-                            .px_1()
-                            .text_xs()
-                            .text_color(rgb(self.palette.muted))
-                            .child(shortcut),
-                    )
-                })
-                .child(
-                    ui::submit_button(
-                        "send-comment",
-                        if self.composer.reply.is_some() {
-                            "发送回复"
-                        } else {
-                            "发表评论"
-                        },
-                        busy || self.request.is_some()
-                            || self.thread_request.is_some()
-                            || self.composer.picking_files.is_some(),
-                    )
-                    .small()
                     .on_click(
-                        cx.listener(|view, _, window, cx| {
-                            view.send(SendOrigin::Button, window, cx)
+                        cx.listener(move |view, _, window, cx| {
+                            view.toggle_math(editor, window, cx)
                         }),
                     ),
-                );
+            )
+            .child(div().flex_1().min_w_0())
+            .when(!shortcut.is_empty(), |tools| {
+                tools.child(
+                    div()
+                        .px_1()
+                        .text_xs()
+                        .text_color(rgb(self.palette.muted))
+                        .child(shortcut),
+                )
+            })
+            .child(
+                ui::submit_button(
+                    "send-comment",
+                    if editor == Editor::Reply {
+                        "发送回复"
+                    } else {
+                        "发表评论"
+                    },
+                    busy || self.request.is_some()
+                        || self.thread_request.is_some()
+                        || composer.picking_files.is_some(),
+                )
+                .small()
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.send(destination, SendOrigin::Button, window, cx)
+                })),
+            );
         draft
             .child(
                 Collapsible::new()
@@ -1493,21 +1506,30 @@ impl CommentsView {
                     .open(expanded)
                     .content(tools),
             )
-            .children(match self.composer.picker {
-                Some(Picker::Emotes) => Some(self.emote_picker(cx)),
-                Some(Picker::Users) => Some(self.user_picker(cx)),
+            .children(match composer.picker {
+                Some(Picker::Emotes) => Some(self.emote_picker(editor, cx)),
+                Some(Picker::Users) => Some(self.user_picker(editor, cx)),
                 None => None,
             })
-            .children(
-                self.composer
-                    .report
-                    .as_ref()
-                    .map(|report| self.report_form(report, cx)),
-            )
+            .children(composer.notice.as_ref().map(|notice| {
+                div()
+                    .px_2()
+                    .text_sm()
+                    .text_color(rgb(self.palette.accent))
+                    .child(notice.clone())
+            }))
+            .when(editor == Editor::Main, |draft| {
+                draft.children(
+                    self.composers
+                        .report
+                        .as_ref()
+                        .map(|report| self.report_form(report, cx)),
+                )
+            })
     }
 
-    fn emote_picker(&self, cx: &Context<Self>) -> AnyElement {
-        match &self.composer.emotes {
+    fn emote_picker(&self, editor: Editor, cx: &Context<Self>) -> AnyElement {
+        match &self.composers[editor].emotes {
             Some(Load::Ready(emotes)) if emotes.is_empty() => {
                 ui::notice(self.palette, "暂无可用表情", None).into_any_element()
             }
@@ -1527,46 +1549,50 @@ impl CommentsView {
                             .hover(|item| item.bg(rgb(self.palette.hover)))
                             .child(ui::cover(Some(&emote.url), ObjectFit::Contain))
                             .on_click(cx.listener(move |view, _, window, cx| {
-                                view.insert_emote(&token, window, cx)
+                                view.insert_emote(editor, &token, window, cx)
                             }))
                     })),
                 )
                 .into_any_element(),
             Some(Load::Failed(error)) => self
-                .retry("表情加载失败", error.to_string(), Self::fetch_emotes, cx)
+                .retry(
+                    "表情加载失败",
+                    error.to_string(),
+                    move |view, cx| view.fetch_emotes(editor, cx),
+                    cx,
+                )
                 .into_any_element(),
             _ => ui::notice(self.palette, "正在加载表情…", None).into_any_element(),
         }
     }
 
-    fn user_picker(&self, cx: &Context<Self>) -> AnyElement {
+    fn user_picker(&self, editor: Editor, cx: &Context<Self>) -> AnyElement {
         let user = |uid: Id, name: &str| {
             let name = name.to_owned();
             Button::new(("mention-result", uid.get() as usize))
                 .secondary()
                 .label(format!("@{name}"))
                 .on_click(cx.listener(move |view, _, window, cx| {
-                    view.insert_mention(&name, uid, window, cx)
+                    view.insert_mention(editor, &name, uid, window, cx)
                 }))
         };
         let reply_user = self
-            .composer
-            .reply
-            .as_ref()
+            .composers
+            .for_editor(editor)
             .and_then(|reply| reply.author.map(|uid| (uid, reply.name.as_str())));
         let controls = flow()
-            .child(Input::new(&self.composer.user_input).w(rem(190.)))
+            .child(Input::new(&self.composers[editor].user_input).w(rem(190.)))
             .child(
                 Button::new("search-mention-user")
                     .secondary()
                     .label("查找")
-                    .on_click(cx.listener(|view, _, _, cx| view.search_users(cx))),
+                    .on_click(cx.listener(move |view, _, _, cx| view.search_users(editor, cx))),
             );
         let mut body = div().flex().flex_col().gap_2().child(controls);
         if let Some((uid, name)) = reply_user {
             body = body.child(flow().child(user(uid, name)));
         }
-        match &self.composer.users {
+        match &self.composers[editor].users {
             Some(Load::Ready(items)) if items.is_empty() => body = body.child("没有匹配的用户"),
             Some(Load::Ready(items)) => {
                 body = body.child(flow().children(items.iter().filter_map(|item| {
@@ -1619,13 +1645,13 @@ impl CommentsView {
                     .selected(selected == Some(reason))
                     .disabled(self.work.is_some())
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        if let Some(report) = &mut view.composer.report {
+                        if let Some(report) = &mut view.composers.report {
                             report.reason = Some(reason);
                         }
                         cx.notify();
                     }))
             })))
-            .child(Input::new(&self.composer.report_input).disabled(self.work.is_some()))
+            .child(Input::new(&self.composers.report_input).disabled(self.work.is_some()))
             .child(
                 flow()
                     .children(report.author.clone().map(|(uid, name)| {
@@ -1634,7 +1660,7 @@ impl CommentsView {
                             .disabled(self.work.is_some())
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 if view.change_block(uid, Some(&name), cx) {
-                                    view.composer.report = None;
+                                    view.composers.report = None;
                                     window.push_notification(
                                         format!("已在本地屏蔽 {name} 的评论"),
                                         cx,
@@ -1655,7 +1681,7 @@ impl CommentsView {
                             .label("取消")
                             .disabled(self.work.is_some())
                             .on_click(cx.listener(|view, _, _, cx| {
-                                view.composer.report = None;
+                                view.composers.report = None;
                                 cx.notify();
                             })),
                     ),
@@ -1733,7 +1759,7 @@ impl CommentsView {
         &self,
         title: &str,
         error: String,
-        retry: fn(&mut Self, &mut Context<Self>),
+        retry: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &Context<Self>,
     ) -> Div {
         ui::notice(self.palette, title, Some(&error)).child(

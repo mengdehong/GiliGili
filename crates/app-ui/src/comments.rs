@@ -34,7 +34,7 @@ use crate::{
     preferences::{CommentPrefs, InteractionPrefs, contains_keyword},
     ui::{Load, Palette},
 };
-use compose::Composer;
+use compose::Composers;
 use keyboard::KeyboardList;
 use scroll::{Anchor, Position, Target};
 use sent::Sent;
@@ -264,7 +264,7 @@ pub struct CommentsView {
     history_truncated: bool,
     scroll: CommentScroll,
     thread_buttons: ThreadButtons,
-    composer: Composer,
+    composers: Composers,
     expanded: std::collections::HashSet<Id>,
     notice: Option<String>,
     row_notice: Option<(Id, String)>,
@@ -450,7 +450,7 @@ impl CommentsView {
                 open: cx.focus_handle(),
                 back: cx.focus_handle(),
             },
-            composer: Composer::new(window, cx),
+            composers: Composers::new(window, cx),
             scroll: CommentScroll::new(scroll),
             expanded: Default::default(),
             notice: None,
@@ -617,7 +617,7 @@ impl CommentsView {
             self.selected = None;
             self.keyboard.reset();
             self.row_notice = None;
-            self.composer.reset_account();
+            self.composers.reset_account();
             self.start(cx);
         }
         changed
@@ -820,12 +820,12 @@ impl CommentsView {
             thread.return_to = current.return_to.take();
         }
         if self
-            .composer
-            .reply
+            .composers
+            .target
             .as_ref()
             .is_some_and(|reply| reply.root != thread.root)
         {
-            self.composer.reply = None;
+            self.composers.target = None;
         }
         self.panel = Panel::Thread(Box::new(thread));
         self.selected = None;
@@ -838,7 +838,7 @@ impl CommentsView {
         self.keyboard.cancel_advance();
         self.thread_request.take();
         let previous = std::mem::replace(&mut self.panel, Panel::Comments);
-        self.composer.reply = None;
+        self.composers.target = None;
         self.notice = None;
         self.selected = None;
         self.scroll_to_selected = false;
@@ -1114,7 +1114,7 @@ impl CommentsView {
                 }
             }
             Action::Report { .. } => {
-                self.composer.report = None;
+                self.composers.report = None;
                 self.notice = None;
                 window.push_notification("已提交举报", cx);
             }
