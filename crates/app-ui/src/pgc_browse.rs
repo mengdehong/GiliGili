@@ -32,7 +32,7 @@ use crate::{
         copy_link_menu, selection_outline,
     },
     detail::VideoIdentity,
-    navigation::{Destination, HomeTab, Page, Route, Subpage, chrome::ToolbarTab},
+    navigation::{Destination, Page, Route, Subpage, chrome::ToolbarTab},
     settings_view::{OpenSettings, Section},
     shortcuts::GridCommand,
     ui::{
@@ -54,6 +54,37 @@ const ANIME_TABS: [(Mode, &str); 4] = [
     (Mode::Schedule, "时间表"),
     (Mode::Cards(CardList::Index), "全部番剧"),
 ];
+
+impl Page {
+    pub(crate) fn pgc_kind(self) -> Option<BrowseKind> {
+        match self {
+            Self::Section(Destination::Anime) => Some(BrowseKind::Anime),
+            Self::Section(Destination::Film) => Some(BrowseKind::Film),
+            _ => None,
+        }
+    }
+}
+
+impl Route {
+    pub(crate) fn pgc_kind(&self) -> Option<BrowseKind> {
+        match self {
+            Self::List(page, _) => page.pgc_kind(),
+            _ => None,
+        }
+    }
+}
+
+fn pgc_tabs(kind: BrowseKind) -> Vec<(BrowseSubpage, &'static str)> {
+    match kind {
+        BrowseKind::Anime => ANIME_TABS
+            .into_iter()
+            .map(|(mode, label)| (BrowseSubpage::Anime(mode), label))
+            .collect(),
+        BrowseKind::Film => FilmTab::entries()
+            .map(|tab| (BrowseSubpage::Film(tab), tab.label()))
+            .collect(),
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct PgcBrowse {
@@ -479,10 +510,8 @@ impl MainView {
                 }
             }
         }
-        let kind = match self.history.current() {
-            Route::List(Page::Section(Destination::Anime), _) => BrowseKind::Anime,
-            Route::List(Page::Home(HomeTab::Film), _) => BrowseKind::Film,
-            _ => return,
+        let Some(kind) = self.history.current().pgc_kind() else {
+            return;
         };
         let page = self.pgc_page();
         let mode = page.pgc().borrow().mode;
@@ -605,14 +634,22 @@ impl MainView {
     }
 
     pub(crate) fn anime_shortcut_tabs(&self, cx: &Context<Self>) -> Vec<ToolbarTab> {
-        let active = self.pgc_page().pgc().borrow().mode;
-        ANIME_TABS
+        self.pgc_shortcut_tabs(BrowseKind::Anime, cx)
+    }
+
+    pub(crate) fn film_shortcut_tabs(&self, cx: &Context<Self>) -> Vec<ToolbarTab> {
+        self.pgc_shortcut_tabs(BrowseKind::Film, cx)
+    }
+
+    fn pgc_shortcut_tabs(&self, kind: BrowseKind, cx: &Context<Self>) -> Vec<ToolbarTab> {
+        let active = self.browse_subpage();
+        pgc_tabs(kind)
             .into_iter()
-            .map(|(mode, label)| {
+            .map(|(tab, label)| {
                 ToolbarTab::new(
                     label,
-                    mode == active,
-                    Self::select_browse_tab(self.pgc_page(), BrowseSubpage::Anime(mode), cx),
+                    Some(tab) == active,
+                    Self::select_browse_tab(self.pgc_page(), tab, cx),
                 )
             })
             .collect()
@@ -690,7 +727,7 @@ impl MainView {
                 match state.mode {
                     Mode::Cards(CardList::Index) if kind == BrowseKind::Film => {
                         let item =
-                            adjacent_category(&FilmCategory::ALL, state.index.film_category, next);
+                            adjacent_category(&FilmTab::CATEGORIES, state.index.film_category, next);
                         drop(state);
                         if let Some(item) = item {
                             self.open_subpage(
@@ -778,40 +815,34 @@ impl MainView {
             state.keyboard.borrow_mut().layout(rows.targets());
             rows.len()
         };
-        let (id, tab_width, active, tabs): (_, _, _, Vec<_>) = match kind {
+        let (id, tab_width, active) = match kind {
             BrowseKind::Anime => (
                 "anime-tabs",
                 rems(18.5),
                 BrowseSubpage::Anime(state.mode),
-                ANIME_TABS
-                    .into_iter()
-                    .map(|(mode, label)| (BrowseSubpage::Anime(mode), label))
-                    .collect(),
             ),
             BrowseKind::Film => (
                 "film-tabs",
                 rems(28.),
                 BrowseSubpage::Film(state.film_tab()),
-                [FilmTab::Featured, FilmTab::Following]
-                    .into_iter()
-                    .chain(FilmCategory::ALL.map(FilmTab::Category))
-                    .map(|tab| (BrowseSubpage::Film(tab), tab.label()))
-                    .collect(),
             ),
         };
-        let tabs = tabs.into_iter().enumerate().map(|(index, (tab, label))| {
-            let control = sub_tab((id, index), label, None, tab == active, palette)
-                .on_click(Self::select_browse_tab(self.pgc_page(), tab, cx));
-            if matches!(
-                tab,
-                BrowseSubpage::Anime(Mode::Cards(CardList::Index))
-                    | BrowseSubpage::Film(FilmTab::Category(FilmCategory::All))
-            ) {
-                control.with_leading_divider(palette)
-            } else {
-                control
-            }
-        });
+        let tabs = pgc_tabs(kind)
+            .into_iter()
+            .enumerate()
+            .map(|(index, (tab, label))| {
+                let control = sub_tab((id, index), label, None, tab == active, palette)
+                    .on_click(Self::select_browse_tab(self.pgc_page(), tab, cx));
+                if matches!(
+                    tab,
+                    BrowseSubpage::Anime(Mode::Cards(CardList::Index))
+                        | BrowseSubpage::Film(FilmTab::Category(FilmCategory::Movie))
+                ) {
+                    control.with_leading_divider(palette)
+                } else {
+                    control
+                }
+            });
         let (controls, contents) = match state.mode {
             Mode::Cards(CardList::Index) => match &state.index.filters {
                 Read::Ready(filters) => (
@@ -1507,7 +1538,20 @@ impl MainView {
 
 #[cfg(test)]
 mod tests {
-    use super::{BrowseKind, compact_pgc_details};
+    use super::{BrowseKind, Destination, Page, compact_pgc_details, pgc_tabs};
+
+    #[test]
+    fn film_tabs_share_the_sidebar_route_and_match_the_display_order() {
+        let tabs = pgc_tabs(BrowseKind::Film);
+        assert_eq!(
+            tabs.iter().map(|(_, label)| *label).collect::<Vec<_>>(),
+            ["精选", "我的追剧", "电影", "电视剧", "纪录片", "综艺"],
+        );
+        assert!(
+            tabs.iter()
+                .all(|(tab, _)| tab.page() == Page::Section(Destination::Film)),
+        );
+    }
 
     #[test]
     fn poster_targets_and_previews_preserve_season_and_episode_identity() {

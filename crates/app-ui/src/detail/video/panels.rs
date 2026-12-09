@@ -98,18 +98,27 @@ pub(super) struct Share {
 const ACTION_POPOVER_GAP: Pixels = px(6.);
 const FOLDER_SEARCH_THRESHOLD: usize = 6;
 const FINISHED_RECOMMENDATIONS_WARMUP_SECONDS: f64 = 25.;
+const RELATED_GRID_MIN_WIDTH: f32 = 560.;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum RelatedCardSite {
-    Page,
+    PageSidebar,
+    PageContent(f32),
     PlayerSidebar,
 }
 
 impl RelatedCardSite {
     fn action(self, page: RelatedAction) -> RelatedAction {
         match self {
-            Self::Page => page,
+            Self::PageSidebar | Self::PageContent(_) => page,
             Self::PlayerSidebar => RelatedAction::PlayInExpandedPlayer,
+        }
+    }
+
+    fn columns(self) -> usize {
+        match self {
+            Self::PageContent(width) if width >= RELATED_GRID_MIN_WIDTH => 2,
+            _ => 1,
         }
     }
 }
@@ -266,6 +275,7 @@ impl DetailView {
     pub(in crate::detail) fn video_panel_region(
         &self,
         buttons: Div,
+        metadata: Option<Div>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let site = ActionSite::Video;
@@ -275,7 +285,14 @@ impl DetailView {
             .flex()
             .flex_col()
             .gap_3()
-            .child(buttons.relative())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(buttons)
+                    .children(metadata),
+            )
             .children(self.video_feedback())
             .children(self.video_panel(site, cx))
             .on_children_prepainted(move |bounds, window, _| {
@@ -579,16 +596,29 @@ impl DetailView {
         }
     }
 
+    pub(in crate::detail) const RELATED_TITLE: &'static str = "相关推荐";
+
+    pub(in crate::detail) fn has_page_related(&self) -> bool {
+        self.season.is_none() && self.video().is_some()
+    }
+
+    fn related_heading() -> Div {
+        div()
+            .text_size(px(16.))
+            .line_height(px(24.))
+            .font_weight(FontWeight::MEDIUM)
+            .child(Self::RELATED_TITLE)
+    }
+
     pub(in crate::detail) fn related_videos(
         &self,
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        self.video()?;
         let content = match self.tools.related.as_ref()? {
             Load::Loading => self.video_caption("加载中"),
             Load::Ready(cards) => {
-                self.related_video_cards(cards, RelatedCardSite::Page, window, cx)
+                self.related_video_cards(cards, RelatedCardSite::PageSidebar, window, cx)
             }
             Load::Failed(_) => return None,
         };
@@ -598,15 +628,40 @@ impl DetailView {
                 .flex_col()
                 .gap_2()
                 .min_w_0()
-                .child(
-                    div()
-                        .text_size(px(16.))
-                        .line_height(px(24.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child("相关推荐"),
-                )
+                .child(Self::related_heading())
                 .child(content),
         )
+    }
+
+    pub(in crate::detail) fn narrow_related_videos(
+        &self,
+        logical_width: f32,
+        show_heading: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let content = match &self.tools.related {
+            Some(Load::Ready(cards)) => self.related_video_cards(
+                cards,
+                RelatedCardSite::PageContent(logical_width),
+                window,
+                cx,
+            ),
+            Some(Load::Failed(error)) => {
+                ui::notice(self.palette, "加载失败", Some(&error.to_string())).child(
+                    ui::button("retry-page-recommendations", "重试", false)
+                        .on_click(cx.listener(|view, _, _, cx| view.load_related_videos(cx))),
+                )
+            }
+            Some(Load::Loading) | None => self.video_caption("加载中…"),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_w_0()
+            .children(show_heading.then(Self::related_heading))
+            .child(content)
     }
 
     pub(crate) fn hide_blocked_related_creator(
@@ -657,21 +712,23 @@ impl DetailView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let palette = if site == RelatedCardSite::PlayerSidebar {
+        let palette = if matches!(site, RelatedCardSite::PlayerSidebar) {
             self.palette.player()
         } else {
             self.palette
         };
         if cards.is_empty() {
             return match site {
-                RelatedCardSite::Page => self.video_caption("暂无相关推荐"),
+                RelatedCardSite::PageSidebar | RelatedCardSite::PageContent(_) => {
+                    self.video_caption("暂无相关推荐")
+                }
                 RelatedCardSite::PlayerSidebar => ui::notice(palette, "暂无相关推荐", None),
             };
         }
         let hover = palette.hover;
         let accent = rgb(palette.accent);
-        let selected = if site == RelatedCardSite::Page {
-            self.keyboard_sidebar_row(window).and_then(|row| {
+        let selected = if matches!(site, RelatedCardSite::PageSidebar) {
+            self.keyboard_sidebar_row(true, window).and_then(|row| {
                 let SidebarRow::Related(id) = row else {
                     return None;
                 };
@@ -680,13 +737,90 @@ impl DetailView {
         } else {
             None
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .when_some(selected, |list, index| {
+        let columns = site.columns();
+        let render_card = |index: usize, card: &VideoCard| {
+            let data = card.clone();
+            let target = VideoLink {
+                id: VideoId::Bv(card.bvid.clone()),
+                part: None,
+                start: None,
+            };
+            let video = VideoCardMenu::new(
+                target,
+                &card.title,
+                card.cover.as_deref(),
+                VideoCreator::known(card.owner_id, &card.owner),
+            );
+            let element = div()
+                .id(format!("related-{}", card.bvid))
+                .flex()
+                .items_center()
+                .gap_3()
+                .min_w_0()
+                .p_1()
+                .rounded_md()
+                .border_1()
+                .border_color(accent.opacity(0.))
+                .cursor_pointer()
+                .focusable()
+                .tab_stop(true)
+                .hover(move |row| row.bg(rgb(hover)))
+                .when(matches!(site, RelatedCardSite::PageContent(_)), |row| {
+                    row.focus_visible(move |row| row.border_color(accent))
+                })
+                .when(selected == Some(index), |row| {
+                    row.border_color(accent).bg(accent.opacity(0.12))
+                })
+                .child(ui::related_cover(card.cover.as_ref(), window))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .gap_1()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .font_weight(FontWeight::MEDIUM)
+                                .line_clamp(2)
+                                .text_size(px(14.))
+                                .line_height(px(22.))
+                                .child(card.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_features(ui::tabular_numbers())
+                                .text_color(rgb(palette.meta))
+                                .when(columns > 1, |owner| owner.truncate())
+                                .child(card.owner.clone()),
+                        ),
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(OpenRelated {
+                        card: data.clone(),
+                        action: site.action(RelatedAction::Open),
+                    })
+                }));
+            let data = card.clone();
+            VideoCardMenu::bind(
+                element,
+                Some(video.on_play(cx.listener(move |_, _, _, cx| {
+                    cx.emit(OpenRelated {
+                        card: data.clone(),
+                        action: site.action(RelatedAction::Play),
+                    })
+                }))),
+            )
+        };
+        let list = div().flex().flex_col().gap_2().min_w_0();
+        if columns == 1 {
+            list.when_some(selected, |list, index| {
                 let pending = self.reveal_related_row.clone();
-                let scroll = self.rail_scroll(cx).0.clone();
+                let scroll = self.sidebar_scroll.clone();
                 let row = SidebarRow::Related(cards[index].bvid.clone());
                 let view = cx.weak_entity();
                 list.on_children_prepainted(move |bounds, window, _| {
@@ -710,7 +844,8 @@ impl DetailView {
                     let scroll = scroll.clone();
                     window.on_next_frame(move |window, cx| {
                         let _ = view.update(cx, |view, cx| {
-                            if view.episodes_focus.is_focused(window)
+                            if view.has_sidebar_column(cx)
+                                && view.episodes_focus.is_focused(window)
                                 && view.sidebar_cursor.as_ref() == Some(&row)
                                 && scroll.offset() == offset
                             {
@@ -723,76 +858,25 @@ impl DetailView {
                     });
                 })
             })
-            .children(cards.iter().enumerate().map(|(index, card)| {
-                let data = card.clone();
-                let target = VideoLink {
-                    id: VideoId::Bv(card.bvid.clone()),
-                    part: None,
-                    start: None,
-                };
-                let video = VideoCardMenu::new(
-                    target,
-                    &card.title,
-                    card.cover.as_deref(),
-                    VideoCreator::known(card.owner_id, &card.owner),
-                );
-                let element = div()
-                    .id(format!("related-{}", card.bvid))
+            .children(
+                cards
+                    .iter()
+                    .enumerate()
+                    .map(|(index, card)| render_card(index, card)),
+            )
+        } else {
+            list.children(cards.chunks(columns).enumerate().map(|(row, cards)| {
+                let cell = || div().flex_1().min_w_0();
+                div()
                     .flex()
-                    .items_center()
-                    .gap_3()
+                    .gap_2()
                     .min_w_0()
-                    .p_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(accent.opacity(0.))
-                    .cursor_pointer()
-                    .focusable()
-                    .tab_stop(true)
-                    .hover(move |row| row.bg(rgb(hover)))
-                    .when(selected == Some(index), |row| {
-                        row.border_color(accent).bg(accent.opacity(0.12))
-                    })
-                    .child(ui::related_cover(card.cover.as_ref(), window))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .line_clamp(2)
-                                    .text_size(px(14.))
-                                    .line_height(px(22.))
-                                    .child(card.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_features(ui::tabular_numbers())
-                                    .text_color(rgb(palette.meta))
-                                    .child(card.owner.clone()),
-                            ),
-                    )
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(OpenRelated {
-                            card: data.clone(),
-                            action: site.action(RelatedAction::Open),
-                        })
-                    }));
-                let data = card.clone();
-                VideoCardMenu::bind(
-                    element,
-                    Some(video.on_play(cx.listener(move |_, _, _, cx| {
-                        cx.emit(OpenRelated {
-                            card: data.clone(),
-                            action: site.action(RelatedAction::Play),
-                        })
-                    }))),
-                )
+                    .children(cards.iter().enumerate().map(|(column, card)| {
+                        cell().child(render_card(row * columns + column, card))
+                    }))
+                    .children((cards.len()..columns).map(|_| cell()))
             }))
+        }
     }
 
     pub(in crate::detail) fn open_coins(
@@ -1986,6 +2070,15 @@ fn page_choices(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_content_columns_reflow_at_the_logical_width_threshold() {
+        assert_eq!(RelatedCardSite::PageContent(559.99).columns(), 1);
+        assert_eq!(RelatedCardSite::PageContent(560.).columns(), 2);
+        assert_eq!(RelatedCardSite::PageContent(700.).columns(), 2);
+        assert_eq!(RelatedCardSite::PageSidebar.columns(), 1);
+        assert_eq!(RelatedCardSite::PlayerSidebar.columns(), 1);
+    }
 
     #[test]
     fn recommendation_warmup_requires_known_remaining_time() {

@@ -31,13 +31,52 @@ use crate::{
     ui::{self, Load},
 };
 
-use super::{DetailView, OpenRelated, Playback, SearchText};
+use super::{DetailView, OpenRelated, Playback, SearchText, join_metadata};
 pub(crate) use actions::VideoIdentity;
 use actions::{ActionState, Change};
 pub(super) use panels::PanelOrigin;
 use panels::{Panel, PanelLayout};
 
 const ONLINE_VIEWERS_REFRESH: Duration = Duration::from_secs(30);
+
+#[derive(Debug, PartialEq, Eq)]
+struct VideoActionLayout {
+    inline: bool,
+    compact: bool,
+}
+
+impl VideoActionLayout {
+    const INLINE_WIDTH: f32 = 680.;
+    const INLINE_EXPANDED_WIDTH: f32 = 820.;
+    const STACKED_EXPANDED_WIDTH: f32 = 600.;
+
+    fn new(logical_width: f32, has_byline: bool) -> Self {
+        let inline = has_byline && logical_width >= Self::INLINE_WIDTH;
+        let expanded_width = if inline {
+            Self::INLINE_EXPANDED_WIDTH
+        } else {
+            Self::STACKED_EXPANDED_WIDTH
+        };
+        Self {
+            inline,
+            compact: logical_width < expanded_width,
+        }
+    }
+}
+
+fn video_metadata_text(
+    published: Option<String>,
+    views: Option<u64>,
+    danmaku: Option<u64>,
+    part: Option<String>,
+) -> Option<String> {
+    join_metadata([
+        published,
+        views.map(|count| format!("{} 播放", ui::abbreviated_count(count))),
+        danmaku.map(|count| format!("{} 弹幕", ui::grouped_count(count))),
+        part,
+    ])
+}
 
 struct OnlineViewers {
     cid: NonZeroU64,
@@ -192,112 +231,80 @@ impl DetailView {
         self.video()?.target()
     }
 
-    pub(super) fn video_header(&self, cx: &Context<Self>) -> Div {
-        let title = match (
-            &self.detail,
-            &self.card,
-            self.source.video_link().map(|link| &link.id),
-        ) {
-            (Load::Ready(video), _, _) => video.detail.title.clone(),
-            (_, Some(card), _) => card.title.clone(),
-            (_, None, Some(VideoId::Bv(bvid))) => bvid.to_string(),
-            (_, None, Some(VideoId::Av(aid))) => format!("av{aid}"),
-            (_, None, None) => return div(),
-        };
-        let header = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(ui::player::title(title));
-        if let Some(video) = self.video() {
-            return header.child(self.video_byline(video, cx));
-        }
-        let owner = self.card.as_ref().map(|card| card.owner.as_str());
-        if matches!(self.detail, Load::Loading) {
-            return header.child(
-                self.video_caption(owner.unwrap_or_default())
-                    .flex()
-                    .items_center()
-                    .min_h(px(32.)),
-            );
-        }
-        header.children(owner.map(|owner| self.video_caption(owner)))
+    pub(super) fn video_preview_byline(&self) -> Option<Div> {
+        let owner = &self.card.as_ref()?.owner;
+        (self.season.is_none() && !matches!(self.detail, Load::Ready(_)) && !owner.is_empty())
+            .then(|| self.video_caption(owner))
     }
 
-    pub(super) fn video_actions(&self, width: f32, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn video_actions(
+        &self,
+        logical_width: f32,
+        cx: &Context<Self>,
+    ) -> Option<gpui_kit::Stateful<Div>> {
         let video = self.video()?;
         let site = ActionSite::Video;
-        let buttons = self.action_buttons(site, cx);
+        let action_buttons = self.action_buttons(site, cx);
         let details_open = matches!(self.video_panel_at(site), Some(Panel::Details));
-        let compact = width < 600. * cx.global::<crate::CurrentSettings>().0.scale();
+        let owner = self
+            .season
+            .is_none()
+            .then(|| self.video_byline(video, cx))
+            .flatten();
+        let layout = VideoActionLayout::new(logical_width, owner.is_some());
+        let details = Button::new("video-info")
+            .ghost()
+            .h(px(32.))
+            .rounded(px(16.))
+            .px_2()
+            .text_sm()
+            .label("详情")
+            .accessibility_label(if details_open {
+                "收起详情"
+            } else {
+                "详情"
+            })
+            .aria_expanded(details_open)
+            .child(
+                Icon::new(if details_open {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                })
+                .size(px(14.)),
+            )
+            .track_focus(&action_buttons.details)
+            .on_click(cx.listener(move |view, _, window, cx| {
+                view.toggle_video_details(PanelOrigin::new(site), window, cx);
+            }));
         let tools = button_row()
-            .children(self.reaction_buttons(site, compact, cx))
+            .relative()
+            .when(layout.inline, |row| row.flex_none().flex_nowrap())
+            .children(
+                self.reaction_buttons(site, layout.compact, cx)
+                    .map(|reactions| {
+                        reactions.when(layout.inline, |row| row.flex_none().flex_nowrap())
+                    }),
+            )
             .child(
                 button_row()
                     .ml_auto()
                     .gap_1()
+                    .when(layout.inline, |row| row.flex_none().flex_nowrap())
                     .children(self.dislike_button(cx))
                     .children(self.download_button(cx))
                     .child(self.video_share_button(video, cx))
-                    .child(self.video_more_button(cx)),
+                    .child(self.video_more_button(cx))
+                    .child(details),
             );
-        let warning = self.palette.warning;
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .items_start()
-                .children(video.warning.as_ref().map(|message| {
-                    div()
-                        .text_sm()
-                        .text_color(rgb(warning.ink))
-                        .bg(rgb(warning.tint))
-                        .rounded(px(10.))
-                        .px_2p5()
-                        .py_1()
-                        .max_w_full()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(video_icon("info-circle", 14.).flex_none())
-                        .child(message.clone())
-                }))
-                .child(
-                    self.video_panel_region(
-                        tools.child(
-                            Button::new("video-info")
-                                .ghost()
-                                .h(px(32.))
-                                .rounded(px(16.))
-                                .px_2()
-                                .text_sm()
-                                .label("详情")
-                                .accessibility_label(if details_open {
-                                    "收起详情"
-                                } else {
-                                    "详情"
-                                })
-                                .aria_expanded(details_open)
-                                .child(
-                                    Icon::new(if details_open {
-                                        IconName::ChevronUp
-                                    } else {
-                                        IconName::ChevronDown
-                                    })
-                                    .size(px(14.)),
-                                )
-                                .track_focus(&buttons.details)
-                                .on_click(cx.listener(move |view, _, window, cx| {
-                                    let origin = PanelOrigin::new(site);
-                                    view.toggle_video_details(origin, window, cx);
-                                })),
-                        ),
-                        cx,
-                    )
-                    .w_full(),
-                ),
-        )
+        let buttons = div()
+            .flex()
+            .gap_1()
+            .when(layout.inline, |row| row.items_center().gap_3())
+            .when(!layout.inline, |row| row.flex_col())
+            .children(owner.map(|owner| owner.when(layout.inline, |owner| owner.flex_1())))
+            .child(tools);
+        Some(self.video_panel_region(buttons, self.video_metadata(video), cx))
     }
 
     pub(super) fn video_feedback(&self) -> Option<Div> {
@@ -307,40 +314,85 @@ impl DetailView {
         )
     }
 
-    fn video_byline(&self, video: &VideoDetail, cx: &Context<Self>) -> Div {
-        let published = video
-            .published_at
-            .and_then(|unix| i64::try_from(unix).ok())
-            .and_then(|unix| DateTime::from_timestamp(unix, 0))
-            .map(|date| {
-                date.with_timezone(&Local)
-                    .format("%Y-%m-%d %H:%M")
-                    .to_string()
-            });
-        let part = self
-            .interaction
-            .active_title()
-            .map(str::to_owned)
-            .or_else(|| {
-                self.selected_part()
-                    .filter(|_| video.parts().len() > 1)
-                    .map(|part| format!("第 {part} P"))
-            });
+    fn video_metadata(&self, video: &VideoDetail) -> Option<Div> {
+        let text = self
+            .season
+            .is_none()
+            .then(|| {
+                let published = video
+                    .published_at
+                    .and_then(|unix| i64::try_from(unix).ok())
+                    .and_then(|unix| DateTime::from_timestamp(unix, 0))
+                    .map(|date| {
+                        date.with_timezone(&Local)
+                            .format("%Y-%m-%d %H:%M")
+                            .to_string()
+                    });
+                let part = self
+                    .interaction
+                    .active_title()
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        self.selected_part()
+                            .filter(|_| video.parts().len() > 1)
+                            .map(|part| format!("第 {part} P"))
+                    });
+                let stats = video.stats.as_ref();
+                video_metadata_text(
+                    published,
+                    stats.and_then(|stats| stats.views),
+                    stats.and_then(|stats| stats.danmaku),
+                    part,
+                )
+            })
+            .flatten();
+        let warning = video.warning.as_ref().map(|message| {
+            let warning = self.palette.warning;
+            div()
+                .min_w_0()
+                .max_w_full()
+                .rounded_full()
+                .px_2()
+                .py_0p5()
+                .text_xs()
+                .line_height(gpui_kit::relative(1.4))
+                .text_color(rgb(warning.ink))
+                .bg(rgb(warning.tint))
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(video_icon("info-circle", 12.).flex_none())
+                .child(div().min_w_0().child(message.clone()))
+        });
+        (text.is_some() || warning.is_some()).then(|| {
+            button_row()
+                .gap_y_1()
+                .children(text.map(|text| self.video_caption(&text).min_w_0().max_w_full()))
+                .children(warning)
+        })
+    }
+
+    fn video_byline(&self, video: &VideoDetail, cx: &Context<Self>) -> Option<Div> {
         let owner = (!video.owner.is_empty()).then(|| {
             let mut author = Button::new("up-owner")
                 .ghost()
+                .min_w_0()
+                .flex_shrink(1.)
+                .overflow_hidden()
                 .px_0()
-                .h(px(36.))
-                .rounded(px(18.))
+                .h(px(32.))
+                .rounded(px(16.))
                 .accessibility_label(video.owner.clone())
                 .child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .gap_2()
                         .child(
                             div()
-                                .size(px(32.))
+                                .size(px(28.))
                                 .flex_none()
                                 .flex()
                                 .items_center()
@@ -360,11 +412,15 @@ impl DetailView {
                         )
                         .child(
                             div()
+                                .min_w_0()
+                                .truncate()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(video.owner.clone()),
                         )
                         .child(
                             div()
+                                .flex_none()
+                                .whitespace_nowrap()
                                 .rounded_full()
                                 .bg(rgb(self.palette.hover))
                                 .px_1p5()
@@ -380,53 +436,37 @@ impl DetailView {
             }
             author
         });
-        let stats = video.stats.as_ref();
-        let author = button_row().gap_1().children(owner).children(
-            video
-                .owner_id
-                .filter(|&owner| self.can_follow_owner(owner))
-                .map(|_| {
-                    let following = self.owner_following();
-                    let busy = self.owner_follow_pending();
-                    ui::chip(
-                        "follow-owner",
-                        if following { "已关注" } else { "关注" },
-                        following,
-                        self.palette,
-                    )
-                    .when(!following, |button| button.primary())
-                    .disabled(busy)
-                    .rounded(px(12.))
-                    .toggled(following)
-                    .on_click(cx.listener(|view, event, window, cx| {
-                        crate::ui::player::input::focus_after_pointer(
-                            event,
-                            &view.focus,
-                            window,
-                            cx,
-                        );
-                        view.toggle_owner_follow(window, cx);
-                    }))
-                }),
-        );
-        let metadata = button_row()
-            .children(published.map(|date| self.video_caption(&date)))
-            .children(
-                stats
-                    .and_then(|stats| stats.views)
-                    .map(|n| self.video_caption(&format!("{} 播放", ui::abbreviated_count(n)))),
-            )
-            .children(
-                stats
-                    .and_then(|stats| stats.danmaku)
-                    .map(|n| self.video_caption(&format!("{n} 弹幕"))),
-            )
-            .children(part.map(|part| self.video_caption(&part)));
-        button_row()
-            .gap_x_4()
-            .gap_y_1()
-            .child(author)
-            .child(metadata)
+        let follow = video
+            .owner_id
+            .filter(|&owner| self.can_follow_owner(owner))
+            .map(|_| {
+                let following = self.owner_following();
+                let busy = self.owner_follow_pending();
+                ui::chip(
+                    "follow-owner",
+                    if following { "已关注" } else { "关注" },
+                    following,
+                    self.palette,
+                )
+                .flex_none()
+                .when(!following, |button| button.primary())
+                .disabled(busy)
+                .rounded(px(12.))
+                .toggled(following)
+                .on_click(cx.listener(|view, event, window, cx| {
+                    crate::ui::player::input::focus_after_pointer(event, &view.focus, window, cx);
+                    view.toggle_owner_follow(window, cx);
+                }))
+            });
+        (owner.is_some() || follow.is_some()).then(|| {
+            div()
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap_1()
+                .children(owner)
+                .children(follow)
+        })
     }
 
     fn video_details(&self, video: &VideoDetail, cx: &Context<Self>) -> Div {
@@ -455,6 +495,13 @@ impl DetailView {
             .flex()
             .flex_col()
             .gap_3()
+            .child(
+                div()
+                    .min_w_0()
+                    .text_base()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(self.playback_title()),
+            )
             .children(self.season_metadata(cx))
             .child(self.description(video.description.trim(), cx))
             .when(!video.staff.is_empty(), |panel| {
@@ -842,4 +889,49 @@ fn video_icon(name: &str, size: f32) -> Icon {
     Icon::empty()
         .path(format!("iconoir/{name}.svg"))
         .size(px(size))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_actions_share_the_byline_only_at_inline_width() {
+        for (width, byline, inline, compact) in [
+            (599.5, true, false, true),
+            (600., true, false, false),
+            (679.9, true, false, false),
+            (680., true, true, true),
+            (819.9, true, true, true),
+            (820., true, true, false),
+            (680., false, false, false),
+        ] {
+            assert_eq!(
+                VideoActionLayout::new(width, byline),
+                VideoActionLayout { inline, compact }
+            );
+        }
+    }
+
+    #[test]
+    fn video_metadata_groups_numbers_and_joins_only_present_fields() {
+        assert_eq!(
+            video_metadata_text(
+                Some("2026-12-09 12:41".into()),
+                Some(583_000),
+                Some(1259),
+                Some("第 2 P".into())
+            )
+            .as_deref(),
+            Some("2026-12-09 12:41 · 58.3万 播放 · 1,259 弹幕 · 第 2 P"),
+        );
+        assert_eq!(
+            video_metadata_text(None, None, Some(0), Some("分支 B".into())).as_deref(),
+            Some("0 弹幕 · 分支 B")
+        );
+        assert_eq!(
+            video_metadata_text(None, None, None, Some("  ".into())),
+            None
+        );
+    }
 }

@@ -127,10 +127,7 @@ pub(crate) fn refresh(cx: &mut App) {
         navigation: settings
             .navigation
             .primary_destinations()
-            .filter_map(|destination| {
-                let position = PrimaryNavigationPosition::of(destination, &settings.navigation)?;
-                Some((destination, position))
-            })
+            .zip(PrimaryNavigationPosition::ALL)
             .collect(),
         account: shell::accounts(cx),
         playback: media_session::menu_playback(cx),

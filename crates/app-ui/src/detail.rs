@@ -130,6 +130,19 @@ use watched::{PlaybackItem, WatchedPlayback};
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum NarrowContentTab {
+    #[default]
+    Comments,
+    Related,
+}
+
+impl NarrowContentTab {
+    fn visible(self, narrow_page: bool, has_comments: bool, has_related: bool) -> Option<Self> {
+        (narrow_page && has_comments && has_related).then_some(self)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum StartPosition {
     Beginning,
@@ -428,6 +441,12 @@ enum DetailSource {
     File(PathBuf),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlaybackTitlePlacement {
+    TitleBar,
+    Page,
+}
+
 enum DetailMetadata {
     Video(VideoDetail, Option<PrefetchedCatalog>),
     Season(app_core::pgc::Season),
@@ -445,6 +464,7 @@ impl DetailSource {
 pub struct DetailView {
     api: Application,
     source: DetailSource,
+    title_placement: PlaybackTitlePlacement,
     surface: PlaybackSurface,
     card: Option<VideoCard>,
     focus: FocusHandle,
@@ -525,6 +545,8 @@ pub struct DetailView {
     scroll: ScrollHandle,
     scroll_mini_player: scroll_mini_player::ScrollMiniPlayer,
     comments: Option<Entity<CommentsView>>,
+    narrow_content_tab: NarrowContentTab,
+    narrow_tabs_focus: FocusHandle,
     comment_link: Option<(VideoId, CommentAnchor)>,
     comment_prefs: CommentPrefs,
     interactions: InteractionPrefs,
@@ -723,6 +745,7 @@ impl DetailView {
         let mut view = Self {
             api: crate::application(cx),
             source,
+            title_placement: PlaybackTitlePlacement::Page,
             surface: PlaybackSurface::Page,
             card,
             focus,
@@ -803,6 +826,8 @@ impl DetailView {
             scroll,
             scroll_mini_player: scroll_mini_player::ScrollMiniPlayer::default(),
             comments: None,
+            narrow_content_tab: NarrowContentTab::default(),
+            narrow_tabs_focus: cx.focus_handle(),
             comment_link,
             comment_prefs: CommentPrefs::default(),
             interactions: InteractionPrefs::default(),
@@ -838,6 +863,7 @@ impl DetailView {
             return;
         };
         self.history_pending = false;
+        self.narrow_content_tab = NarrowContentTab::Comments;
         self.detail = Load::Loading;
         self.prefetched_catalog = None;
         self.reset_session_controls();
@@ -1565,16 +1591,18 @@ impl DetailView {
         cx.notify();
     }
 
-    pub fn set_layout(
+    pub(crate) fn set_layout(
         &mut self,
         width: f32,
         height: f32,
+        title_placement: PlaybackTitlePlacement,
         palette: Palette,
         settings: &Settings,
         cx: &mut Context<Self>,
     ) {
         if self.content_width != width
             || self.content_height != height
+            || self.title_placement != title_placement
             || self.palette != palette
             || self.comment_prefs != settings.comments
             || self.interactions != settings.interactions
@@ -1582,6 +1610,7 @@ impl DetailView {
         {
             self.content_width = width;
             self.content_height = height;
+            self.title_placement = title_placement;
             self.palette = palette;
             self.comment_prefs = settings.comments.clone();
             self.interactions = settings.interactions;
@@ -2445,14 +2474,11 @@ impl Render for DetailView {
         }
         let scale = cx.global::<crate::CurrentSettings>().0.scale();
         let inset = crate::navigation::chrome::INSET * scale;
-        let local = matches!(self.source, DetailSource::File(_));
         let theater = expanded.is_some();
         let (player_width, sidebar_width) = if let Some(layout) = expanded {
             (layout.stage[0], None)
-        } else if local || self.media.audio_only {
-            ((self.content_width - 2. * inset).max(1.), None)
         } else {
-            MediaLayout::Video.columns(self.content_width, scale, self.sidebar_width)
+            self.video_columns(scale)
         };
         let player_height = if theater {
             self.content_height.max(1.)
@@ -2475,10 +2501,10 @@ impl Render for DetailView {
             .min_h_0()
             .min_w_0()
             .when(!theater, |root| root.px(px(inset)).py(px(inset)));
-        if let DetailSource::File(path) = &self.source {
-            let title = player::title(local_title(path))
-                .when(theater, |title| title.px(px(inset)).pb(px(inset)))
-                .into_any_element();
+        if matches!(self.source, DetailSource::File(_)) {
+            let title = self
+                .page_playback_title()
+                .map(|title| title.when(theater, |title| title.px(px(inset)).pb(px(inset))));
             let player = self.player(None, player_layout, None, window, cx);
             let player = if let Some(layout) = expanded {
                 self.expanded_stage(layout, player, window, cx)
@@ -2493,11 +2519,8 @@ impl Render for DetailView {
                         .flex()
                         .flex_col()
                         .gap_3()
-                        .children(if theater {
-                            [player, title]
-                        } else {
-                            [title, player]
-                        }),
+                        .child(player)
+                        .children(title),
                 )
                 .map(|content| ui::scroll_area(&self.scroll, content))
                 .into_any_element();
@@ -2512,11 +2535,34 @@ impl Render for DetailView {
         let comments = (!sidebar_has_comments)
             .then(|| self.comments_for_video(comment_width, CommentsAccess::Automatic, window, cx))
             .flatten();
-        let show_scroll_mini_player = !theater && comments.is_some();
-        let header = self
-            .season_header(cx)
-            .unwrap_or_else(|| self.video_header(cx))
-            .into_any_element();
+        let narrow_page = !theater && sidebar_width.is_none();
+        let has_related = self.has_page_related();
+        let content_tab =
+            self.narrow_content_tab
+                .visible(narrow_page, comments.is_some(), has_related);
+        let show_scroll_mini_player =
+            !theater && (comments.is_some() || narrow_page && has_related);
+        let lower_content = match content_tab {
+            Some(NarrowContentTab::Related) => {
+                let count = comments
+                    .as_ref()
+                    .and_then(|view| view.read(cx).total_count());
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(self.narrow_content_tabs(count, cx.weak_entity()))
+                        .child(self.narrow_related_videos(stage_width / scale, false, window, cx))
+                        .into_any_element(),
+                )
+            }
+            None if narrow_page && has_related && comments.is_none() => Some(
+                self.narrow_related_videos(stage_width / scale, true, window, cx)
+                    .into_any_element(),
+            ),
+            _ => comments.map(IntoElement::into_any_element),
+        };
         let cover = self.player_cover();
         let body = match &self.detail {
             Load::Loading => {
@@ -2593,22 +2639,28 @@ impl Render for DetailView {
                     .into_any_element()
             }
         };
-        let library = (!theater).then(|| {
-            let mut rail = div().flex().flex_col().gap_4().min_w_0();
-            if self.cached.is_some() {
-                rail = rail.child(self.cached_controls(cx));
-            } else {
-                rail = rail.child(self.episode_lists(sidebar_width.is_some(), window, cx));
-            }
-            if self.season.is_none() {
-                rail = rail.children(self.related_videos(window, cx));
-            }
-            if self.sidebar_available(window) {
-                self.keyboard_sidebar(rail, window, cx).into_any_element()
-            } else {
-                rail.into_any_element()
-            }
-        });
+        let library = (!theater)
+            .then(|| {
+                let mut rail = div().flex().flex_col().gap_4().min_w_0();
+                if self.cached.is_some() {
+                    rail = rail.child(self.cached_controls(cx));
+                } else if let Some(episodes) =
+                    self.episode_lists(sidebar_width.is_some(), window, cx)
+                {
+                    rail = rail.child(episodes);
+                } else if narrow_page {
+                    return None;
+                }
+                if sidebar_width.is_some() && has_related {
+                    rail = rail.children(self.related_videos(window, cx));
+                }
+                Some(if self.sidebar_available(window) {
+                    self.keyboard_sidebar(rail, cx).into_any_element()
+                } else {
+                    rail.into_any_element()
+                })
+            })
+            .flatten();
         let (below_player, beside_player) = if let Some(width) = sidebar_width {
             let rail = player::sidebar(width)
                 .h_full()
@@ -2617,7 +2669,7 @@ impl Render for DetailView {
                 .flex_col()
                 .child(ui::scroll_area(
                     &self.sidebar_scroll,
-                    div().id("video-sidebar-scroll").children(library),
+                    div().id("video-sidebar-scroll").pr_2().children(library),
                 ))
                 .child(horizontal_split_handle(
                     "video-sidebar-split",
@@ -2641,11 +2693,17 @@ impl Render for DetailView {
         } else {
             (library, None)
         };
-        let (first, second) = if theater {
-            (body, header)
-        } else {
-            (header, body)
-        };
+        let byline = self
+            .season_byline(cx)
+            .or_else(|| self.video_preview_byline());
+        let actions = self
+            .video_actions(comment_width / scale, cx)
+            .map(|actions| {
+                div()
+                    .id("video-interaction-region")
+                    .anchor_scroll(Some(self.interaction_anchor.clone()))
+                    .child(actions)
+            });
         let main = div()
             .w(px(stage_width))
             .flex_none()
@@ -2658,20 +2716,16 @@ impl Render for DetailView {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(first)
+                    .child(body)
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap_3()
+                            .gap_2()
                             .when(theater, |details| details.px(px(inset)).pb(px(inset)))
-                            .child(second)
-                            .children(self.video_actions(comment_width, cx).map(|actions| {
-                                div()
-                                    .id("video-interaction-region")
-                                    .anchor_scroll(Some(self.interaction_anchor.clone()))
-                                    .child(actions)
-                            }))
+                            .children(self.page_playback_title())
+                            .children(byline)
+                            .children(actions)
                             .children(self.download_panel.clone().map(|panel| {
                                 div()
                                     .id("video-download-options")
@@ -2687,7 +2741,7 @@ impl Render for DetailView {
                     .gap_3()
                     .when(theater, |details| details.px(px(inset)).pb(px(inset)))
                     .children(below_player)
-                    .children(comments),
+                    .children(lower_content),
             );
         let pushed_sidebar = expanded
             .and_then(|layout| layout.sidebar)
@@ -2731,6 +2785,18 @@ impl Render for DetailView {
 }
 
 impl DetailView {
+    fn page_playback_title(&self) -> Option<Div> {
+        (self.title_placement == PlaybackTitlePlacement::Page).then(|| {
+            let title = self
+                .season
+                .as_ref()
+                .map(|season| season.work.title.trim())
+                .filter(|title| !title.is_empty())
+                .map_or_else(|| self.playback_title(), str::to_owned);
+            player::title(title)
+        })
+    }
+
     fn expanded_stage(
         &mut self,
         layout: ExpandedLayout,
@@ -2754,12 +2820,63 @@ impl DetailView {
             )
     }
 
+    fn video_columns(&self, scale: f32) -> (f32, Option<f32>) {
+        if matches!(self.source, DetailSource::File(_)) || self.media.audio_only {
+            let inset = crate::navigation::chrome::INSET * scale;
+            ((self.content_width - 2. * inset).max(1.), None)
+        } else {
+            MediaLayout::Video.columns(self.content_width, scale, self.sidebar_width)
+        }
+    }
+
     fn has_sidebar_column(&self, cx: &App) -> bool {
-        let scale = cx.global::<crate::CurrentSettings>().0.scale();
-        MediaLayout::Video
-            .columns(self.content_width, scale, self.sidebar_width)
+        self.video_columns(cx.global::<crate::CurrentSettings>().0.scale())
             .1
             .is_some()
+    }
+
+    fn narrow_page(&self, window: &Window, cx: &App) -> bool {
+        self.expanded_player_mode(window).is_none() && !self.has_sidebar_column(cx)
+    }
+
+    fn narrow_content_tabs(
+        &self,
+        count: Option<u64>,
+        owner: gpui_kit::WeakEntity<Self>,
+    ) -> gpui_kit::base::Tabs {
+        let labels = [
+            (
+                NarrowContentTab::Comments,
+                "video-content-comments",
+                count.map_or_else(
+                    || "评论".into(),
+                    |count| format!("评论 {}", ui::grouped_count(count)),
+                ),
+            ),
+            (
+                NarrowContentTab::Related,
+                "video-content-related",
+                Self::RELATED_TITLE.into(),
+            ),
+        ];
+        ui::page::underline_tabs("video-content-tabs")
+            .track_focus(&self.narrow_tabs_focus)
+            .font_features(ui::tabular_numbers())
+            .children(labels.map(|(tab, id, label)| {
+                let owner = owner.clone();
+                ui::page::underline_tab(id, label, self.narrow_content_tab == tab, self.palette)
+                    .px_0()
+                    .mr_3()
+                    .on_click(move |_, window, cx| {
+                        let _ = owner.update(cx, |view, cx| {
+                            if view.narrow_content_tab != tab {
+                                view.narrow_content_tab = tab;
+                                window.focus(&view.narrow_tabs_focus, cx);
+                                cx.notify();
+                            }
+                        });
+                    })
+            }))
     }
 
     fn rail_scroll(&self, cx: &App) -> (&ScrollHandle, &ScrollAnchor) {
@@ -2904,6 +3021,7 @@ impl DetailView {
                 start: None,
             }
             .to_url();
+            let owner = cx.weak_entity();
             let view = cx.new(|cx| {
                 let mut comments = match &history {
                     Some(history) => CommentsView::inline_history(
@@ -2922,6 +3040,19 @@ impl DetailView {
                 if history.is_some() && (!self.history_pending || !automatic) {
                     comments.activate(cx);
                 }
+                comments.set_section_heading(move |count, window, cx| {
+                    let view = owner.upgrade()?;
+                    let view = view.read(cx);
+                    (view.narrow_content_tab.visible(
+                        view.narrow_page(window, cx),
+                        true,
+                        view.has_page_related(),
+                    ) == Some(NarrowContentTab::Comments))
+                    .then(|| {
+                        view.narrow_content_tabs(count, owner.clone())
+                            .into_any_element()
+                    })
+                });
                 comments.as_player_pane()
             });
             let mut count = view.read(cx).total_count();
@@ -2929,13 +3060,16 @@ impl DetailView {
                 let next = comments.read(cx).total_count();
                 if count != next {
                     count = next;
-                    if view.player_sidebar_open() {
+                    if view.player_sidebar_open()
+                        || view.narrow_content_tab == NarrowContentTab::Related
+                    {
                         cx.notify();
                     }
                 }
             })
             .detach();
             if anchor.is_some() && history.is_none() {
+                self.narrow_content_tab = NarrowContentTab::Comments;
                 let view = view.downgrade();
                 window.on_next_frame(move |window, cx| {
                     let _ = view.update(cx, |comments, cx| comments.scroll_to_top(window, cx));
@@ -3433,6 +3567,16 @@ fn local_title(path: &Path) -> String {
         .into_owned()
 }
 
+fn join_metadata(fields: impl IntoIterator<Item = Option<String>>) -> Option<String> {
+    let text = fields
+        .into_iter()
+        .flatten()
+        .filter(|field| !field.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    (!text.is_empty()).then_some(text)
+}
+
 fn timestamp(seconds: f64) -> String {
     let total = seconds.max(0.) as u64;
     let hours = total / 3600;
@@ -3442,5 +3586,31 @@ fn timestamp(seconds: f64) -> String {
         format!("{minutes:02}:{seconds:02}")
     } else {
         format!("{hours}:{minutes:02}:{seconds:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NarrowContentTab;
+
+    #[test]
+    fn narrow_content_defaults_to_comments_and_preserves_selection_across_resize() {
+        assert_eq!(
+            NarrowContentTab::default().visible(true, true, true),
+            Some(NarrowContentTab::Comments)
+        );
+        let selected = NarrowContentTab::Related;
+        assert_eq!(selected.visible(true, true, true), Some(selected));
+        assert_eq!(selected.visible(false, true, true), None);
+        assert_eq!(selected.visible(true, true, true), Some(selected));
+    }
+
+    #[test]
+    fn a_single_available_section_does_not_show_tabs() {
+        for tab in [NarrowContentTab::Comments, NarrowContentTab::Related] {
+            assert_eq!(tab.visible(true, false, true), None);
+            assert_eq!(tab.visible(true, true, false), None);
+            assert_eq!(tab.visible(true, false, false), None);
+        }
     }
 }

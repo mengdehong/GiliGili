@@ -67,6 +67,8 @@ pub(crate) enum Shortcut {
     ThirdPrimary,
     #[serde(rename = "anime")]
     FourthPrimary,
+    #[serde(rename = "film")]
+    FifthPrimary,
     NewWindow,
     OpenLink,
     OpenLocalFile,
@@ -96,6 +98,21 @@ pub(crate) enum Shortcut {
         skip_serializing
     )]
     Retired,
+}
+
+impl Shortcut {
+    pub(crate) fn primary_position(self) -> Option<PrimaryNavigationPosition> {
+        use PrimaryNavigationPosition as Position;
+
+        match self {
+            Self::FirstPrimary => Some(Position::First),
+            Self::SecondPrimary => Some(Position::Second),
+            Self::ThirdPrimary => Some(Position::Third),
+            Self::FourthPrimary => Some(Position::Fourth),
+            Self::FifthPrimary => Some(Position::Fifth),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) type ShortcutSpec = (Shortcut, &'static str, &'static [&'static str]);
@@ -268,6 +285,15 @@ const APPLICATION: &[ApplicationShortcut] = &[
             &["secondary-4"],
         ),
         action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::Fourth)),
+        context: "Global",
+    },
+    ApplicationShortcut {
+        spec: (
+            Shortcut::FifthPrimary,
+            "切换到第 5 个主入口",
+            &["secondary-5"],
+        ),
+        action: || Box::new(NavigatePrimary(PrimaryNavigationPosition::Fifth)),
         context: "Global",
     },
     ApplicationShortcut {
@@ -629,6 +655,16 @@ pub(crate) const FIXED: &[FixedShortcut] = &[
         "切换到第 4 个顶部标签",
         &["alt-4"],
         FixedScope::Tabs(TabCommand::Position(3)),
+    ),
+    FixedShortcut::new(
+        "切换到第 5 个顶部标签",
+        &["alt-5"],
+        FixedScope::Tabs(TabCommand::Position(4)),
+    ),
+    FixedShortcut::new(
+        "切换到第 6 个顶部标签",
+        &["alt-6"],
+        FixedScope::Tabs(TabCommand::Position(5)),
     ),
     FixedShortcut::new("下一个顶部标签", &["ctrl-tab"], FixedScope::Tabs(NEXT_TAB)),
     FixedShortcut::new(
@@ -1399,6 +1435,29 @@ mod tests {
                 .depth_of(&[comments, composer, input, popover])
                 .is_none()
         );
+    }
+
+    #[test]
+    fn fifth_primary_shortcut_has_the_platform_navigation_modifier() {
+        let (shortcut, _, keys) = application_shortcuts()
+            .find(|(shortcut, _, _)| *shortcut == Shortcut::FifthPrimary)
+            .unwrap();
+        assert_eq!(
+            shortcut.primary_position(),
+            Some(PrimaryNavigationPosition::Fifth),
+        );
+        let [key] = keys else {
+            panic!("expected one default binding");
+        };
+        for (os, native) in [
+            (OperatingSystem::Mac, "cmd-5"),
+            (OperatingSystem::Linux, "ctrl-5"),
+        ] {
+            assert_eq!(
+                Keystroke::parse_with_os(key, os).unwrap(),
+                Keystroke::parse_with_os(native, os).unwrap()
+            );
+        }
     }
 
     #[test]

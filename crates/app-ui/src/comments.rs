@@ -239,7 +239,7 @@ struct ThreadButtons {
     back: FocusHandle,
 }
 
-type SectionHeading = Box<dyn Fn(&App) -> Option<AnyElement>>;
+type SectionHeading = Box<dyn Fn(Option<u64>, &Window, &App) -> Option<AnyElement>>;
 
 pub struct CommentsView {
     keyboard_focus: FocusHandle,
@@ -488,7 +488,7 @@ impl CommentsView {
 
     pub(crate) fn set_section_heading(
         &mut self,
-        heading: impl Fn(&App) -> Option<AnyElement> + 'static,
+        heading: impl Fn(Option<u64>, &Window, &App) -> Option<AnyElement> + 'static,
     ) {
         self.section_heading = Some(Box::new(heading));
     }

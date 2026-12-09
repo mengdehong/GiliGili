@@ -547,7 +547,7 @@ impl DetailView {
         } else if self.focus.contains_focused(window, cx) {
             Some(PlayerPane::Player)
         } else if self
-            .visible_keyboard_comments(window)
+            .visible_keyboard_comments(window, cx)
             .is_some_and(|comments| {
                 comments
                     .read(cx)
@@ -563,15 +563,21 @@ impl DetailView {
         }
     }
 
-    fn keyboard_pane_available(&self, pane: PlayerPane, window: &Window) -> bool {
+    fn keyboard_pane_available(
+        &self,
+        pane: PlayerPane,
+        window: &Window,
+        cx: &gpui_kit::App,
+    ) -> bool {
         match pane {
             PlayerPane::Player => !self.player_window.in_pip(),
-            PlayerPane::Comments => self.visible_keyboard_comments(window).is_some(),
+            PlayerPane::Comments => self.visible_keyboard_comments(window, cx).is_some(),
             PlayerPane::Sidebar => {
                 if self.expanded_player_mode(window).is_some() {
                     self.player_sidebar_open()
                 } else {
-                    self.sidebar_available(window) && self.keyboard_sidebar_available()
+                    self.sidebar_available(window)
+                        && self.keyboard_sidebar_available(self.has_sidebar_column(cx))
                 }
             }
         }
@@ -592,7 +598,7 @@ impl DetailView {
                 self.show_controls(window, cx);
             }
             PlayerPane::Comments => {
-                if let Some(comments) = self.visible_keyboard_comments(window) {
+                if let Some(comments) = self.visible_keyboard_comments(window, cx) {
                     comments.update(cx, |comments, cx| comments.focus_keyboard_list(window, cx));
                 }
             }
@@ -617,7 +623,7 @@ impl DetailView {
         if let Some(target) = self
             .keyboard_pane(window, cx)
             .and_then(|pane| pane.neighbor(*direction))
-            && self.keyboard_pane_available(target, window)
+            && self.keyboard_pane_available(target, window, cx)
         {
             self.focus_keyboard_pane(target, window, cx);
         } else {
@@ -633,14 +639,14 @@ impl DetailView {
     ) -> bool {
         self.keyboard_pane(window, cx)
             .and_then(|pane| pane.neighbor(direction))
-            .is_some_and(|pane| self.keyboard_pane_available(pane, window))
+            .is_some_and(|pane| self.keyboard_pane_available(pane, window, cx))
     }
 
-    pub(crate) fn can_cycle_keyboard_pane(&self, window: &Window) -> bool {
-        self.keyboard_pane_available(PlayerPane::Player, window)
+    pub(crate) fn can_cycle_keyboard_pane(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        self.keyboard_pane_available(PlayerPane::Player, window, cx)
             && [PlayerPane::Comments, PlayerPane::Sidebar]
                 .into_iter()
-                .any(|pane| self.keyboard_pane_available(pane, window))
+                .any(|pane| self.keyboard_pane_available(pane, window, cx))
     }
 
     pub(crate) fn can_seek_from_list(&self, window: &Window, cx: &gpui_kit::App) -> bool {
@@ -665,7 +671,7 @@ impl DetailView {
             PlayerPane::Sidebar,
         ]
         .into_iter()
-        .filter(|&pane| self.keyboard_pane_available(pane, window))
+        .filter(|&pane| self.keyboard_pane_available(pane, window, cx))
         .collect();
         let focused = self.keyboard_pane(window, cx);
         let current = regions.iter().position(|&pane| focused == Some(pane));
@@ -698,11 +704,17 @@ impl DetailView {
     fn visible_keyboard_comments(
         &self,
         window: &Window,
+        cx: &gpui_kit::App,
     ) -> Option<&gpui_kit::Entity<crate::comments::CommentsView>> {
         self.comments.as_ref().filter(|_| {
             self.video_comment_target().is_some()
                 && !self.is_player_fullscreen(window)
                 && !self.player_sidebar_comments_visible()
+                && self.narrow_content_tab.visible(
+                    self.narrow_page(window, cx),
+                    true,
+                    self.has_page_related(),
+                ) != Some(super::NarrowContentTab::Related)
         })
     }
 

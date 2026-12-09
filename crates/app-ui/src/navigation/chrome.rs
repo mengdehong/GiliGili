@@ -36,6 +36,7 @@ use crate::{
     Back, Forward, MainView, NavigatePrimary, Search,
     account_view::{self, AccountChanges, AccountView},
     application,
+    detail::PlaybackTitlePlacement,
     incognito::Incognito,
     messages_view,
     preferences::NavigationLayout,
@@ -731,6 +732,7 @@ impl MainView {
                 .collect(),
             Route::List(Page::Section(Destination::Live), _) => self.live_toolbar_tabs(cx),
             Route::List(Page::Section(Destination::Anime), _) => self.anime_shortcut_tabs(cx),
+            Route::List(Page::Section(Destination::Film), _) => self.film_shortcut_tabs(cx),
             Route::Dynamics { view, .. } => view.read(cx).toolbar_tabs(view),
             _ => Vec::new(),
         }
@@ -797,7 +799,7 @@ impl MainView {
         palette: Palette,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> (Stateful<Div>, PlaybackTitlePlacement) {
         let route = self.history.current();
         let search = self.current_search();
         let topic_search = match route {
@@ -806,7 +808,7 @@ impl MainView {
         };
         let title_search = search.is_some() || topic_search.is_some();
         let titlebar_controls = titlebar && cfg!(target_os = "windows");
-        let tabs = if matches!(route, Route::List(Page::Section(Destination::Anime), _)) {
+        let tabs = if route.pgc_kind().is_some() {
             Vec::new()
         } else {
             self.toolbar_tabs(cx)
@@ -907,17 +909,28 @@ impl MainView {
         let tabs_width = (tabs.iter().map(ToolbarTab::width).sum::<f32>()
             + SEGMENT_INSET * (tabs.len() + 1) as f32)
             * scale;
-        let center_title = self.theater_view.as_ref().map(|detail| {
-            theater::title(
-                detail.read(cx).theater_title(),
-                window_center,
-                center_left,
-                center_right,
+        let center_title = if let Route::Detail { view, .. } = route
+            && let Some(span) =
+                theater::title_span(titlebar, window_center, center_left, center_right)
+        {
+            let font_family = cx.global::<crate::InterfaceFonts>().resolve(&self.settings);
+            Some(theater::title(
+                view.read(cx).playback_title(),
+                span,
                 scale,
                 palette,
                 titlebar_controls,
-            )
-        });
+                font_family.to_owned().into(),
+                window,
+            ))
+        } else {
+            None
+        };
+        let title_placement = if center_title.is_some() {
+            PlaybackTitlePlacement::TitleBar
+        } else {
+            PlaybackTitlePlacement::Page
+        };
         let search_input = search
             .map(|search| search.read(cx).toolbar_input(search, scale, window))
             .or_else(|| {
@@ -1002,7 +1015,7 @@ impl MainView {
             )
             .render(scale)
         };
-        div()
+        let toolbar = div()
             .id("page-toolbar")
             .relative()
             .flex()
@@ -1050,7 +1063,8 @@ impl MainView {
                         actions.occlude()
                     })
                     .children(actions.into_iter().map(|action| action.render(scale))),
-            )
+            );
+        (toolbar, title_placement)
     }
 
     pub(crate) fn icon_button(

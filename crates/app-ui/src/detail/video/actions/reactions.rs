@@ -512,8 +512,9 @@ impl DetailView {
                 video_icon(reaction.icon(visual.selected), ICON_SIZE)
                     .transform(visual.effect.transform(reaction, tense)),
             )
-            .when(!compact, |button| {
-                button.child(label).children(count.map(|count| {
+            .when(!compact, |button| button.child(label))
+            .when(!compact || !fullscreen, |button| {
+                button.children(count.map(|count| {
                     reaction_count(
                         count,
                         &visual.effect,

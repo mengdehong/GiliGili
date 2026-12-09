@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use app_core::links::VideoId;
 use chrono::{DateTime, Local};
 use gpui_kit::{
     Context, Div, FontWeight, SharedString, Task, Window, black, div, linear_color_stop,
@@ -53,27 +54,50 @@ fn until_next_minute(at: DateTime<Local>) -> Duration {
     Duration::from_millis((MINUTE_MILLIS - at.timestamp_millis().rem_euclid(MINUTE_MILLIS)) as u64)
 }
 
+fn title_with_suffix(title: &str, suffix: Option<&str>) -> String {
+    let title = title.trim();
+    match suffix.map(str::trim).filter(|suffix| !suffix.is_empty()) {
+        Some(suffix) if title.is_empty() => suffix.to_owned(),
+        Some(suffix) if suffix != title => format!("{title} · {suffix}"),
+        _ => title.to_owned(),
+    }
+}
+
+fn preview_title(title: Option<&str>, id: &VideoId) -> String {
+    title
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map_or_else(
+            || match id {
+                VideoId::Bv(bvid) => bvid.to_string(),
+                VideoId::Av(aid) => format!("av{aid}"),
+            },
+            str::to_owned,
+        )
+}
+
 impl DetailView {
-    pub(crate) fn theater_title(&self) -> String {
+    pub(crate) fn playback_title(&self) -> String {
         if let Some(season) = &self.season {
-            return format!("{} · {}", season.work.title, season.episode().title);
-        }
-        match (&self.source, &self.detail, &self.card) {
-            (DetailSource::File(path), _, _) => local_title(path),
-            (_, Load::Ready(video), _) => {
-                let detail = &video.detail;
-                if detail.parts().len() > 1
-                    && let Ok(part) = detail.part(self.selected_part())
-                    && !part.title.is_empty()
-                    && part.title != detail.title
-                {
-                    return format!("{} · {}", detail.title, part.title);
-                }
-                detail.title.clone()
+            let title = title_with_suffix(&season.work.title, Some(&season.episode().title));
+            if !title.is_empty() {
+                return title;
             }
-            (_, _, Some(card)) => card.title.clone(),
-            _ => String::new(),
         }
+        let link = match &self.source {
+            DetailSource::Video(link) => link,
+            DetailSource::File(path) => return local_title(path),
+        };
+        if let Load::Ready(video) = &self.detail
+            && !video.detail.title.trim().is_empty()
+        {
+            let detail = &video.detail;
+            let part = (detail.parts().len() > 1)
+                .then(|| detail.part(self.selected_part()).ok())
+                .flatten();
+            return title_with_suffix(&detail.title, part.map(|part| part.title.as_str()));
+        }
+        preview_title(self.card.as_ref().map(|card| card.title.as_str()), &link.id)
     }
 
     pub(super) fn fullscreen_header(
@@ -86,24 +110,19 @@ impl DetailView {
         let clock = window.use_keyed_state(("fullscreen-clock", cx.entity_id()), cx, |_, cx| {
             Clock::new(cx)
         });
-        let (title, owner) = match (&self.source, &self.detail, &self.card) {
-            (DetailSource::File(path), _, _) => (local_title(path), None),
-            (_, Load::Ready(video), _) => (
-                video.detail.title.clone(),
-                Some(video.detail.owner.as_str()).filter(|owner| !owner.is_empty()),
-            ),
-            (_, _, Some(card)) => (
-                card.title.clone(),
-                Some(card.owner.as_str()).filter(|owner| !owner.is_empty()),
-            ),
-            _ => (String::new(), None),
-        };
+        let owner = match (&self.source, &self.detail, &self.card) {
+            (DetailSource::File(_), _, _) => None,
+            (_, Load::Ready(video), _) => Some(video.detail.owner.as_str()),
+            (_, _, Some(card)) => Some(card.owner.as_str()),
+            _ => None,
+        }
+        .filter(|owner| !owner.is_empty());
         let title = div()
             .min_w_0()
             .truncate()
             .text_size(px(15.))
             .font_weight(FontWeight::MEDIUM)
-            .child(title);
+            .child(self.playback_title());
         let owner = owner.map(|owner| {
             div()
                 .max_w(px(200.))
@@ -165,9 +184,30 @@ impl DetailView {
 
 #[cfg(test)]
 mod tests {
+    use app_core::links::VideoLink;
     use chrono::{TimeZone, Timelike};
 
     use super::*;
+
+    #[test]
+    fn playback_titles_append_only_distinct_nonempty_suffixes() {
+        assert_eq!(
+            title_with_suffix("作品名", Some("分集名")),
+            "作品名 · 分集名"
+        );
+        assert_eq!(title_with_suffix("视频名", Some("视频名")), "视频名");
+        assert_eq!(title_with_suffix("视频名", Some("  ")), "视频名");
+    }
+
+    #[test]
+    fn playback_preview_prefers_a_card_title_and_falls_back_to_the_video_id() {
+        for id in ["BV1xx411c7mD", "av42"] {
+            let link = VideoLink::parse(id).unwrap();
+            assert_eq!(preview_title(Some("预览标题"), &link.id), "预览标题");
+            assert_eq!(preview_title(Some("  "), &link.id), id);
+            assert_eq!(preview_title(None, &link.id), id);
+        }
+    }
 
     #[test]
     fn clock_uses_local_hours_and_updates_on_the_minute() {

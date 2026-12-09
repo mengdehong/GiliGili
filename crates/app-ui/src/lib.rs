@@ -80,8 +80,8 @@ use background_playback::{BackgroundPlayback, Departure};
 use comments::CommentsView;
 use content::HomeFeeds;
 use detail::{
-    DanmakuPreferences, DetailView, OpenRelated, PlayerContinuation, RelatedAction, SearchText,
-    SeasonEvent,
+    DanmakuPreferences, DetailView, OpenRelated, PlaybackTitlePlacement, PlayerContinuation,
+    RelatedAction, SearchText, SeasonEvent,
 };
 use dynamics_view::{DynamicsEvent, DynamicsView, Screen as DynamicsScreen};
 use favorites_view::FavoritesView;
@@ -481,7 +481,7 @@ impl MainView {
         let home_feeds = HomeFeeds::new(cx);
         let page = Self::root_page(settings.navigation.startup, home_tab, settings);
         let route = match page {
-            Page::Home(tab) if tab.has_feed() => {
+            Page::Home(tab) => {
                 let feed = content::HomeFeed::prepare(
                     tab,
                     home_feeds.recommendation_source(&settings.feed),
@@ -995,10 +995,10 @@ impl MainView {
     ) -> Route {
         let scroll = ScrollHandle::new();
         let content = match page {
-            Page::Home(tab) if tab.has_feed() => PageContent::HomeFeed(RefCell::new(
+            Page::Home(_) => PageContent::HomeFeed(RefCell::new(
                 content::HomeFeed::new(settings.feed.source.unwrap_or_default()),
             )),
-            Page::Home(HomeTab::Film) | Page::Section(Destination::Anime) => {
+            Page::Section(Destination::Anime | Destination::Film) => {
                 PageContent::Pgc(RefCell::default())
             }
             Page::Section(Destination::Live) => {
@@ -1696,11 +1696,17 @@ impl MainView {
                 ),
             }
         });
-        let presentation = cx.observe_in(&detail, window, |owner, detail, window, cx| {
-            if matches!(owner.history.current(), Route::Detail { view, .. } if *view == detail)
-                && (owner.theater_view.as_ref() == Some(&detail)) != detail.read(cx).is_theater(window)
-            {
-                cx.notify();
+        let mut last_title = detail.read(cx).playback_title();
+        let presentation = cx.observe_in(&detail, window, move |owner, detail, window, cx| {
+            if matches!(owner.history.current(), Route::Detail { view, .. } if *view == detail) {
+                let current = detail.read(cx);
+                let theater_changed =
+                    (owner.theater_view.as_ref() == Some(&detail)) != current.is_theater(window);
+                let title = current.playback_title();
+                if theater_changed || title != last_title {
+                    last_title = title;
+                    cx.notify();
+                }
             }
             if owner.background_playback.as_ref().is_some_and(|background| {
                 background.is_external()
@@ -2367,6 +2373,10 @@ impl Render for MainView {
         let width = mine
             .as_ref()
             .map_or(width, |layout| layout.detail_width(width));
+        let titlebar = (!player_fullscreen)
+            .then(|| desktop::titlebar(window, cx))
+            .flatten();
+        let mut detail_toolbar = None;
         let content = match self.history.current().clone() {
             Route::List(Page::Section(Destination::Search), state) => {
                 let PageContent::Search { view: search, .. } = &state.content else {
@@ -2404,8 +2414,16 @@ impl Render for MainView {
                 .page_view(page, &state, width, palette, window, cx)
                 .into_any_element(),
             Route::Detail { view: detail, .. } => {
+                let title_placement = if player_fullscreen {
+                    PlaybackTitlePlacement::Page
+                } else {
+                    let (toolbar, title_placement) =
+                        self.toolbar(sidebar_width, titlebar.is_some(), palette, window, cx);
+                    detail_toolbar = Some(toolbar);
+                    title_placement
+                };
                 detail.update(cx, |detail, cx| {
-                    detail.set_layout(width, height, palette, &self.settings, cx)
+                    detail.set_layout(width, height, title_placement, palette, &self.settings, cx)
                 });
                 detail.into_any_element()
             }
@@ -2494,12 +2512,13 @@ impl Render for MainView {
                 || !self.settings.hide_bottom_on_scroll
                 || self.bottom_navigation_focus.contains_focused(window, cx)))
         .then(|| self.bottom_navigation_bar(active, palette, cx));
-        let titlebar = (!player_fullscreen)
-            .then(|| desktop::titlebar(window, cx))
-            .flatten();
         let sidebar_bar = sidebar.map(|layout| self.sidebar_bar(active, layout, palette, cx));
-        let toolbar = (!player_fullscreen)
-            .then(|| self.toolbar(sidebar_width, titlebar.is_some(), palette, window, cx));
+        let toolbar = detail_toolbar.or_else(|| {
+            (!player_fullscreen).then(|| {
+                self.toolbar(sidebar_width, titlebar.is_some(), palette, window, cx)
+                    .0
+            })
+        });
         let (titlebar, toolbar) = if let Some(titlebar) = titlebar {
             let titlebar = self
                 .style_toolbar_titlebar(titlebar, palette, cx)

@@ -13,8 +13,7 @@ use gpui_kit::{
 use crate::{
     MainView, PageContent, desktop,
     detail::VideoCommand,
-    navigation::{Destination, HomeTab, Page, Route},
-    pgc_browse::BrowseKind,
+    navigation::{Destination, Page, Route},
     preferences::{AppearanceMode, NavigationLayout},
     settings_view::{render_caps, shortcut_keycaps},
     shortcuts::{
@@ -33,14 +32,15 @@ impl MainView {
     }
 
     pub(crate) fn keyboard_grid_route(&self) -> bool {
-        matches!(
-            self.history.current(),
-            Route::List(
-                Page::Home(_)
-                    | Page::Section(Destination::Live | Destination::Anime | Destination::Search),
-                _
+        let route = self.history.current();
+        route.pgc_kind().is_some()
+            || matches!(
+                route,
+                Route::List(
+                    Page::Home(_) | Page::Section(Destination::Live | Destination::Search),
+                    _
+                )
             )
-        )
     }
 
     pub(crate) fn page_focus(&self) -> &FocusHandle {
@@ -103,11 +103,11 @@ impl MainView {
     }
 
     pub(crate) fn page_can_refresh(&self, cx: &App) -> bool {
+        if self.history.current().pgc_kind().is_some() {
+            return true;
+        }
         match self.history.current() {
-            Route::List(
-                Page::Home(_) | Page::Section(Destination::Live | Destination::Anime),
-                _,
-            ) => true,
+            Route::List(Page::Home(_) | Page::Section(Destination::Live), _) => true,
             Route::List(_, page) => match &page.content {
                 PageContent::Search { .. } | PageContent::Messages { .. } => true,
                 PageContent::Library { view, .. } => view.read(cx).can_refresh(),
@@ -123,17 +123,17 @@ impl MainView {
     }
 
     pub(crate) fn refresh_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(kind) = self.history.current().pgc_kind() {
+            self.refresh_pgc(kind, cx);
+            return;
+        }
         if !self.page_can_refresh(cx) {
             cx.propagate();
             return;
         }
         match self.history.current().clone() {
-            Route::List(Page::Home(HomeTab::Film), _) => self.refresh_pgc(BrowseKind::Film, cx),
             Route::List(Page::Home(tab), _) => self.refresh_home_tab(tab, cx),
             Route::List(Page::Section(Destination::Live), _) => self.refresh_live_browse(cx),
-            Route::List(Page::Section(Destination::Anime), _) => {
-                self.refresh_pgc(BrowseKind::Anime, cx)
-            }
             Route::List(_, page) => match &page.content {
                 PageContent::Search { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
                 PageContent::Messages { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
@@ -181,17 +181,19 @@ impl MainView {
             Route::Live { view, .. } => view.read(cx).shortcut_available(action, window, cx),
             _ => false,
         };
-        let slots = self.settings.navigation.primary_destinations().count();
-        let application_available = |action| match action {
-            Shortcut::FirstPrimary => slots > 0,
-            Shortcut::SecondPrimary => slots > 1,
-            Shortcut::ThirdPrimary => slots > 2,
-            Shortcut::FourthPrimary => slots > 3,
-            Shortcut::Back => self.history.route_at_offset(-1).is_some(),
-            Shortcut::Forward => self.history.route_at_offset(1).is_some(),
-            Shortcut::ToggleSidebar => self.settings.navigation.layout == NavigationLayout::Sidebar,
-            Shortcut::RefreshPage => self.page_can_refresh(cx),
-            _ => true,
+        let application_available = |action: Shortcut| {
+            if let Some(position) = action.primary_position() {
+                return position.destination(&self.settings.navigation).is_some();
+            }
+            match action {
+                Shortcut::Back => self.history.route_at_offset(-1).is_some(),
+                Shortcut::Forward => self.history.route_at_offset(1).is_some(),
+                Shortcut::ToggleSidebar => {
+                    self.settings.navigation.layout == NavigationLayout::Sidebar
+                }
+                Shortcut::RefreshPage => self.page_can_refresh(cx),
+                _ => true,
+            }
         };
         let fixed_available = |scope| match scope {
             FixedScope::System => false,
@@ -202,7 +204,7 @@ impl MainView {
                 self.grid_focused(window, cx) && self.browse_grid_available(command, cx)
             }
             FixedScope::PlayerPage => match route {
-                Route::Detail { view, .. } => view.read(cx).can_cycle_keyboard_pane(window),
+                Route::Detail { view, .. } => view.read(cx).can_cycle_keyboard_pane(window, cx),
                 Route::Live { view, .. } => !view.read(cx).is_player_fullscreen(window),
                 _ => false,
             },

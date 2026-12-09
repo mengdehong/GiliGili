@@ -395,7 +395,7 @@ impl CommentsView {
         let heading = (!in_sidebar).then(|| {
             self.section_heading
                 .as_ref()
-                .and_then(|heading| heading(cx))
+                .and_then(|heading| heading(self.total_count(), window, cx))
                 .unwrap_or_else(|| {
                     flow()
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(if show_main {

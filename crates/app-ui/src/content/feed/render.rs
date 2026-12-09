@@ -308,9 +308,6 @@ impl MainView {
         palette: Palette,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        if !tab.has_feed() {
-            return None;
-        }
         let feed = self.home_feed().borrow().current(tab)?;
         let actions = &self.home_feeds.actions;
         let busy = actions.pending();

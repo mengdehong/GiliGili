@@ -379,7 +379,8 @@ impl MainView {
                     Ok(()) => Self::update_follow_status(list, id, next),
                     Err(error) => {
                         Self::update_follow_status(list, id, previous);
-                        list.notice = Some(format!("追番状态保存失败。{error}"));
+                        let label = follow_label(kind);
+                        list.notice = Some(format!("{label}状态保存失败。{error}"));
                     }
                 }
                 cx.notify();
@@ -399,8 +400,16 @@ impl MainView {
         }
     }
 
-    pub(crate) fn follow_feedback(&self, palette: Palette, cx: &Context<Self>) -> Option<Div> {
-        let kind = self.pgc_library.kind;
+    pub(crate) fn follow_feedback(
+        &self,
+        kind: BrowseKind,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let kind = match kind {
+            BrowseKind::Anime => self.pgc_library.kind,
+            BrowseKind::Film => BrowseKind::Film,
+        };
         let list = self.pgc_library.list(kind);
         let library = list.library.as_ref()?;
         if list.notice.is_none()
@@ -454,7 +463,11 @@ impl MainView {
                         .map(|item| {
                             let id = item.id;
                             pill()
-                                .child(format!("已取消追番 · {}", item.card.title))
+                                .child(format!(
+                                    "已取消{} · {}",
+                                    follow_label(kind),
+                                    item.card.title,
+                                ))
                                 .child(
                                     ui::button(("undo-unfollow", id.get()), "撤销", false)
                                         .on_click(cx.listener(move |view, _, _, cx| {
@@ -889,6 +902,13 @@ fn status_label(status: FollowStatus) -> &'static str {
     match status {
         FollowStatus::Finished => "看过",
         _ => status.label(),
+    }
+}
+
+fn follow_label(kind: BrowseKind) -> &'static str {
+    match kind {
+        BrowseKind::Anime => "追番",
+        BrowseKind::Film => "追剧",
     }
 }
 

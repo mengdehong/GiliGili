@@ -9,7 +9,7 @@ use gpui_kit::{App, AppContext, Asset, Entity, EntityId, Global, RenderImage, Wi
 use super::{CoverImage, CoverSource, CoverVariant};
 use crate::{
     comments::pictures::{ThumbnailAsset, ThumbnailSource},
-    navigation::{Destination, HomeTab, Page, Route, VisitKey},
+    navigation::{Destination, Page, Route, VisitKey},
 };
 
 const INACTIVE_BYTES: usize = 10 * 1024 * 1024;
@@ -62,7 +62,7 @@ impl ImageClaimScope {
         match route {
             Route::Dynamics { .. }
             | Route::List(
-                Page::Section(Destination::Live | Destination::Anime) | Page::Home(HomeTab::Film),
+                Page::Section(Destination::Live | Destination::Anime | Destination::Film),
                 _,
             ) => Self::Frame,
             _ => Self::Visit,
@@ -467,13 +467,13 @@ mod tests {
 
     #[test]
     fn scrolling_browse_routes_reclaim_old_covers_and_can_revisit_them() {
-        use crate::{PageContent, PageState};
+        use crate::{PageContent, PageState, navigation::HomeTab};
         use gpui_kit::ScrollHandle;
 
         for page in [
             Page::Section(Destination::Live),
             Page::Section(Destination::Anime),
-            Page::Home(HomeTab::Film),
+            Page::Section(Destination::Film),
         ] {
             let route = PageState::list(page, ScrollHandle::new(), PageContent::Plain);
             let scope = ImageClaimScope::for_route(&route);

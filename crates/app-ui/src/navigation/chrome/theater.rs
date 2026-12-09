@@ -67,9 +67,18 @@ pub(super) fn pin_button(
     )
 }
 
-fn centered_span(center: f32, left: f32, right: f32) -> (f32, f32) {
-    let half = (center - left).min(right - center).max(0.);
-    (center - half, 2. * half)
+pub(super) fn title_span(
+    custom_titlebar: bool,
+    center: f32,
+    left: f32,
+    right: f32,
+) -> Option<(f32, f32)> {
+    let half = (center - left).min(right - center);
+    (custom_titlebar && half > 0.).then_some((center - half, 2. * half))
+}
+
+fn title_is_truncated(shaped_width: Pixels, available_width: Pixels) -> bool {
+    shaped_width > available_width
 }
 
 fn single_line(title: &SharedString) -> SharedString {
@@ -86,42 +95,64 @@ fn single_line(title: &SharedString) -> SharedString {
 
 pub(super) fn title(
     title: String,
-    center: f32,
-    left: f32,
-    right: f32,
+    (start, width): (f32, f32),
     scale: f32,
     palette: Palette,
     windows_controls: bool,
+    font_family: SharedString,
+    window: &Window,
 ) -> Div {
-    let (start, width) = centered_span(center, left, right);
     let full: SharedString = title.into();
     let label = single_line(&full);
+    let width = px(width);
+    let font_size = px(14. * scale);
+    let font_weight = FontWeight::MEDIUM;
+    let mut style = window.text_style();
+    style.font_family = font_family.clone();
+    style.font_weight = font_weight;
+    let truncated = window
+        .text_system()
+        .shape_text(
+            label.clone(),
+            font_size,
+            &[style.to_run(label.len())],
+            None,
+            None,
+        )
+        .is_ok_and(|lines| {
+            lines
+                .iter()
+                .any(|line| title_is_truncated(line.size(font_size).width, width))
+        });
     div()
         .absolute()
         .top_0()
         .left(px(start))
-        .w(px(width))
+        .w(width)
         .h_full()
         .flex()
         .items_center()
         .justify_center()
         .child(
             div()
-                .id("theater-title")
+                .id("playback-title")
                 .role(gpui_kit::Role::Label)
                 .aria_value(full.clone())
                 .min_w_0()
                 .max_w_full()
                 .truncate()
-                .text_size(px(14. * scale))
-                .font_weight(FontWeight::MEDIUM)
+                .text_size(font_size)
+                .font_family(font_family)
+                .font_weight(font_weight)
                 .text_color(rgb(palette.ink))
                 .when(windows_controls, |label| label.occlude())
                 .child(label)
-                .tooltip(move |window, cx| {
-                    Tooltip::new(full.clone())
-                        .max_w((window.viewport_size().width - px(32.)).min(px(520.)))
-                        .build(window, cx)
+                .when(truncated, |label| {
+                    label.tooltip(move |window, cx| {
+                        Tooltip::new(full.clone())
+                            .max_w((window.viewport_size().width - px(32.)).min(px(520.)))
+                            .build(window, cx)
+                    })
                 }),
         )
 }
@@ -155,10 +186,23 @@ mod tests {
     fn centered_between_asymmetric_native_controls() {
         for (viewport, start, end) in [(800., 80., 0.), (800., 12., 102.), (365., 80., 0.)] {
             let center = viewport / 2. - start;
-            let (x, w) = centered_span(center, 80., viewport - start - end - 80.);
+            let (x, w) = title_span(true, center, 80., viewport - start - end - 80.).unwrap();
             assert_eq!(start + x + w / 2., viewport / 2.);
             assert!(w > 0. && x >= 80. && start + x + w <= viewport - end - 80.);
         }
-        assert_eq!(centered_span(30., 35., 45.), (30., 0.));
+    }
+
+    #[test]
+    fn title_stays_in_the_page_without_custom_chrome_or_room_to_draw() {
+        assert_eq!(title_span(false, 100., 50., 150.), None);
+        assert_eq!(title_span(true, 30., 35., 45.), None);
+        assert!(title_span(true, 100., 50., 150.).is_some());
+    }
+
+    #[test]
+    fn title_tooltip_is_only_needed_when_the_shaped_label_exceeds_the_span() {
+        assert!(!title_is_truncated(px(99.), px(100.)));
+        assert!(!title_is_truncated(px(100.), px(100.)));
+        assert!(title_is_truncated(px(100.5), px(100.)));
     }
 }

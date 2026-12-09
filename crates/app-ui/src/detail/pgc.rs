@@ -28,6 +28,7 @@ use crate::{
 use super::{
     DetailView, ReadyVideo, VideoIdentity, VideoTools,
     episodes::{EpisodeListLayout, SidebarRow, playback_positions},
+    join_metadata,
 };
 
 pub(crate) enum SeasonEvent {
@@ -307,10 +308,19 @@ impl DetailView {
         cx.notify();
     }
 
-    pub(super) fn season_header(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn season_byline(&self, cx: &Context<Self>) -> Option<Div> {
         let season = self.season.as_ref()?;
         let work = &season.work;
         let episode = season.episode();
+        let meta = join_metadata([
+            (episode.title != work.title).then(|| episode.title.clone()),
+            work.rating
+                .as_ref()
+                .map(|rating| format!("评分 {:.1}", rating.score)),
+            work.stats
+                .views
+                .map(|views| format!("{} 播放", ui::abbreviated_count(views))),
+        ]);
         Some(
             div()
                 .flex()
@@ -319,30 +329,20 @@ impl DetailView {
                 .child(
                     div()
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(ui::player::title(work.title.clone()).line_clamp(2))
-                        .children(self.season_follow(cx)),
-                )
-                .child(
-                    div()
-                        .flex()
                         .flex_wrap()
-                        .gap_x_3()
-                        .text_sm()
-                        .text_color(rgb(self.palette.muted))
-                        .children((episode.title != work.title).then(|| episode.title.clone()))
-                        .children(
-                            work.rating
-                                .as_ref()
-                                .map(|rating| format!("评分 {:.1}", rating.score)),
-                        )
-                        .children(
-                            work.stats
-                                .views
-                                .map(|views| format!("{} 播放", ui::abbreviated_count(views))),
-                        ),
+                        .items_center()
+                        .gap_x_2()
+                        .gap_y_1()
+                        .children(self.season_follow(cx))
+                        .children(meta.map(|meta| {
+                            div()
+                                .min_w_0()
+                                .max_w_full()
+                                .text_sm()
+                                .font_features(ui::tabular_numbers())
+                                .text_color(rgb(self.palette.muted))
+                                .child(meta)
+                        })),
                 )
                 .children(season.follow.notice.as_ref().map(|notice| {
                     div()

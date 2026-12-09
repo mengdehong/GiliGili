@@ -9,7 +9,7 @@ use app_core::backup::{BackupSettings, WebDavPrefs};
 use app_core::pgc_browse::FollowFilter;
 use chrono::{DateTime, Utc};
 use gpui_kit::{WindowAppearance, component::ThemeMode};
-use serde::{Deserialize, Deserializer, Serialize, de::value::StringDeserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{
     navigation::{Destination, HomeTab, Library, MineTab},
@@ -63,27 +63,75 @@ impl<T: Copy + PartialEq> Placement<T> {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(from = "StoredNavigationPrefs")]
 pub struct NavigationPrefs {
     pub layout: NavigationLayout,
     pub destinations: Vec<Placement<Destination>>,
-    #[serde(deserialize_with = "deserialize_home_views")]
     pub home_views: Vec<Placement<HomeTab>>,
     pub startup: Destination,
     pub(crate) mine_start: MineTab,
 }
 
-fn deserialize_home_views<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<Placement<HomeTab>>, D::Error> {
-    Vec::<Placement<String>>::deserialize(deserializer)?
-        .into_iter()
-        .filter(|entry| entry.item != "ranking")
-        .map(|Placement { item, visible }| {
-            let item = HomeTab::deserialize(StringDeserializer::<D::Error>::new(item))?;
-            Ok(Placement { item, visible })
-        })
-        .collect()
+#[derive(Deserialize)]
+#[serde(default)]
+struct StoredNavigationPrefs {
+    layout: NavigationLayout,
+    destinations: Vec<Placement<Destination>>,
+    home_views: Vec<Placement<StoredHomeTab>>,
+    startup: Destination,
+    mine_start: MineTab,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StoredHomeTab {
+    Recommend,
+    Popular,
+    Ranking,
+    Film,
+}
+
+impl Default for StoredNavigationPrefs {
+    fn default() -> Self {
+        let defaults = NavigationPrefs::default();
+        Self {
+            layout: defaults.layout,
+            destinations: Vec::new(),
+            home_views: Vec::new(),
+            startup: defaults.startup,
+            mine_start: defaults.mine_start,
+        }
+    }
+}
+
+impl From<StoredNavigationPrefs> for NavigationPrefs {
+    fn from(stored: StoredNavigationPrefs) -> Self {
+        let film_visible = !stored
+            .home_views
+            .iter()
+            .any(|entry| matches!(entry.item, StoredHomeTab::Film) && !entry.visible);
+        let home_views = stored
+            .home_views
+            .into_iter()
+            .filter_map(|Placement { item, visible }| {
+                let item = match item {
+                    StoredHomeTab::Recommend => HomeTab::Recommend,
+                    StoredHomeTab::Popular => HomeTab::Popular,
+                    StoredHomeTab::Ranking | StoredHomeTab::Film => return None,
+                };
+                Some(Placement { item, visible })
+            })
+            .collect();
+        let mut prefs = Self {
+            layout: stored.layout,
+            destinations: stored.destinations,
+            home_views,
+            startup: stored.startup,
+            mine_start: stored.mine_start,
+        };
+        prefs.normalize_placements(film_visible);
+        prefs
+    }
 }
 
 impl Default for NavigationPrefs {
@@ -100,15 +148,34 @@ impl Default for NavigationPrefs {
 
 impl NavigationPrefs {
     pub fn normalize(&mut self) {
+        self.normalize_placements(true);
+    }
+
+    fn normalize_placements(&mut self, film_visible: bool) {
+        let missing_film = !self
+            .destinations
+            .iter()
+            .any(|entry| entry.item == Destination::Film);
         Placement::normalize(&mut self.destinations, &Destination::ALL);
+        if missing_film
+            && let Some(film) = self
+                .destinations
+                .iter()
+                .position(|entry| entry.item == Destination::Film)
+            && let Some(anime) = self
+                .destinations
+                .iter()
+                .position(|entry| entry.item == Destination::Anime)
+        {
+            let mut entry = self.destinations.remove(film);
+            entry.visible = film_visible;
+            self.destinations.insert(anime + 1, entry);
+        }
         Placement::normalize(&mut self.home_views, &HomeTab::ALL);
         for entry in &mut self.destinations {
             if entry.item == Destination::Settings {
                 entry.visible = true;
             }
-        }
-        if !self.home_views.iter().any(|entry| entry.visible) {
-            self.home_views[0].visible = true;
         }
     }
 
@@ -628,10 +695,12 @@ impl BackupSettings for Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppearanceMode, DarkTheme, FeedWidth, HomeTab, NavigationPrefs, Settings};
+    use super::{
+        AppearanceMode, DarkTheme, Destination, FeedWidth, HomeTab, NavigationPrefs, Settings,
+    };
 
     #[test]
-    fn old_ranking_placement_does_not_change_the_remaining_home_views() {
+    fn legacy_film_and_ranking_do_not_change_the_remaining_home_views() {
         let mut navigation: NavigationPrefs = serde_json::from_value(serde_json::json!({
             "home_views": [
                 { "item": "ranking", "visible": true },
@@ -646,15 +715,95 @@ mod tests {
         assert_eq!(
             navigation
                 .home_views
-                .into_iter()
+                .iter()
+                .map(|entry| (entry.item, entry.visible))
+                .collect::<Vec<_>>(),
+            [(HomeTab::Popular, false), (HomeTab::Recommend, true)]
+        );
+        assert_eq!(
+            navigation.primary_destinations().last(),
+            Some(Destination::Film),
+        );
+    }
+
+    #[test]
+    fn old_hidden_film_becomes_a_hidden_destination_after_anime() {
+        let mut navigation: NavigationPrefs = serde_json::from_value(serde_json::json!({
+            "destinations": [
+                { "item": "anime", "visible": true },
+                { "item": "home", "visible": true }
+            ],
+            "home_views": [
+                { "item": "film", "visible": false },
+                { "item": "popular", "visible": true },
+                { "item": "recommend", "visible": false }
+            ]
+        }))
+        .unwrap();
+        navigation.normalize();
+
+        assert_eq!(
+            navigation.destinations[..3]
+                .iter()
                 .map(|entry| (entry.item, entry.visible))
                 .collect::<Vec<_>>(),
             [
-                (HomeTab::Film, true),
-                (HomeTab::Popular, false),
-                (HomeTab::Recommend, true),
+                (Destination::Anime, true),
+                (Destination::Film, false),
+                (Destination::Home, true),
             ]
         );
+        assert_eq!(navigation.first_home_tab(), HomeTab::Popular);
+        let saved = serde_json::to_value(&navigation).unwrap();
+        assert_eq!(
+            saved["home_views"],
+            serde_json::json!([
+                { "item": "popular", "visible": true },
+                { "item": "recommend", "visible": false }
+            ]),
+        );
+        let restored: NavigationPrefs = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.destinations[1].item, Destination::Film);
+        assert!(!restored.destinations[1].visible);
+    }
+
+    #[test]
+    fn explicit_film_destination_overrides_the_legacy_visibility_and_position() {
+        let navigation: NavigationPrefs = serde_json::from_value(serde_json::json!({
+            "destinations": [
+                { "item": "film", "visible": true },
+                { "item": "anime", "visible": true }
+            ],
+            "home_views": [{ "item": "film", "visible": false }]
+        }))
+        .unwrap();
+
+        assert_eq!(
+            navigation.primary_destinations().next(),
+            Some(Destination::Film),
+        );
+    }
+
+    #[test]
+    fn film_only_profiles_keep_home_view_visibility_and_have_a_home_fallback() {
+        let navigation: NavigationPrefs = serde_json::from_value(serde_json::json!({
+            "home_views": [
+                { "item": "film", "visible": true },
+                { "item": "popular", "visible": false },
+                { "item": "recommend", "visible": false }
+            ]
+        }))
+        .unwrap();
+
+        assert_eq!(
+            navigation
+                .home_views
+                .iter()
+                .map(|entry| (entry.item, entry.visible))
+                .collect::<Vec<_>>(),
+            [(HomeTab::Popular, false), (HomeTab::Recommend, false)]
+        );
+        assert_eq!(navigation.first_home_tab(), HomeTab::Recommend);
     }
 
     #[test]

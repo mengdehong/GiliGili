@@ -22,7 +22,7 @@ impl BrowseSubpage {
         match self {
             Self::Live(_) => Page::Section(Destination::Live),
             Self::Anime(_) => Page::Section(Destination::Anime),
-            Self::Film(_) => Page::Home(HomeTab::Film),
+            Self::Film(_) => Page::Section(Destination::Film),
             Self::Popular(_) => Page::Home(HomeTab::Popular),
         }
     }
@@ -47,7 +47,7 @@ impl BrowseSubpage {
             (Page::Section(Destination::Anime), PageContent::Pgc(state)) => {
                 Some(Self::Anime(state.borrow().mode()))
             }
-            (Page::Home(HomeTab::Film), PageContent::Pgc(state)) => {
+            (Page::Section(Destination::Film), PageContent::Pgc(state)) => {
                 Some(Self::Film(state.borrow().film_tab()))
             }
             (Page::Home(HomeTab::Popular), PageContent::HomeFeed(state)) => {
@@ -93,10 +93,23 @@ pub(crate) enum FilmTab {
 }
 
 impl FilmTab {
+    pub(crate) const CATEGORIES: [FilmCategory; 4] = [
+        FilmCategory::Movie,
+        FilmCategory::Series,
+        FilmCategory::Documentary,
+        FilmCategory::Variety,
+    ];
+
+    pub(crate) fn entries() -> impl Iterator<Item = Self> {
+        [Self::Featured, Self::Following]
+            .into_iter()
+            .chain(Self::CATEGORIES.map(Self::Category))
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Featured => "精选",
-            Self::Following => "最近追剧",
+            Self::Following => "我的追剧",
             Self::Category(category) => category.label(),
         }
     }
@@ -163,6 +176,38 @@ impl MainView {
 mod tests {
     use super::*;
     use gpui_kit::{ScrollHandle, point, px};
+
+    #[test]
+    fn film_subpages_stay_with_the_film_destination_in_history() {
+        use crate::{navigation::History, pgc_browse::BrowseKind};
+
+        let home = PageState::list(
+            Page::Home(HomeTab::Recommend),
+            ScrollHandle::new(),
+            PageContent::Plain,
+        );
+        let page = Page::Section(Destination::Film);
+        let film = PageState::list(page, ScrollHandle::new(), PageContent::Pgc(Default::default()));
+        let featured_tab = BrowseSubpage::Film(FilmTab::Featured);
+        let featured = Subpage::Browse(featured_tab);
+        let movies = Subpage::Browse(BrowseSubpage::Film(FilmTab::Category(FilmCategory::Movie)));
+        assert_eq!(film.list_page(), Some(featured_tab.page()));
+        assert_ne!(home.list_page(), Some(featured_tab.page()));
+        assert_eq!(film.pgc_kind(), Some(BrowseKind::Film));
+        assert_eq!(BrowseSubpage::selected_in(&film), Some(featured_tab));
+
+        let mut history = History::new(home);
+        history.push_at(film.clone(), Some(featured.clone()));
+        history.push_at(film, Some(movies.clone()));
+        assert_eq!(history.destination(), Some(Destination::Film));
+        assert_eq!(history.home_depth(), Some(2));
+        assert!(history.travel(-1));
+        assert!(history.subpage() == Some(featured));
+        assert!(history.travel(-1));
+        assert_eq!(history.destination(), Some(Destination::Home));
+        assert!(history.travel(2));
+        assert!(history.subpage() == Some(movies));
+    }
 
     #[test]
     fn only_the_current_browse_tab_scrolls_its_page_on_double_click() {

@@ -16,7 +16,6 @@ use gpui_kit::{
 use crate::{
     MainView, PageContent, PageState,
     navigation::{Destination, HomeTab, Page, Route, chrome::INSET},
-    pgc_browse::BrowseKind,
     shortcuts::GridCommand,
     ui::{self, Palette},
 };
@@ -65,16 +64,11 @@ pub(crate) enum PaginationTrigger {
 
 impl MainView {
     pub(crate) fn browse_grid_available(&self, command: GridCommand, cx: &App) -> bool {
+        if let Some(kind) = self.history.current().pgc_kind() {
+            return self.pgc_grid_available(kind, command);
+        }
         match self.history.current() {
-            Route::List(Page::Home(tab), _) if tab.has_feed() => {
-                self.home_grid_available(*tab, command)
-            }
-            Route::List(Page::Home(HomeTab::Film), _) => {
-                self.pgc_grid_available(BrowseKind::Film, command)
-            }
-            Route::List(Page::Section(Destination::Anime), _) => {
-                self.pgc_grid_available(BrowseKind::Anime, command)
-            }
+            Route::List(Page::Home(tab), _) => self.home_grid_available(*tab, command),
             Route::List(Page::Section(Destination::Live), _) => self.live_grid_available(command),
             Route::List(Page::Section(Destination::Search), page) => {
                 matches!(&page.content, PageContent::Search { view, .. } if view.read(cx).grid_available(command, cx))
@@ -89,15 +83,12 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if let Some(kind) = self.history.current().pgc_kind() {
+            return self.navigate_pgc_grid(kind, command, window, cx);
+        }
         match self.history.current() {
-            Route::List(Page::Home(tab), _) if tab.has_feed() => {
+            Route::List(Page::Home(tab), _) => {
                 self.navigate_home_feed(*tab, command, window, cx)
-            }
-            Route::List(Page::Home(HomeTab::Film), _) => {
-                self.navigate_pgc_grid(BrowseKind::Film, command, window, cx)
-            }
-            Route::List(Page::Section(Destination::Anime), _) => {
-                self.navigate_pgc_grid(BrowseKind::Anime, command, window, cx)
             }
             Route::List(Page::Section(Destination::Live), _) => {
                 self.navigate_live_grid(command, window, cx)
@@ -178,29 +169,27 @@ impl MainView {
                 .settings_page(section, state, width, palette, window, cx)
                 .into_any_element();
         }
-        if !matches!(
-            page,
-            Page::Home(_) | Page::Section(Destination::Anime | Destination::Live)
-        ) {
+        let pgc = page.pgc_kind();
+        if pgc.is_none() && !matches!(page, Page::Home(_) | Page::Section(Destination::Live)) {
             return div().into_any_element();
         }
 
         let inset = px(INSET * self.settings.scale());
         let pane = self.grid_pane(width, window, cx);
         let inner = pane.width();
-        let grid = match (page, &state.content) {
-            (Page::Home(HomeTab::Film) | Page::Section(Destination::Anime), _) => {
-                CardGrid::pgc(inner, &self.settings)
-            }
+        let grid = match (pgc, &state.content) {
+            (Some(_), _) => CardGrid::pgc(inner, &self.settings),
             (_, PageContent::HomeFeed(feed)) => feed.borrow_mut().grid(inner, &self.settings),
             _ => CardGrid::browse(inner, &self.settings),
         };
-        let body = match page {
-            Page::Home(tab) => self.home(tab, grid, palette, window, cx),
-            Page::Section(Destination::Anime) => self
-                .pgc_contents(BrowseKind::Anime, grid, palette, window, cx)
+        let body = match (pgc, page) {
+            (Some(kind), _) => self
+                .pgc_contents(kind, grid, palette, window, cx)
                 .into_any_element(),
-            Page::Section(Destination::Live) => self
+            (_, Page::Home(tab)) => self
+                .feed_contents(tab, grid, palette, window, cx)
+                .into_any_element(),
+            (_, Page::Section(Destination::Live)) => self
                 .live_browse_contents(grid, palette, window, cx)
                 .into_any_element(),
             _ => unreachable!(),
@@ -275,29 +264,8 @@ impl MainView {
                     cx,
                 ))
             })
-            .children(match page {
-                Page::Section(Destination::Anime) => self.follow_feedback(palette, cx),
-                _ => None,
-            });
+            .children(pgc.and_then(|kind| self.follow_feedback(kind, palette, cx)));
         self.grid_surface(pane, grid, &state.scroll, content, palette, window, cx)
             .into_any_element()
-    }
-
-    fn home(
-        &self,
-        tab: HomeTab,
-        grid: CardGrid,
-        palette: Palette,
-        window: &Window,
-        cx: &Context<Self>,
-    ) -> gpui_kit::AnyElement {
-        match tab {
-            HomeTab::Recommend | HomeTab::Popular => self
-                .feed_contents(tab, grid, palette, window, cx)
-                .into_any_element(),
-            HomeTab::Film => self
-                .pgc_contents(BrowseKind::Film, grid, palette, window, cx)
-                .into_any_element(),
-        }
     }
 }

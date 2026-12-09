@@ -396,7 +396,6 @@ impl HomeFeed {
                 },
                 Popular::Classics => Some(Feed::Classics),
             },
-            _ => None,
         }
     }
 
@@ -516,7 +515,7 @@ impl MainView {
         let revision = AccountRevision::read(cx);
         let previous = std::mem::replace(&mut self.home_feeds.account_revision, revision);
         let tab = match self.history.current() {
-            Route::List(Page::Home(tab), _) if tab.has_feed() => Some(*tab),
+            Route::List(Page::Home(tab), _) => Some(*tab),
             _ => None,
         };
         if previous.main != revision.main {

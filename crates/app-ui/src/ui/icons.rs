@@ -41,6 +41,7 @@ macro_rules! icons {
 icons! {
     "a-large-small" => "text-size",
     "activity" => "activity",
+    "antenna" => "antenna-signal",
     "arrow-down" => "arrow-down",
     "arrow-left" => "arrow-left",
     "arrow-right" => "arrow-right",
@@ -193,6 +194,7 @@ icons! {
     "thumbs-up-solid" => "thumbs-up-solid",
     "trash" => "trash",
     "triangle-alert" => "warning-triangle",
+    "tv" => "tv",
     "undo" => "undo-action",
     "undo-2" => "undo-action",
     "user" => "user",
@@ -287,9 +289,42 @@ mod tests {
 
     #[test]
     fn resolve_every_embedded_icon() {
+        assert!(ICONS.windows(2).all(|pair| pair[0].0 < pair[1].0));
         for &(name, bytes) in ICONS {
             let path = format!("iconoir/{name}.svg");
             assert_eq!(Icons.load(&path).unwrap().as_deref(), Some(bytes), "{path}");
+        }
+    }
+
+    #[test]
+    fn primary_navigation_icons_use_distinct_bold_sidebar_assets() {
+        use crate::navigation::Destination;
+
+        for (destination, svg) in [
+            (
+                Destination::Home,
+                include_str!("../../assets/iconoir/home-simple.svg"),
+            ),
+            (
+                Destination::Dynamics,
+                include_str!("../../assets/iconoir/activity.svg"),
+            ),
+            (
+                Destination::Live,
+                include_str!("../../assets/iconoir/antenna-signal.svg"),
+            ),
+            (Destination::Anime, include_str!("../../assets/iconoir/tv.svg")),
+            (
+                Destination::Film,
+                include_str!("../../assets/iconoir/cinema-old.svg"),
+            ),
+        ] {
+            let path = format!("{SIDEBAR_PREFIX}{}", destination.icon().path());
+            let expected = svg.replace(r#"stroke-width="1.5""#, r#"stroke-width="2""#);
+            assert_eq!(
+                Icons.load(&path).unwrap().as_deref(),
+                Some(expected.as_bytes()),
+            );
         }
     }
 }

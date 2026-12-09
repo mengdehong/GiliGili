@@ -38,6 +38,7 @@ pub enum Destination {
     Dynamics,
     Live,
     Anime,
+    Film,
     Messages,
     Me,
     Settings,
@@ -57,10 +58,17 @@ pub(crate) enum PrimaryNavigationPosition {
     Second,
     Third,
     Fourth,
+    Fifth,
 }
 
 impl PrimaryNavigationPosition {
-    const ALL: [Self; 4] = [Self::First, Self::Second, Self::Third, Self::Fourth];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::First,
+        Self::Second,
+        Self::Third,
+        Self::Fourth,
+        Self::Fifth,
+    ];
 
     pub(crate) fn destination(self, navigation: &NavigationPrefs) -> Option<Destination> {
         navigation.primary_destinations().nth(self as usize)
@@ -84,18 +92,19 @@ impl NavigationPrefs {
 }
 
 impl Destination {
-    const MENU: [(Self, &'static str, IconName); 8] = [
+    const MENU: [(Self, &'static str, IconName); 9] = [
         (Self::Home, "首页", IconName::House),
         (Self::Search, "搜索", IconName::Search),
         (Self::Dynamics, "动态", IconName::Activity),
-        (Self::Live, "直播", IconName::Radio),
-        (Self::Anime, "番剧", IconName::Clapperboard),
+        (Self::Live, "直播", IconName::Antenna),
+        (Self::Anime, "番剧", IconName::Tv),
+        (Self::Film, "影视", IconName::Clapperboard),
         (Self::Messages, "消息", IconName::Bell),
         (Self::Me, "我的", IconName::CircleUser),
         (Self::Settings, "设置", IconName::Settings),
     ];
 
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::MENU[0].0,
         Self::MENU[1].0,
         Self::MENU[2].0,
@@ -104,6 +113,7 @@ impl Destination {
         Self::MENU[5].0,
         Self::MENU[6].0,
         Self::MENU[7].0,
+        Self::MENU[8].0,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -116,7 +126,7 @@ impl Destination {
 
     pub(crate) fn sidebar_slot(self) -> SidebarSlot {
         match self {
-            Self::Home | Self::Dynamics | Self::Live | Self::Anime => SidebarSlot::Main,
+            Self::Home | Self::Dynamics | Self::Live | Self::Anime | Self::Film => SidebarSlot::Main,
             Self::Messages | Self::Settings => SidebarSlot::Utilities,
             Self::Me => SidebarSlot::Profile,
             Self::Search => SidebarSlot::Toolbar,
@@ -130,22 +140,16 @@ pub enum HomeTab {
     #[default]
     Recommend,
     Popular,
-    Film,
 }
 
 impl HomeTab {
-    pub const ALL: [Self; 3] = [Self::Recommend, Self::Popular, Self::Film];
+    pub const ALL: [Self; 2] = [Self::Recommend, Self::Popular];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Recommend => "推荐",
             Self::Popular => "热门",
-            Self::Film => "影视",
         }
-    }
-
-    pub fn has_feed(self) -> bool {
-        matches!(self, Self::Recommend | Self::Popular)
     }
 }
 
@@ -585,6 +589,38 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn fifth_primary_position_follows_the_visible_sidebar_order() {
+        let mut navigation = NavigationPrefs::default();
+        assert_eq!(
+            navigation.primary_destinations().collect::<Vec<_>>(),
+            [
+                Destination::Home,
+                Destination::Dynamics,
+                Destination::Live,
+                Destination::Anime,
+                Destination::Film,
+            ],
+        );
+        let fifth = PrimaryNavigationPosition::Fifth;
+        assert_eq!(fifth.destination(&navigation), Some(Destination::Film));
+        assert_eq!(
+            PrimaryNavigationPosition::of(Destination::Film, &navigation),
+            Some(fifth),
+        );
+
+        let home = navigation.destinations.remove(0);
+        navigation.destinations.push(home);
+        assert_eq!(fifth.destination(&navigation), Some(Destination::Home));
+
+        navigation.destinations.last_mut().unwrap().visible = false;
+        assert_eq!(fifth.destination(&navigation), None);
+        assert_eq!(
+            PrimaryNavigationPosition::of(Destination::Film, &navigation),
+            Some(PrimaryNavigationPosition::Fourth),
+        );
+    }
 
     #[test]
     fn archived_visit_materializes_in_place_without_replacing_forward_history() {
