@@ -11,7 +11,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $compiler = (Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue).Source
-if (!$compiler -and $IsWindows) {
+if (!$compiler -and $env:OS -eq 'Windows_NT') {
     $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
     if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) {
         $compiler = $null
