@@ -99,7 +99,12 @@ impl HickoryDns {
 
 fn system_hickory() -> Option<TokioResolver> {
     let mut builder = TokioResolver::builder_tokio().ok()?;
-    builder.options_mut().ip_strategy = LookupIpStrategy::Ipv6AndIpv4;
+    let options = builder.options_mut();
+    options.ip_strategy = LookupIpStrategy::Ipv6AndIpv4;
+    #[cfg(windows)]
+    {
+        options.os_port_selection = true;
+    }
     builder.build().ok()
 }
 
