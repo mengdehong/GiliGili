@@ -601,7 +601,7 @@ impl MainView {
         }
         if starting {
             if target == ResizeTarget::Grid {
-                self.stop_feed_preview(window, cx);
+                self.stop_card_previews(Some(window), cx);
             }
             self.browse_resize.hover = None;
             self.browse_resize.released = false;

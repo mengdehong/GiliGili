@@ -114,10 +114,15 @@ impl MainView {
                         empty_color: None,
                         dismiss: DismissOnConfirm::AfterSelection,
                     },
-                    move |child, cx| {
+                    move |child, window, cx| {
                         let _ = view.update(cx, |view, cx| {
                             if let Some(page) = view.active_page(&visit) {
-                                Self::select_live_area(&page, AreaSelection { parent, child }, cx);
+                                view.select_live_area(
+                                    &page,
+                                    AreaSelection { parent, child },
+                                    window,
+                                    cx,
+                                );
                             }
                         });
                     },

@@ -7,11 +7,11 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, App, Asset, Div, ElementId, FontFeatures, FontWeight, HighlightStyle, Hsla,
-    ImageSource, ListState, ObjectFit, Pixels, Rems, RenderImage, RenderOnce, ScrollEvent,
-    ScrollHandle, SharedString, Stateful, StyledText, Task, Window,
+    AnyElement, App, Asset, AvailableSpace, Bounds, Div, ElementId, FontFeatures, FontWeight,
+    HighlightStyle, Hsla, ImageSource, ListState, ObjectFit, Pixels, Rems, RenderImage, RenderOnce,
+    ScrollEvent, ScrollHandle, SharedString, Stateful, StyledText, Task, Window,
     assets::IconName,
-    combine_highlights,
+    canvas, combine_highlights,
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
@@ -21,7 +21,7 @@ use gpui_kit::{
     },
     div, img, list,
     prelude::*,
-    px, rems, rgb,
+    px, rems, rgb, size,
 };
 use image::{DynamicImage, imageops::FilterType};
 use smallvec::smallvec;
@@ -38,6 +38,7 @@ pub(crate) mod image_cache;
 pub(crate) mod page;
 pub(crate) mod player;
 pub(crate) mod quality;
+pub(crate) mod reveal;
 pub(crate) mod scroll_latch;
 pub(crate) mod search_picker;
 pub(crate) mod secondary_sidebar;
@@ -453,6 +454,15 @@ pub(crate) fn video_cover(url: Option<&String>) -> Div {
     outline_cover(cover(url, ObjectFit::Cover))
 }
 
+pub(crate) fn cover_overlay(url: &str) -> impl IntoElement {
+    Cover::picture(
+        CoverVariant::Thumbnail.source(url),
+        ObjectFit::Cover,
+        COVER_RADIUS,
+        false,
+    )
+}
+
 pub(crate) fn finished_recommendation_cover(
     url: Option<&String>,
     duration: Option<std::time::Duration>,
@@ -511,6 +521,51 @@ pub(crate) fn cover_with_radius(url: Option<&String>, fit: ObjectFit, radius: Pi
         url.map(|url| CoverVariant::Thumbnail.source(url)),
         fit,
         radius,
+    )
+}
+
+pub(crate) fn load_cover(url: &str, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    ImageCache::use_image::<CoverImage>(&CoverVariant::Thumbnail.source(url), window, cx).flatten()
+}
+
+pub(crate) fn present_cover(
+    image: Option<Arc<RenderImage>>,
+    opacity: f32,
+    fit: ObjectFit,
+    radius: Pixels,
+    cx: &App,
+) -> Div {
+    cover_surface(radius, cx).overflow_hidden().children(
+        image
+            .filter(|_| opacity > 0.)
+            .map(|image| cover_picture(ImageSource::Render(image), fit, radius).opacity(opacity)),
+    )
+}
+
+pub(crate) fn deferred_cover(
+    cover: impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> Div + 'static,
+) -> Div {
+    div().size_full().child(
+        canvas(
+            move |bounds, window, cx| {
+                if bounds.is_empty() || !bounds.intersects(&window.content_mask().bounds) {
+                    return None;
+                }
+                let mut element = cover(bounds, window, cx).into_any_element();
+                let available = size(
+                    AvailableSpace::Definite(bounds.size.width),
+                    AvailableSpace::Definite(bounds.size.height),
+                );
+                element.prepaint_as_root(bounds.origin, available, window, cx);
+                Some(element)
+            },
+            |_, element, window, cx| {
+                if let Some(mut element) = element {
+                    element.paint(window, cx);
+                }
+            },
+        )
+        .size_full(),
     )
 }
 
@@ -599,31 +654,47 @@ impl Cover {
     fn container(self) -> Div {
         div().size_full().overflow_hidden().child(self)
     }
+
+    fn picture(
+        source: CoverSource,
+        fit: ObjectFit,
+        radius: Pixels,
+        reuse_related: bool,
+    ) -> impl IntoElement {
+        cover_picture(
+            ImageSource::Custom(Arc::new(move |window, cx| {
+                ImageCache::use_image::<CoverImage>(&source, window, cx)
+                    .flatten()
+                    .or_else(|| {
+                        if reuse_related {
+                            ImageCache::related_preview(&source, window, cx)
+                        } else {
+                            None
+                        }
+                    })
+                    .map(Ok)
+            })),
+            fit,
+            radius,
+        )
+    }
+}
+
+fn cover_picture(source: ImageSource, fit: ObjectFit, radius: Pixels) -> gpui_kit::Img {
+    img(source).size_full().object_fit(fit).rounded(radius)
+}
+
+fn cover_surface(radius: Pixels, cx: &App) -> Div {
+    div().size_full().bg(cx.theme().skeleton).rounded(radius)
 }
 
 impl RenderOnce for Cover {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        div()
-            .size_full()
-            .bg(cx.theme().skeleton)
-            .rounded(self.radius)
-            .children(self.source.map(move |source| {
-                img(ImageSource::Custom(Arc::new(move |window, cx| {
-                    ImageCache::use_image::<CoverImage>(&source, window, cx)
-                        .flatten()
-                        .or_else(|| {
-                            if self.reuse_related {
-                                ImageCache::related_preview(&source, window, cx)
-                            } else {
-                                None
-                            }
-                        })
-                        .map(Ok)
-                })))
-                .size_full()
-                .object_fit(self.fit)
-                .rounded(self.radius)
-            }))
+        cover_surface(self.radius, cx).children(
+            self.source.map(move |source| {
+                Self::picture(source, self.fit, self.radius, self.reuse_related)
+            }),
+        )
     }
 }
 

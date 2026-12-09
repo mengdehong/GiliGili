@@ -9,7 +9,9 @@ use media_core::playback::{
 };
 use smallvec::smallvec;
 
+mod preview;
 mod suspended;
+pub(crate) use preview::start_muted_preview;
 pub(crate) use suspended::{ResumeScope, SuspendedPlayback};
 
 pub(crate) fn update_in_owner_window<T: 'static, R>(

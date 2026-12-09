@@ -133,7 +133,7 @@ impl MainView {
         }
         match self.history.current().clone() {
             Route::List(Page::Home(tab), _) => self.refresh_home_tab(tab, cx),
-            Route::List(Page::Section(Destination::Live), _) => self.refresh_live_browse(cx),
+            Route::List(Page::Section(Destination::Live), _) => self.refresh_live_browse(window, cx),
             Route::List(_, page) => match &page.content {
                 PageContent::Search { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),
                 PageContent::Messages { view, .. } => view.update(cx, |view, cx| view.refresh(cx)),

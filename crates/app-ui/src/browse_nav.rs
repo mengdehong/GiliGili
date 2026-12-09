@@ -99,20 +99,6 @@ impl FilmTab {
         FilmCategory::Documentary,
         FilmCategory::Variety,
     ];
-
-    pub(crate) fn entries() -> impl Iterator<Item = Self> {
-        [Self::Featured, Self::Following]
-            .into_iter()
-            .chain(Self::CATEGORIES.map(Self::Category))
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Featured => "精选",
-            Self::Following => "我的追剧",
-            Self::Category(category) => category.label(),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -187,10 +173,15 @@ mod tests {
             PageContent::Plain,
         );
         let page = Page::Section(Destination::Film);
-        let film = PageState::list(page, ScrollHandle::new(), PageContent::Pgc(Default::default()));
+        let film = PageState::list(
+            page,
+            ScrollHandle::new(),
+            PageContent::Pgc(Default::default()),
+        );
         let featured_tab = BrowseSubpage::Film(FilmTab::Featured);
         let featured = Subpage::Browse(featured_tab);
         let movies = Subpage::Browse(BrowseSubpage::Film(FilmTab::Category(FilmCategory::Movie)));
+        let series = Subpage::Browse(BrowseSubpage::Film(FilmTab::Category(FilmCategory::Series)));
         assert_eq!(film.list_page(), Some(featured_tab.page()));
         assert_ne!(home.list_page(), Some(featured_tab.page()));
         assert_eq!(film.pgc_kind(), Some(BrowseKind::Film));
@@ -198,15 +189,18 @@ mod tests {
 
         let mut history = History::new(home);
         history.push_at(film.clone(), Some(featured.clone()));
-        history.push_at(film, Some(movies.clone()));
+        history.push_at(film.clone(), Some(movies.clone()));
+        history.push_at(film, Some(series.clone()));
         assert_eq!(history.destination(), Some(Destination::Film));
-        assert_eq!(history.home_depth(), Some(2));
+        assert_eq!(history.home_depth(), Some(3));
+        assert!(history.travel(-1));
+        assert!(history.subpage() == Some(movies));
         assert!(history.travel(-1));
         assert!(history.subpage() == Some(featured));
         assert!(history.travel(-1));
         assert_eq!(history.destination(), Some(Destination::Home));
-        assert!(history.travel(2));
-        assert!(history.subpage() == Some(movies));
+        assert!(history.travel(3));
+        assert!(history.subpage() == Some(series));
     }
 
     #[test]

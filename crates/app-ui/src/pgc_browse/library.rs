@@ -1,6 +1,8 @@
 use std::{
+    cell::OnceCell,
     collections::BTreeMap,
     num::NonZeroU64,
+    ops::Range,
     rc::Rc,
     sync::{
         Arc,
@@ -11,22 +13,29 @@ use std::{
 
 use app_core::{
     RequestError,
+    accounts::{Identity, Purpose},
     pgc::{FollowStatus, SeasonLink},
-    pgc_browse::{FollowFilter, FollowLibrary, FollowResume, FollowSort, FollowedSeason},
+    pgc_browse::{
+        FollowFilter, FollowLibrary, FollowResume, FollowSort, FollowWatchHistory, FollowedSeason,
+    },
 };
 use gpui_kit::{
-    Anchor, Context, Div, ScrollHandle, Task, Window,
+    Anchor, Bounds, Context, Div, Pixels, ScrollHandle, Task, Window,
     assets::IconName,
+    canvas,
     component::{
+        ActiveTheme,
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
         scroll::ScrollableMask,
     },
-    div,
+    div, point,
     prelude::*,
-    px, rems, rgb,
+    px, relative, rems, rgb, size,
 };
 
-use super::{BrowseKind, CardList, FollowCardPresentation, PgcCardPreview, PgcCardStyle};
+use super::{
+    BrowseKind, CardList, FollowCardPresentation, PgcCardPreview, PgcCardStyle, reveal_posters,
+};
 use crate::{
     MainView,
     content::{CardGrid, copy_link_menu},
@@ -35,13 +44,60 @@ use crate::{
     settings_view::{OpenSettings, Section},
     ui::{
         self, Palette,
-        browse::{SubTabAlignment, filter_button, scroll_by, sub_tab, sub_tab_bar},
+        browse::{BrowseSections, SubTabAlignment, filter_button, scroll_by, sub_tab, sub_tab_bar},
+        reveal::CoverReveal,
     },
 };
 
 const UNDO_WINDOW: Duration = Duration::from_secs(5);
 const REFRESH_AFTER: Duration = Duration::from_secs(90);
 const CONTINUE_FOLLOWING_LIMIT: u16 = 8;
+
+#[derive(PartialEq, Eq)]
+struct RailPoster {
+    id: NonZeroU64,
+    url: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct RailReveal {
+    posters: Rc<[RailPoster]>,
+    covers: CoverReveal,
+}
+
+impl RailReveal {
+    fn prepare(&mut self, posters: &Rc<[RailPoster]>) {
+        if self.posters != *posters {
+            self.covers.retain_shown(
+                posters
+                    .iter()
+                    .map(|poster| self.posters.iter().position(|previous| previous == poster)),
+            );
+            self.posters = posters.clone();
+        }
+    }
+}
+
+fn visible_rail_posters(
+    bounds: Bounds<Pixels>,
+    viewport: Bounds<Pixels>,
+    count: usize,
+    width: Pixels,
+    gap: Pixels,
+) -> Range<usize> {
+    let visible = |index| {
+        Bounds::new(
+            bounds.origin + point((width + gap) * index as f32, px(0.)),
+            size(width, bounds.size.height),
+        )
+        .intersects(&viewport)
+    };
+    let first = (0..count).find(|&index| visible(index)).unwrap_or(count);
+    let end = (first..count)
+        .find(|&index| !visible(index))
+        .unwrap_or(count);
+    first..end
+}
 
 pub(crate) struct PgcLibrary {
     pub(super) kind: BrowseKind,
@@ -69,12 +125,115 @@ impl Default for PgcLibrary {
 
 #[derive(Default)]
 struct FollowList {
-    library: Option<FollowLibrary>,
+    snapshot: Option<FollowSnapshot>,
+    cover_revision: u64,
     fetch: Option<FollowFetch>,
     loaded_at: Option<Instant>,
     error: Option<RequestError>,
     writes: BTreeMap<NonZeroU64, FollowWrite>,
     notice: Option<String>,
+}
+
+enum FollowSnapshot {
+    PendingHistory(FollowLibrary),
+    HistoryReady(FollowLibrary),
+}
+
+impl FollowSnapshot {
+    fn library(&self) -> &FollowLibrary {
+        match self {
+            Self::PendingHistory(library) | Self::HistoryReady(library) => library,
+        }
+    }
+
+    fn library_mut(&mut self) -> &mut FollowLibrary {
+        match self {
+            Self::PendingHistory(library) | Self::HistoryReady(library) => library,
+        }
+    }
+}
+
+enum ContinueWatching<'a> {
+    Ready(Vec<&'a FollowedSeason>),
+    Loading(usize),
+    Hidden,
+}
+
+impl FollowList {
+    fn library(&self) -> Option<&FollowLibrary> {
+        self.snapshot.as_ref().map(FollowSnapshot::library)
+    }
+
+    fn continue_watching(&self, logged_in: bool) -> ContinueWatching<'_> {
+        self.continue_watching_state(self.fetch.is_some(), logged_in)
+    }
+
+    fn continue_watching_state(&self, loading: bool, logged_in: bool) -> ContinueWatching<'_> {
+        match &self.snapshot {
+            Some(FollowSnapshot::HistoryReady(library)) => {
+                let items: Vec<_> = library
+                    .select(FollowFilter::Watching, false, FollowSort::LastWatched)
+                    .into_iter()
+                    .filter(|item| item.watch.is_some() || item.position().is_some())
+                    .take(usize::from(CONTINUE_FOLLOWING_LIMIT))
+                    .collect();
+                if items.is_empty() {
+                    ContinueWatching::Hidden
+                } else {
+                    ContinueWatching::Ready(items)
+                }
+            }
+            Some(FollowSnapshot::PendingHistory(library)) if loading => {
+                let count = library
+                    .select(FollowFilter::Watching, false, FollowSort::LastWatched)
+                    .len()
+                    .min(usize::from(CONTINUE_FOLLOWING_LIMIT));
+                if count == 0 {
+                    ContinueWatching::Hidden
+                } else {
+                    ContinueWatching::Loading(count)
+                }
+            }
+            None if loading && logged_in => {
+                ContinueWatching::Loading(usize::from(CONTINUE_FOLLOWING_LIMIT))
+            }
+            _ => ContinueWatching::Hidden,
+        }
+    }
+
+    fn stage(&mut self, library: FollowLibrary) -> Option<FollowLibrary> {
+        if matches!(self.snapshot, Some(FollowSnapshot::HistoryReady(_))) {
+            return Some(library);
+        }
+        self.replace_snapshot(Some(FollowSnapshot::PendingHistory(library)));
+        None
+    }
+
+    fn finish_history(&mut self, replacement: Option<FollowLibrary>, history: FollowWatchHistory) {
+        if let Some(mut library) = replacement {
+            library.merge_history(history);
+            if let Some(error) = library.history_error.take() {
+                if let Some(FollowSnapshot::HistoryReady(current)) = &mut self.snapshot {
+                    current.history_error = Some(error);
+                }
+            } else {
+                self.replace_snapshot(Some(FollowSnapshot::HistoryReady(library)));
+            }
+        } else if let Some(FollowSnapshot::PendingHistory(mut library)) = self.snapshot.take() {
+            library.merge_history(history);
+            let snapshot = if library.history_error.is_none() {
+                FollowSnapshot::HistoryReady(library)
+            } else {
+                FollowSnapshot::PendingHistory(library)
+            };
+            self.replace_snapshot(Some(snapshot));
+        }
+    }
+
+    fn replace_snapshot(&mut self, snapshot: Option<FollowSnapshot>) {
+        self.snapshot = snapshot;
+        self.cover_revision = self.cover_revision.wrapping_add(1);
+    }
 }
 
 struct FollowFetch {
@@ -120,20 +279,27 @@ impl PgcLibrary {
 
     pub(super) fn visible(&self, filter: FollowFilter) -> Vec<&FollowedSeason> {
         self.list(self.kind)
-            .library
-            .as_ref()
+            .library()
             .map_or_else(Vec::new, |library| {
                 library.select(filter, self.updates_only, self.sort)
             })
     }
 
     pub(super) fn follows_anime(&self, id: NonZeroU64) -> bool {
-        self.anime.library.as_ref().is_some_and(|library| {
+        self.anime.library().is_some_and(|library| {
             library
                 .items
                 .iter()
                 .any(|item| item.id == id && item.status != FollowStatus::Unfollowed)
         })
+    }
+
+    pub(super) fn cover_revision(&self) -> (BrowseKind, u64, u64) {
+        (
+            self.kind,
+            self.revision,
+            self.list(self.kind).cover_revision,
+        )
     }
 
     pub(super) fn invalidate(&mut self) {
@@ -200,7 +366,7 @@ impl MainView {
                         list.fetch = None;
                         match result {
                             Ok(_) => {
-                                list.library = None;
+                                list.replace_snapshot(None);
                                 list.loaded_at = Some(Instant::now());
                             }
                             Err(error) => list.error = Some(error),
@@ -211,17 +377,15 @@ impl MainView {
                 }
             };
             let seasons = library.items.iter().map(|item| item.id).collect();
-            if view
-                .update(cx, |view, cx| {
-                    let list = view.pgc_library.list_mut(kind);
-                    list.library = Some(library);
-                    list.loaded_at = Some(Instant::now());
-                    cx.notify();
-                })
-                .is_err()
-            {
+            let Ok(replacement) = view.update(cx, |view, cx| {
+                let list = view.pgc_library.list_mut(kind);
+                let replacement = list.stage(library);
+                list.loaded_at = Some(Instant::now());
+                cx.notify();
+                replacement
+            }) else {
                 return;
-            }
+            };
             let history = cx
                 .background_executor()
                 .spawn(async move {
@@ -236,9 +400,7 @@ impl MainView {
             let _ = view.update(cx, |view, cx| {
                 let list = view.pgc_library.list_mut(kind);
                 list.fetch = None;
-                if let Some(library) = &mut list.library {
-                    library.merge_history(history);
-                }
+                list.finish_history(replacement, history);
                 cx.notify();
             });
         });
@@ -258,7 +420,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         let list = self.pgc_library.list_mut(kind);
-        let Some(library) = &list.library else {
+        let Some(library) = list.library() else {
             return;
         };
         let Some(item) = library
@@ -325,10 +487,16 @@ impl MainView {
     }
 
     fn update_follow_status(list: &mut FollowList, id: NonZeroU64, status: FollowStatus) {
-        if let Some(library) = &mut list.library
-            && let Some(item) = library.items.iter_mut().find(|item| item.id == id)
+        if let Some(snapshot) = &mut list.snapshot
+            && let Some(item) = snapshot
+                .library_mut()
+                .items
+                .iter_mut()
+                .find(|item| item.id == id)
+            && item.status != status
         {
             item.status = status;
+            list.cover_revision = list.cover_revision.wrapping_add(1);
         }
     }
 
@@ -370,7 +538,7 @@ impl MainView {
                     return;
                 }
                 let list = view.pgc_library.list_mut(kind);
-                if list.library.as_ref().map(|library| library.account) != Some(account)
+                if list.library().map(|library| library.account) != Some(account)
                     || !matches!(list.writes.remove(&id), Some(FollowWrite::Saving))
                 {
                     return;
@@ -411,7 +579,7 @@ impl MainView {
             BrowseKind::Film => BrowseKind::Film,
         };
         let list = self.pgc_library.list(kind);
-        let library = list.library.as_ref()?;
+        let library = list.library()?;
         if list.notice.is_none()
             && !list
                 .writes
@@ -500,9 +668,9 @@ impl MainView {
                     )),
                 ),
             )
-        } else if list.fetch.is_some() && list.library.is_none() {
+        } else if list.fetch.is_some() && list.snapshot.is_none() {
             Some(ui::notice(palette, "正在更新追番…", None))
-        } else if list.library.is_none() {
+        } else if list.snapshot.is_none() {
             Some(ui::notice(palette, "登录主账号后查看追番", None).child(
                 ui::button("follow-sign-in", "账号与登录", true).on_click(cx.listener(
                     |view, _, window, cx| {
@@ -520,14 +688,10 @@ impl MainView {
         } else {
             None
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(self.follow_controls(palette, cx))
+        BrowseSections::tabbed(self.follow_controls(palette, cx), palette)
+            .render()
             .children(
-                list.library
-                    .as_ref()
+                list.library()
                     .and_then(|library| library.history_error.as_ref())
                     .map(|error| {
                         div()
@@ -555,7 +719,7 @@ impl MainView {
                 .enumerate()
                 .map(|(index, option)| {
                     let name = option.status().map_or("全部", status_label);
-                    let label = list.library.as_ref().map_or_else(
+                    let label = list.library().map_or_else(
                         || name.to_owned(),
                         |library| {
                             let count = library
@@ -669,7 +833,9 @@ impl MainView {
 
     fn reset_follow_grid(&self) {
         let page = self.pgc_page();
-        page.pgc().borrow().keyboard.borrow_mut().clear();
+        let mut state = page.pgc().borrow_mut();
+        state.keyboard.get_mut().clear();
+        *state.grid_reveal.get_mut() = super::PgcGridReveal::default();
         page.reset_scroll();
     }
 
@@ -680,32 +846,156 @@ impl MainView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let library = self.pgc_library.anime.library.as_ref()?;
-        let recent = library.select(FollowFilter::Watching, false, FollowSort::LastWatched);
-        let recent: Vec<_> = recent
-            .into_iter()
-            .filter(|item| item.watch.is_some() || item.position().is_some())
-            .take(usize::from(CONTINUE_FOLLOWING_LIMIT))
-            .collect();
-        if recent.is_empty() {
-            return None;
-        }
+        let logged_in = self
+            .account_view
+            .read(cx)
+            .snapshot()
+            .is_ok_and(|saved| saved.selected(Purpose::Main) != Identity::Guest);
+        let state = self.pgc_library.anime.continue_watching(logged_in);
+        let count = match &state {
+            ContinueWatching::Ready(recent) => recent.len(),
+            ContinueWatching::Loading(count) => *count,
+            ContinueWatching::Hidden => return None,
+        };
         let scale = self.settings.scale();
         let gap = grid.gap;
         let pane_width = grid.width * f32::from(grid.columns) + gap * f32::from(grid.columns - 1);
         let limit = f32::from(CONTINUE_FOLLOWING_LIMIT);
         let width = (pane_width - gap * (limit - 1.)) / limit;
-        let width = if recent.len() < usize::from(CONTINUE_FOLLOWING_LIMIT) {
+        let width = if count < usize::from(CONTINUE_FOLLOWING_LIMIT) {
             width.min(grid.width)
         } else {
             width
         }
         .max(120. * scale);
         let style = PgcCardStyle::new(BrowseKind::Anime, CardGrid { width, ..grid }, scale, window);
+        let section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pb_3()
+            .border_b_1()
+            .border_color(rgb(palette.border).opacity(0.65))
+            .child(self.anime_section_header(
+                "continue-following-all",
+                "继续追番",
+                "全部",
+                CardList::Follows,
+                palette,
+                cx,
+            ));
+        let ContinueWatching::Ready(recent) = state else {
+            let skeleton = cx.theme().skeleton;
+            let placeholders = (0..count).map(|_| {
+                div()
+                    .flex_none()
+                    .w(px(width))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .w_full()
+                            .h(style.layout.cover)
+                            .rounded(style.radius())
+                            .bg(skeleton),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .mt(style.layout.gap)
+                            .h(style.layout.title)
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(relative(0.75))
+                                    .h(px(12. * scale))
+                                    .rounded_sm()
+                                    .bg(skeleton),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .mt(style.layout.metadata_gap)
+                            .h(style.layout.metadata)
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .w(relative(0.5))
+                                    .h(px(10. * scale))
+                                    .rounded_sm()
+                                    .bg(skeleton),
+                            ),
+                    )
+            });
+            return Some(
+                section.child(
+                    div()
+                        .id("continue-following-loading")
+                        .flex()
+                        .w_full()
+                        .gap(px(gap))
+                        .overflow_hidden()
+                        .children(placeholders),
+                ),
+            );
+        };
         let page = self.pgc_page();
         let rail = &self.pgc_library.rail;
-        let count = recent.len() as f32;
-        let overflow = px(count * width + (count - 1.) * gap - pane_width).max(px(0.));
+        let content_width = count as f32 * width + (count - 1) as f32 * gap;
+        let overflow = px(content_width - pane_width).max(px(0.));
+        let posters: Rc<[RailPoster]> = recent
+            .iter()
+            .map(|item| RailPoster {
+                id: item.id,
+                url: item.card.cover.clone(),
+            })
+            .collect();
+        let prepared = Rc::new(OnceCell::new());
+        let coordinate_row = canvas(
+            {
+                let visit = Rc::downgrade(page);
+                let prepared = prepared.clone();
+                move |bounds, window, cx| {
+                    let Some(page) = visit.upgrade() else {
+                        return;
+                    };
+                    let indices = visible_rail_posters(
+                        bounds,
+                        window.content_mask().bounds,
+                        count,
+                        px(width),
+                        px(gap),
+                    );
+                    if indices.is_empty() {
+                        return;
+                    }
+                    let state = page.pgc().borrow();
+                    let mut rail = state.rail_reveal.borrow_mut();
+                    rail.prepare(&posters);
+                    let mut reveal = rail.covers.frame(Instant::now(), !cx.reduce_motion());
+                    let images = reveal_posters(
+                        &mut reveal,
+                        indices.clone(),
+                        posters[indices.clone()]
+                            .iter()
+                            .map(|poster| poster.url.as_deref()),
+                        window,
+                        cx,
+                    );
+                    reveal.finish(window, cx);
+                    let _ = prepared.set((indices.start, images.unwrap_or_default()));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .w(px(content_width))
+        .h(style.layout.cover);
         let offset = -rail.offset().x;
         let arrows = [
             ("向左翻页", IconName::ChevronLeft, 1., offset > px(0.5)),
@@ -745,51 +1035,47 @@ impl MainView {
                 )
         });
         Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .pb_3()
-                .border_b_1()
-                .border_color(rgb(palette.border).opacity(0.65))
-                .child(self.anime_section_header(
-                    "continue-following-all",
-                    "继续追番",
-                    "全部 ›",
-                    CardList::Follows,
-                    cx,
-                ))
-                .child(
-                    div()
-                        .id("continue-following")
-                        .group("continue-following")
-                        .relative()
-                        .child(
-                            div()
-                                .id("continue-following-rail")
-                                .flex()
-                                .w_full()
-                                .gap(px(gap))
-                                .overflow_x_scroll()
-                                .restrict_scroll_to_axis()
-                                .track_scroll(rail)
-                                .children(recent.into_iter().enumerate().map(|(index, item)| {
-                                    div().flex_none().w(px(width)).child(Self::pgc_card(
-                                        page,
-                                        index,
-                                        &PgcCardPreview::Following(
-                                            item,
-                                            FollowCardPresentation::Compact,
-                                        ),
-                                        style,
-                                        palette,
-                                        cx,
-                                    ))
-                                })),
-                        )
-                        .child(ScrollableMask::vertical_wheel(rail))
-                        .children(arrows),
-                ),
+            section.child(
+                div()
+                    .id("continue-following")
+                    .group("continue-following")
+                    .relative()
+                    .child(
+                        div()
+                            .id("continue-following-rail")
+                            .flex()
+                            .w_full()
+                            .gap(px(gap))
+                            .overflow_x_scroll()
+                            .restrict_scroll_to_axis()
+                            .track_scroll(rail)
+                            .child(coordinate_row)
+                            .children(recent.into_iter().enumerate().map(|(index, item)| {
+                                let url = item.card.cover.clone();
+                                let prepared = prepared.clone();
+                                let cover = ui::deferred_cover(move |_, _, cx| {
+                                    let revealed = prepared.get().and_then(|(first, covers)| {
+                                        covers.get(index.checked_sub(*first)?).cloned()
+                                    });
+                                    style.cover(url.as_ref(), revealed, cx)
+                                });
+                                div().flex_none().w(px(width)).child(Self::pgc_card(
+                                    page,
+                                    ("continue-following-card", item.id.get()),
+                                    &PgcCardPreview::Following(
+                                        item,
+                                        FollowCardPresentation::Compact,
+                                    ),
+                                    cover,
+                                    style,
+                                    palette,
+                                    cx,
+                                ))
+                            })),
+                    )
+                    .child(ScrollableMask::vertical_wheel(rail))
+                    .children(arrows),
+            ),
         )
     }
 
@@ -924,5 +1210,207 @@ fn sort_label(sort: FollowSort) -> &'static str {
         FollowSort::LastWatched => "最近观看",
         FollowSort::LastUpdated => "最近更新",
         FollowSort::FollowedAt => "追番时间",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU32;
+
+    use app_core::{
+        list::HistoryPosition,
+        pgc_browse::{
+            AirDay, CardPage, FollowPage, FollowPosition, IndexCategory, IndexFilters, PgcCard,
+            PgcWatch, PgcWatchPage, SeasonDirectory,
+        },
+    };
+    use chrono::{DateTime, Utc};
+    use http::HeaderValue;
+
+    use super::*;
+
+    struct History(Result<Vec<PgcWatch>, RequestError>);
+
+    impl SeasonDirectory for History {
+        fn pgc_watch_page(
+            &self,
+            _: Option<HistoryPosition>,
+            _: &HeaderValue,
+        ) -> Result<PgcWatchPage, RequestError> {
+            self.0
+                .clone()
+                .map(|items| PgcWatchPage { items, next: None })
+        }
+
+        fn pgc_recommendations(
+            &self,
+            _: BrowseKind,
+            _: NonZeroU32,
+        ) -> Result<CardPage, RequestError> {
+            unreachable!()
+        }
+
+        fn pgc_index_filters(&self, _: IndexCategory) -> Result<IndexFilters, RequestError> {
+            unreachable!()
+        }
+
+        fn pgc_index_page(
+            &self,
+            _: IndexCategory,
+            _: &IndexFilters,
+            _: NonZeroU32,
+        ) -> Result<CardPage, RequestError> {
+            unreachable!()
+        }
+
+        fn pgc_follows(
+            &self,
+            _: BrowseKind,
+            _: u64,
+            _: NonZeroU64,
+            _: &HeaderValue,
+            _: Option<FollowStatus>,
+        ) -> Result<FollowPage, RequestError> {
+            unreachable!()
+        }
+
+        fn pgc_schedule(&self) -> Result<Vec<AirDay>, RequestError> {
+            unreachable!()
+        }
+    }
+
+    fn library(ids: &[u64]) -> FollowLibrary {
+        FollowLibrary {
+            account: NonZeroU64::MIN,
+            items: ids
+                .iter()
+                .map(|&id| {
+                    let id = NonZeroU64::new(id).unwrap();
+                    FollowedSeason {
+                        id,
+                        card: PgcCard {
+                            target: SeasonLink::Season(id),
+                            season_id: Some(id),
+                            title: id.to_string(),
+                            cover: None,
+                            badge: None,
+                            details: Vec::new(),
+                        },
+                        status: FollowStatus::Watching,
+                        total: None,
+                        latest: None,
+                        ongoing: true,
+                        unread: false,
+                        updated_at: None,
+                        position: Some(FollowPosition {
+                            episode: NonZeroU32::MIN,
+                            elapsed: None,
+                        }),
+                        watch: None,
+                    }
+                })
+                .collect(),
+            history_error: None,
+        }
+    }
+
+    fn history(results: Result<&[(u64, i64)], RequestError>, ids: &[u64]) -> FollowWatchHistory {
+        let watches = results.map(|watches| {
+            watches
+                .iter()
+                .map(|&(id, timestamp)| PgcWatch {
+                    season: NonZeroU64::new(id).unwrap(),
+                    episode: NonZeroU64::MIN,
+                    number: Some(NonZeroU32::MIN),
+                    viewed_at: DateTime::<Utc>::from_timestamp(timestamp, 0).unwrap(),
+                    progress: None,
+                    duration: None,
+                })
+                .collect()
+        });
+        FollowLibrary::watch_history(
+            &History(watches),
+            &HeaderValue::from_static("test"),
+            ids.iter().map(|&id| NonZeroU64::new(id).unwrap()).collect(),
+            || false,
+        )
+    }
+
+    fn continue_ids(list: &FollowList) -> Vec<u64> {
+        match list.continue_watching_state(false, true) {
+            ContinueWatching::Ready(items) => items.iter().map(|item| item.id.get()).collect(),
+            ContinueWatching::Loading(_) | ContinueWatching::Hidden => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn continue_rail_reserves_skeleton_while_loading_for_signed_in_users() {
+        let mut list = FollowList::default();
+        assert!(matches!(
+            list.continue_watching_state(true, false),
+            ContinueWatching::Hidden
+        ));
+        assert!(matches!(
+            list.continue_watching_state(true, true),
+            ContinueWatching::Loading(8)
+        ));
+
+        let pending = list.stage(library(&[1, 2]));
+        assert!(matches!(
+            list.continue_watching_state(true, true),
+            ContinueWatching::Loading(2)
+        ));
+        assert!(matches!(
+            list.continue_watching_state(false, true),
+            ContinueWatching::Hidden
+        ));
+
+        list.finish_history(pending, history(Ok(&[(1, 10), (2, 20)]), &[1, 2]));
+        assert_eq!(continue_ids(&list), [2, 1]);
+    }
+
+    #[test]
+    fn follows_can_render_before_history_but_continue_waits_for_the_merged_order() {
+        let mut list = FollowList::default();
+        let pending = list.stage(library(&[1, 2]));
+        assert!(list.library().is_some());
+        assert!(continue_ids(&list).is_empty());
+
+        list.finish_history(pending, history(Ok(&[(1, 10), (2, 20)]), &[1, 2]));
+        assert_eq!(continue_ids(&list), [2, 1]);
+    }
+
+    #[test]
+    fn refresh_keeps_the_previous_merged_order_until_the_new_history_is_ready() {
+        let mut list = FollowList::default();
+        let pending = list.stage(library(&[1, 2]));
+        list.finish_history(pending, history(Ok(&[(1, 10), (2, 20)]), &[1, 2]));
+
+        let pending = list.stage(library(&[2, 3]));
+        assert_eq!(continue_ids(&list), [2, 1]);
+
+        list.finish_history(pending, history(Ok(&[(2, 20), (3, 30)]), &[2, 3]));
+        assert_eq!(continue_ids(&list), [3, 2]);
+    }
+
+    #[test]
+    fn a_failed_history_refresh_preserves_the_last_merged_rail() {
+        let mut list = FollowList::default();
+        let pending = list.stage(library(&[1, 2]));
+        list.finish_history(pending, history(Ok(&[(1, 10), (2, 20)]), &[1, 2]));
+
+        let pending = list.stage(library(&[2, 3]));
+        let error = RequestError::InvalidResponse("history unavailable".into());
+        list.finish_history(pending, history(Err(error), &[2, 3]));
+        assert_eq!(continue_ids(&list), [2, 1]);
+        assert!(list.library().unwrap().history_error.is_some());
+    }
+
+    #[test]
+    fn a_scrolled_rail_reveals_only_the_posters_intersecting_the_viewport() {
+        let rail = Bounds::new(point(px(-135.), px(0.)), size(px(506.), px(160.)));
+        let viewport = Bounds::new(point(px(0.), px(10.)), size(px(240.), px(300.)));
+        let visible = visible_rail_posters(rail, viewport, 4, px(120.), px(10.));
+        assert_eq!(visible, 1..3);
     }
 }

@@ -13,9 +13,8 @@ use app_core::{
 };
 use gpui_kit::{
     App, ClickEvent, Context, Div, FontWeight, Window,
-    assets::IconName,
     component::{
-        Sizable, WindowExt,
+        WindowExt,
         button::{Button, ButtonVariants},
         input::Input,
         menu::ContextMenuExt,
@@ -44,7 +43,10 @@ use crate::{
     },
 };
 
+mod preview;
 mod subareas;
+
+pub(crate) use preview::LivePreview;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scope {
@@ -93,36 +95,10 @@ impl LiveTab {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Preview {
-    #[default]
-    Cover,
-    FirstFrame,
-}
-
-impl Preview {
-    const ALL: [Self; 2] = [Self::Cover, Self::FirstFrame];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Cover => "封面",
-            Self::FirstFrame => "首帧",
-        }
-    }
-
-    fn image(self, room: &LiveRoomCard) -> Option<&String> {
-        match self {
-            Self::Cover => room.cover.as_ref().or(room.first_frame.as_ref()),
-            Self::FirstFrame => room.first_frame.as_ref().or(room.cover.as_ref()),
-        }
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct LiveBrowse {
     tab: LiveTab,
     area: Option<AreaSelection>,
-    preview: Preview,
     areas: Read<Vec<LiveArea>>,
     list: RoomList,
     main_account_revision: u64,
@@ -252,7 +228,13 @@ impl MainView {
         }
     }
 
-    fn select_live_area(page: &Rc<PageState>, area: AreaSelection, cx: &mut Context<Self>) {
+    fn select_live_area(
+        &mut self,
+        page: &Rc<PageState>,
+        area: AreaSelection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let mut state = page.live().borrow_mut();
         if state.tab != LiveTab::Area || state.area == Some(area) {
             return;
@@ -260,6 +242,7 @@ impl MainView {
         state.area = Some(area);
         state.list = RoomList::default();
         drop(state);
+        self.stop_live_preview(Some(window), cx);
         page.reset_scroll();
         Self::load_live_rooms(page, cx);
         cx.notify();
@@ -364,7 +347,8 @@ impl MainView {
         .collect()
     }
 
-    pub(crate) fn refresh_live_browse(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_live_browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_live_preview(Some(window), cx);
         let page = self.live_page();
         if page.live().borrow().scope().is_none() {
             Self::load_live_areas(page, cx);
@@ -395,6 +379,7 @@ impl MainView {
         let page = self.live_page().clone();
         match command {
             GridCommand::Top => {
+                self.stop_live_preview(Some(window), cx);
                 page.live().borrow().list.keyboard.borrow_mut().clear();
                 page.reset_scroll();
             }
@@ -413,12 +398,13 @@ impl MainView {
                 );
                 drop(state);
                 if let Some(parent) = parent {
-                    Self::select_live_area(
+                    self.select_live_area(
                         &page,
                         AreaSelection {
                             parent,
                             child: None,
                         },
+                        window,
                         cx,
                     );
                 }
@@ -441,6 +427,7 @@ impl MainView {
                         if let Some(link) =
                             LinkTarget::parse(&format!("https://live.bilibili.com/{room}"))
                         {
+                            self.stop_live_preview(Some(window), cx);
                             self.open_link_in_new_window(link, window, cx);
                         }
                     }
@@ -464,28 +451,17 @@ impl MainView {
         let show_rooms = state.scope().is_some();
         let area_tab = state.tab == LiveTab::Area;
         drop(state);
-        let entry = Button::new("live-room-entry-trigger")
-            .ghost()
-            .small()
-            .icon(IconName::LogIn)
-            .label("打开直播间")
-            .accessibility_id("live-room-entry-trigger")
-            .on_click(cx.listener(|view, _, window, cx| view.open_live_room_dialog(window, cx)));
-        let tools = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_2()
-            .children(area_tab.then(|| Self::live_area_controls(page, palette, cx)))
-            .child(div().ml_auto().child(entry));
-        let body = BrowseSections::tabbed(tools, palette).render();
-        body.when(show_rooms, |body| {
+        let sections = if area_tab {
+            BrowseSections::tabbed(Self::live_area_controls(page, palette, cx), palette)
+        } else {
+            BrowseSections::new()
+        };
+        sections.render().when(show_rooms, |body| {
             body.child(self.live_room_cards(page, grid, palette, window, cx))
         })
     }
 
-    fn open_live_room_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_live_room_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.weak_entity();
         let input = self.live_input.clone();
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -567,13 +543,14 @@ impl MainView {
                     selected,
                     palette,
                 )
-                .on_click(Self::live_click(page, cx, move |_, page, _, cx| {
-                    Self::select_live_area(
+                .on_click(Self::live_click(page, cx, move |view, page, window, cx| {
+                    view.select_live_area(
                         page,
                         AreaSelection {
                             parent,
                             child: None,
                         },
+                        window,
                         cx,
                     );
                 }))
@@ -584,19 +561,6 @@ impl MainView {
         let tools = selection.and_then(|selection| {
             let area = areas.iter().find(|area| area.id == selection.parent)?;
             let subareas = Self::live_subarea_picker(page, area, selection.child, palette, cx);
-            let visit = Rc::downgrade(page);
-            let preview = ui::page::segmented_filter("live-preview")
-                .children(Preview::ALL.map(Preview::label))
-                .when_some(
-                    Preview::ALL.iter().position(|mode| *mode == state.preview),
-                    |bar, index| bar.selected_index(index),
-                )
-                .on_click(cx.listener(move |view, &index, _, cx| {
-                    if let Some(page) = view.active_page(&visit) {
-                        page.live().borrow_mut().preview = Preview::ALL[index];
-                        cx.notify();
-                    }
-                }));
             Some(
                 div()
                     .flex()
@@ -604,8 +568,7 @@ impl MainView {
                     .items_center()
                     .gap_2()
                     .child(div().w(px(1.)).h_4().bg(rgb(palette.border)))
-                    .child(subareas)
-                    .child(preview),
+                    .child(subareas),
             )
         });
         sub_tab_row()
@@ -670,6 +633,11 @@ impl MainView {
             .gap_3()
             .when(!empty, |body| {
                 let layout = BrowseCardLayout::new(grid.width * 9. / 16., scale, window);
+                let size = [grid.width, f32::from(layout.cover)];
+                let preview = self.live_preview.as_ref().and_then(|preview| {
+                    let index = list.rooms.iter().position(|room| room.room == preview.room)?;
+                    Some((index / usize::from(grid.columns), preview.frame.entity_id()))
+                });
                 let show_status = list.rooms.iter().any(|card| !card.live);
                 let visit = Rc::downgrade(page);
                 let view = cx.weak_entity();
@@ -680,28 +648,40 @@ impl MainView {
                         scale,
                         window,
                         move |rows, window, cx| {
+                            if let Some((row, id)) = preview
+                                && !rows.cover_visible(row, layout.height())
+                            {
+                                let view = view.clone();
+                                window.defer(cx, move |window, cx| {
+                                    let _ = view.update(cx, |view, cx| {
+                                        if view.live_preview_is(id) {
+                                            view.stop_live_preview(Some(window), cx);
+                                        }
+                                    });
+                                });
+                            }
                             view.update(cx, |view, cx| {
                                 let Some(page) = view.active_page(&visit) else {
                                     return Vec::new();
                                 };
                                 let state = page.live().borrow();
-                                let preview = if state.tab == LiveTab::Area {
-                                    state.preview
-                                } else {
-                                    Preview::Cover
-                                };
                                 let mut keyboard = state.list.keyboard.borrow_mut();
                                 keyboard.retain_visible_focus(rows.card_range(), window);
                                 rows.render(|index| {
                                     let room = &state.list.rooms[index];
                                     div()
-                                        .id(("live-room-card", index))
+                                        .id(("live-room-card", room.room.get()))
                                         .relative()
+                                        .when(room.live, |element| {
+                                            Self::live_card_hover(
+                                                element, &page, scope, room, size, cx,
+                                            )
+                                        })
                                         .child(
                                             Self::live_room_card(
                                                 &page,
                                                 room,
-                                                preview,
+                                                view.live_card_cover(room, size, window),
                                                 show_status,
                                                 layout,
                                                 scale,
@@ -743,7 +723,7 @@ impl MainView {
     fn live_room_card(
         page: &Rc<PageState>,
         card: &LiveRoomCard,
-        preview: Preview,
+        cover: Div,
         show_status: bool,
         layout: BrowseCardLayout,
         scale: f32,
@@ -776,11 +756,7 @@ impl MainView {
                     .flex_col()
                     .gap(layout.gap)
                     .child(
-                        div()
-                            .relative()
-                            .w_full()
-                            .h(layout.cover)
-                            .child(ui::video_cover(preview.image(card)))
+                        cover
                             .when(show_status, |cover| {
                                 cover.child(div().absolute().top_2().left_2().child(ui::badge(
                                     palette,

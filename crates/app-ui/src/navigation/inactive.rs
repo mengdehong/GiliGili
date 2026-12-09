@@ -97,7 +97,14 @@ impl MainView {
         cx: &mut Context<Self>,
     ) -> Route {
         let list_route = |page, window: &mut Window, cx: &mut Context<Self>| {
-            Self::list_route(page, &self.settings, &self.account_view, window, cx)
+            Self::list_route(
+                page,
+                &self.settings,
+                self.home_feeds.recommendation_source(&self.settings.feed),
+                &self.account_view,
+                window,
+                cx,
+            )
         };
         match route {
             InactiveRoute::List(page) => list_route(page, window, cx),

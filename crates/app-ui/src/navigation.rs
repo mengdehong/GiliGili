@@ -7,7 +7,7 @@ mod subpages;
 pub(crate) mod swipe;
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     num::NonZeroU64,
     rc::Rc,
 };
@@ -366,7 +366,7 @@ pub struct History {
     current: usize,
     next_visit_id: u64,
     previous_destination: Option<Destination>,
-    retained_home: Option<(Page, Rc<crate::PageState>)>,
+    retained_home: HashMap<HomeTab, Rc<crate::PageState>>,
     live_tab: Option<LiveTab>,
     dynamics_tab: Option<crate::dynamics_view::FeedTab>,
 }
@@ -407,7 +407,7 @@ impl History {
             current: 0,
             next_visit_id: 0,
             previous_destination: None,
-            retained_home: None,
+            retained_home: HashMap::new(),
             live_tab: None,
             dynamics_tab: None,
         };
@@ -481,10 +481,10 @@ impl History {
     }
 
     pub(crate) fn retained_page(&self, page: Page) -> Option<&Rc<crate::PageState>> {
-        self.retained_home
-            .as_ref()
-            .filter(|(home, _)| *home == page)
-            .map(|(_, state)| state)
+        let Page::Home(tab) = page else {
+            return None;
+        };
+        self.retained_home.get(&tab)
     }
 
     pub(crate) fn pages(&self) -> impl Iterator<Item = (Page, &crate::PageState)> {
@@ -505,7 +505,7 @@ impl History {
             .chain(
                 self.retained_home
                     .iter()
-                    .map(|(page, state)| (*page, state.as_ref())),
+                    .map(|(tab, state)| (Page::Home(*tab), state.as_ref())),
             )
     }
 
@@ -568,13 +568,10 @@ impl History {
     }
 
     fn retain_home(&mut self, route: Route) -> Route {
-        let Route::List(page @ Page::Home(_), state) = route else {
+        let Route::List(page @ Page::Home(tab), state) = route else {
             return route;
         };
-        if let Some(cached) = self.retained_page(page) {
-            return Route::List(page, cached.clone());
-        }
-        self.retained_home = Some((page, state.clone()));
+        let state = self.retained_home.entry(tab).or_insert(state).clone();
         Route::List(page, state)
     }
 }
@@ -814,4 +811,39 @@ mod tests {
         assert!(history.route_at_offset(1).is_none());
         assert_eq!(history.pages().count(), 2);
     }
+
+    #[test]
+    fn switching_home_tabs_and_revisiting_other_pages_retains_each_home_tab() {
+        let home = |tab| PageState::list(Page::Home(tab), ScrollHandle::new(), PageContent::Plain);
+        let section = |destination| {
+            PageState::list(
+                Page::Section(destination),
+                ScrollHandle::new(),
+                PageContent::Plain,
+            )
+        };
+        let mut history = History::new(home(HomeTab::Recommend));
+        let recommend = history.home_page(HomeTab::Recommend).unwrap().clone();
+
+        history.push(home(HomeTab::Popular));
+        let popular = history.home_page(HomeTab::Popular).unwrap().clone();
+
+        history.push(section(Destination::Live));
+        history.push(section(Destination::Search));
+        history.push(home(HomeTab::Recommend));
+
+        assert!(Rc::ptr_eq(
+            &recommend,
+            history.home_page(HomeTab::Recommend).unwrap()
+        ));
+        assert!(Rc::ptr_eq(
+            &popular,
+            history.home_page(HomeTab::Popular).unwrap()
+        ));
+        assert!(matches!(
+            history.current(),
+            Route::List(Page::Home(HomeTab::Recommend), state) if Rc::ptr_eq(state, &recommend)
+        ));
+    }
+
 }

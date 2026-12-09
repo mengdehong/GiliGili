@@ -31,13 +31,13 @@ use crate::{
     ui::{
         self, Palette,
         browse::{
-            BrowseSections, FilterSelection, SubTabAlignment, filter_select, sub_tab, sub_tab_bar,
-            sub_tab_row,
+            BrowseSections, FilterSelection, SubTabAlignment, centered_sub_tab_row, filter_select,
+            sub_tab, sub_tab_bar, sub_tab_row,
         },
     },
 };
 
-use super::{AppendTrigger, CardFocus, Feed, Popular, Start, Status, actions::Feedback};
+use super::{AppendTrigger, CardFocus, Feed, Popular, Status, actions::Feedback};
 
 impl MainView {
     pub(crate) fn home_grid_available(&self, tab: HomeTab, command: GridCommand) -> bool {
@@ -151,37 +151,6 @@ impl MainView {
         )
     }
 
-    fn weekly_playback(&self, cx: &Context<Self>) -> impl IntoElement {
-        let state = self.home_feed().borrow();
-        let enabled = state
-            .current(HomeTab::Popular)
-            .and_then(|feed| state.lists.get(&feed).map(|list| (feed, list)))
-            .is_some_and(|(feed, list)| {
-                list.cards.iter().any(|card| {
-                    matches!(card.target, CardTarget::Video(_))
-                        && self.home_feeds.allows(&self.settings.feed, feed, card)
-                })
-            });
-        ui::page::list_playback_button(
-            "weekly-playback",
-            enabled,
-            "播放本期视频",
-            cx,
-            |view, action, window, cx| {
-                let Some(page) = view.current_page() else {
-                    return;
-                };
-                let crate::PageContent::HomeFeed(home) = &page.content else {
-                    return;
-                };
-                let feed = home.borrow().current(HomeTab::Popular);
-                if let Some(feed @ Feed::Weekly(_)) = feed {
-                    view.open_feed_video(feed, Start::List(action), window, cx);
-                }
-            },
-        )
-    }
-
     fn ranking_categories(&self, palette: Palette, cx: &Context<Self>) -> impl IntoElement {
         let region = self.home_feed().borrow().region;
         let view = cx.weak_entity();
@@ -212,61 +181,18 @@ impl MainView {
     }
 
     fn popular_entries(&self, grid: CardGrid, palette: Palette, cx: &Context<Self>) -> Div {
-        const FULL_TOOLBAR_WIDTH: f32 = 548.;
-        const FULL_TABS_WIDTH: f32 = 328.;
-        const COMPACT_TABS_WIDTH: f32 = 276.;
-        const RANKING_CONTROL_WIDTH: f32 = 56.;
-        const WEEKLY_CONTROL_WIDTH: f32 = 212.;
-        const PLAYBACK_CONTROL_WIDTH: f32 = 120.;
-        const COMPACT_WEEKLY_CONTROL_WIDTH: f32 = 120.;
-        const CONTROL_GAP: f32 = 8.;
+        const COMPACT_WIDTH: f32 = 780.;
+        const TAB_CLEARANCE: gpui_kit::Rems = ui::rem(160.);
 
         let scale = self.settings.scale();
         let width = grid.width * f32::from(grid.columns) + grid.gap * f32::from(grid.columns - 1);
         let active = self.home_feed().borrow().popular;
-        let weekly = active == Popular::Weekly;
-        let extra = if weekly { PLAYBACK_CONTROL_WIDTH + CONTROL_GAP } else { 0. };
-        let compact = width < (FULL_TOOLBAR_WIDTH + extra) * scale;
-        let controls = if active == Popular::Ranking {
-            Some((
-                RANKING_CONTROL_WIDTH,
-                self.ranking_categories(palette, cx).into_any_element(),
-            ))
-        } else if active == Popular::Weekly {
-            let control_width = if compact {
-                COMPACT_WEEKLY_CONTROL_WIDTH
-            } else {
-                WEEKLY_CONTROL_WIDTH
-            };
-            Some((
-                control_width + extra,
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(CONTROL_GAP * scale))
-                    .child(self.weekly_controls(compact, palette, cx))
-                    .child(self.weekly_playback(cx))
-                    .into_any_element(),
-            ))
-        } else {
-            None
+        let compact = width < COMPACT_WIDTH * scale;
+        let controls = match active {
+            Popular::Ranking => Some(div().child(self.ranking_categories(palette, cx))),
+            Popular::Weekly => Some(div().child(self.weekly_controls(compact, palette, cx))),
+            Popular::Videos | Popular::Classics => None,
         };
-        let tabs_width = if compact {
-            COMPACT_TABS_WIDTH
-        } else {
-            FULL_TABS_WIDTH
-        };
-        let (controls, lower_controls) = if weekly && compact {
-            (None, controls.map(|(_, control)| control))
-        } else {
-            (controls, None)
-        };
-        let leading = controls.as_ref().map_or(0., |(control_width, _)| {
-            let available = width / scale - tabs_width - control_width - 2. * CONTROL_GAP;
-            available.clamp(0., *control_width) * scale
-        });
         let categories = Popular::ENTRIES.map(|(page, label, icon)| {
             sub_tab(
                 label,
@@ -281,25 +207,16 @@ impl MainView {
                 cx,
             ))
         });
-        let tabs = sub_tab_row()
-            .gap(px(CONTROL_GAP * scale))
-            .children((leading > 0.).then(|| div().flex_none().w(px(leading))))
-            .child(
-                sub_tab_bar(
-                    "popular-entries",
-                    categories,
-                    palette,
-                    SubTabAlignment::Center,
-                )
-                .flex_1(),
-            )
-            .children(controls.map(|(_, control)| div().flex_none().child(control)));
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(CONTROL_GAP * scale))
-            .child(tabs)
-            .children(lower_controls)
+        let bar = sub_tab_bar(
+            "popular-entries",
+            categories,
+            palette,
+            SubTabAlignment::Center,
+        );
+        match controls {
+            Some(controls) => centered_sub_tab_row(bar, controls, TAB_CLEARANCE),
+            None => sub_tab_row().child(bar),
+        }
     }
 
     pub(crate) fn feed_status_bar(
@@ -764,15 +681,7 @@ impl MainView {
                     VideoCreator::known(card.owner_id, &card.owner),
                 )
                 .on_play(cx.listener(move |view, _, window, cx| {
-                    view.open_feed_video(
-                        feed,
-                        Start::Video {
-                            id: play.clone(),
-                            play_now: true,
-                        },
-                        window,
-                        cx,
-                    );
+                    view.open_feed_video(feed, &play, true, window, cx);
                 }));
                 let preview = self
                     .home_feeds

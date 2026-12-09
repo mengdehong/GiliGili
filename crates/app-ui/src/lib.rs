@@ -431,6 +431,7 @@ struct MainView {
     background_playback: Option<BackgroundPlayback>,
     last_home_tab: HomeTab,
     home_feeds: HomeFeeds,
+    live_preview: Option<live_browse::LivePreview>,
     pgc_library: pgc_browse::PgcLibrary,
     browse_resize: content::BrowseResize,
     messages: Entity<MessagesView>,
@@ -519,6 +520,9 @@ impl MainView {
                 view.danmaku_rule_editor
                     .discard_stale(&settings.danmaku.rules);
                 view.settings = settings.clone();
+                if view.settings.reduce_motion {
+                    view.reduce_live_preview_motion(window, cx);
+                }
                 if !view.settings.media.home_mini_player {
                     view.close_embedded_player(window, cx);
                 }
@@ -577,7 +581,7 @@ impl MainView {
                 SuspendedPlayback::release_for_account_change(cx);
                 navigation::PageSnapshotCache::clear(cx);
                 view.invalidate_quiet_playback(window, cx);
-                view.stop_feed_preview(window, cx);
+                view.stop_card_previews(Some(window), cx);
                 view.home_accounts_changed(cx);
                 view.refresh_blacklist_account(window, cx);
                 view.refresh_pgc_account(cx);
@@ -636,6 +640,7 @@ impl MainView {
                 }
             });
         let quit = cx.on_app_quit(|view, cx| {
+            view.stop_card_previews(None, cx);
             SuspendedPlayback::release(cx);
             view.close_gallery(None, cx);
             view.stop_background_playback(None, cx);
@@ -654,9 +659,14 @@ impl MainView {
             StartupRoute::Page(Page::Section(Destination::Dynamics)) => {
                 Self::dynamics_route(DynamicsScreen::Feed, window, cx)
             }
-            StartupRoute::Page(page) => {
-                Self::list_route(page, &settings, &account_view, window, cx)
-            }
+            StartupRoute::Page(page) => Self::list_route(
+                page,
+                &settings,
+                startup.home_feeds.recommendation_source(&settings.feed),
+                &account_view,
+                window,
+                cx,
+            ),
         };
         let mut view = Self {
             focus,
@@ -674,6 +684,7 @@ impl MainView {
             background_playback: None,
             last_home_tab: startup.home_tab,
             home_feeds: startup.home_feeds,
+            live_preview: None,
             pgc_library: pgc_browse::PgcLibrary::default(),
             browse_resize: content::BrowseResize::default(),
             messages,
@@ -986,7 +997,14 @@ impl MainView {
         self.leave_current_for(departure, window, cx);
         let route = match cached {
             Some(state) => Route::List(page, state),
-            None => Self::list_route(page, &self.settings, &self.account_view, window, cx),
+            None => Self::list_route(
+                page,
+                &self.settings,
+                self.home_feeds.recommendation_source(&self.settings.feed),
+                &self.account_view,
+                window,
+                cx,
+            ),
         };
         self.history.push_at(route, subpage);
         self.show_current(window, cx);
@@ -995,15 +1013,16 @@ impl MainView {
     fn list_route(
         page: Page,
         settings: &Settings,
+        recommendation_source: app_core::feed::Source,
         account_view: &Entity<account_view::AccountView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Route {
         let scroll = ScrollHandle::new();
         let content = match page {
-            Page::Home(_) => PageContent::HomeFeed(RefCell::new(
-                content::HomeFeed::new(settings.feed.source.unwrap_or_default()),
-            )),
+            Page::Home(_) => {
+                PageContent::HomeFeed(RefCell::new(content::HomeFeed::new(recommendation_source)))
+            }
             Page::Section(Destination::Anime | Destination::Film) => {
                 PageContent::Pgc(RefCell::default())
             }
@@ -1797,7 +1816,7 @@ impl MainView {
         self.cancel_mini_player_resize();
         self.clear_history_swipe_for_page_change(cx);
         self.cover_press.take();
-        self.stop_feed_preview(window, cx);
+        self.stop_card_previews(Some(window), cx);
         self.close_gallery(Some(window), cx);
         match self.history.current() {
             Route::Article { view, .. } => view.update(cx, |article, _| article.deactivate()),
@@ -1949,8 +1968,16 @@ impl MainView {
         }
     }
 
+    pub(crate) fn stop_card_previews(
+        &mut self,
+        mut window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_feed_preview(window.as_deref_mut(), cx);
+        self.stop_live_preview(window, cx);
+    }
+
     pub(crate) fn prepare_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.stop_feed_preview(window, cx);
         self.leave_current_for(Departure::Closing, window, cx);
         self.stop_background_playback(Some(window), cx);
         let id = window.window_handle().window_id();
@@ -1992,7 +2019,7 @@ impl MainView {
                     if view.cancel_browse_resize() || mini_player_resize_cancelled {
                         cx.notify();
                     }
-                    view.stop_feed_preview(window, cx);
+                    view.stop_card_previews(Some(window), cx);
                 }
                 view.visibility_changed(visibility, cx);
             }),
@@ -2003,7 +2030,7 @@ impl MainView {
                     view.cancel_history_swipe(cx);
                     view.cancel_browse_resize();
                     view.cancel_mini_player_resize();
-                    view.stop_feed_preview(window, cx);
+                    view.stop_card_previews(Some(window), cx);
                     return;
                 }
                 if let Route::Dynamics { view, .. } = view.history.current()
@@ -2669,7 +2696,7 @@ impl Render for MainView {
             .on_mouse_exit(cx.listener(|view, _, window, cx| {
                 view.cancel_history_swipe(cx);
                 view.cover_press.take();
-                view.stop_feed_preview(window, cx);
+                view.stop_card_previews(Some(window), cx);
             }))
             .on_modifiers_changed(cx.listener(|view, event: &ModifiersChangedEvent, _, cx| {
                 if event.modifiers.modified() {
@@ -2678,7 +2705,7 @@ impl Render for MainView {
             }))
             .on_scroll(cx.listener(|view, _, window, cx| {
                 view.cover_press.take();
-                view.stop_feed_preview(window, cx);
+                view.stop_card_previews(Some(window), cx);
             }))
             .on_action(cx.listener(|view, _: &Back, window, cx| view.travel(-1, window, cx)))
             .on_action(cx.listener(|view, _: &Forward, window, cx| view.travel(1, window, cx)))

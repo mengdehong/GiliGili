@@ -12,7 +12,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rems, rgb, transparent_black,
+    px, relative, rems, rgb, transparent_black,
 };
 
 use super::Palette;
@@ -131,10 +131,26 @@ pub(crate) fn sub_tab_row() -> Div {
     div().flex().items_center().min_w_0().gap_2()
 }
 
+pub(crate) fn centered_sub_tab_row(bar: Tabs, actions: Div, clearance: Rems) -> Div {
+    sub_tab_row()
+        .relative()
+        .w_full()
+        .flex_wrap()
+        .gap_x(px(0.))
+        .child(bar.absolute().top_0().left_0())
+        .child(
+            div()
+                .flex_none()
+                .w(relative(0.5))
+                .mr(clearance)
+                .h(ROW_HEIGHT),
+        )
+        .child(actions.flex_none().ml_auto().max_w_full())
+}
+
 pub(crate) enum SubTabAlignment {
     Start,
     Center,
-    End,
 }
 
 pub(crate) fn sub_tab_bar(
@@ -148,16 +164,7 @@ pub(crate) fn sub_tab_bar(
         if tab.selected {
             selected_item = Some(index);
         }
-        let element = tab.element.selected(tab.selected);
-        match tab.divider {
-            Some(divider) => div()
-                .flex()
-                .items_center()
-                .child(divider)
-                .child(element)
-                .into_any_element(),
-            None => element.into_any_element(),
-        }
+        tab.into_tab().into_any_element()
     });
     let mut strip = ScrollStrip::new(id, tabs, palette, alignment);
     strip.selected_item = selected_item;
@@ -167,13 +174,11 @@ pub(crate) fn sub_tab_bar(
 pub(crate) struct SubTab {
     element: Tab,
     selected: bool,
-    divider: Option<Div>,
 }
 
 impl SubTab {
-    pub(crate) fn with_leading_divider(mut self, palette: Palette) -> Self {
-        self.divider = Some(div().h(rems(1.25)).w(px(1.)).mx_1().bg(rgb(palette.border)));
-        self
+    pub(crate) fn into_tab(self) -> Tab {
+        self.element.selected(self.selected)
     }
 
     pub(crate) fn on_click(
@@ -216,11 +221,7 @@ pub(crate) fn sub_tab(
         .focus_visible(move |tab| tab.border_color(foreground))
         .children(icon.map(|icon| Icon::new(icon).size(rems(1.))))
         .child(label);
-    SubTab {
-        element,
-        selected,
-        divider: None,
-    }
+    SubTab { element, selected }
 }
 
 enum FilterLayout {
@@ -240,7 +241,7 @@ impl FilterBar {
         Self::new(FilterLayout::Wrap)
     }
 
-    pub(crate) fn scrolling_to_end(id: &'static str, palette: Palette) -> Self {
+    pub(crate) fn scrolling(id: &'static str, palette: Palette) -> Self {
         Self::new(FilterLayout::Scroll { id, palette })
     }
 
@@ -254,6 +255,11 @@ impl FilterBar {
 
     pub(crate) fn filter(mut self, filter: impl IntoElement) -> Self {
         self.filters.push(filter.into_any_element());
+        self
+    }
+
+    pub(crate) fn leading_filter(mut self, filter: impl IntoElement) -> Self {
+        self.filters.insert(0, filter.into_any_element());
         self
     }
 
@@ -278,12 +284,25 @@ impl RenderOnce for FilterBar {
                 .flex_wrap()
                 .children(self.filters)
                 .children(self.actions),
-            FilterLayout::Scroll { id, palette } => bar.min_w_0().child(ScrollStrip::new(
-                id,
-                self.filters.into_iter().chain(self.actions),
-                palette,
-                SubTabAlignment::End,
-            )),
+            FilterLayout::Scroll { id, palette } => bar
+                .w_full()
+                .min_w_0()
+                .child(ScrollStrip::new(
+                    id,
+                    self.filters,
+                    palette,
+                    SubTabAlignment::Start,
+                ))
+                .when(!self.actions.is_empty(), |bar| {
+                    bar.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap_1()
+                            .children(self.actions),
+                    )
+                }),
         }
     }
 }
@@ -346,21 +365,20 @@ pub(crate) fn filter_button(
     palette: Palette,
     cx: &App,
 ) -> Button {
-    let accent = rgb(palette.accent);
-    let fill = if active {
-        accent.opacity(0.15)
+    let button = toolbar_button(id);
+    if active {
+        let accent = rgb(palette.accent);
+        button
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .foreground(accent.into())
+                    .hover(accent.opacity(0.22).into())
+                    .active(accent.opacity(0.26).into()),
+            )
+            .bg(accent.opacity(0.15))
     } else {
-        filter_fill(palette)
-    };
-    let colors = if active {
-        ButtonCustomVariant::new(cx)
-            .foreground(accent.into())
-            .hover(accent.opacity(0.22).into())
-            .active(accent.opacity(0.26).into())
-    } else {
-        ghost_colors(palette.muted, palette, cx)
-    };
-    toolbar_button(id).custom(colors).bg(fill)
+        button.custom(ghost_colors(palette.muted, palette, cx))
+    }
 }
 
 pub(crate) fn sort_select(
@@ -443,7 +461,6 @@ impl RenderOnce for ScrollStrip {
             let state = window.use_keyed_state("scroll-strip", cx, |_, _| StripScroll::default());
             let mut keyboard_item = None;
             let centered = matches!(self.alignment, SubTabAlignment::Center);
-            let start_margin = !matches!(self.alignment, SubTabAlignment::Start);
             let item_count = self.items.len();
             let items = self
                 .items
@@ -457,7 +474,7 @@ impl RenderOnce for ScrollStrip {
                     }
                     div()
                         .flex_none()
-                        .when(start_margin && index == 0, |item| item.ml_auto())
+                        .when(centered && index == 0, |item| item.ml_auto())
                         .when(centered && index + 1 == item_count, |item| item.mr_auto())
                         .track_focus(focus)
                         .child(item)

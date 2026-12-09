@@ -1,10 +1,8 @@
-use app_core::list::{ListAction, PlaylistStart};
 use media_core::playlist::{Order, Playlist};
 mod account;
 mod actions;
 mod preview;
 mod render;
-mod reveal;
 mod weekly;
 
 use std::{
@@ -33,14 +31,13 @@ use crate::{
         Settings,
         feed::{FeedPrefs, Filters, Scope},
     },
-    ui::{Read, feedback::Feedback},
+    ui::{Read, feedback::Feedback, reveal::CoverReveal},
 };
 
 use super::grid::{BrowseColumns, CardGrid};
 use account::Reader;
 pub(crate) use account::platform_blocks;
 use actions::CardActions;
-use reveal::CoverReveal;
 
 const RECOMMENDATION_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_FEED_CARDS: usize = 384;
@@ -147,7 +144,6 @@ struct FeedState {
     retained: Option<Range<usize>>,
     refresh_buffer: Vec<Card>,
     cover_reveal: RefCell<CoverReveal>,
-    selected: Option<VideoId>,
     status: Status,
     request_started: Instant,
     last_used: Instant,
@@ -251,7 +247,6 @@ impl FeedState {
                 self.retained = None;
                 self.refresh_buffer.clear();
                 *self.cover_reveal.get_mut() = CoverReveal::new(self.cards.len());
-                self.selected = None;
                 changed
             }
         }
@@ -476,11 +471,6 @@ fn recommendation_account(cx: &gpui_kit::App) -> Option<Account> {
         .ok()?
         .session
         .map(|session| session.account().clone())
-}
-
-enum Start {
-    Video { id: VideoId, play_now: bool },
-    List(ListAction),
 }
 
 impl PageState {
@@ -880,7 +870,6 @@ impl MainView {
                     retained: None,
                     refresh_buffer: Vec::new(),
                     cover_reveal: RefCell::default(),
-                    selected: None,
                     status,
                     request_started,
                     last_used: request_started,
@@ -946,15 +935,7 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         match target {
-            CardTarget::Video(id) => self.open_feed_video(
-                feed,
-                Start::Video {
-                    id: id.clone(),
-                    play_now,
-                },
-                window,
-                cx,
-            ),
+            CardTarget::Video(id) => self.open_feed_video(feed, id, play_now, window, cx),
             CardTarget::Season(url) => self.open_pgc_url(url, window, cx),
             CardTarget::Dynamic(url) => {
                 if let Some(source) = app_core::comments::Source::from_url(url) {
@@ -967,12 +948,13 @@ impl MainView {
     fn open_feed_video(
         &mut self,
         feed: Feed,
-        start: Start,
+        id: &VideoId,
+        play_now: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut feed_state = self.home_feed().borrow_mut();
-        let Some(state) = feed_state.lists.get_mut(&feed) else {
+        let feed_state = self.home_feed().borrow();
+        let Some(state) = feed_state.lists.get(&feed) else {
             return;
         };
         let cards: Vec<_> = state
@@ -987,7 +969,10 @@ impl MainView {
                     .then_some((card, id))
             })
             .collect();
-        let entries: Vec<_> = cards
+        let Some(index) = cards.iter().position(|(_, card_id)| *card_id == id) else {
+            return;
+        };
+        let entries = cards
             .iter()
             .map(|(card, id)| Episode {
                 cid: None,
@@ -1003,49 +988,15 @@ impl MainView {
                     .map(std::time::Duration::from_secs),
             })
             .collect();
-        let (index, order, from_beginning, play_now) = match start {
-            Start::Video { id, play_now } => {
-                let Some(index) = cards.iter().position(|(_, card_id)| **card_id == id) else {
-                    return;
-                };
-                (index, Order::Forward, false, play_now)
-            }
-            Start::List(action) => {
-                let history = cx.global::<LocalHistory>().store().ok();
-                let reverse_from_first = history
-                    .and_then(|store| store.player_options().ok())
-                    .unwrap_or_default()
-                    .reverse_from_first;
-                let selected = state
-                    .selected
-                    .as_ref()
-                    .and_then(|id| cards.iter().position(|(_, card_id)| *card_id == id));
-                let Some(PlaylistStart {
-                    index,
-                    order,
-                    from_beginning,
-                }) = action.start(
-                    &entries,
-                    selected,
-                    reverse_from_first,
-                    LocalHistory::recent_playback(cx),
-                )
-                else {
-                    return;
-                };
-                (index, order, from_beginning, true)
-            }
-        };
-        if let Some(playlist) = Playlist::new(entries, index, order) {
-            let (card, id) = cards[index];
+        if let Some(playlist) = Playlist::new(entries, index, Order::Forward) {
+            let (card, _) = cards[index];
             let preview = card.preview().map(|video| crate::detail::DetailPreview {
                 card: video,
                 cid: card.cid,
             });
-            state.selected = Some(id.clone());
             drop(feed_state);
             self.open_detail(
-                playlist.current().playback_link(from_beginning),
+                playlist.current().playback_link(false),
                 preview,
                 Some(playlist),
                 None,
@@ -1106,7 +1057,6 @@ mod tests {
             retained: None,
             refresh_buffer: Vec::new(),
             cover_reveal: RefCell::default(),
-            selected: None,
             status: Status::Ready,
             request_started: Instant::now(),
             last_used: Instant::now(),

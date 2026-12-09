@@ -34,7 +34,7 @@ pub(crate) fn list<T, Row>(
     window: &mut Window,
     cx: &mut Context<PopoverState>,
     init: impl FnOnce() -> Options<T, Row>,
-    on_select: impl Fn(T::Value, &mut App) + 'static,
+    on_select: impl Fn(T::Value, &mut Window, &mut App) + 'static,
 ) -> List<Rows<T, Row>>
 where
     T: SearchableListItem + 'static,
@@ -91,10 +91,10 @@ where
             match dismiss {
                 DismissOnConfirm::BeforeSelection => {
                     close(window, cx);
-                    on_select(value, cx);
+                    on_select(value, window, cx);
                 }
                 DismissOnConfirm::AfterSelection => {
-                    on_select(value, cx);
+                    on_select(value, window, cx);
                     close(window, cx);
                 }
             }

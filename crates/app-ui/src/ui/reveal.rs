@@ -15,31 +15,49 @@ enum Cover {
 }
 
 #[derive(Default)]
-pub(super) struct CoverReveal {
+pub(crate) struct CoverReveal {
     covers: Vec<Cover>,
     next_row_at: Option<Instant>,
     wake: Option<(Instant, Task<()>)>,
 }
 
 impl CoverReveal {
-    pub(super) fn new(count: usize) -> Self {
+    pub(crate) fn new(count: usize) -> Self {
         Self {
             covers: vec![Cover::Waiting(None); count],
             ..Self::default()
         }
     }
 
-    pub(super) fn trim(&mut self, removed: usize) {
+    pub(crate) fn resize(&mut self, count: usize) {
+        self.covers.resize(count, Cover::Waiting(None));
+    }
+
+    pub(crate) fn retain_shown(&mut self, previous: impl IntoIterator<Item = Option<usize>>) {
+        self.covers = previous
+            .into_iter()
+            .map(
+                |index| match index.and_then(|index| self.covers.get(index)) {
+                    Some(Cover::Shown) => Cover::Shown,
+                    _ => Cover::Waiting(None),
+                },
+            )
+            .collect();
+        self.next_row_at = None;
+        self.wake = None;
+    }
+
+    pub(crate) fn trim(&mut self, removed: usize) {
         self.covers.drain(..removed.min(self.covers.len()));
     }
 
-    pub(super) fn tracks(&self, index: usize) -> bool {
+    pub(crate) fn tracks(&self, index: usize) -> bool {
         self.covers
             .get(index)
             .is_some_and(|cover| !matches!(cover, Cover::Shown))
     }
 
-    pub(super) fn frame(&mut self, now: Instant, animate: bool) -> RevealFrame<'_> {
+    pub(crate) fn frame(&mut self, now: Instant, animate: bool) -> RevealFrame<'_> {
         RevealFrame {
             reveal: self,
             now,
@@ -51,7 +69,7 @@ impl CoverReveal {
     }
 }
 
-pub(super) struct RevealFrame<'a> {
+pub(crate) struct RevealFrame<'a> {
     reveal: &'a mut CoverReveal,
     now: Instant,
     animate: bool,
@@ -61,7 +79,7 @@ pub(super) struct RevealFrame<'a> {
 }
 
 impl RevealFrame<'_> {
-    pub(super) fn row(
+    pub(crate) fn row(
         &mut self,
         indices: &[usize],
         availability: impl Iterator<Item = Option<bool>> + Clone,
@@ -89,7 +107,7 @@ impl RevealFrame<'_> {
         let eligible = if self.animate && self.now < deadline {
             self.reveal
                 .next_row_at
-                .map_or(ready_at, |next| next.max(ready_at))
+                .map_or(ready_at, |next| next.max(ready_at).min(deadline))
         } else {
             ready_at
         };
@@ -116,11 +134,11 @@ impl RevealFrame<'_> {
         }
     }
 
-    pub(super) fn tracks(&self, index: usize) -> bool {
+    pub(crate) fn tracks(&self, index: usize) -> bool {
         self.reveal.tracks(index)
     }
 
-    pub(super) fn opacity(&mut self, index: usize) -> f32 {
+    pub(crate) fn opacity(&mut self, index: usize) -> f32 {
         let Some(cover) = self.reveal.covers.get_mut(index) else {
             return 1.;
         };
@@ -142,7 +160,7 @@ impl RevealFrame<'_> {
         progress * progress * (3. - 2. * progress)
     }
 
-    pub(super) fn finish(self, window: &Window, cx: &mut App) {
+    pub(crate) fn finish(self, window: &Window, cx: &mut App) {
         if self.redraw {
             window.request_animation_frame();
         }
@@ -210,6 +228,47 @@ mod tests {
         assert_eq!(frame.opacity(3), 1.);
         assert_eq!(frame.opacity(0), 0.);
         assert_eq!(reveal.frame(late + FADE / 2, true).opacity(0), 0.5);
+    }
+
+    #[test]
+    fn a_row_schedules_its_timeout_and_staggers_ready_covers_across_missing_posters() {
+        let start = Instant::now();
+        let deadline = start + ROW_TIMEOUT;
+        let mut reveal = CoverReveal::new(4);
+        let availability = [Some(true), None, Some(true), Some(false)];
+        let mut frame = reveal.frame(start, true);
+        frame.row(&[0, 1, 2, 3], availability.into_iter());
+        assert_eq!(frame.wake_at, Some(deadline));
+        assert_eq!(frame.opacity(0), 0.);
+        assert_eq!(frame.opacity(2), 0.);
+
+        let mut frame = reveal.frame(deadline, true);
+        frame.row(&[0, 1, 2, 3], availability.into_iter());
+        assert_eq!(frame.opacity(0), 0.);
+        let mut frame = reveal.frame(deadline + STAGGER, true);
+        assert!(frame.opacity(0) > 0.);
+        assert_eq!(frame.opacity(2), 0.);
+        let mut frame = reveal.frame(deadline + STAGGER + FADE / 2, true);
+        assert!(frame.opacity(0) > frame.opacity(2));
+        assert_eq!(frame.opacity(2), 0.5);
+    }
+
+    #[test]
+    fn a_changed_rail_keeps_shown_posters_visible_and_reveals_new_ones() {
+        let start = Instant::now();
+        let mut reveal = CoverReveal::new(2);
+        let mut frame = reveal.frame(start, false);
+        frame.row(&[0, 1], [Some(true); 2].into_iter());
+        assert_eq!(frame.opacity(0), 1.);
+        assert_eq!(frame.opacity(1), 1.);
+
+        reveal.retain_shown([Some(1), None, Some(0)]);
+        let mut frame = reveal.frame(start, true);
+        frame.row(&[0, 1, 2], [Some(true); 3].into_iter());
+        assert_eq!(frame.opacity(0), 1.);
+        assert_eq!(frame.opacity(1), 0.);
+        assert_eq!(frame.opacity(2), 1.);
+        assert_eq!(reveal.frame(start + FADE / 2, true).opacity(1), 0.5);
     }
 
     #[test]

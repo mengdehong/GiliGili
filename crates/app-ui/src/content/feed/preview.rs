@@ -8,14 +8,13 @@ use app_core::{
 };
 use gpui_kit::{AppContext, Context, Entity, Task, Window};
 use media_core::{
-    playback::{Mode, Options, Phase, Player, Start, SuperResolution, VideoOptions},
+    playback::{Mode, Phase, Player},
     source::Source,
 };
 
 use crate::{
     MainView, application,
-    playback::{SuspendedPlayback, VideoFrame},
-    playback_backend,
+    playback::{SuspendedPlayback, VideoFrame, start_muted_preview},
 };
 
 pub(super) struct Preview {
@@ -86,26 +85,17 @@ impl MainView {
                     {
                         return;
                     }
-                    let mut output = view.settings.media.output(false, SuperResolution::Off);
-                    output.volume.level = 0;
-                    let options = Options {
-                        start: Start::default(),
-                        mode: Mode::Video,
-                        video: VideoOptions::default(),
-                        output,
-                        target: window.video_target(),
-                        startup_trace: None,
-                    };
-                    let Ok((player, mut updates)) = playback_backend(cx).start(
+                    let Ok((player, mut updates)) = start_muted_preview(
                         source,
                         title,
-                        options,
-                        application(cx).catalog().user_agent(),
+                        Mode::Video,
+                        [width, width * 9. / 16.],
+                        &view.settings.media,
+                        window,
+                        cx,
                     ) else {
                         return;
                     };
-                    player.audio_gate().set_muted(true);
-                    player.resize(width, width * 9. / 16., window.scale_factor());
                     let Some(preview) = view.home_feeds.preview.as_mut() else {
                         return;
                     };
@@ -149,10 +139,18 @@ impl MainView {
     }
 
     pub(crate) fn stop_feed_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_feed_preview(Some(window), cx);
+    }
+
+    pub(crate) fn clear_feed_preview(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(preview) = self.home_feeds.preview.take() {
             preview
                 .frame
-                .update(cx, |frame, cx| frame.replace(None, window, cx));
+                .update(cx, |frame, cx| frame.clear(window, cx));
             cx.notify();
         }
     }

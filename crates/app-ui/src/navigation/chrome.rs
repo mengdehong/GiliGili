@@ -837,11 +837,7 @@ impl MainView {
         };
         let title_search = search.is_some() || topic_search.is_some();
         let titlebar_controls = titlebar && cfg!(target_os = "windows");
-        let tabs = if route.pgc_kind().is_some() {
-            Vec::new()
-        } else {
-            self.toolbar_tabs(cx)
-        };
+        let tabs = self.toolbar_tabs(cx);
         let can_refresh = self.page_can_refresh(cx);
         let (refreshed, refreshing) = match route {
             Route::List(Page::Home(tab), state) => {
@@ -908,6 +904,20 @@ impl MainView {
             actions
         } else {
             let mut actions = Vec::new();
+            if matches!(route, Route::List(Page::Section(Destination::Live), _)) {
+                actions.push(ToolbarButton::icon(
+                    Self::icon_button(
+                        "live-room-entry-trigger",
+                        IconName::LogIn,
+                        "打开直播间",
+                        TOOLBAR_BUTTON,
+                    )
+                    .accessibility_id("live-room-entry-trigger")
+                    .on_click(
+                        cx.listener(|view, _, window, cx| view.open_live_room_dialog(window, cx)),
+                    ),
+                ));
+            }
             if let Route::Dynamics { view, .. } = route
                 && let Some(buttons) = view.read(cx).toolbar_actions(view)
             {

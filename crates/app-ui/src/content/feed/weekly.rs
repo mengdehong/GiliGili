@@ -182,7 +182,7 @@ impl RenderOnce for WeeklyPicker {
                             dismiss: DismissOnConfirm::BeforeSelection,
                         }
                     },
-                    move |number, cx| {
+                    move |number, _, cx| {
                         let _ = view.update(cx, |view, cx| {
                             if let Some(page) = view.active_page(&visit)
                                 && page.feed().borrow().popular == Popular::Weekly
