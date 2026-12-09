@@ -608,6 +608,11 @@ pub(crate) fn release_home_covers(window: &mut Window, cx: &mut App) {
     }
 }
 
+pub(super) fn decoded_bytes(cx: &App) -> u64 {
+    cx.try_global::<FeedCovers>()
+        .map_or(0, |covers| covers.bytes as u64)
+}
+
 pub(super) fn clear(window: &mut Window, cx: &mut App) {
     if cx.has_global::<FeedCovers>() {
         let covers = mem::take(cx.global_mut::<FeedCovers>());

@@ -191,15 +191,21 @@ impl MainView {
             ))
     }
 
-    pub(super) fn request_cache_usage(&self, cx: &Context<Self>) -> (String, Div) {
+    pub(super) fn request_cache_usage(&self, cx: &Context<Self>) -> (Div, Div) {
         let stats = crate::application(cx).catalog().cache_stats();
-        let mib = |bytes: u64| bytes as f64 / MIB as f64;
-        let usage = format!(
-            "图片 {:.2} MiB · 网络响应 {:.2} MiB · 共用上限 {:.0} MiB",
-            mib(stats.image_bytes),
-            mib(stats.network_bytes),
-            mib(stats.max_bytes),
-        );
+        let usage = div()
+            .flex()
+            .flex_col()
+            .child(format!(
+                "已解码图片 {}",
+                ui::format_bytes(ui::decoded_image_cache_bytes(cx)),
+            ))
+            .child(format!(
+                "HTTP 图片 {} · 其他响应 {} · 共用上限 {}",
+                ui::format_bytes(stats.image_bytes),
+                ui::format_bytes(stats.network_bytes),
+                ui::format_bytes(stats.max_bytes),
+            ));
         let actions = choices([
             Button::new("refresh-request-cache")
                 .secondary()
@@ -229,7 +235,7 @@ impl MainView {
         let status = form_status(
             changed,
             self.maintenance.cache_error.as_deref(),
-            "已应用 · 设为 0 可关闭缓存",
+            "已应用 · 设为 0 可关闭 HTTP 响应缓存",
             cx,
         );
         let apply = div()

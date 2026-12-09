@@ -1122,7 +1122,7 @@ impl MainView {
             ),
             custom_row(
                 Card::RequestCache,
-                "缓存上限",
+                "HTTP 缓存上限",
                 Some(cache_limit_status.into_any_element()),
                 cache_limit_controls.into_any_element(),
             ),

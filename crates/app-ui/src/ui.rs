@@ -358,6 +358,10 @@ impl PageImage for CoverImage {
     }
 }
 
+pub(crate) fn decoded_image_cache_bytes(cx: &App) -> u64 {
+    ImageCache::decoded_bytes(cx) + feed_cover::decoded_bytes(cx)
+}
+
 pub(crate) fn clear_cover_assets(window: &mut Window, cx: &mut App) {
     feed_cover::clear(window, cx);
     ImageCache::clear(window, cx);

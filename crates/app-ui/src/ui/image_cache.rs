@@ -115,6 +115,19 @@ pub(crate) struct ImageCache {
 impl Global for ImageCache {}
 
 impl ImageCache {
+    pub(super) fn decoded_bytes(cx: &App) -> u64 {
+        cx.try_global::<Self>().map_or(0, |cache| {
+            cache
+                .entries
+                .values()
+                .filter_map(|entry| match entry.status {
+                    Status::Ready(bytes) => Some(bytes as u64),
+                    Status::Pending | Status::Failed => None,
+                })
+                .sum()
+        })
+    }
+
     fn ensure(cx: &mut App) {
         if !cx.has_global::<Self>() {
             cx.set_global(Self::default());
