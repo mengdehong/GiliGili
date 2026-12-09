@@ -3,3 +3,7 @@
 labs/
 .worktrees
 outputs
+!/outputs/
+/outputs/*
+!/outputs/ci.sh
+!/outputs/build-windows.sh
