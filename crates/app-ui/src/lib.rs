@@ -424,6 +424,7 @@ struct MainView {
     account_view: Entity<account_view::AccountView>,
     bottom_navigation_focus: FocusHandle,
     history: History,
+    theater_view: Option<Entity<DetailView>>,
     playback_return: navigation::PlaybackReturn,
     history_swipe: HistorySwipe,
     swipe_cue: Entity<SwipeCue>,
@@ -666,6 +667,7 @@ impl MainView {
             account_view,
             bottom_navigation_focus: cx.focus_handle(),
             history: History::new(initial_route),
+            theater_view: None,
             playback_return: navigation::PlaybackReturn::default(),
             history_swipe: HistorySwipe::default(),
             swipe_cue: cx.new(|_| SwipeCue::default()),
@@ -1695,6 +1697,11 @@ impl MainView {
             }
         });
         let presentation = cx.observe_in(&detail, window, |owner, detail, window, cx| {
+            if matches!(owner.history.current(), Route::Detail { view, .. } if *view == detail)
+                && (owner.theater_view.as_ref() == Some(&detail)) != detail.read(cx).is_theater(window)
+            {
+                cx.notify();
+            }
             if owner.background_playback.as_ref().is_some_and(|background| {
                 background.is_external()
                     && matches!(&background.route, Route::Detail { view, .. } if *view == detail)
@@ -1741,6 +1748,7 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.set_theater_view(None, window, cx);
         self.playback_return.cancel();
         self.remember_current_subpage(cx);
         self.shortcut_editor.cancel_capture();
@@ -2304,17 +2312,19 @@ impl Render for MainView {
         };
         ui::begin_feed_cover_frame(window, feed_cover_frame, cx);
         let viewport = f32::from(window.viewport_size().width);
-        let (player_fullscreen, theater) = match self.history.current() {
+        let (player_fullscreen, theater_view) = match self.history.current() {
             Route::Detail { view, .. } => {
                 let detail = view.read(cx);
                 (
                     detail.is_player_fullscreen(window),
-                    detail.is_theater(window),
+                    detail.is_theater(window).then(|| view.clone()),
                 )
             }
-            Route::Live { view, .. } => (view.read(cx).is_player_fullscreen(window), false),
-            _ => (false, false),
+            Route::Live { view, .. } => (view.read(cx).is_player_fullscreen(window), None),
+            _ => (false, None),
         };
+        let theater = theater_view.is_some();
+        self.set_theater_view(theater_view, window, cx);
         self.cancel_unavailable_history_swipe(window, cx);
         let sidebar = self.sidebar_layout(!player_fullscreen && !theater, viewport, window, cx);
         let sidebar_width = sidebar.as_ref().map(|layout| layout.width);

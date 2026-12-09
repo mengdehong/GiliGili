@@ -29,6 +29,8 @@ use gpui_kit::{
     px, rgb,
 };
 
+mod theater;
+
 use super::{Destination, HomeTab, Page, PrimaryNavigationPosition, Route, SidebarSlot};
 use crate::{
     Back, Forward, MainView, NavigatePrimary, Search,
@@ -825,7 +827,7 @@ impl MainView {
         let incognito = *cx.global::<Incognito>();
         let enabled = incognito.is_enabled();
         let accent = rgb(palette.accent);
-        let actions = [
+        let [search_button, refresh_button, incognito_button] = [
             ToolbarButton::icon(
                 Self::icon_button("global-search", IconName::Search, "搜索", TOOLBAR_BUTTON)
                     .tooltip_with_action("搜索", &Search, Some("Global"))
@@ -866,6 +868,12 @@ impl MainView {
             ),
         ];
 
+        let actions = if let Some(detail) = &self.theater_view {
+            vec![incognito_button, theater::pin_button(detail, palette, cx)]
+        } else {
+            vec![search_button, refresh_button, incognito_button]
+        };
+
         let viewport = f32::from(window.viewport_size().width);
         let (start, end) = if titlebar {
             titlebar_insets(window, cx)
@@ -899,6 +907,17 @@ impl MainView {
         let tabs_width = (tabs.iter().map(ToolbarTab::width).sum::<f32>()
             + SEGMENT_INSET * (tabs.len() + 1) as f32)
             * scale;
+        let center_title = self.theater_view.as_ref().map(|detail| {
+            theater::title(
+                detail.read(cx).theater_title(),
+                window_center,
+                center_left,
+                center_right,
+                scale,
+                palette,
+                titlebar_controls,
+            )
+        });
         let search_input = search
             .map(|search| search.read(cx).toolbar_input(search, scale, window))
             .or_else(|| {
@@ -1021,6 +1040,7 @@ impl MainView {
             )
             .children(search_input)
             .children(tab_switcher)
+            .children(center_title)
             .child(
                 div()
                     .flex()

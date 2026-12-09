@@ -37,7 +37,11 @@ impl DetailView {
         Some(self.menu_row(pin, "arrow-up", None, cx))
     }
 
-    pub(super) fn toggle_player_pin(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn player_pinned(&self) -> bool {
+        self.player_window.is_pinned()
+    }
+
+    pub(crate) fn toggle_player_pin(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.player_window.toggle_parent_pin(window, cx);
         #[cfg(target_os = "macos")]
         if let Playback::Active { media_track, .. } = &self.playback {

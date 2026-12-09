@@ -2447,8 +2447,8 @@ impl Render for DetailView {
         let inset = crate::navigation::chrome::INSET * scale;
         let local = matches!(self.source, DetailSource::File(_));
         let theater = expanded.is_some();
-        let (player_width, sidebar_width) = if theater {
-            (self.content_width, None)
+        let (player_width, sidebar_width) = if let Some(layout) = expanded {
+            (layout.stage[0], None)
         } else if local || self.media.audio_only {
             ((self.content_width - 2. * inset).max(1.), None)
         } else {
@@ -2689,13 +2689,23 @@ impl Render for DetailView {
                     .children(below_player)
                     .children(comments),
             );
-        let columns_width = stage_width + sidebar_width.map_or(0., |width| width + inset);
+        let pushed_sidebar = expanded
+            .and_then(|layout| layout.sidebar)
+            .filter(|sidebar| sidebar.pushes_stage());
+        let columns_width = if theater {
+            self.content_width
+        } else {
+            stage_width + sidebar_width.map_or(0., |width| width + inset)
+        };
         let left = ui::scroll_area_with_scrollbar(
             &self.scroll,
             div().id("video-main-scroll").child(main),
             expanded.is_none_or(|layout| layout.sidebar.is_none()),
         )
         .id("video-main-viewport")
+        .when(pushed_sidebar.is_some(), |left| {
+            left.flex_none().w(px(stage_width))
+        })
         .children(
             show_scroll_mini_player
                 .then(|| self.render_scroll_mini_player(stage_width, scale, window, cx))
@@ -2712,6 +2722,11 @@ impl Render for DetailView {
                 .child(left)
                 .children(beside_player),
         )
+        .when_some(pushed_sidebar, |root, sidebar| {
+            root.relative()
+                .overflow_hidden()
+                .child(self.render_player_sidebar(sidebar, window, cx))
+        })
         .into_any_element()
     }
 }
@@ -2735,6 +2750,7 @@ impl DetailView {
             .children(
                 layout
                     .sidebar
+                    .filter(|sidebar| !sidebar.pushes_stage())
                     .map(|sidebar| self.render_player_sidebar(sidebar, window, cx)),
             )
     }

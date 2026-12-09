@@ -54,6 +54,28 @@ fn until_next_minute(at: DateTime<Local>) -> Duration {
 }
 
 impl DetailView {
+    pub(crate) fn theater_title(&self) -> String {
+        if let Some(season) = &self.season {
+            return format!("{} · {}", season.work.title, season.episode().title);
+        }
+        match (&self.source, &self.detail, &self.card) {
+            (DetailSource::File(path), _, _) => local_title(path),
+            (_, Load::Ready(video), _) => {
+                let detail = &video.detail;
+                if detail.parts().len() > 1
+                    && let Ok(part) = detail.part(self.selected_part())
+                    && !part.title.is_empty()
+                    && part.title != detail.title
+                {
+                    return format!("{} · {}", detail.title, part.title);
+                }
+                detail.title.clone()
+            }
+            (_, _, Some(card)) => card.title.clone(),
+            _ => String::new(),
+        }
+    }
+
     pub(super) fn fullscreen_header(
         &self,
         layout: ExpandedLayout,

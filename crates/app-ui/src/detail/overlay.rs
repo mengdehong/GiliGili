@@ -98,6 +98,10 @@ pub(super) struct SidebarLayout {
 }
 
 impl SidebarLayout {
+    pub(super) fn pushes_stage(self) -> bool {
+        self.placement == SidebarPlacement::Push
+    }
+
     pub(super) fn right(self) -> Pixels {
         px(self.visible_width - self.width)
     }
@@ -137,7 +141,7 @@ impl ExpandedLayout {
             }
         });
         let reserved = sidebar
-            .filter(|sidebar| sidebar.placement == SidebarPlacement::Push)
+            .filter(|sidebar| sidebar.pushes_stage())
             .map_or(0., |sidebar| sidebar.visible_width);
         Self {
             mode,

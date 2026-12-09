@@ -203,7 +203,6 @@ impl<T: PipSource> PlayerWindow<T> {
         (in_pip || can_enter).then_some(in_pip)
     }
 
-    #[cfg(target_os = "macos")]
     pub(crate) fn is_pinned(&self) -> bool {
         self.pinned
     }
