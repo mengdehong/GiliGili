@@ -251,10 +251,7 @@ impl MainView {
             && !window.has_active_dialog(cx)
             && !window.has_active_sheet(cx)
             && match self.history.current() {
-                Route::Detail { view, .. } => {
-                    let view = view.read(cx);
-                    !view.is_player_fullscreen(window) && !view.is_theater(window)
-                }
+                Route::Detail { view, .. } => !view.read(cx).is_player_fullscreen(window),
                 Route::Live { view, .. } => !view.read(cx).is_player_fullscreen(window),
                 Route::Article { view, .. } => !view.read(cx).is_editing(),
                 Route::Dynamics { view, .. } => !view.read(cx).has_overlay(cx),
