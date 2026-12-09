@@ -71,19 +71,19 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 ] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["CAMediaTimingFunction"] }
 raw-window-handle.workspace = true
-rustix = { workspace = true, features = ["event"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
-    "Foundation", "Media", "Storage_Streams", "Win32_Foundation", "Win32_Media_Audio",
+    "Foundation", "Management_Deployment", "Media", "Storage_Streams", "Win32_Foundation", "Win32_Media_Audio",
     "Win32_Media_KernelStreaming", "Win32_System_Com", "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant", "Win32_System_WinRT",
 ] }
 raw-window-handle.workspace = true
 windows-sys = { workspace = true, features = [
-    "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_Packaging_Appx", "Win32_UI_Shell",
+    "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Storage_Packaging_Appx",
+    "Win32_System_Diagnostics_ToolHelp", "Win32_UI_Shell",
 ] }
 winreg.workspace = true

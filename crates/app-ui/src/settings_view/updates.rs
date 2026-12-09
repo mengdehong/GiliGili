@@ -36,13 +36,15 @@ pub(crate) struct AppUpdate(State);
 
 impl Global for AppUpdate {}
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl AppUpdate {
     pub(super) fn installing(cx: &App) -> bool {
-        matches!(
-            cx.global::<Self>().0,
-            State::Installing { .. } | State::Restart(_)
-        )
+        match cx.global::<Self>().0 {
+            State::Installing { .. } => true,
+            #[cfg(target_os = "macos")]
+            State::Restart(_) => true,
+            _ => false,
+        }
     }
 }
 

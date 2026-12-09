@@ -15,7 +15,7 @@ mod sections;
 mod segments;
 mod shortcuts;
 mod typography;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod uninstall;
 mod updates;
 
@@ -185,7 +185,7 @@ impl Card {
             Self::WindowAndSystem => "窗口与系统",
             Self::AboutAndUpdates => "关于与更新",
             Self::Diagnostics => {
-                if cfg!(target_os = "macos") {
+                if cfg!(any(target_os = "macos", windows)) {
                     "诊断与卸载"
                 } else {
                     "诊断"
@@ -409,7 +409,7 @@ impl MainView {
         let appearance_mode = settings.theme.mode();
         let matches = |card: Card, title: &str| {
             if filtering {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 if card == Card::Diagnostics
                     && title == uninstall::TITLE
                     && uninstall::BUTTON_LABEL.contains(query)
@@ -1018,7 +1018,7 @@ impl MainView {
                 }),
             matches(Card::Diagnostics, LOG_TITLE)
                 .then(|| (Card::Diagnostics, self.log_row(cx).id(LOG_TITLE))),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             matches(Card::Diagnostics, uninstall::TITLE)
                 .then(platform::uninstall::Target::detect)
                 .flatten()

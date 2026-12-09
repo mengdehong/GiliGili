@@ -114,15 +114,39 @@ pub trait LocalData<S>: Send + Sync {
 
     fn clear_error_log(&self) -> io::Result<()>;
 
-    #[cfg(target_os = "macos")]
     fn uninstall_data_size(&self, data: UninstallData) -> io::Result<u64>;
 }
 
-#[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
 pub enum UninstallData {
     CacheAndLogs,
     Configuration,
+}
+
+#[derive(Clone, Copy)]
+pub struct UninstallScope {
+    pub cache_and_logs: bool,
+    pub configuration: bool,
+}
+
+impl Default for UninstallScope {
+    fn default() -> Self {
+        Self {
+            cache_and_logs: true,
+            configuration: false,
+        }
+    }
+}
+
+impl UninstallScope {
+    pub fn selected(self) -> impl Iterator<Item = UninstallData> {
+        [
+            self.cache_and_logs.then_some(UninstallData::CacheAndLogs),
+            self.configuration.then_some(UninstallData::Configuration),
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
 pub trait PreparedImport<S>: Send {

@@ -7,7 +7,6 @@ pub mod offline;
 mod paths;
 mod reset;
 mod settings;
-#[cfg(target_os = "macos")]
 pub mod uninstall;
 
 pub struct Repositories;

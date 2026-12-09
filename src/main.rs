@@ -9,7 +9,7 @@ fn main() {
     #[cfg(target_os = "linux")]
     memory_allocator::initialize_linux();
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if let Some(status) = platform::uninstall::run_helper(storage::uninstall::clear) {
         std::process::exit(status);
     }

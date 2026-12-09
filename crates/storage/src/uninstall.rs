@@ -86,7 +86,6 @@ fn check_parent(path: &Path, home: &Path, canonical_home: &Path) -> io::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
 
     #[test]
     fn cleanup_separates_data_and_preserves_downloads() -> io::Result<()> {
@@ -125,7 +124,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn cleanup_skips_redirected_data_directory() -> io::Result<()> {
+        use std::os::unix::fs::symlink;
+
         let home = tempfile::tempdir()?;
         let home = home.path().canonicalize()?;
         let other = tempfile::tempdir()?;

@@ -45,6 +45,8 @@ en.UpdateWaitTimedOut=Close {#APP_NAME} and try the update again.
 zh_cn.UpdateWaitTimedOut=请关闭 {#APP_NAME}，然后重试更新。
 en.UpdateLaunchFailed=Could not start the {#APP_NAME} update.
 zh_cn.UpdateLaunchFailed=无法启动 {#APP_NAME} 的更新程序。
+en.UninstallWaitFailed=Close {#APP_NAME} and try uninstalling again.
+zh_cn.UninstallWaitFailed=请关闭 {#APP_NAME}，然后重试卸载。
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -67,6 +69,7 @@ const
   LegacyUninstaller = 'Uninstall.exe';
   AppExecutable = '{#AppExe}';
   UpdatePidSwitch = '/UPDATEPID=';
+  UninstallPidSwitch = '/UNINSTALLPID=';
   LegacyDirSwitch = '/D=';
   DirSwitch = '/DIR=';
   ClassesKey = 'Software\Classes';
@@ -183,7 +186,7 @@ begin
     Result := NormalizeInstallDirectory(TrimRight(Copy(Tail, Split + 1 + Length(LegacyDirSwitch), MaxInt)));
 end;
 
-function WaitForApplicationExit(Pid: Cardinal): String;
+function WaitForApplicationExit(Pid: Cardinal; FailedMessage, TimeoutMessage: String): String;
 var
   Process: THandle;
   WaitResult: Cardinal;
@@ -193,7 +196,7 @@ begin
   if Process = 0 then
   begin
     if DLLGetLastError <> ErrorInvalidParameter then
-      Result := CustomMessage('UpdateWaitFailed');
+      Result := FailedMessage;
     Exit;
   end;
   try
@@ -202,7 +205,7 @@ begin
     CloseHandle(Process);
   end;
   if WaitResult <> WaitObjectSignaled then
-    Result := CustomMessage('UpdateWaitTimedOut');
+    Result := TimeoutMessage;
 end;
 
 function InitializeSetup: Boolean;
@@ -239,7 +242,8 @@ begin
       if (UpdateDirectory <> '') and
         ((CompareText(UpdateDirectory, LegacyDirectory) = 0) or
          (CompareText(UpdateDirectory, RegisteredDirectory(InnoUninstallKey)) = 0)) then
-        Failure := WaitForApplicationExit(Cardinal(Pid));
+        Failure := WaitForApplicationExit(Cardinal(Pid),
+          CustomMessage('UpdateWaitFailed'), CustomMessage('UpdateWaitTimedOut'));
     end;
   end;
 
@@ -339,6 +343,25 @@ begin
   end;
   if Changed then
     SHChangeNotify(AssociationChanged, NotifyIdList, 0, 0);
+end;
+
+function InitializeUninstall: Boolean;
+var
+  PidArgument: String;
+  Pid: Int64;
+  Failure: String;
+begin
+  Result := True;
+  if not FindArgument(UninstallPidSwitch, PidArgument) then
+    Exit;
+
+  Failure := CustomMessage('UninstallWaitFailed');
+  Pid := StrToInt64Def(PidArgument, 0);
+  if (Pid > 0) and (Pid <= $FFFFFFFF) then
+    Failure := WaitForApplicationExit(Cardinal(Pid), Failure, Failure);
+  Result := Failure = '';
+  if not Result then
+    SuppressibleMsgBox(Failure, mbError, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

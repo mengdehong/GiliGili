@@ -1,20 +1,22 @@
+#[cfg(target_os = "macos")]
+#[path = "uninstall/macos.rs"]
+mod native;
+#[cfg(windows)]
+#[path = "uninstall/windows.rs"]
+mod native;
+
 use std::{
-    env, fs,
+    env,
     io::{self, Read, Write},
-    os::unix::{fs::MetadataExt as _, process::CommandExt as _},
-    path::{Path, PathBuf},
     process::{self, Command, Stdio},
+    sync::mpsc,
     thread,
     time::Duration,
 };
 
-use app_core::backup::UninstallData;
-use objc2_foundation::{NSBundle, NSFileManager, NSString, NSURL};
-use rustix::{
-    event::{PollFd, PollFlags, Timespec, poll},
-    fs::{Access, access},
-    process::{Pid, getppid},
-};
+use app_core::backup::{UninstallData, UninstallScope};
+
+use native::{Installation, Parent};
 
 const HELPER: &str = "--uninstall-after-exit";
 const READY: u8 = b'1';
@@ -23,84 +25,60 @@ const READY: u8 = b'1';
 pub enum Removal {
     Trash,
     Reveal,
-}
-
-#[derive(Clone, Copy)]
-pub struct Cleanup {
-    pub cache_and_logs: bool,
-    pub configuration: bool,
+    Installer,
+    Package,
 }
 
 #[derive(Clone)]
-pub struct Target {
-    bundle: PathBuf,
-    removal: Removal,
-}
+pub struct Target(Installation);
 
 impl Target {
     pub fn detect() -> Option<Self> {
-        let bundle = bundle()?;
-        let removal = if bundle
-            .parent()
-            .is_some_and(|parent| access(parent, Access::WRITE_OK | Access::EXEC_OK).is_ok())
-        {
-            Removal::Trash
-        } else {
-            Removal::Reveal
-        };
-        Some(Self { bundle, removal })
+        Installation::detect().map(Self)
     }
 
     pub fn name(&self) -> String {
-        self.bundle
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| format!("{}.app", crate::APP_NAME))
+        self.0.name()
     }
 
     pub fn removal(&self) -> Removal {
-        self.removal
+        self.0.removal()
     }
 
-    pub fn launch(&self, cleanup: Cleanup) -> io::Result<()> {
+    pub fn launch(&self, scope: UninstallScope) -> io::Result<()> {
+        if Installation::detect().as_ref() != Some(&self.0) {
+            return Err(io::Error::other("找不到当前安装对应的卸载目标。"));
+        }
+
         let mut command = Command::new(env::current_exe()?);
         command
             .arg(HELPER)
             .arg(process::id().to_string())
-            .arg(match self.removal {
-                Removal::Trash => "trash",
-                Removal::Reveal => "reveal",
-            })
+            .args(scope.selected().map(scope_argument))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .current_dir("/")
-            .process_group(0);
-        if cleanup.cache_and_logs {
-            command.arg("cache");
-        }
-        if cleanup.configuration {
-            command.arg("config");
-        }
+            .stderr(Stdio::null());
+        native::configure_helper(&mut command);
+
         let mut child = command.spawn()?;
         let result = (|| {
             let mut reply = child
                 .stdout
                 .take()
                 .ok_or_else(|| io::Error::other("无法读取卸载进程状态"))?;
-            let timeout = Timespec {
-                tv_sec: 5,
-                tv_nsec: 0,
-            };
-            if poll(&mut [PollFd::new(&reply, PollFlags::IN)], Some(&timeout))? == 0 {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "卸载进程未就绪"));
+            let (sender, receiver) = mpsc::sync_channel(1);
+            thread::Builder::new().spawn(move || {
+                let mut byte = [0];
+                let _ = sender.send(reply.read_exact(&mut byte).map(|()| byte[0]));
+            })?;
+
+            match receiver.recv_timeout(Duration::from_secs(5)) {
+                Ok(Ok(READY)) => Ok(()),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    Err(io::Error::new(io::ErrorKind::TimedOut, "卸载进程未就绪"))
+                }
+                _ => Err(io::Error::other("卸载进程未就绪")),
             }
-            let mut byte = [0];
-            reply.read_exact(&mut byte)?;
-            if byte != [READY] {
-                return Err(io::Error::other("卸载进程未就绪"));
-            }
-            Ok(())
         })();
         if result.is_err() {
             let _ = child.kill();
@@ -115,120 +93,60 @@ pub fn run_helper(clear: impl Fn(UninstallData) -> io::Result<()>) -> Option<i32
     if args.next().as_deref() != Some(HELPER.as_ref()) {
         return None;
     }
+    let prepare = || {
+        let parent = Parent::open(args.next()?.to_str()?.parse().ok()?)?;
+        let installation = Installation::detect()?;
+        let selected = args
+            .map(|arg| match arg.to_str()? {
+                "cache" => Some(UninstallData::CacheAndLogs),
+                "config" => Some(UninstallData::Configuration),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(&[READY]).ok()?;
+        stdout.flush().ok()?;
+        Some((parent, installation, selected))
+    };
+    let Some((parent, installation, selected)) = prepare() else {
+        return Some(1);
+    };
+
     let result = (|| {
-        let parent = args
-            .next()?
-            .to_str()?
-            .parse()
-            .ok()
-            .and_then(Pid::from_raw)?;
-        if getppid() != Some(parent) || parent.as_raw_pid() <= 1 {
-            return None;
+        parent.wait()?;
+        if Installation::detect().as_ref() != Some(&installation) {
+            return Err(io::Error::other(
+                "卸载目标已发生变化，请重新打开应用后重试。",
+            ));
         }
-        let removal = match args.next()?.to_str()? {
-            "trash" => Removal::Trash,
-            "reveal" => Removal::Reveal,
-            _ => return None,
-        };
-        let mut choices = Vec::new();
-        for arg in args {
-            choices.push(match arg.to_str()? {
-                "cache" => UninstallData::CacheAndLogs,
-                "config" => UninstallData::Configuration,
-                _ => return None,
-            });
-        }
-        let bundle = bundle()?;
-        let before = identity(&bundle).ok()?;
-        {
-            let mut stdout = io::stdout().lock();
-            stdout
-                .write_all(&[READY])
-                .and_then(|()| stdout.flush())
-                .ok()?;
-        }
-        while getppid() == Some(parent) {
-            thread::sleep(Duration::from_millis(50));
-        }
-        let mut failures = Vec::new();
-        for data in choices {
-            if let Err(error) = clear(data) {
+        let failures = selected
+            .into_iter()
+            .filter_map(|data| {
+                let error = clear(data).err()?;
                 let label = match data {
                     UninstallData::CacheAndLogs => "缓存与运行日志",
                     UninstallData::Configuration => "用户配置与登录数据",
                 };
-                failures.push(format!("未能完整清理{label}。{error}"));
-            }
+                Some(format!("未能完整清理{label}。{error}"))
+            })
+            .collect::<Vec<_>>();
+        if !failures.is_empty() {
+            return Err(io::Error::other(failures.join("\n")));
         }
-        if removal == Removal::Trash {
-            let moved = identity(&bundle).and_then(|after| {
-                if before != after {
-                    return Err(io::Error::other("应用文件已被替换"));
-                }
-                trash(&bundle)
-            });
-            match moved {
-                Ok(()) => return Some(report(failures)),
-                Err(error) => failures.push(format!("无法将应用移至废纸篓。{error}")),
-            }
-        }
-        if let Err(error) = reveal(&bundle) {
-            failures.push(format!(
-                "无法在访达中定位应用。{}\n{error}",
-                bundle.display()
-            ));
-        }
-        Some(report(failures))
+        installation.remove()
     })();
-    Some(result.unwrap_or(1))
-}
-
-fn bundle() -> Option<PathBuf> {
-    let bundle = crate::updates::installed_path()?;
-    let identifier = NSBundle::mainBundle().bundleIdentifier()?;
-    (identifier.to_string() == "io.github.wenmou.giligili").then_some(bundle)
-}
-
-fn identity(path: &Path) -> io::Result<(u64, u64)> {
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_dir() {
-        return Err(io::Error::other("应用路径不是目录"));
+    match result {
+        Ok(()) => Some(0),
+        Err(error) => {
+            native::report_failure(&error.to_string());
+            Some(1)
+        }
     }
-    Ok((metadata.dev(), metadata.ino()))
 }
 
-fn trash(path: &Path) -> io::Result<()> {
-    let path = path
-        .to_str()
-        .ok_or_else(|| io::Error::other("无法读取应用路径"))?;
-    let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), true);
-    NSFileManager::defaultManager()
-        .trashItemAtURL_resultingItemURL_error(&url, None)
-        .map_err(|error| io::Error::other(error.to_string()))
-}
-
-fn reveal(path: &Path) -> io::Result<()> {
-    let status = Command::new("/usr/bin/open").arg("-R").arg(path).status()?;
-    if !status.success() {
-        return Err(io::Error::other(status.to_string()));
+fn scope_argument(data: UninstallData) -> &'static str {
+    match data {
+        UninstallData::CacheAndLogs => "cache",
+        UninstallData::Configuration => "config",
     }
-    Ok(())
-}
-
-fn report(failures: Vec<String>) -> i32 {
-    if failures.is_empty() {
-        return 0;
-    }
-    let _ = Command::new("/usr/bin/osascript")
-        .args([
-            "-e",
-            "on run argv",
-            "-e",
-            "display alert \"卸载未完整完成\" message (item 1 of argv) as warning",
-            "-e",
-            "end run",
-        ])
-        .arg(failures.join("\n"))
-        .status();
-    1
 }

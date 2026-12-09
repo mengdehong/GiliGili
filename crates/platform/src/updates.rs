@@ -1,7 +1,6 @@
-use std::{
-    env,
-    path::{Path, PathBuf},
-};
+#[cfg(unix)]
+use std::env;
+use std::path::{Path, PathBuf};
 
 use app_core::updates::PackageKind;
 use tempfile::{Builder, NamedTempFile};
@@ -171,18 +170,8 @@ fn install(target: &Path, package: NamedTempFile) -> Result<Handoff, String> {
 
 #[cfg(windows)]
 fn installed_path() -> Option<PathBuf> {
-    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
-
     crate::package::require_unpacked().ok()?;
-    let uninstall = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Uninstall")
-        .ok()?;
-    let exe = env::current_exe().ok()?.canonicalize().ok()?;
-    ["GiliGili_is1", "GiliGili"].into_iter().find_map(|name| {
-        let key = uninstall.open_subkey(name).ok()?;
-        let path = PathBuf::from(key.get_value::<String, _>("InstallLocation").ok()?);
-        (path.join("giligili.exe").canonicalize().ok()? == exe).then_some(path)
-    })
+    crate::package::registered_exe().map(|(_, path)| path)
 }
 
 #[cfg(windows)]

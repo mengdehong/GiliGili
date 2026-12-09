@@ -108,7 +108,7 @@ media-mpv.workspace = true
 memory-allocator.workspace = true
 storage.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
 platform.workspace = true
 
 [build-dependencies]

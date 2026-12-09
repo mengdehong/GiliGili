@@ -1,8 +1,8 @@
 use std::io;
 
-use app_core::backup::UninstallData;
+use app_core::backup::{UninstallData, UninstallScope};
 use gpui_kit::{
-    App, Div, FocusHandle, Window,
+    App, Div, FocusHandle, WeakEntity, Window,
     component::{
         ActiveTheme, Disableable, Sizable, WindowExt,
         button::{Button, ButtonVariants},
@@ -12,7 +12,7 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use platform::uninstall::{Cleanup, Removal, Target};
+use platform::uninstall::{Removal, Target};
 
 use super::{AppUpdate, DataSettings};
 use crate::{
@@ -28,8 +28,10 @@ pub(super) const BUTTON_LABEL: &str = "卸载应用";
 
 pub(super) fn description(removal: Removal) -> &'static str {
     match removal {
-        Removal::Trash => "将应用移至废纸篓，并可选择清理本地缓存与配置数据",
+        Removal::Trash => "将应用移至废纸篓，可选择清理本地数据",
         Removal::Reveal => "在访达中定位应用以手动移除，并可选择清理本地数据",
+        Removal::Installer => "启动 Windows 卸载程序，可选择清理本地数据",
+        Removal::Package => "由 Windows 移除当前用户的应用包，可选择清理本地数据",
     }
 }
 
@@ -53,10 +55,11 @@ fn busy(cx: &App) -> bool {
 
 struct Dialog {
     target: Target,
-    cleanup: Cleanup,
+    scope: UninstallScope,
     sizes: Option<Sizes>,
     handoff: Handoff,
     cancel: FocusHandle,
+    submit: FocusHandle,
 }
 
 struct Sizes {
@@ -72,15 +75,13 @@ enum Handoff {
 
 fn open(target: Target, window: &mut Window, cx: &mut App) {
     let cancel = cx.focus_handle().tab_stop(true);
-    let state = cx.new(|_| Dialog {
+    let state = cx.new(|cx| Dialog {
         target,
-        cleanup: Cleanup {
-            cache_and_logs: true,
-            configuration: false,
-        },
+        scope: UninstallScope::default(),
         sizes: None,
         handoff: Handoff::Ready,
         cancel: cancel.clone(),
+        submit: cx.focus_handle().tab_stop(true),
     });
     let loading = state.downgrade();
     let local = local_data(cx);
@@ -102,70 +103,91 @@ fn open(target: Target, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, window, cx| {
         let model = state.read(cx);
         let starting = matches!(model.handoff, Handoff::Starting);
-        let (intro, action, bundle_action) = match model.target.removal() {
+        let submit = state.downgrade();
+        let keyboard_submit = submit.clone();
+        let submit_focus = model.submit.clone();
+        let cancel_focus = model.cancel.clone();
+        let (intro, action, removal_label) = match model.target.removal() {
             Removal::Trash => (
-                format!("将退出应用并把 {} 移至废纸篓。", model.target.name()),
+                format!("退出后将 {} 移至废纸篓，并清理勾选的数据。", model.target.name()),
                 "卸载并退出",
                 "移至废纸篓",
             ),
             Removal::Reveal => (
-                "当前应用位置不可写。将清理所选数据，并在访达中定位应用以手动移除。".to_owned(),
+                "退出后将清理勾选的数据，并在访达中定位应用以手动移除。".to_owned(),
                 "退出并在访达中显示",
                 "手动移除",
             ),
+            Removal::Installer => (
+                "退出后将先清理勾选的数据，再打开 Windows 卸载程序确认移除应用。".to_owned(),
+                "退出并打开卸载程序",
+                "由卸载程序移除",
+            ),
+            Removal::Package => (
+                "退出后将清理勾选的数据，再由 Windows 移除应用包。Windows 还可能清理它管理的应用数据。".to_owned(),
+                "卸载并退出",
+                "由 Windows 移除",
+            ),
         };
-        let sizes = model.sizes.as_ref();
-        let cache = state.downgrade();
-        let config = state.downgrade();
-        let submit = state.downgrade();
-        let options = [
-            option(
-                Checkbox::new("uninstall-bundle")
-                    .label("应用程序本体（必选）")
-                    .checked(true)
-                    .disabled(true),
-                model.target.name(),
-                bundle_action.to_owned(),
-                cx,
-            ),
-            option(
-                Checkbox::new("uninstall-cache")
-                    .label("缓存与运行日志")
-                    .checked(model.cleanup.cache_and_logs)
-                    .disabled(starting)
-                    .on_click(move |checked, _, cx| {
-                        let _ = cache.update(cx, |model, cx| {
-                            model.cleanup.cache_and_logs = *checked;
-                            cx.notify();
-                        });
-                    }),
-                "清理错误日志。图片与网络缓存随退出释放",
-                size_label(sizes.map(|sizes| &sizes.logs)),
-                cx,
-            ),
-            option(
-                Checkbox::new("uninstall-config")
-                    .label("用户配置与登录数据")
-                    .checked(model.cleanup.configuration)
-                    .disabled(starting)
-                    .on_click(move |checked, _, cx| {
-                        let _ = config.update(cx, |model, cx| {
-                            model.cleanup.configuration = *checked;
-                            cx.notify();
-                        });
-                    }),
-                "账号凭证、偏好设置、过滤规则与本地历史",
-                size_label(sizes.map(|sizes| &sizes.configuration)),
-                cx,
-            ),
-        ];
-        ui::dialog(dialog, window, DialogSize::Uninstall)
+        let options = {
+            let sizes = model.sizes.as_ref();
+            let cache = state.downgrade();
+            let config = state.downgrade();
+            [
+                option(
+                    Checkbox::new("uninstall-bundle")
+                        .label("应用程序本体（必选）")
+                        .checked(true)
+                        .disabled(true),
+                    model.target.name(),
+                    removal_label.to_owned(),
+                    cx,
+                ),
+                option(
+                    Checkbox::new("uninstall-cache")
+                        .label("缓存与运行日志")
+                        .checked(model.scope.cache_and_logs)
+                        .disabled(starting)
+                        .on_click(move |checked, _, cx| {
+                            let _ = cache.update(cx, |model, cx| {
+                                model.scope.cache_and_logs = *checked;
+                                cx.notify();
+                            });
+                        }),
+                    "清理错误日志。图片与网络缓存随退出释放",
+                    size_label(sizes.map(|sizes| &sizes.logs)),
+                    cx,
+                ),
+                option(
+                    Checkbox::new("uninstall-config")
+                        .label("用户配置与登录数据")
+                        .checked(model.scope.configuration)
+                        .disabled(starting)
+                        .on_click(move |checked, _, cx| {
+                            let _ = config.update(cx, |model, cx| {
+                                model.scope.configuration = *checked;
+                                cx.notify();
+                            });
+                        }),
+                    "账号凭证、偏好设置、过滤规则与本地历史",
+                    size_label(sizes.map(|sizes| &sizes.configuration)),
+                    cx,
+                ),
+            ]
+        };
+        let dialog = ui::dialog(dialog, window, DialogSize::Uninstall)
             .title(TITLE)
             .close_button(!starting)
             .overlay_closable(false)
             .keyboard(!starting)
-            .on_ok(|_, _, _| false)
-            .child(div().text_sm().child(intro))
+            .on_ok(move |_, window, cx| {
+                if submit_focus.is_focused(window) {
+                    start(&keyboard_submit, cx);
+                }
+                cancel_focus.is_focused(window)
+            })
+            .child(div().text_sm().child(intro));
+        let dialog = dialog
             .child(
                 div()
                     .mt_3()
@@ -177,14 +199,16 @@ fn open(target: Target, window: &mut Window, cx: &mut App) {
                             row.border_t_1().border_color(control_border(cx))
                         })
                     })),
-            )
+            );
+        let note = div()
+            .min_h(px(33.))
+            .pt_2()
+            .when(model.scope.configuration, |note| {
+                note.child(hint("清理后无法恢复，可在「数据」页先导出 ZIP 备份。", cx))
+            });
+        dialog
             .child(
-                div()
-                    .min_h(px(33.))
-                    .pt_2()
-                    .when(model.cleanup.configuration, |note| {
-                        note.child(hint("清理后无法恢复，可在「数据」页先导出 ZIP 备份。", cx))
-                    })
+                note
                     .when(busy(cx), |note| {
                         note.child(hint("请等待更新或数据操作完成后再卸载。", cx))
                     })
@@ -213,38 +237,40 @@ fn open(target: Target, window: &mut Window, cx: &mut App) {
                     .child(
                         Button::new("confirm-uninstall")
                             .danger()
+                            .track_focus(&model.submit)
                             .label(if starting { "正在准备" } else { action })
                             .disabled(starting || busy(cx))
-                            .on_click(move |_, _, cx| {
-                                let _ = submit.update(cx, |model, cx| {
-                                    if busy(cx) || matches!(model.handoff, Handoff::Starting) {
-                                        return;
-                                    }
-                                    model.handoff = Handoff::Starting;
-                                    cx.notify();
-                                    let target = model.target.clone();
-                                    let cleanup = model.cleanup;
-                                    let launch = cx
-                                        .background_executor()
-                                        .spawn(async move { target.launch(cleanup) });
-                                    cx.spawn(async move |state, cx| match launch.await {
-                                        Ok(()) => cx.update(|cx| cx.quit()),
-                                        Err(error) => {
-                                            let _ = state.update(cx, |model, cx| {
-                                                model.handoff = Handoff::Failed(format!(
-                                                    "无法启动卸载进程。{error}"
-                                                ));
-                                                cx.notify();
-                                            });
-                                        }
-                                    })
-                                    .detach();
-                                });
-                            }),
+                            .on_click(move |_, _, cx| start(&submit, cx)),
                     ),
             )
     });
     window.defer(cx, move |window, cx| window.focus(&cancel, cx));
+}
+
+fn start(state: &WeakEntity<Dialog>, cx: &mut App) {
+    let _ = state.update(cx, |model, cx| {
+        if busy(cx) || matches!(model.handoff, Handoff::Starting) {
+            return;
+        }
+        model.handoff = Handoff::Starting;
+        cx.notify();
+        let target = model.target.clone();
+        let scope = model.scope;
+        let launch = cx
+            .background_executor()
+            .spawn(async move { target.launch(scope) });
+        cx.spawn(async move |state, cx| match launch.await {
+            Ok(()) => cx.update(|cx| cx.quit()),
+            Err(error) => {
+                let _ = state.update(cx, |model, cx| {
+                    local_data(cx).record_error("无法启动卸载", &error.to_string());
+                    model.handoff = Handoff::Failed(format!("无法启动卸载进程。{error}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    });
 }
 
 fn size_label(size: Option<&io::Result<u64>>) -> String {
