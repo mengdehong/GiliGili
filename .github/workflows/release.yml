@@ -259,6 +259,11 @@ jobs:
             exit 1
           fi
 
+      - name: Build release tooling
+        run: |
+          rustup toolchain install --profile minimal --no-self-update
+          cargo build --locked -p xtask --target-dir "$RUNNER_TEMP/giligili-xtask"
+
       - name: Stage verified packages
         id: stage
         shell: bash
@@ -268,7 +273,7 @@ jobs:
         run: |
           commit=$(git rev-parse HEAD)
           packages=$RUNNER_TEMP/giligili-release
-          build_run=$(bash scripts/release/download.sh "$GITHUB_REPOSITORY" release.yml "$DEFAULT_BRANCH" "$commit" "$packages")
+          build_run=$("$RUNNER_TEMP/giligili-xtask/debug/xtask" stage "$GITHUB_REPOSITORY" "$DEFAULT_BRANCH" "$commit" "$packages")
           printf 'build_run=%s\n' "$build_run" >> "$GITHUB_OUTPUT"
 
       - name: Upload verified AUR recipes

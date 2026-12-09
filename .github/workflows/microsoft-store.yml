@@ -37,6 +37,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Build release tooling
+        run: |
+          rustup toolchain install --profile minimal --no-self-update
+          cargo build --locked -p xtask --target-dir "$RUNNER_TEMP/giligili-xtask"
+
       - name: Check or submit the Store package
         env:
           GH_TOKEN: ${{ github.token }}
@@ -46,4 +51,5 @@ jobs:
           AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
           AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
           AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
-        run: python3 scripts/release/store.py
+        run: |
+          "$RUNNER_TEMP/giligili-xtask/debug/xtask" store
