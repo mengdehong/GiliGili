@@ -1,15 +1,21 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui_kit::{
     Context, Div, ElementId, HoverListenerMode, Pixels, Size, Task, Window,
     base::motion::{Easing, Presence, Transition, transition},
-    black, deferred, div, linear_color_stop, linear_gradient,
+    deferred, div,
     prelude::*,
     px, rgb, rgba, white,
 };
 use media_core::playback::{Phase, PictureFit, ProgressStyle};
 
-use crate::{preferences::media::PlayerSidebarWidth, ui::player};
+use crate::{
+    preferences::media::PlayerSidebarWidth,
+    ui::player::{
+        self,
+        overlay::{ExpandedSidebar, Visibility, bottom_scrim},
+    },
+};
 
 use super::{DetailView, Playback, PlaybackSurface, Progress, video::ActionSite};
 
@@ -18,7 +24,6 @@ const SIDEBAR_SLIDE: Duration = Duration::from_millis(180);
 const SCRIM_HEIGHT: f32 = 96.;
 const DOCK_MAX_WIDTH: f32 = 960.;
 const DOCK_RADIUS: Pixels = px(6.);
-const THEATER_MIN_STAGE_WIDTH: f32 = 720.;
 pub(super) const FULLSCREEN_SURFACE: u32 = 0x16181deb;
 pub(super) const DOCK_SIDE_INSET: f32 = 24.;
 pub(super) const DOCK_BOTTOM: f32 = 8.;
@@ -57,7 +62,7 @@ impl PlayerLayout {
         match self {
             Self::Expanded(layout) => layout
                 .sidebar
-                .is_some_and(|sidebar| sidebar.placement == SidebarPlacement::Overlay),
+                .is_some_and(|sidebar| !sidebar.pushes_stage()),
             Self::Inline(_) => false,
         }
     }
@@ -76,12 +81,6 @@ pub(super) enum ExpandedPlayerMode {
     Theater,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SidebarPlacement {
-    Overlay,
-    Push,
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct ExpandedLayout {
     mode: ExpandedPlayerMode,
@@ -92,18 +91,17 @@ pub(super) struct ExpandedLayout {
 #[derive(Clone, Copy)]
 pub(super) struct SidebarLayout {
     pub(super) width: f32,
-    visible_width: f32,
-    placement: SidebarPlacement,
+    geometry: ExpandedSidebar,
     bottom_inset: f32,
 }
 
 impl SidebarLayout {
     pub(super) fn pushes_stage(self) -> bool {
-        self.placement == SidebarPlacement::Push
+        self.geometry.pushes_stage()
     }
 
     pub(super) fn right(self) -> Pixels {
-        px(self.visible_width - self.width)
+        self.geometry.right()
     }
 
     pub(super) fn bottom_inset(self) -> f32 {
@@ -118,22 +116,13 @@ impl ExpandedLayout {
         sidebar: Option<(PlayerSidebarWidth, f32)>,
     ) -> Self {
         let width = f32::from(viewport.width).max(1.);
-        let placement = if mode == ExpandedPlayerMode::Theater
-            && width >= THEATER_MIN_STAGE_WIDTH + f32::from(PlayerSidebarWidth::MAX)
-        {
-            SidebarPlacement::Push
-        } else {
-            SidebarPlacement::Overlay
-        };
+        let theater = mode == ExpandedPlayerMode::Theater;
         let sidebar = sidebar.map(|(preferred, reveal)| {
-            let width = preferred.fits(width);
+            let geometry = ExpandedSidebar::new(width, preferred.fits(width), reveal, theater);
             SidebarLayout {
-                width,
-                visible_width: width * reveal,
-                placement,
-                bottom_inset: if mode == ExpandedPlayerMode::Theater
-                    && placement == SidebarPlacement::Overlay
-                {
+                width: geometry.width,
+                geometry,
+                bottom_inset: if theater && !geometry.pushes_stage() {
                     player::VOD_STRIP
                 } else {
                     0.
@@ -142,7 +131,7 @@ impl ExpandedLayout {
         });
         let reserved = sidebar
             .filter(|sidebar| sidebar.pushes_stage())
-            .map_or(0., |sidebar| sidebar.visible_width);
+            .map_or(0., |sidebar| sidebar.geometry.visible_width);
         Self {
             mode,
             stage: [width - reserved, f32::from(viewport.height).max(1.)],
@@ -152,8 +141,8 @@ impl ExpandedLayout {
 
     pub(super) fn overlay_inset(self) -> f32 {
         self.sidebar
-            .filter(|sidebar| sidebar.placement == SidebarPlacement::Overlay)
-            .map_or(0., |sidebar| sidebar.visible_width)
+            .filter(|sidebar| !sidebar.pushes_stage())
+            .map_or(0., |sidebar| sidebar.geometry.visible_width)
     }
 
     pub(super) fn dock_width(self) -> f32 {
@@ -170,32 +159,6 @@ pub(super) struct VodOverlay {
     wake: Option<Task<()>>,
     pub(super) stage_hovered: bool,
     strip_hovered: bool,
-}
-
-#[derive(Clone, Copy, Default)]
-enum Visibility {
-    #[default]
-    Held,
-    Grace(Instant),
-    Hidden,
-}
-
-impl Visibility {
-    fn update(self, held: bool, reveal: bool, now: Instant, delay: Duration) -> Self {
-        if held {
-            Self::Held
-        } else if reveal || matches!(self, Self::Held) {
-            Self::Grace(now + delay)
-        } else if matches!(self, Self::Grace(deadline) if deadline <= now) {
-            Self::Hidden
-        } else {
-            self
-        }
-    }
-
-    fn shown(self) -> bool {
-        !matches!(self, Self::Hidden)
-    }
 }
 
 impl VodOverlay {
@@ -412,21 +375,10 @@ impl DetailView {
                     .child(footer)
                     .child(self.fullscreen_header(layout, presence.progress, window, cx));
             }
-            let scrim = div()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .h(px(SCRIM_HEIGHT))
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(black().opacity(0.), 0.),
-                    linear_color_stop(black().opacity(0.78), 1.),
-                ));
             let strip = div()
                 .relative()
                 .opacity(presence.progress)
-                .child(scrim)
+                .child(bottom_scrim(SCRIM_HEIGHT))
                 .child(controls);
             return if foreground_clear && layout.sidebar_overlays_stage() {
                 footer.child(deferred(strip))
@@ -488,6 +440,8 @@ impl DetailView {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
     use super::*;
 
     fn fullscreen(

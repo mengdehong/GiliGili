@@ -80,8 +80,8 @@ use background_playback::{BackgroundPlayback, Departure};
 use comments::CommentsView;
 use content::HomeFeeds;
 use detail::{
-    DanmakuPreferences, DetailView, OpenRelated, PlaybackTitlePlacement, PlayerContinuation,
-    RelatedAction, SearchText, SeasonEvent,
+    DanmakuPreferences, DetailView, OpenRelated, PlayerContinuation, RelatedAction, SearchText,
+    SeasonEvent,
 };
 use dynamics_view::{DynamicsEvent, DynamicsView, Screen as DynamicsScreen};
 use favorites_view::FavoritesView;
@@ -95,7 +95,7 @@ use messages_view::{MessageEvent, MessagesView};
 use navigation::{
     ArchivedRoute, CommentsVisit, Destination, History, HomeTab, Library, MessageTab, MineTab,
     Page, Route, Subpage,
-    chrome::Sidebar,
+    chrome::{Sidebar, TheaterView},
     links::{LinkPlayback, PlaybackLink},
     swipe::{HistorySwipe, SwipeCue},
 };
@@ -109,7 +109,7 @@ use preferences::media::MediaChange;
 use search_view::{OpenContent, SearchSeasonFollowChanged, SearchView, SetFiltersOpen};
 use settings_view::{OpenSettings, Section as SettingsSection};
 use space_view::{SpaceEvent, SpaceView};
-use ui::Palette;
+use ui::{Palette, player::PlaybackTitlePlacement};
 
 use app_core::backup::{CustomFont, FontChange, FontFile, LocalData};
 use media_core::playback::Backend;
@@ -424,7 +424,7 @@ struct MainView {
     account_view: Entity<account_view::AccountView>,
     bottom_navigation_focus: FocusHandle,
     history: History,
-    theater_view: Option<Entity<DetailView>>,
+    theater_view: Option<TheaterView>,
     playback_return: navigation::PlaybackReturn,
     history_swipe: HistorySwipe,
     swipe_cue: Entity<SwipeCue>,
@@ -1526,9 +1526,28 @@ impl MainView {
                 }
             }
         });
+        let mut last_title = live.read(cx).playback_title();
+        let mut last_chat = live.read(cx).expanded_chat_state(window);
+        let mut last_pinned = live.read(cx).player_pinned();
+        let presentation = cx.observe_in(&live, window, move |owner, live, window, cx| {
+            if matches!(owner.history.current(), Route::Live { view, .. } if *view == live) {
+                let current = live.read(cx);
+                let theater_changed = matches!(&owner.theater_view, Some(TheaterView::Live(view)) if *view == live)
+                    != current.is_theater(window);
+                let title = current.playback_title();
+                let chat = current.expanded_chat_state(window);
+                let pinned = current.player_pinned();
+                if theater_changed || title != last_title || chat != last_chat || pinned != last_pinned {
+                    last_title = title;
+                    last_chat = chat;
+                    last_pinned = pinned;
+                    cx.notify();
+                }
+            }
+        });
         Route::Live {
             view: live,
-            _volume: Rc::new(volume),
+            _subscriptions: Rc::new([volume, presentation]),
         }
     }
 
@@ -1715,7 +1734,8 @@ impl MainView {
             if matches!(owner.history.current(), Route::Detail { view, .. } if *view == detail) {
                 let current = detail.read(cx);
                 let theater_changed =
-                    (owner.theater_view.as_ref() == Some(&detail)) != current.is_theater(window);
+                    matches!(&owner.theater_view, Some(TheaterView::Detail(view)) if *view == detail)
+                        != current.is_theater(window);
                 let title = current.playback_title();
                 if theater_changed || title != last_title {
                     last_title = title;
@@ -2337,10 +2357,19 @@ impl Render for MainView {
                 let detail = view.read(cx);
                 (
                     detail.is_player_fullscreen(window),
-                    detail.is_theater(window).then(|| view.clone()),
+                    detail
+                        .is_theater(window)
+                        .then(|| TheaterView::Detail(view.clone())),
                 )
             }
-            Route::Live { view, .. } => (view.read(cx).is_player_fullscreen(window), None),
+            Route::Live { view, .. } => {
+                let live = view.read(cx);
+                (
+                    live.is_player_fullscreen(window),
+                    live.is_theater(window)
+                        .then(|| TheaterView::Live(view.clone())),
+                )
+            }
             _ => (false, None),
         };
         let theater = theater_view.is_some();
@@ -2390,7 +2419,17 @@ impl Render for MainView {
         let titlebar = (!player_fullscreen)
             .then(|| desktop::titlebar(window, cx))
             .flatten();
-        let mut detail_toolbar = None;
+        let (playback_toolbar, title_placement) = if !player_fullscreen
+            && matches!(
+                self.history.current(),
+                Route::Detail { .. } | Route::Live { .. }
+            ) {
+            let (toolbar, title_placement) =
+                self.toolbar(sidebar_width, titlebar.is_some(), palette, window, cx);
+            (Some(toolbar), title_placement)
+        } else {
+            (None, PlaybackTitlePlacement::Page)
+        };
         let content = match self.history.current().clone() {
             Route::List(Page::Section(Destination::Search), state) => {
                 let PageContent::Search { view: search, .. } = &state.content else {
@@ -2428,21 +2467,15 @@ impl Render for MainView {
                 .page_view(page, &state, width, palette, window, cx)
                 .into_any_element(),
             Route::Detail { view: detail, .. } => {
-                let title_placement = if player_fullscreen {
-                    PlaybackTitlePlacement::Page
-                } else {
-                    let (toolbar, title_placement) =
-                        self.toolbar(sidebar_width, titlebar.is_some(), palette, window, cx);
-                    detail_toolbar = Some(toolbar);
-                    title_placement
-                };
                 detail.update(cx, |detail, cx| {
                     detail.set_layout(width, height, title_placement, palette, &self.settings, cx)
                 });
                 detail.into_any_element()
             }
             Route::Live { view, .. } => {
-                view.update(cx, |live, cx| live.set_layout(width, height, palette, cx));
+                view.update(cx, |live, cx| {
+                    live.set_layout(width, height, title_placement, palette, cx)
+                });
                 view.into_any_element()
             }
             Route::Comments { view: comments, .. } => {
@@ -2527,7 +2560,7 @@ impl Render for MainView {
                 || self.bottom_navigation_focus.contains_focused(window, cx)))
         .then(|| self.bottom_navigation_bar(active, palette, cx));
         let sidebar_bar = sidebar.map(|layout| self.sidebar_bar(active, layout, palette, cx));
-        let toolbar = detail_toolbar.or_else(|| {
+        let toolbar = playback_toolbar.or_else(|| {
             (!player_fullscreen).then(|| {
                 self.toolbar(sidebar_width, titlebar.is_some(), palette, window, cx)
                     .0

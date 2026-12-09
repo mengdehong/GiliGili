@@ -67,6 +67,8 @@ use app_core::{
     streams::CatalogRequest,
 };
 
+use crate::ui::player::PlaybackTitlePlacement;
+
 use crate::playback::{FrameOutput, VideoFrame, render_frame, update_in_owner_window};
 
 use crate::{
@@ -117,7 +119,7 @@ use media_core::{
     },
     source::Source,
 };
-use offline::CachedPlayback;
+use offline::{CachedPlayback, LocalInfo};
 pub(crate) use pgc::{SeasonEvent, SeasonPlayback};
 use screenshot::Screenshot;
 use seek::SeekInput;
@@ -442,12 +444,6 @@ enum DetailSource {
     File(PathBuf),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PlaybackTitlePlacement {
-    TitleBar,
-    Page,
-}
-
 enum DetailMetadata {
     Video(VideoDetail, Option<PrefetchedCatalog>),
     Season(app_core::pgc::Season),
@@ -480,6 +476,7 @@ pub struct DetailView {
     episode_scroll: ScrollHandle,
     detail: Load<ReadyVideo>,
     cached: Option<CachedPlayback>,
+    local_info: Option<LocalInfo>,
     season: Option<SeasonPlayback>,
     season_visit: Option<SeasonVisit>,
     media: MediaState,
@@ -763,6 +760,7 @@ impl DetailView {
             episode_scroll: ScrollHandle::new(),
             detail: Load::Loading,
             cached: None,
+            local_info: None,
             season: None,
             season_visit: None,
             media: MediaState::default(),
@@ -851,6 +849,7 @@ impl DetailView {
         };
         view.refresh_settings(cx);
         view.refresh_options(cx);
+        view.init_file_information(cx);
         view
     }
 
@@ -2284,12 +2283,13 @@ impl DetailView {
             #[cfg(target_os = "macos")]
             pinned: self.player_window.is_pinned(),
             #[cfg(target_os = "macos")]
+            theater: (video && self.theater_available(window)).then_some(self.theater),
+            #[cfg(target_os = "macos")]
             repeat: self.repeat_menu_state(),
             #[cfg(target_os = "macos")]
             copy_time_link: self.share_position().is_some(),
             #[cfg(target_os = "macos")]
             video: video.then(|| media_session::VideoMenuControls {
-                theater: self.theater_available(window).then_some(self.theater),
                 screenshot: frame_ready,
                 stats: self.surface == PlaybackSurface::Page
                     && !in_pip
@@ -2414,7 +2414,9 @@ impl Render for DetailView {
         self.sync_player_sidebar(mode.is_some(), window, cx);
         self.sync_control_visibility(false, window, cx);
         if !self.history_pending {
-            if !self.starting_video(cx)
+            if self.season.is_some() {
+                self.ensure_season_recommendations(cx);
+            } else if !self.starting_video(cx)
                 || self.sidebar_tab == Some(SidebarTab::Recommendations)
                 || self.player_sidebar_related_visible()
             {
@@ -2437,6 +2439,16 @@ impl Render for DetailView {
                     cx.stop_propagation();
                 }
             }));
+        let root = root.when(
+            self.local_info.is_some() && mode != Some(ExpandedPlayerMode::Fullscreen),
+            |root| {
+                root.on_action(cx.listener(|view, _: &crate::Dismiss, window, cx| {
+                    if !view.dismiss_local_panel(window, cx) {
+                        cx.propagate();
+                    }
+                }))
+            },
+        );
         let expanded = mode.map(|mode| self.expanded_layout(mode, window, cx));
         if let Some(layout) = expanded.filter(|_| mode == Some(ExpandedPlayerMode::Fullscreen)) {
             let player_layout = PlayerLayout::Expanded(layout);
@@ -2483,7 +2495,7 @@ impl Render for DetailView {
         let (player_width, sidebar_width) = if let Some(layout) = expanded {
             (layout.stage[0], None)
         } else {
-            self.video_columns(scale)
+            self.video_columns(scale, cx)
         };
         let player_height = if theater {
             self.content_height.max(1.)
@@ -2506,10 +2518,14 @@ impl Render for DetailView {
             .min_h_0()
             .min_w_0()
             .when(!theater, |root| root.px(px(inset)).py(px(inset)));
-        if matches!(self.source, DetailSource::File(_)) {
-            let title = self
-                .page_playback_title()
-                .map(|title| title.when(theater, |title| title.px(px(inset)).pb(px(inset))));
+        if let DetailSource::File(path) = &self.source {
+            let details = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .when(theater, |details| details.px(px(inset)).pb(px(inset)))
+                .children(self.page_playback_title())
+                .children(self.file_information(path, cx));
             let player = self.player(None, player_layout, None, window, cx);
             let player = if let Some(layout) = expanded {
                 self.expanded_stage(layout, player, window, cx)
@@ -2520,12 +2536,14 @@ impl Render for DetailView {
             return root
                 .child(
                     self.player_pane(window, cx)
-                        .w_full()
+                        .w(px(stage_width))
+                        .max_w_full()
+                        .mx_auto()
                         .flex()
                         .flex_col()
                         .gap_3()
                         .child(player)
-                        .children(title),
+                        .child(details),
                 )
                 .map(|content| ui::scroll_area(&self.scroll, content))
                 .into_any_element();
@@ -2558,12 +2576,12 @@ impl Render for DetailView {
                         .flex_col()
                         .gap_3()
                         .child(self.narrow_content_tabs(count, cx.weak_entity()))
-                        .child(self.narrow_related_videos(stage_width / scale, false, window, cx))
+                        .child(self.narrow_related(stage_width / scale, false, window, cx))
                         .into_any_element(),
                 )
             }
             None if narrow_page && has_related && comments.is_none() => Some(
-                self.narrow_related_videos(stage_width / scale, true, window, cx)
+                self.narrow_related(stage_width / scale, true, window, cx)
                     .into_any_element(),
             ),
             _ => comments.map(IntoElement::into_any_element),
@@ -2656,7 +2674,7 @@ impl Render for DetailView {
             .then(|| {
                 let mut rail = div().flex().flex_col().gap_4().min_w_0();
                 if self.cached.is_some() {
-                    rail = rail.child(self.cached_controls(cx));
+                    rail = rail.child(self.cached_lists(episode_scroll_frame, cx)?);
                 } else if let Some(episodes) =
                     self.episode_lists(in_column, episode_scroll_frame, window, cx)
                 {
@@ -2665,7 +2683,7 @@ impl Render for DetailView {
                     return None;
                 }
                 if sidebar_width.is_some() && has_related {
-                    rail = rail.children(self.related_videos(window, cx));
+                    rail = rail.children(self.sidebar_related(window, cx));
                 }
                 Some(if self.sidebar_available(window) {
                     self.keyboard_sidebar(rail, cx).into_any_element()
@@ -2706,9 +2724,6 @@ impl Render for DetailView {
         } else {
             (library, None)
         };
-        let byline = self
-            .season_byline(cx)
-            .or_else(|| self.video_preview_byline());
         let actions = self
             .video_actions(comment_width / scale, cx)
             .map(|actions| {
@@ -2737,14 +2752,16 @@ impl Render for DetailView {
                             .gap_2()
                             .when(theater, |details| details.px(px(inset)).pb(px(inset)))
                             .children(self.page_playback_title())
-                            .children(byline)
+                            .children(self.video_preview_byline())
                             .children(actions)
+                            .children(self.cached_information(cx))
                             .children(self.download_panel.clone().map(|panel| {
                                 div()
                                     .id("video-download-options")
                                     .track_focus(&self.download_focus)
                                     .child(panel)
-                            })),
+                            }))
+                            .children(self.course_description(cx)),
                     ),
             )
             .child(
@@ -2834,8 +2851,11 @@ impl DetailView {
             )
     }
 
-    fn video_columns(&self, scale: f32) -> (f32, Option<f32>) {
-        if matches!(self.source, DetailSource::File(_)) || self.media.audio_only {
+    fn video_columns(&self, scale: f32, cx: &App) -> (f32, Option<f32>) {
+        if matches!(self.source, DetailSource::File(_))
+            || self.media.audio_only
+            || self.cached.is_some() && !self.cached_has_lists(cx)
+        {
             let inset = crate::navigation::chrome::INSET * scale;
             ((self.content_width - 2. * inset).max(1.), None)
         } else {
@@ -2844,7 +2864,7 @@ impl DetailView {
     }
 
     fn has_sidebar_column(&self, cx: &App) -> bool {
-        self.video_columns(cx.global::<crate::CurrentSettings>().0.scale())
+        self.video_columns(cx.global::<crate::CurrentSettings>().0.scale(), cx)
             .1
             .is_some()
     }

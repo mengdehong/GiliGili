@@ -267,7 +267,9 @@ impl DetailView {
         } else {
             self.sidebar_tab = Some(SidebarTab::Danmaku);
         }
-        self.danmaku.refresh_account(&self.api);
+        if self.cached.is_none() {
+            self.danmaku.refresh_account(&self.api);
+        }
         let page = self.danmaku_position().map_or(1, segment_index);
         self.open_danmaku_list(page, cx);
     }
@@ -293,6 +295,17 @@ impl DetailView {
         self.danmaku.list.as_ref().map(|list| {
             self.render_danmaku_list(list, height, ListSurface::Sidebar { focused, frame }, cx)
         })
+    }
+
+    pub(in crate::detail) fn ensure_cached_danmaku_list(&mut self, cx: &mut Context<Self>) {
+        if self.danmaku.list.is_none() {
+            let page = self
+                .danmaku
+                .pages
+                .first_key_value()
+                .map_or(1, |(&page, _)| page);
+            self.open_danmaku_list(page, cx);
+        }
     }
 
     pub(in crate::detail) fn prepare_sidebar_danmaku(&mut self, cx: &mut Context<Self>) {
@@ -426,7 +439,11 @@ impl DetailView {
                 duration.saturating_sub(Duration::from_millis(1)),
             ));
         }
-        None
+        self.danmaku
+            .pages
+            .last_key_value()
+            .map(|(&page, _)| page)
+            .filter(|_| self.cached.is_some())
     }
 
     pub(super) fn open_danmaku_list(&mut self, page: u64, cx: &mut Context<Self>) {
@@ -458,6 +475,7 @@ impl DetailView {
         surface: ListSurface<'_>,
         cx: &Context<Self>,
     ) -> Div {
+        let cached = self.cached.is_some();
         let state = &self.danmaku;
         let data = state.pages.get(&list.page);
         let fetch = data.map(|data| &data.fetch);
@@ -471,6 +489,7 @@ impl DetailView {
                 format!("{} 条弹幕", data.map_or(0, |data| data.rows.len())),
                 false,
             ),
+            _ if cached => ("此页没有缓存弹幕".into(), false),
             _ => (String::new(), false),
         };
         let page = list.page;
@@ -515,6 +534,7 @@ impl DetailView {
                     .iter()
                     .map(|row| {
                         let id = row.id;
+                        let position = row.position;
                         let weak = weak.clone();
                         let menu_view = weak.clone();
                         let menu_video = video.clone();
@@ -622,7 +642,9 @@ impl DetailView {
                             .tab_stop(true)
                             .on_click(move |_, _, cx| {
                                 let _ = weak.update(cx, |view, cx| {
-                                    if let Some(list) = &mut view.danmaku.list {
+                                    if cached {
+                                        view.seek_to(position.as_secs_f64());
+                                    } else if let Some(list) = &mut view.danmaku.list {
                                         list.selected = Some(id);
                                         list.report = None;
                                     }
@@ -708,16 +730,18 @@ impl DetailView {
                             })),
                     )
             })
-            .child(
-                sidebar_tool_button("danmaku-refresh", "refresh", "刷新列表")
-                    .disabled(refresh_disabled || state.write.is_some())
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.danmaku.refresh_account(&view.api);
-                        view.danmaku.notice = None;
-                        view.fetch_danmaku_index(true, cx);
-                        view.fetch_danmaku_segment(page, SegmentRequest::Refresh, cx);
-                    })),
-            );
+            .when(!cached, |actions| {
+                actions.child(
+                    sidebar_tool_button("danmaku-refresh", "refresh", "刷新列表")
+                        .disabled(refresh_disabled || state.write.is_some())
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.danmaku.refresh_account(&view.api);
+                            view.danmaku.notice = None;
+                            view.fetch_danmaku_index(true, cx);
+                            view.fetch_danmaku_segment(page, SegmentRequest::Refresh, cx);
+                        })),
+                )
+            });
         div()
             .flex()
             .flex_col()
@@ -736,11 +760,13 @@ impl DetailView {
                 },
             )
             .children(rows_panel)
-            .children(
-                list.selected
-                    .and_then(|id| rows.iter().find(|row| row.id == id))
-                    .map(|row| self.render_row_actions(row, list.report.as_ref(), cx)),
-            )
+            .when(!cached, |panel| {
+                panel.children(
+                    list.selected
+                        .and_then(|id| rows.iter().find(|row| row.id == id))
+                        .map(|row| self.render_row_actions(row, list.report.as_ref(), cx)),
+                )
+            })
     }
 
     fn render_row_actions(

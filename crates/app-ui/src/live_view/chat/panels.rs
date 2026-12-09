@@ -1,9 +1,24 @@
 use std::num::NonZeroU64;
 
-use app_core::live_interaction::{MedalDisplayOption, RankPeriod, ShieldEdit, ShieldUser};
+use app_core::live_interaction::{
+    FanMedal, MedalDisplayOption, RankPeriod, ShieldEdit, ShieldUser,
+};
 use gpui_kit::{Context, Focusable, Window, component::WindowExt};
 
 use super::{LiveView, Load, MedalList, Pane, Selection};
+
+impl MedalList {
+    fn set_wearing(&mut self, id: Option<NonZeroU64>, candidate: Option<FanMedal>) {
+        if let Some(candidate) = candidate
+            && self.medals.iter().all(|item| item.id != candidate.id)
+        {
+            self.medals.insert(0, candidate);
+        }
+        for item in &mut self.medals {
+            item.wearing = Some(item.id) == id;
+        }
+    }
+}
 
 impl LiveView {
     pub(super) fn toggle_chat_pane(
@@ -25,6 +40,8 @@ impl LiveView {
             window.focus(
                 if open {
                     &self.chat.pane_focus
+                } else if pane == Pane::Medals {
+                    &self.chat.medals_focus
                 } else {
                     &self.focus
                 },
@@ -237,27 +254,10 @@ impl LiveView {
     }
 
     fn load_medals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_medal_list(None, window, cx);
         let Some((client, room)) = self.main_client(true) else {
             return;
         };
-        if self.chat.session.medals.list.needs_load() {
-            let read = client.clone();
-            self.chat.session.medals.list = Load::Loading {
-                _task: Self::chat_request(
-                    window,
-                    cx,
-                    move || read.medals(room, None, 1),
-                    |view, result, _, _| {
-                        view.chat.session.medals.list = result
-                            .map(|page| MedalList {
-                                medals: page.items,
-                                next_page: page.has_more.then_some(2),
-                            })
-                            .into();
-                    },
-                ),
-            };
-        }
         if self.chat.session.medals.display.needs_load() {
             self.chat.session.medals.display = Load::Loading {
                 _task: Self::chat_request(
@@ -271,6 +271,41 @@ impl LiveView {
             };
         }
         cx.notify();
+    }
+
+    pub(super) fn load_medal_list(
+        &mut self,
+        known_worn: Option<FanMedal>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.chat.session.medals.list.needs_load() {
+            return;
+        }
+        let Some((client, room)) = self.main_client(true) else {
+            return;
+        };
+        self.chat.session.medals.list = Load::Loading {
+            _task: Self::chat_request(
+                window,
+                cx,
+                move || client.medals(room, None, 1),
+                move |view, result, _, _| {
+                    view.chat.session.medals.list = result
+                        .map(|page| {
+                            let mut list = MedalList {
+                                medals: page.items,
+                                next_page: page.has_more.then_some(2),
+                            };
+                            if let Some(medal) = known_worn {
+                                list.set_wearing(Some(medal.id), Some(medal));
+                            }
+                            list
+                        })
+                        .into();
+                },
+            ),
+        };
     }
 
     pub(super) fn load_more_medals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -332,7 +367,7 @@ impl LiveView {
             move |view, result, window, cx| {
                 view.chat.session.medals.write.take();
                 match result {
-                    Ok(()) => view.finish_wear(medal, window, cx),
+                    Ok(()) => view.finish_wear(medal, None, window, cx),
                     Err(error) => view.chat.session.feedback = Some(error.to_string()),
                 }
             },
@@ -343,17 +378,16 @@ impl LiveView {
     fn finish_wear(
         &mut self,
         medal: Option<NonZeroU64>,
+        candidate: Option<FanMedal>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let list = &mut self.chat.session.medals.list;
         if let Load::Ready(list) = list {
-            for item in &mut list.medals {
-                item.wearing = Some(item.id) == medal;
-            }
-        } else if matches!(list, Load::Loading { .. }) {
+            list.set_wearing(medal, candidate);
+        } else {
             *list = Load::Idle;
-            self.load_medals(window, cx);
+            self.load_medal_list(candidate, window, cx);
         }
     }
 
@@ -395,7 +429,7 @@ impl LiveView {
                             .into_iter()
                             .find(|item| item.anchor == Some(anchor))
                         {
-                            break Ok((!medal.wearing).then_some(medal.id));
+                            break Ok((!medal.wearing).then_some(medal));
                         }
                         if !list.has_more {
                             break Ok(None);
@@ -412,9 +446,11 @@ impl LiveView {
                         .unwrap_or(false);
                     if allowed {
                         cx.background_executor()
-                            .spawn(async move { client.wear(room, Some(medal)) })
+                            .spawn(async move {
+                                client.wear(room, Some(medal.id))?;
+                                Ok(Some(medal))
+                            })
                             .await
-                            .map(|()| Some(medal))
                     } else {
                         Ok(None)
                     }
@@ -424,7 +460,7 @@ impl LiveView {
             let _ = view.update_in(cx, |view, window, cx| {
                 view.chat.session.medals.write.take();
                 match result {
-                    Ok(Some(id)) => view.finish_wear(Some(id), window, cx),
+                    Ok(Some(medal)) => view.finish_wear(Some(medal.id), Some(medal), window, cx),
                     Ok(None) => {}
                     Err(error) => view.chat.session.feedback = Some(error.to_string()),
                 }

@@ -276,7 +276,7 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> Option<Stateful<gpui_kit::Div>> {
         let video = self.video()?;
-        video.aid()?;
+        self.video_target()?;
         let state = &self.tools.actions;
         let confirmed = self.relation().unwrap_or_default();
         let displayed = Relation {

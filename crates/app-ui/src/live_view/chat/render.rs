@@ -1,3 +1,5 @@
+use std::num::NonZeroU64;
+
 use app_core::{
     links::SpaceLink,
     live_events::{DanmakuSender, LiveDanmaku},
@@ -6,7 +8,7 @@ use app_core::{
     },
 };
 use gpui_kit::{
-    Animation, AnimationExt, Context, Div, FontWeight, ObjectFit, Stateful, Window,
+    Animation, AnimationExt, Context, Div, FontWeight, Hsla, ObjectFit, Stateful, Window,
     assets::IconName,
     component::{
         Icon, Selectable, Sizable,
@@ -21,7 +23,7 @@ use gpui_kit::{
 use crate::{
     OpenSpace,
     preferences::media::ChatMedals,
-    ui::{self, feedback::copy_button, player::input::focus_after_pointer},
+    ui::{self, Palette, feedback::copy_button, player::input::focus_after_pointer},
 };
 
 use super::{LIKE_CONFIRMATION_DURATION, LiveView, Load, Pane, Selection};
@@ -30,11 +32,6 @@ impl LiveView {
     pub(in crate::live_view) fn chat_panel(&self, cx: &Context<Self>) -> Div {
         let palette = self.palette;
         let state = &self.chat.session;
-        let status = state
-            .feedback
-            .as_deref()
-            .or(state.trace_feedback.as_deref())
-            .or(self.message_error());
         let messages = self.messages.chat(self.chat.shields());
         let empty = messages.clone().next().is_none();
         let rank = state.pane == Some(Pane::Rank);
@@ -47,6 +44,9 @@ impl LiveView {
             .overflow_hidden()
             .child(
                 ui::player::sidebar_tabs(palette)
+                    .px_2()
+                    .pt_1()
+                    .bg(rgb(palette.chrome))
                     .child(
                         ui::chip("live-chat-tab", "聊天", !rank, palette).on_click(cx.listener(
                             |view, event, window, cx| {
@@ -83,20 +83,6 @@ impl LiveView {
                                 )
                                 .child(
                                     ui::page::icon_button(
-                                        "live-medals",
-                                        IconName::Medal,
-                                        "粉丝勋章",
-                                    )
-                                    .selected(state.pane == Some(Pane::Medals))
-                                    .aria_expanded(state.pane == Some(Pane::Medals))
-                                    .on_click(cx.listener(
-                                        |view, _, window, cx| {
-                                            view.toggle_chat_pane(Pane::Medals, window, cx)
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    ui::page::icon_button(
                                         "live-chat-clear",
                                         IconName::Trash,
                                         "清屏",
@@ -130,100 +116,153 @@ impl LiveView {
         if rank {
             return root.child(self.chat_pane(Pane::Rank, cx));
         }
-        root.child(ui::scroll_area(
-            &self.chat.scroll,
-            div()
-                .id("live-chat-scroll")
-                .py_1()
-                .children(empty.then(|| self.chat_caption("等待直播间弹幕…").p_2()))
-                .children(messages.map(|(id, message)| self.chat_row(id, message, cx))),
-        ))
-        .children(state.pane.map(|pane| self.chat_pane(pane, cx)))
-        .children(
-            state
-                .selected
-                .as_ref()
-                .map(|selection| self.chat_selection(selection, cx)),
-        )
-        .child(
-            div()
-                .flex_none()
-                .border_t_1()
-                .border_color(rgb(palette.border))
-                .py_2()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .children(state.reply.as_ref().map(|(sender, _)| {
+        root.children(self.super_chat_strip(cx))
+            .child(ui::scroll_area(
+                &self.chat.scroll,
+                div().id("live-chat-scroll").child(
                     div()
+                        .min_h_full()
                         .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            self.chat_caption(format!("回复 @{}", sender_label(sender)))
-                                .flex_1()
-                                .min_w_0()
-                                .line_clamp(1),
-                        )
-                        .child(
-                            ui::page::icon_button("live-reply-cancel", IconName::X, "取消回复")
-                                .on_click(cx.listener(|view, event, window, cx| {
-                                    focus_after_pointer(event, &view.focus, window, cx);
-                                    if view.chat.session.send.is_none() {
-                                        view.chat.session.reply = None;
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&self.chat.composer)
-                                    .small()
-                                    .accessibility_id("live-chat-input")
-                                    .suffix(
-                                        Button::new("live-emotes")
-                                            .small()
-                                            .ghost()
-                                            .icon(
-                                                Icon::empty()
-                                                    .path("iconoir/emoji-satisfied.svg")
-                                                    .size(px(16.)),
-                                            )
-                                            .tooltip("表情")
-                                            .accessibility_label("表情")
-                                            .selected(state.pane == Some(Pane::Emotes))
-                                            .aria_expanded(state.pane == Some(Pane::Emotes))
-                                            .on_click(cx.listener(|view, _, window, cx| {
-                                                view.toggle_chat_pane(Pane::Emotes, window, cx)
-                                            })),
-                                    ),
-                            ),
-                        )
-                        .child(
-                            self.chat_button(
-                                "live-send",
-                                if state.send.is_some() {
-                                    "发送中"
-                                } else if state.send_confirmation.is_some() {
-                                    "已发送"
-                                } else {
-                                    "发送"
-                                },
-                                true,
+                        .flex_col()
+                        .justify_end()
+                        .px_1()
+                        .py_1()
+                        .children(empty.then(|| {
+                            self.chat_caption("等待直播间弹幕…")
+                                .text_xs()
+                                .text_center()
+                                .p_2()
+                        }))
+                        .children(messages.map(|(id, message)| self.chat_row(id, message, cx))),
+                ),
+            ))
+            .children(state.pane.map(|pane| self.chat_pane(pane, cx)))
+            .children(
+                state
+                    .selected
+                    .as_ref()
+                    .map(|selection| self.chat_selection(selection, cx)),
+            )
+            .child(self.chat_composer(cx))
+    }
+
+    fn chat_composer(&self, cx: &Context<Self>) -> Div {
+        let palette = self.palette;
+        let state = &self.chat.session;
+        let status = state
+            .feedback
+            .as_deref()
+            .or(state.trace_feedback.as_deref())
+            .or(self.message_error());
+        let medals_open = state.pane == Some(Pane::Medals);
+        let worn = state
+            .medals
+            .list
+            .ready()
+            .and_then(|list| list.medals.iter().find(|medal| medal.wearing));
+        div()
+            .flex_none()
+            .border_t_1()
+            .border_color(rgb(palette.border))
+            .bg(rgb(palette.chrome))
+            .px_2()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(state.reply.as_ref().map(|(sender, _)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        self.chat_caption(format!("回复 @{}", sender_label(sender)))
+                            .flex_1()
+                            .min_w_0()
+                            .line_clamp(1),
+                    )
+                    .child(
+                        ui::page::icon_button("live-reply-cancel", IconName::X, "取消回复")
+                            .on_click(cx.listener(|view, event, window, cx| {
+                                focus_after_pointer(event, &view.focus, window, cx);
+                                if view.chat.session.send.is_none() {
+                                    view.chat.session.reply = None;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+            }))
+            .child(
+                Input::new(&self.chat.composer)
+                    .small()
+                    .accessibility_id("live-chat-input")
+                    .suffix(
+                        Button::new("live-emotes")
+                            .small()
+                            .ghost()
+                            .icon(
+                                Icon::empty()
+                                    .path("iconoir/emoji-satisfied.svg")
+                                    .size(px(16.)),
                             )
+                            .tooltip("表情")
+                            .accessibility_label("表情")
+                            .selected(state.pane == Some(Pane::Emotes))
+                            .aria_expanded(state.pane == Some(Pane::Emotes))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.toggle_chat_pane(Pane::Emotes, window, cx)
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        ui::chip(
+                            "live-medals",
+                            if worn.is_some() { "" } else { "勋章" },
+                            medals_open,
+                            palette,
+                        )
+                        .rounded(px(6.))
+                        .icon(IconName::Medal)
+                        .tooltip("粉丝勋章")
+                        .accessibility_label(worn.map_or_else(
+                            || "粉丝勋章".into(),
+                            |medal| format!("佩戴中：{} {}", medal.name, medal.level),
+                        ))
+                        .aria_expanded(medals_open)
+                        .track_focus(&self.chat.medals_focus)
+                        .children(worn.map(|medal| {
+                            self.medal_badge(&medal.name, u64::from(medal.level), true)
+                        }))
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.toggle_chat_pane(Pane::Medals, window, cx)
+                        })),
+                    )
+                    .child(
+                        Button::new("live-send")
+                            .small()
+                            .primary()
+                            .rounded(px(6.))
+                            .min_w(px(60.))
+                            .h(px(26.))
+                            .label(if state.send.is_some() {
+                                "发送中"
+                            } else if state.send_confirmation.is_some() {
+                                "已发送"
+                            } else {
+                                "发送"
+                            })
                             .on_click(
                                 cx.listener(|view, _, window, cx| view.send_chat(None, window, cx)),
                             ),
-                        ),
-                )
-                .children(status.map(|status| self.chat_caption(status.to_owned()).line_clamp(2))),
-        )
+                    ),
+            )
+            .children(status.map(|status| self.chat_caption(status.to_owned()).line_clamp(2)))
     }
 
     pub(in crate::live_view) fn room_like_button(&self, cx: &Context<Self>) -> Div {
@@ -255,7 +294,14 @@ impl LiveView {
             .relative()
             .flex_none()
             .child(
-                ui::chip("live-like", like_label, count > 0, palette)
+                super::super::info::action_button("live-like")
+                    .label(like_label)
+                    .selected(count > 0)
+                    .when(count > 0, |button| {
+                        button
+                            .bg(rgb(palette.accent).opacity(0.15))
+                            .text_color(rgb(palette.accent))
+                    })
                     .icon(IconName::Heart)
                     .on_click(cx.listener(|view, event, window, cx| {
                         focus_after_pointer(event, &view.focus, window, cx);
@@ -281,6 +327,7 @@ impl LiveView {
         let palette = self.palette;
         ui::page::interactive_row(("live-chat-row", id), palette)
             .flex()
+            .flex_none()
             .gap_2()
             .items_start()
             .px_2()
@@ -311,19 +358,21 @@ impl LiveView {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(palette.muted))
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .truncate()
+                                    .text_color(sender_color(sender.uid, palette))
                                     .child(sender_label(sender)),
                             )
                             .children(
                                 (Some(sender.uid) == anchor)
-                                    .then(|| self.chat_badge("主播".into(), true)),
+                                    .then(|| ui::badge(palette, "主播", Some(palette.info), false)),
                             )
-                            .children(medal.map(|medal| {
-                                self.chat_badge(
-                                    format!("{} {}", medal.name, medal.level),
-                                    medal.lit,
-                                )
-                            }))
+                            .children(
+                                medal.map(|medal| {
+                                    self.medal_badge(&medal.name, medal.level, medal.lit)
+                                }),
+                            )
                             .children(message.reply_to.as_ref().map(|sender| {
                                 div()
                                     .text_color(rgb(palette.muted))
@@ -587,7 +636,7 @@ impl LiveView {
         panel
             .track_focus(&self.chat.pane_focus)
             .max_h(px(238.))
-            .flex_none()
+            .flex_initial()
             .border_t_1()
             .border_color(rgb(palette.border))
             .px_3()
@@ -802,8 +851,9 @@ impl LiveView {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(self.chat_badge(
-                                format!("{} {}", medal.name, medal.level),
+                            .child(self.medal_badge(
+                                &medal.name,
+                                u64::from(medal.level),
                                 medal.wearing,
                             ))
                             .child(
@@ -922,20 +972,67 @@ impl LiveView {
             .child(label.into())
     }
 
-    fn chat_badge(&self, label: String, lit: bool) -> Div {
+    fn medal_badge(&self, name: &str, level: u64, lit: bool) -> Div {
         let palette = self.palette;
+        let (fill, ink, divider): (Hsla, Hsla, Hsla) = if lit {
+            let accent = Hsla::from(rgb(palette.accent));
+            (
+                rgb(palette.selection).into(),
+                accent,
+                Hsla::from(rgb(palette.border)).blend(accent.opacity(if level >= 20 {
+                    0.35
+                } else {
+                    0.16
+                })),
+            )
+        } else {
+            (
+                rgb(palette.hover).into(),
+                rgb(palette.muted).into(),
+                rgb(palette.border).into(),
+            )
+        };
         div()
-            .px_1()
-            .rounded_sm()
-            .bg(rgb(if lit {
-                palette.selection
-            } else {
-                palette.hover
-            }))
-            .text_color(rgb(if lit { palette.accent } else { palette.muted }))
+            .flex()
+            .flex_none()
+            .items_center()
+            .overflow_hidden()
+            .rounded(px(5.))
+            .border_1()
+            .border_color(divider)
+            .bg(fill)
+            .text_color(ink)
             .text_xs()
-            .child(label)
+            .line_height(px(14.))
+            .child(
+                div()
+                    .max_w(px(88.))
+                    .truncate()
+                    .px_1()
+                    .child(name.to_owned()),
+            )
+            .child(
+                div()
+                    .border_l_1()
+                    .border_color(divider)
+                    .bg(fill.blend(ink.opacity(if lit && level >= 20 { 0.13 } else { 0.06 })))
+                    .px_1()
+                    .font_features(ui::tabular_numbers())
+                    .child(level.to_string()),
+            )
     }
+}
+
+fn sender_color(uid: NonZeroU64, palette: Palette) -> Hsla {
+    let tones = [
+        palette.accent,
+        palette.success.ink,
+        palette.warning.ink,
+        palette.danger.ink,
+        palette.meta,
+    ];
+    let tone = tones[(uid.get() % tones.len() as u64) as usize];
+    Hsla::from(rgb(palette.muted)).blend(Hsla::from(rgb(tone)).opacity(0.64))
 }
 
 fn sender_label(sender: &DanmakuSender) -> String {

@@ -209,6 +209,7 @@ pub(super) struct DanmakuState {
     pages: BTreeMap<u64, PageData>,
     index: Option<Load<Index>>,
     index_request: Option<Task<()>>,
+    cached_count: Option<usize>,
     sent: HashMap<Id, Danmaku>,
     recalled: HashSet<Id>,
     liked: HashSet<(Id, Id)>,
@@ -222,6 +223,10 @@ pub(super) struct DanmakuState {
 }
 
 impl DanmakuState {
+    pub(super) fn cached_count(&self) -> usize {
+        self.cached_count.unwrap_or_default()
+    }
+
     pub(super) fn is_enabled(&self) -> bool {
         self.prefs.enabled
     }
@@ -244,6 +249,7 @@ impl DanmakuState {
             pages: BTreeMap::new(),
             index: None,
             index_request: None,
+            cached_count: None,
             sent: HashMap::new(),
             recalled: HashSet::new(),
             liked: HashSet::new(),
@@ -486,7 +492,9 @@ impl DetailView {
     pub(super) fn start_danmaku(&mut self, position: Duration, cx: &mut Context<Self>) {
         if self.bind_danmaku(cx).is_some() {
             if self.cached.is_some() {
-                self.load_cached_danmaku(cx);
+                if self.danmaku.cached_count.is_none() && self.danmaku.index_request.is_none() {
+                    self.load_cached_danmaku(cx);
+                }
             } else if self.sidebar_tab == Some(super::episodes::SidebarTab::Danmaku)
                 && self.danmaku.list.is_none()
             {
@@ -499,6 +507,9 @@ impl DetailView {
     }
 
     pub(super) fn load_cached_danmaku(&mut self, cx: &mut Context<Self>) {
+        if self.cached_audio() || self.bind_danmaku(cx).is_none() {
+            return;
+        }
         let Some(entry) = self.cached_entry(cx).cloned() else {
             return;
         };
@@ -525,6 +536,8 @@ impl DetailView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
+                view.danmaku.index_request.take();
+                view.danmaku.cached_count = Some(pages.values().map(Vec::len).sum());
                 view.danmaku.pages = pages
                     .into_iter()
                     .map(|(index, rows)| {
@@ -610,6 +623,9 @@ impl DetailView {
         request: SegmentRequest,
         cx: &mut Context<Self>,
     ) {
+        if self.cached.is_some() {
+            return;
+        }
         let Some(video) = self.danmaku.video.clone() else {
             return;
         };
@@ -686,7 +702,10 @@ impl DetailView {
     }
 
     fn fetch_danmaku_index(&mut self, refresh: bool, cx: &mut Context<Self>) {
-        if self.danmaku.index_request.is_some() || (!refresh && self.danmaku.index.is_some()) {
+        if self.cached.is_some()
+            || self.danmaku.index_request.is_some()
+            || (!refresh && self.danmaku.index.is_some())
+        {
             return;
         }
         let Some(video) = self.danmaku.video.clone() else {

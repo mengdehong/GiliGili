@@ -283,7 +283,7 @@ pub enum Route {
     },
     Live {
         view: Entity<crate::live_view::LiveView>,
-        _volume: Rc<Subscription>,
+        _subscriptions: Rc<[Subscription; 2]>,
     },
     Archived(ArchivedRoute),
 }

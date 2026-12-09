@@ -45,13 +45,29 @@ struct VideoActionLayout {
     compact: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActionLeading {
+    Owner,
+    Season,
+    Instructor,
+}
+
 impl VideoActionLayout {
-    const INLINE_WIDTH: f32 = 680.;
+    const OWNER_INLINE_WIDTH: f32 = 680.;
+    const SEASON_INLINE_WIDTH: f32 = 520.;
+    const INSTRUCTOR_INLINE_WIDTH: f32 = 340.;
     const INLINE_EXPANDED_WIDTH: f32 = 820.;
     const STACKED_EXPANDED_WIDTH: f32 = 600.;
 
-    fn new(logical_width: f32, has_byline: bool) -> Self {
-        let inline = has_byline && logical_width >= Self::INLINE_WIDTH;
+    fn new(logical_width: f32, leading: Option<ActionLeading>) -> Self {
+        let inline = leading.is_some_and(|leading| {
+            logical_width
+                >= match leading {
+                    ActionLeading::Owner => Self::OWNER_INLINE_WIDTH,
+                    ActionLeading::Season => Self::SEASON_INLINE_WIDTH,
+                    ActionLeading::Instructor => Self::INSTRUCTOR_INLINE_WIDTH,
+                }
+        });
         let expanded_width = if inline {
             Self::INLINE_EXPANDED_WIDTH
         } else {
@@ -59,7 +75,7 @@ impl VideoActionLayout {
         };
         Self {
             inline,
-            compact: logical_width < expanded_width,
+            compact: leading == Some(ActionLeading::Season) || logical_width < expanded_width,
         }
     }
 }
@@ -246,12 +262,18 @@ impl DetailView {
         let site = ActionSite::Video;
         let action_buttons = self.action_buttons(site, cx);
         let details_open = matches!(self.video_panel_at(site), Some(Panel::Details));
-        let owner = self
-            .season
-            .is_none()
-            .then(|| self.video_byline(video, cx))
-            .flatten();
-        let layout = VideoActionLayout::new(logical_width, owner.is_some());
+        let (leading, kind) = match &self.season {
+            Some(season) => (
+                self.season_byline(cx),
+                if season.is_course() {
+                    ActionLeading::Instructor
+                } else {
+                    ActionLeading::Season
+                },
+            ),
+            None => (self.video_byline(video, cx), ActionLeading::Owner),
+        };
+        let layout = VideoActionLayout::new(logical_width, leading.as_ref().map(|_| kind));
         let details = Button::new("video-info")
             .ghost()
             .h(px(32.))
@@ -302,23 +324,29 @@ impl DetailView {
             .gap_1()
             .when(layout.inline, |row| row.items_center().gap_3())
             .when(!layout.inline, |row| row.flex_col())
-            .children(owner.map(|owner| owner.when(layout.inline, |owner| owner.flex_1())))
+            .children(leading.map(|lead| lead.when(layout.inline, |lead| lead.flex_1())))
             .child(tools);
         Some(self.video_panel_region(buttons, self.video_metadata(video), cx))
     }
 
     pub(super) fn video_feedback(&self) -> Option<Div> {
-        Some(
-            self.video_caption(self.tools.error.as_deref()?)
-                .text_color(rgb(self.palette.danger.ink)),
-        )
+        let notices = [self.season_feedback(), self.tools.error.as_deref()];
+        notices.iter().any(Option::is_some).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(notices.into_iter().flatten().map(|notice| {
+                    self.video_caption(notice)
+                        .text_color(rgb(self.palette.danger.ink))
+                }))
+        })
     }
 
     fn video_metadata(&self, video: &VideoDetail) -> Option<Div> {
-        let text = self
-            .season
-            .is_none()
-            .then(|| {
+        let text = match &self.season {
+            Some(_) => self.season_caption(),
+            None => {
                 let published = video
                     .published_at
                     .and_then(|unix| i64::try_from(unix).ok())
@@ -344,8 +372,8 @@ impl DetailView {
                     stats.and_then(|stats| stats.danmaku),
                     part,
                 )
-            })
-            .flatten();
+            }
+        };
         let warning = video.warning.as_ref().map(|message| {
             let warning = self.palette.warning;
             div()
@@ -372,8 +400,13 @@ impl DetailView {
         })
     }
 
-    fn video_byline(&self, video: &VideoDetail, cx: &Context<Self>) -> Option<Div> {
-        let owner = (!video.owner.is_empty()).then(|| {
+    pub(super) fn video_owner_button(
+        &self,
+        role: &'static str,
+        cx: &Context<Self>,
+    ) -> Option<Button> {
+        let video = self.video()?;
+        (!video.owner.trim().is_empty()).then(|| {
             let mut author = Button::new("up-owner")
                 .ghost()
                 .min_w_0()
@@ -426,7 +459,7 @@ impl DetailView {
                                 .px_1p5()
                                 .text_xs()
                                 .text_color(rgb(self.palette.muted))
-                                .child("UP 主"),
+                                .child(role),
                         ),
                 );
             if video.owner_id.is_some() {
@@ -435,7 +468,11 @@ impl DetailView {
                 }));
             }
             author
-        });
+        })
+    }
+
+    fn video_byline(&self, video: &VideoDetail, cx: &Context<Self>) -> Option<Div> {
+        let owner = self.video_owner_button("UP 主", cx);
         let follow = video
             .owner_id
             .filter(|&owner| self.can_follow_owner(owner))
@@ -907,10 +944,21 @@ mod tests {
             (680., false, false, false),
         ] {
             assert_eq!(
-                VideoActionLayout::new(width, byline),
+                VideoActionLayout::new(width, byline.then_some(ActionLeading::Owner)),
                 VideoActionLayout { inline, compact }
             );
         }
+    }
+
+    #[test]
+    fn season_actions_fit_inline_earlier_without_expanding_reactions() {
+        let season = Some(ActionLeading::Season);
+        assert!(!VideoActionLayout::new(519., season).inline);
+        assert!(VideoActionLayout::new(520., season).inline);
+        assert!(VideoActionLayout::new(900., season).compact);
+        let instructor = Some(ActionLeading::Instructor);
+        assert!(!VideoActionLayout::new(339., instructor).inline);
+        assert!(VideoActionLayout::new(340., instructor).inline);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 mod panels;
 mod render;
+mod super_chat;
 
 use std::{num::NonZeroU64, time::Duration};
 
@@ -31,6 +32,7 @@ pub(super) struct Chat {
     composer: Entity<InputState>,
     keyboard_focus: gpui_kit::FocusHandle,
     pane_focus: gpui_kit::FocusHandle,
+    medals_focus: gpui_kit::FocusHandle,
     selection_focus: gpui_kit::FocusHandle,
     shield_input: Entity<InputState>,
     scroll: ScrollHandle,
@@ -56,6 +58,7 @@ struct RoomSession {
     shield_write: Option<Task<()>>,
     shield_input_error: Option<&'static str>,
     medals: MedalPanel,
+    super_chat: Option<super_chat::Selection>,
     auto_wear_attempted: bool,
     rank: Load<Vec<RankEntry>>,
     period: RankPeriod,
@@ -175,6 +178,7 @@ impl Chat {
             composer,
             keyboard_focus: cx.focus_handle().tab_stop(true),
             pane_focus: cx.focus_handle(),
+            medals_focus: cx.focus_handle().tab_stop(true),
             selection_focus: cx.focus_handle(),
             shield_input,
             scroll: ScrollHandle::new(),
@@ -241,6 +245,7 @@ impl LiveView {
                     .is_some()
                 {
                     view.load_shields(window, cx);
+                    view.load_medal_list(None, window, cx);
                     view.maybe_auto_wear(window, cx);
                 }
                 if let Some(pane) = view.chat.session.pane {

@@ -3,16 +3,20 @@ use std::sync::Arc;
 use std::{num::NonZeroU64, time::Duration};
 
 use app_core::{
+    RequestError,
     accounts::Purpose,
     links::VideoLink,
     messages::{ShareCard, ShareSource},
-    pgc::{FollowStatus, PlaybackEpisode, Season, SeasonEpisode, SeasonKind, SeasonLink},
+    pgc::{
+        FollowStatus, PlaybackEpisode, RelatedSeason, Season, SeasonEpisode, SeasonKind, SeasonLink,
+    },
 };
 use gpui_kit::{
-    Anchor, AnyElement, Context, Div, ScrollHandle, Task, Window,
+    Anchor, AnyElement, Context, Div, FontWeight, ScrollHandle, Task, Window,
     assets::IconName,
     component::{
         Disableable, Icon,
+        button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenuItem},
     },
     div,
@@ -26,7 +30,7 @@ use crate::{
 };
 
 use super::{
-    DetailView, ReadyVideo, VideoIdentity, VideoTools,
+    DetailView, PlaybackTitlePlacement, ReadyVideo, VideoIdentity, VideoTools,
     episodes::{EpisodeListLayout, SidebarRow, playback_positions},
     join_metadata,
 };
@@ -53,6 +57,18 @@ pub(crate) struct SeasonPlayback {
     pub(super) queue: Playlist<usize>,
     pub(super) scroll: ScrollHandle,
     follow: Follow,
+    pub(super) recommendations: SeasonRecommendations,
+}
+
+#[derive(Default)]
+pub(super) enum SeasonRecommendations {
+    #[default]
+    Pending,
+    Loading {
+        _task: Task<()>,
+    },
+    Ready(Vec<RelatedSeason>),
+    Failed(RequestError),
 }
 
 #[derive(Default)]
@@ -87,6 +103,7 @@ impl SeasonPlayback {
                 queue,
                 scroll: ScrollHandle::new(),
                 follow: Follow::default(),
+                recommendations: SeasonRecommendations::default(),
             },
             link,
         ))
@@ -117,9 +134,110 @@ impl SeasonPlayback {
     pub(super) fn is_course(&self) -> bool {
         self.work.kind == SeasonKind::Course
     }
+
+    pub(super) fn episode_list_height(&self, row_limit: Option<usize>) -> f32 {
+        let rows = self.work.sections[self.shown_section].episodes.len();
+        let rows = row_limit.map_or(rows, |limit| rows.min(limit));
+        rows as f32 * SEASON_ROW_HEIGHT + rows.saturating_sub(1) as f32 * SEASON_ROW_GAP
+    }
+}
+
+const SEASON_ROW_HEIGHT: f32 = 52.;
+const SEASON_ROW_GAP: f32 = 4.;
+
+fn season_metadata_text(
+    work: &Season,
+    episode_title: &str,
+    placement: PlaybackTitlePlacement,
+) -> Option<String> {
+    let episode = (placement == PlaybackTitlePlacement::Page
+        && episode_title.trim() != work.title.trim())
+    .then(|| episode_title.trim().to_owned());
+    let views = work
+        .stats
+        .views
+        .map(|count| format!("{} 播放", ui::abbreviated_count(count)));
+    let danmakus = work
+        .stats
+        .danmakus
+        .map(|count| format!("{} 弹幕", ui::abbreviated_count(count)));
+    match work.kind {
+        SeasonKind::Anime => join_metadata([episode, views, danmakus, work.update.clone()]),
+        SeasonKind::Film => join_metadata([
+            episode,
+            views,
+            Some(work.areas.join(" / ")),
+            work.published.clone(),
+            Some(
+                work.styles
+                    .iter()
+                    .map(|style| style.trim())
+                    .filter(|style| !style.is_empty())
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join(" / "),
+            ),
+        ]),
+        SeasonKind::Course => join_metadata([episode, views, work.update.clone()]),
+    }
 }
 
 impl DetailView {
+    pub(super) fn ensure_season_recommendations(&mut self, cx: &mut Context<Self>) {
+        if self.season.as_ref().is_some_and(|season| {
+            !season.is_course() && matches!(season.recommendations, SeasonRecommendations::Pending)
+        }) {
+            self.load_season_recommendations(cx);
+        }
+    }
+
+    pub(super) fn load_season_recommendations(&mut self, cx: &mut Context<Self>) {
+        let Some(season) = self.season.as_mut().filter(|season| !season.is_course()) else {
+            return;
+        };
+        if !matches!(
+            season.recommendations,
+            SeasonRecommendations::Pending | SeasonRecommendations::Failed(_)
+        ) {
+            return;
+        }
+        let id = season.work.id;
+        let api = self.api.clone();
+        season.recommendations = SeasonRecommendations::Loading {
+            _task: cx.spawn(async move |view, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let account = api.playback_account()?;
+                        api.seasons().related_seasons(id, account.cookie.as_ref())
+                    })
+                    .await;
+                let _ = view.update(cx, |view, cx| {
+                    let Some(season) = view.season.as_mut().filter(|season| season.work.id == id)
+                    else {
+                        return;
+                    };
+                    season.recommendations = match result {
+                        Ok(cards) => SeasonRecommendations::Ready(cards),
+                        Err(error) => {
+                            let reason = match error {
+                                RequestError::Retryable(_) => "请求失败",
+                                RequestError::InvalidResponse(_) => "响应格式有误",
+                                RequestError::Unavailable(_)
+                                | RequestError::PlaybackRestricted(_) => "服务不可用",
+                                RequestError::SignIn(_) => "需要登录",
+                            };
+                            eprintln!("读取作品 {id} 的相关推荐失败。{reason}。");
+                            SeasonRecommendations::Failed(error)
+                        }
+                    };
+                    cx.notify();
+                });
+            }),
+        };
+        cx.notify();
+    }
+
     pub(super) fn prepare_season_episode(&mut self, cx: &mut Context<Self>) {
         let season = self.season.as_ref().expect("season playback is selected");
         let detail = season
@@ -310,85 +428,105 @@ impl DetailView {
 
     pub(super) fn season_byline(&self, cx: &Context<Self>) -> Option<Div> {
         let season = self.season.as_ref()?;
-        let work = &season.work;
-        let episode = season.episode();
-        let meta = join_metadata([
-            (episode.title != work.title).then(|| episode.title.clone()),
-            work.rating
-                .as_ref()
-                .map(|rating| format!("评分 {:.1}", rating.score)),
-            work.stats
-                .views
-                .map(|views| format!("{} 播放", ui::abbreviated_count(views))),
-        ]);
+        if season.is_course() {
+            return self
+                .video_owner_button("讲师", cx)
+                .map(|owner| div().flex().min_w_0().items_center().child(owner));
+        }
+        let rating = season.work.rating.as_ref().and_then(|rating| {
+            self.season_reviews_button("season-score", format!("{:.1} 评价", rating.score), cx)
+                .map(|button| {
+                    button
+                        .accessibility_label(format!("评分 {:.1}，查看作品评价", rating.score))
+                        .child(Icon::new(IconName::ChevronRight).size(px(12.)))
+                })
+        });
         Some(
             div()
                 .flex()
-                .flex_col()
+                .flex_wrap()
+                .min_w_0()
+                .items_center()
                 .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_x_2()
-                        .gap_y_1()
-                        .children(self.season_follow(cx))
-                        .children(meta.map(|meta| {
-                            div()
-                                .min_w_0()
-                                .max_w_full()
-                                .text_sm()
-                                .font_features(ui::tabular_numbers())
-                                .text_color(rgb(self.palette.muted))
-                                .child(meta)
-                        })),
-                )
-                .children(season.follow.notice.as_ref().map(|notice| {
-                    div()
-                        .text_sm()
-                        .text_color(rgb(self.palette.danger.ink))
-                        .child(notice.clone())
-                })),
+                .child(self.season_follow(season, cx))
+                .children(rating),
         )
     }
 
-    fn season_follow(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let season = self.season.as_ref().filter(|season| !season.is_course())?;
+    pub(super) fn season_caption(&self) -> Option<String> {
+        let season = self.season.as_ref()?;
+        season_metadata_text(&season.work, &season.episode().title, self.title_placement)
+    }
+
+    pub(super) fn season_feedback(&self) -> Option<&str> {
+        self.season.as_ref()?.follow.notice.as_deref()
+    }
+
+    pub(super) fn course_description(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let season = self.season.as_ref().filter(|season| season.is_course())?;
+        let description = season.work.description.trim();
+        (!description.is_empty()).then(|| {
+            div()
+                .id("course-description")
+                .flex()
+                .flex_col()
+                .gap_2()
+                .border_t_1()
+                .border_color(rgb(self.palette.border))
+                .pt_3()
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("课程简介"),
+                )
+                .child(self.description(description, cx))
+        })
+    }
+
+    fn season_follow(&self, season: &SeasonPlayback, cx: &Context<Self>) -> AnyElement {
         let (follow, followed, cancel) = if season.work.kind == SeasonKind::Anime {
             ("追番", "已追番", "取消追番")
         } else {
             ("追剧", "已追剧", "取消追剧")
         };
-        let button = |label| ui::chip("season-follow", label, false, self.palette).flex_none();
-        Some(match &season.follow.status {
-            None => button(follow)
-                .icon(IconName::Star)
+        let button = |label, following| {
+            ui::chip("season-follow", label, following, self.palette)
+                .flex_none()
+                .rounded(px(12.))
+                .icon(IconName::Heart)
+        };
+        match &season.follow.status {
+            None => button(follow.to_owned(), false)
+                .primary()
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(SeasonEvent::SignIn)))
                 .into_any_element(),
-            Some(Load::Loading) => button("查询中…").disabled(true).into_any_element(),
-            Some(Load::Failed(error)) => button("重试查询")
+            Some(Load::Loading) => button(follow.to_owned(), false)
+                .disabled(true)
+                .accessibility_label("正在查询追更状态")
+                .into_any_element(),
+            Some(Load::Failed(error)) => button("重试查询".into(), false)
                 .tooltip(error.to_string())
                 .on_click(cx.listener(|view, _, _, cx| view.refresh_season_follow(true, cx)))
                 .into_any_element(),
+            Some(Load::Ready(FollowStatus::Unfollowed)) => button(follow.to_owned(), false)
+                .primary()
+                .disabled(season.follow.pending.is_some())
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.set_season_follow(FollowStatus::Watching, cx);
+                }))
+                .into_any_element(),
             Some(Load::Ready(status)) => {
                 let status = *status;
-                let following = status != FollowStatus::Unfollowed;
-                let label = if following {
-                    format!("{followed} · {}", status.label())
-                } else {
-                    follow.to_string()
-                };
+                let label = format!("{followed} · {}", status.label());
                 let view = cx.weak_entity();
-                ui::chip("season-follow", label, following, self.palette)
-                    .flex_none()
-                    .icon(IconName::Star)
+                button(label, true)
                     .child(Icon::new(IconName::ChevronDown).size(px(12.)))
                     .disabled(season.follow.pending.is_some())
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
                         for next in FollowStatus::FOLLOWING
                             .into_iter()
-                            .chain(following.then_some(FollowStatus::Unfollowed))
+                            .chain([FollowStatus::Unfollowed])
                         {
                             let view = view.clone();
                             let label = if next == FollowStatus::Unfollowed {
@@ -410,7 +548,29 @@ impl DetailView {
                     })
                     .into_any_element()
             }
-        })
+        }
+    }
+
+    fn season_reviews_button(
+        &self,
+        id: &'static str,
+        label: impl Into<gpui_kit::SharedString>,
+        cx: &Context<Self>,
+    ) -> Option<Button> {
+        let season = self.season.as_ref().filter(|season| !season.is_course())?;
+        let media = season.work.media_id?;
+        let title = season.work.title.clone();
+        Some(
+            ui::chip(id, label, false, self.palette).on_click(cx.listener(
+                move |view, _, window, cx| {
+                    view.dismiss_video_panel(window, cx);
+                    cx.emit(SeasonEvent::Reviews {
+                        media,
+                        title: title.clone(),
+                    });
+                },
+            )),
+        )
     }
 
     pub(super) fn season_share_card(&self) -> Option<ShareCard> {
@@ -471,18 +631,7 @@ impl DetailView {
                         .gap_x_3()
                         .gap_y_1()
                         .children(metadata.into_iter().flatten().map(caption))
-                        .children(work.media_id.filter(|_| !season.is_course()).map(|media| {
-                            let title = work.title.clone();
-                            ui::chip("season-reviews", "作品评价", false, self.palette).on_click(
-                                cx.listener(move |view, _, window, cx| {
-                                    view.dismiss_video_panel(window, cx);
-                                    cx.emit(SeasonEvent::Reviews {
-                                        media,
-                                        title: title.clone(),
-                                    });
-                                }),
-                            )
-                        })),
+                        .children(self.season_reviews_button("season-reviews", "作品评价", cx)),
                 ),
         )
     }
@@ -515,6 +664,8 @@ impl DetailView {
             div()
                 .id(("season-episode", index))
                 .relative()
+                .h(px(SEASON_ROW_HEIGHT))
+                .flex_none()
                 .flex()
                 .items_center()
                 .gap_2()
@@ -691,7 +842,7 @@ impl DetailView {
                             .id("season-episode-list")
                             .flex()
                             .flex_col()
-                            .gap_1()
+                            .gap(px(SEASON_ROW_GAP))
                             .children(rows),
                         &season.scroll,
                     ),
@@ -706,6 +857,43 @@ mod tests {
     use super::*;
     use app_core::{links::Bvid, pgc::EpisodeSection};
 
+    fn season(selected: Option<(usize, usize)>) -> Season {
+        Season {
+            id: NonZeroU64::MIN,
+            kind: SeasonKind::Anime,
+            media_id: None,
+            title: "Season".into(),
+            subtitle: None,
+            description: String::new(),
+            cover: None,
+            areas: Vec::new(),
+            styles: Vec::new(),
+            rating: None,
+            stats: Default::default(),
+            update: None,
+            published: None,
+            seasons: Vec::new(),
+            sections: vec![EpisodeSection {
+                title: "Episodes".into(),
+                episodes: vec![SeasonEpisode {
+                    id: NonZeroU64::MIN,
+                    title: "Episode".into(),
+                    cover: None,
+                    badge: None,
+                    restriction: None,
+                    preview: None,
+                    aid: None,
+                    bvid: Some(Bvid::from_aid(NonZeroU64::MIN).unwrap()),
+                    cid: None,
+                    duration_ms: 0,
+                }],
+            }],
+            selected,
+            resume: None,
+            owner: None,
+        }
+    }
+
     #[test]
     fn season_playback_requires_an_available_selection() {
         for (selected, available) in [
@@ -714,45 +902,45 @@ mod tests {
             (Some((1, 0)), false),
             (Some((0, 1)), false),
         ] {
-            let work = Season {
-                id: NonZeroU64::MIN,
-                kind: SeasonKind::Anime,
-                media_id: None,
-                title: "Season".into(),
-                subtitle: None,
-                description: String::new(),
-                cover: None,
-                areas: Vec::new(),
-                styles: Vec::new(),
-                rating: None,
-                stats: Default::default(),
-                update: None,
-                published: None,
-                seasons: Vec::new(),
-                sections: vec![EpisodeSection {
-                    title: "Episodes".into(),
-                    episodes: vec![SeasonEpisode {
-                        id: NonZeroU64::MIN,
-                        title: "Episode".into(),
-                        cover: None,
-                        badge: None,
-                        restriction: None,
-                        preview: None,
-                        aid: None,
-                        bvid: Some(Bvid::from_aid(NonZeroU64::MIN).unwrap()),
-                        cid: None,
-                        duration_ms: 0,
-                    }],
-                }],
-                selected,
-                resume: None,
-                owner: None,
-            };
+            let work = season(selected);
             assert_eq!(
                 SeasonPlayback::new(work).is_some(),
                 available,
                 "{selected:?}"
             );
         }
+    }
+
+    #[test]
+    fn season_caption_omits_episode_in_title_bar_and_prioritizes_kind_metadata() {
+        let mut work = season(Some((0, 0)));
+        work.stats.views = Some(270_000_000);
+        work.stats.danmakus = Some(4_200_000);
+        work.update = Some("已完结，全8话".into());
+        work.areas = vec!["日本".into()];
+        work.published = Some("2020".into());
+        work.styles = ["动画", "治愈", "剧情", "奇幻"].map(str::to_owned).to_vec();
+        assert_eq!(
+            season_metadata_text(&work, "第1话", PlaybackTitlePlacement::TitleBar).as_deref(),
+            Some("2.7亿 播放 · 420.0万 弹幕 · 已完结，全8话"),
+        );
+        assert_eq!(
+            season_metadata_text(&work, "第1话", PlaybackTitlePlacement::Page).as_deref(),
+            Some("第1话 · 2.7亿 播放 · 420.0万 弹幕 · 已完结，全8话"),
+        );
+
+        work.kind = SeasonKind::Film;
+        assert_eq!(
+            season_metadata_text(&work, "原版", PlaybackTitlePlacement::TitleBar).as_deref(),
+            Some("2.7亿 播放 · 日本 · 2020 · 动画 / 治愈 / 剧情"),
+        );
+
+        work.kind = SeasonKind::Course;
+        work.stats.views = Some(41_191);
+        work.update = Some("已完结 | 共110课时".into());
+        assert_eq!(
+            season_metadata_text(&work, "第一课", PlaybackTitlePlacement::TitleBar).as_deref(),
+            Some("4.1万 播放 · 已完结 | 共110课时"),
+        );
     }
 }

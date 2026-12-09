@@ -1,18 +1,50 @@
 use super::*;
-use crate::detail::DetailView;
+use crate::{
+    detail::DetailView,
+    live_view::{LiveView, RoomStatus},
+};
 use gpui_kit::{Entity, SharedString, component::tooltip::Tooltip};
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum TheaterView {
+    Detail(Entity<DetailView>),
+    Live(Entity<LiveView>),
+}
+
+impl TheaterView {
+    fn is_theater(&self, window: &Window, cx: &App) -> bool {
+        match self {
+            Self::Detail(view) => view.read(cx).is_theater(window),
+            Self::Live(view) => view.read(cx).is_theater(window),
+        }
+    }
+
+    fn pinned(&self, cx: &App) -> bool {
+        match self {
+            Self::Detail(view) => view.read(cx).player_pinned(),
+            Self::Live(view) => view.read(cx).player_pinned(),
+        }
+    }
+
+    fn toggle_pin(&self, window: &Window, cx: &mut App) {
+        match self {
+            Self::Detail(view) => view.update(cx, |view, cx| view.toggle_player_pin(window, cx)),
+            Self::Live(view) => view.update(cx, |view, cx| view.toggle_player_pin(window, cx)),
+        }
+    }
+}
 
 impl MainView {
     pub(crate) fn set_theater_view(
         &mut self,
-        next: Option<Entity<DetailView>>,
+        next: Option<TheaterView>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(detail) = departing_view(&mut self.theater_view, next)
-            && detail.read(cx).player_pinned()
+        if let Some(view) = departing_view(&mut self.theater_view, next)
+            && view.pinned(cx)
         {
-            detail.update(cx, |detail, cx| detail.toggle_player_pin(window, cx));
+            view.toggle_pin(window, cx);
         }
     }
 }
@@ -26,11 +58,11 @@ fn departing_view<T: PartialEq>(current: &mut Option<T>, next: Option<T>) -> Opt
 }
 
 pub(super) fn pin_button(
-    detail: &Entity<DetailView>,
+    view: &TheaterView,
     palette: Palette,
     cx: &Context<MainView>,
 ) -> ToolbarButton {
-    let pinned = detail.read(cx).player_pinned();
+    let pinned = view.pinned(cx);
     ToolbarButton::icon(
         MainView::icon_button(
             "theater-pin",
@@ -57,14 +89,60 @@ pub(super) fn pin_button(
         .toggled(pinned)
         .disabled(crate::desktop::is_wayland(cx))
         .on_click(cx.listener(|view, _, window, cx| {
-            if let Route::Detail { view, .. } = view.history.current()
-                && view.read(cx).is_theater(window)
+            if let Some(theater) = &view.theater_view
+                && theater.is_theater(window, cx)
             {
-                view.update(cx, |detail, cx| detail.toggle_player_pin(window, cx));
+                theater.toggle_pin(window, cx);
                 cx.notify();
             }
         })),
     )
+}
+
+pub(super) fn live_chat_button(
+    live: &Entity<LiveView>,
+    palette: Palette,
+    window: &Window,
+    cx: &Context<MainView>,
+) -> ToolbarButton {
+    let state = live.read(cx).expanded_chat_state(window);
+    let open = state.unwrap_or(false);
+    let label = if open {
+        "收起直播聊天"
+    } else {
+        "显示直播聊天"
+    };
+    let entity = live.downgrade();
+    ToolbarButton::icon(
+        MainView::icon_button(
+            "theater-live-chat",
+            IconName::MessagesSquare,
+            label,
+            TOOLBAR_BUTTON,
+        )
+        .custom(ui::browse::ghost_colors(
+            if open { palette.accent } else { palette.muted },
+            palette,
+            cx,
+        ))
+        .when(open, |button| button.bg(rgb(palette.accent).opacity(0.14)))
+        .aria_expanded(open)
+        .disabled(state.is_none())
+        .on_click(move |_, window, cx| {
+            let _ = entity.update(cx, |view, cx| view.toggle_expanded_chat(window, cx));
+        }),
+    )
+}
+
+const LIVE_TITLE_MIN_WIDTH: f32 = 96.;
+const STATUS_GAP: f32 = 6.;
+
+pub(super) fn live_title_fits(width: f32, scale: f32) -> bool {
+    width >= LIVE_TITLE_MIN_WIDTH * scale + status_reserve(scale)
+}
+
+fn status_reserve(scale: f32) -> f32 {
+    RoomStatus::badge_width(scale) + STATUS_GAP * scale
 }
 
 pub(super) fn title_span(
@@ -94,7 +172,7 @@ fn single_line(title: &SharedString) -> SharedString {
 }
 
 pub(super) fn title(
-    title: String,
+    title: (String, Option<RoomStatus>),
     (start, width): (f32, f32),
     scale: f32,
     palette: Palette,
@@ -102,8 +180,10 @@ pub(super) fn title(
     font_family: SharedString,
     window: &Window,
 ) -> Div {
+    let (title, status) = title;
     let full: SharedString = title.into();
     let label = single_line(&full);
+    let title_width = px(width - status.map_or(0., |_| status_reserve(scale)));
     let width = px(width);
     let font_size = px(14. * scale);
     let font_weight = FontWeight::MEDIUM;
@@ -122,7 +202,7 @@ pub(super) fn title(
         .is_ok_and(|lines| {
             lines
                 .iter()
-                .any(|line| title_is_truncated(line.size(font_size).width, width))
+                .any(|line| title_is_truncated(line.size(font_size).width, title_width))
         });
     div()
         .absolute()
@@ -133,13 +213,15 @@ pub(super) fn title(
         .flex()
         .items_center()
         .justify_center()
+        .gap(px(STATUS_GAP * scale))
+        .children(status.map(|status| status.badge(palette, scale)))
         .child(
             div()
                 .id("playback-title")
                 .role(gpui_kit::Role::Label)
                 .aria_value(full.clone())
                 .min_w_0()
-                .max_w_full()
+                .max_w(title_width)
                 .truncate()
                 .text_size(font_size)
                 .font_family(font_family)
@@ -197,6 +279,15 @@ mod tests {
         assert_eq!(title_span(false, 100., 50., 150.), None);
         assert_eq!(title_span(true, 30., 35., 45.), None);
         assert!(title_span(true, 100., 50., 150.).is_some());
+    }
+
+    #[test]
+    fn live_title_reserves_room_for_both_status_and_title_at_each_scale() {
+        for scale in [0.8, 1., 1.5] {
+            let minimum = LIVE_TITLE_MIN_WIDTH * scale + status_reserve(scale);
+            assert!(!live_title_fits(minimum - 1., scale));
+            assert!(live_title_fits(minimum, scale));
+        }
     }
 
     #[test]

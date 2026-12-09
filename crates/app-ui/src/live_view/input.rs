@@ -1,4 +1,4 @@
-use gpui_kit::{Context, ScrollEvent, Window, component::WindowExt};
+use gpui_kit::{App, Context, ScrollEvent, Window, component::WindowExt};
 
 use crate::{
     detail::screenshot::save_png,
@@ -37,58 +37,19 @@ impl LiveView {
         };
         self.close_control_panel();
         self.controls_locked = false;
-        self.controls_visible = false;
-        self.controls_hovered = false;
-        self.controls_timer.take();
+        self.overlay.reset();
         self.hint.clear();
+        self.expanded_chat.clear();
+        self.details_open = false;
         FullscreenMode::toggle(&mut self.fullscreen, mode, window);
         if self.fullscreen.is_some() {
             self.fullscreen_focus = origin;
-            self.long_controls = cx
-                .global::<crate::LocalHistory>()
-                .store()
-                .ok()
-                .and_then(|store| store.player_options().ok())
-                .is_some_and(|options| options.long_controls);
             window.focus(&self.focus, cx);
         } else {
             window.focus(origin.as_ref().unwrap_or(&self.focus), cx);
         }
-        self.sync_pip_menu(window, cx);
+        self.sync_menu_controls(window, cx);
         cx.notify();
-    }
-
-    pub(super) fn keep_controls(&self, window: &Window, cx: &gpui_kit::App) -> bool {
-        self.controls_hovered
-            || self.control_menu.active().is_some()
-            || self.active().is_none_or(|active| active.paused)
-            || window.focused(cx).is_some_and(|focus| focus != self.focus)
-    }
-
-    pub(super) fn show_controls(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.controls_locked || (!self.is_player_fullscreen(window) && self.fullscreen.is_none())
-        {
-            return;
-        }
-        if !self.controls_visible {
-            self.controls_visible = true;
-            cx.notify();
-        }
-        self.controls_timer.take();
-        if self.keep_controls(window, cx) || !window.visibility().is_visible() {
-            return;
-        }
-        let delay = crate::ui::player::control_delay(self.long_controls);
-        self.controls_timer = Some(cx.spawn_in(window, async move |view, cx| {
-            cx.background_executor().timer(delay).await;
-            let _ = view.update_in(cx, |view, window, cx| {
-                view.controls_timer.take();
-                if view.is_player_fullscreen(window) && !view.keep_controls(window, cx) {
-                    view.controls_visible = false;
-                    cx.notify();
-                }
-            });
-        }));
     }
 
     pub(crate) fn player_hint(
@@ -103,9 +64,8 @@ impl LiveView {
     }
 
     pub(crate) fn hide_overlay(&mut self, cx: &mut Context<Self>) {
-        self.controls_timer.take();
+        self.overlay.reset();
         self.hint.clear();
-        self.controls_visible = false;
         cx.notify();
     }
 
@@ -113,11 +73,13 @@ impl LiveView {
         self.controls_locked = !self.controls_locked;
         if self.controls_locked {
             self.close_control_panel();
-            self.controls_timer.take();
+            self.expanded_chat.clear();
+            self.overlay.reset();
         } else {
             self.show_controls(window, cx);
         }
         window.focus(&self.focus, cx);
+        self.sync_menu_controls(window, cx);
         cx.notify();
     }
 
@@ -128,22 +90,33 @@ impl LiveView {
         if self.dismiss_chat_pane(window, cx) {
             return true;
         }
+        if self.dismiss_chat_message(window, cx) || self.close_expanded_chat(window, cx) {
+            return true;
+        }
         if self.chat_composer_focused(window, cx) {
             self.return_from_chat(window, cx);
             return true;
         }
-        if self.dismiss_chat_message(window, cx) {
-            return true;
-        }
-        if self.fullscreen_chat {
-            self.return_from_chat(window, cx);
+        if self.close_room_details(window, cx) {
             return true;
         }
         if self.is_player_fullscreen(window) {
             self.toggle_fullscreen(window, cx);
             return true;
         }
+        if self.is_theater(window) {
+            self.toggle_theater(window, cx);
+            return true;
+        }
         false
+    }
+
+    pub(super) fn shortcut_region(&self, shortcut: Shortcut, window: &Window, cx: &App) -> bool {
+        self.focus.is_focused(window)
+            || self.controls_focus.contains_focused(window, cx)
+            || matches!(shortcut, Shortcut::Theater | Shortcut::PlayerSidebar)
+                && self.expanded(window)
+                && self.chat_region().contains_focused(window, cx)
     }
 
     pub(super) fn playback_key(
@@ -152,9 +125,7 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let fullscreen = self.is_player_fullscreen(window);
-        if fullscreen
-            && self.controls_locked
+        if self.controls_locked
             && !matches!(
                 shortcut,
                 Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot
@@ -171,15 +142,19 @@ impl LiveView {
             Shortcut::VolumeDown => self.on_volume_action(VolumeAction::Step(-STEP), window, cx),
             Shortcut::Danmaku => self.toggle_danmaku(cx),
             Shortcut::Mute => self.on_volume_action(VolumeAction::ToggleMute, window, cx),
-            Shortcut::Pip if !fullscreen && !self.audio_only => {
-                self.player_window.enter(window, cx)
+            Shortcut::Pip if self.can_open_pip(window) => self.player_window.enter(window, cx),
+            Shortcut::Theater if self.theater_shortcut_available(window) => {
+                self.toggle_theater(window, cx)
             }
-            Shortcut::Lock if fullscreen => self.toggle_control_lock(window, cx),
+            Shortcut::PlayerSidebar if self.expanded_chat_available(window) => {
+                self.toggle_expanded_chat(window, cx);
+            }
+            Shortcut::Lock if !self.audio_only => self.toggle_control_lock(window, cx),
             Shortcut::Screenshot if !self.audio_only => self.take_screenshot(window, cx),
             Shortcut::ComposeDanmaku => self.open_keyboard_chat(window, cx),
             _ => return false,
         }
-        if fullscreen && self.is_player_fullscreen(window) {
+        if self.expanded(window) {
             let message = match shortcut {
                 Shortcut::VolumeUp | Shortcut::VolumeDown | Shortcut::Mute => {
                     Some(format!("音量 {}%", self.player_volume().level))
@@ -190,24 +165,23 @@ impl LiveView {
             if let Some(message) = message {
                 self.player_hint(message, window, cx);
             }
-            if shortcut == Shortcut::PlayPause {
-                self.show_controls(window, cx);
-            }
+        }
+        if shortcut == Shortcut::PlayPause {
+            self.show_controls(window, cx);
         }
         true
     }
 
     fn open_keyboard_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_control_panel();
-        if self.is_player_fullscreen(window) {
-            self.fullscreen_chat = true;
+        if self.expanded(window) {
+            self.open_expanded_chat(window, cx);
         }
         self.focus_chat_composer(window, cx);
         cx.notify();
     }
 
     pub(super) fn return_from_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.fullscreen_chat = false;
         window.focus(&self.focus, cx);
         self.show_controls(window, cx);
         cx.notify();
@@ -219,16 +193,28 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.player_window.in_pip()
-            || self.is_player_fullscreen(window)
-            || crate::ui::player::input::editing_input(window)
-        {
+        if self.player_window.in_pip() || crate::ui::player::input::editing_input(window) {
+            return;
+        }
+        if self.expanded(window) {
+            if self.controls_locked {
+                return;
+            }
+            if self.chat_region().contains_focused(window, cx) {
+                self.return_from_chat(window, cx);
+            } else {
+                self.open_expanded_chat(window, cx);
+            }
             return;
         }
         let regions = [&self.focus, &self.interaction_focus, self.chat_region()];
-        let current = regions
-            .iter()
-            .position(|focus| focus.contains_focused(window, cx));
+        let current = if self.controls_focus.contains_focused(window, cx) {
+            Some(0)
+        } else {
+            regions
+                .iter()
+                .position(|focus| focus.contains_focused(window, cx))
+        };
         let next = match (current, backwards) {
             (Some(index), true) => (index + regions.len() - 1) % regions.len(),
             (Some(index), false) => (index + 1) % regions.len(),
@@ -245,15 +231,13 @@ impl LiveView {
         window: &Window,
         cx: &gpui_kit::App,
     ) -> bool {
-        let fullscreen = self.is_player_fullscreen(window);
         if crate::ui::player::input::editing_input(window)
-            || (shortcut != Shortcut::PlayPause && !self.focus.is_focused(window))
+            || (shortcut != Shortcut::PlayPause && !self.shortcut_region(shortcut, window, cx))
             || self.player_window.in_pip()
         {
             return false;
         }
-        if fullscreen
-            && self.controls_locked
+        if self.controls_locked
             && !matches!(
                 shortcut,
                 Shortcut::Lock | Shortcut::Fullscreen | Shortcut::Screenshot
@@ -270,8 +254,10 @@ impl LiveView {
             | Shortcut::Danmaku
             | Shortcut::ComposeDanmaku => true,
             Shortcut::Screenshot => !self.audio_only && self.frame.read(cx).current.is_some(),
-            Shortcut::Pip => !fullscreen && !self.audio_only && self.active().is_some(),
-            Shortcut::Lock => fullscreen,
+            Shortcut::Pip => self.can_open_pip(window) && self.active().is_some(),
+            Shortcut::Theater => self.theater_shortcut_available(window),
+            Shortcut::PlayerSidebar => self.expanded_chat_available(window),
+            Shortcut::Lock => !self.audio_only,
             _ => false,
         }
     }
@@ -283,7 +269,7 @@ impl LiveView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if (self.is_player_fullscreen(window) && self.controls_locked) || self.active().is_none() {
+        if self.controls_locked || self.active().is_none() {
             return false;
         }
         if let Some(ScrollAction::Volume(delta)) =

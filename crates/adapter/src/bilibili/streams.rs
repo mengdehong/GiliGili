@@ -808,6 +808,12 @@ mod tests {
         );
         let fixed = stream(Some(LiveQuality::UltraHd.code()));
         assert_eq!(fixed.quality, LiveQuality::Hd.code());
+        let fluent = stream(Some(LiveQuality::Fluent.code()));
+        assert_eq!(fluent.quality, LiveQuality::Hd.code());
+        assert_eq!(
+            fluent.into_media(None).candidates[0].url,
+            "https://cdn.example/hd.flv?sign=hd"
+        );
     }
 
     #[test]

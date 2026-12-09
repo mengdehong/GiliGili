@@ -31,18 +31,20 @@ use gpui_kit::{
 
 mod theater;
 
+pub(crate) use theater::TheaterView;
+
 use super::{Destination, HomeTab, Page, PrimaryNavigationPosition, Route, SidebarSlot};
 use crate::{
     Back, Forward, MainView, NavigatePrimary, Search,
     account_view::{self, AccountChanges, AccountView},
     application,
-    detail::PlaybackTitlePlacement,
     incognito::Incognito,
     messages_view,
     preferences::NavigationLayout,
     settings_view::{OpenSettings, Section},
     ui::{
         self, Palette,
+        player::PlaybackTitlePlacement,
         split::{HandleEdge, rail_handle, resize_rail},
     },
 };
@@ -897,8 +899,13 @@ impl MainView {
             ),
         ];
 
-        let actions = if let Some(detail) = &self.theater_view {
-            vec![incognito_button, theater::pin_button(detail, palette, cx)]
+        let actions = if let Some(view) = &self.theater_view {
+            let mut actions = vec![incognito_button];
+            if let TheaterView::Live(live) = view {
+                actions.push(theater::live_chat_button(live, palette, window, cx));
+            }
+            actions.push(theater::pin_button(view, palette, cx));
+            actions
         } else {
             let mut actions = Vec::new();
             if let Route::Dynamics { view, .. } = route
@@ -908,7 +915,6 @@ impl MainView {
             }
             actions.extend([search_button, refresh_button, incognito_button]);
             actions
-
         };
 
         let viewport = f32::from(window.viewport_size().width);
@@ -971,23 +977,26 @@ impl MainView {
                     ),
             )
         });
-        let center_title = if let Route::Detail { view, .. } = route
-            && let Some(span) =
-                theater::title_span(titlebar, window_center, center_left, center_right)
-        {
-            let font_family = cx.global::<crate::InterfaceFonts>().resolve(&self.settings);
-            Some(theater::title(
-                view.read(cx).playback_title(),
-                span,
-                scale,
-                palette,
-                titlebar_controls,
-                font_family.to_owned().into(),
-                window,
-            ))
-        } else {
-            None
-        };
+        let center_title = theater::title_span(titlebar, window_center, center_left, center_right)
+            .and_then(|span| {
+                let title = match route {
+                    Route::Detail { view, .. } => (view.read(cx).playback_title(), None),
+                    Route::Live { view, .. } if theater::live_title_fits(span.1, scale) => {
+                        view.read(cx).playback_title()
+                    }
+                    _ => return None,
+                };
+                let font_family = cx.global::<crate::InterfaceFonts>().resolve(&self.settings);
+                Some(theater::title(
+                    title,
+                    span,
+                    scale,
+                    palette,
+                    titlebar_controls,
+                    font_family.to_owned().into(),
+                    window,
+                ))
+            });
         let title_placement = if center_title.is_some() {
             PlaybackTitlePlacement::TitleBar
         } else {

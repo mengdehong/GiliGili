@@ -46,6 +46,7 @@ use super::{DetailView, MediaCommand, OpenRelated, Playback, RelatedAction, Seas
 const MIN_SIDEBAR_LIST_HEIGHT: f32 = 96.;
 const EPISODE_ROW_GAP: f32 = 2.;
 const EPISODE_LIST_END_INSET: f32 = 4.;
+const SEASON_VISIBLE_ROWS: usize = 5;
 
 #[derive(Clone, Copy, PartialEq)]
 struct SidebarListHeight(Option<f32>);
@@ -1387,8 +1388,11 @@ impl DetailView {
         }
         let selected = tabs.selected;
         let maximum = (self.content_height * 0.72).max(MIN_SIDEBAR_LIST_HEIGHT);
+        let season_with_recommendations = self.season.as_ref().filter(|season| !season.is_course());
         let default_height = match selected {
-            Some(SidebarTab::Season) => maximum,
+            Some(SidebarTab::Season) => season_with_recommendations.map_or(maximum, |season| {
+                season.episode_list_height(Some(SEASON_VISIBLE_ROWS))
+            }),
             Some(SidebarTab::Danmaku) => 5. * SIDEBAR_ROW_HEIGHT,
             _ => episode_list_height(4),
         }
@@ -1400,15 +1404,22 @@ impl DetailView {
                 .map_or(default_height, |list| {
                     episode_list_height(list.entries().len()).min(maximum)
                 }),
+            Some(SidebarTab::Season) => season_with_recommendations.map_or(maximum, |season| {
+                season
+                    .episode_list_height(None)
+                    .clamp(MIN_SIDEBAR_LIST_HEIGHT, maximum)
+            }),
             _ => maximum,
         };
         let resizable = in_column
-            && matches!(
-                selected,
-                Some(SidebarTab::Episodes(_) | SidebarTab::Season | SidebarTab::Danmaku)
-            )
-            && (!matches!(selected, Some(SidebarTab::Episodes(_)))
-                || list_maximum > default_height);
+            && match selected {
+                Some(SidebarTab::Episodes(_)) => list_maximum > default_height,
+                Some(SidebarTab::Season) => {
+                    season_with_recommendations.is_none() || list_maximum > default_height
+                }
+                Some(SidebarTab::Danmaku) => true,
+                _ => false,
+            };
         let height = cx
             .try_global::<SidebarListHeight>()
             .and_then(|height| height.0)
@@ -1486,7 +1497,7 @@ impl DetailView {
                     .into_any_element()
                 }),
                 Some(SidebarTab::Season) => self.season_episodes(
-                    if in_column {
+                    if in_column || season_with_recommendations.is_some() {
                         bounded(SidebarTab::Season)
                     } else {
                         EpisodeListLayout::Inline

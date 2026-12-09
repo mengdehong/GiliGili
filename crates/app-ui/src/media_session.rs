@@ -64,6 +64,8 @@ pub(crate) struct MenuControls {
     #[cfg(target_os = "macos")]
     pub pinned: bool,
     #[cfg(target_os = "macos")]
+    pub theater: Option<bool>,
+    #[cfg(target_os = "macos")]
     pub repeat: Option<bool>,
     #[cfg(target_os = "macos")]
     pub copy_time_link: bool,
@@ -74,7 +76,6 @@ pub(crate) struct MenuControls {
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct VideoMenuControls {
-    pub theater: Option<bool>,
     pub screenshot: bool,
     pub stats: bool,
 }
@@ -106,7 +107,7 @@ impl MenuControls {
             #[cfg(target_os = "macos")]
             MenuAction::Pin => Toggle(self.pinned),
             #[cfg(target_os = "macos")]
-            MenuAction::Theater => toggle(self.video.and_then(|video| video.theater)),
+            MenuAction::Theater => toggle(self.theater),
             #[cfg(target_os = "macos")]
             MenuAction::Repeat => toggle(self.repeat),
             #[cfg(target_os = "macos")]
@@ -748,6 +749,23 @@ impl Drop for Track {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn live_theater_is_available_without_enabling_vod_commands() {
+        let controls = MenuControls {
+            theater: Some(true),
+            ..Default::default()
+        };
+        assert!(matches!(
+            controls.item(MenuAction::Theater),
+            MenuItemState::Toggle(true)
+        ));
+        assert!(matches!(
+            controls.item(MenuAction::Rotate),
+            MenuItemState::Unavailable
+        ));
+    }
 
     fn track(id: u64, controllable: Option<bool>) -> Active {
         let metadata = Metadata {

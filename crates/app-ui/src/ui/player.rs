@@ -1,5 +1,7 @@
+mod fullscreen;
 pub(crate) mod input;
 pub(crate) mod menu;
+pub(crate) mod overlay;
 pub(crate) mod pip;
 pub(crate) mod statistics;
 pub(crate) mod volume;
@@ -29,11 +31,18 @@ use crate::navigation::chrome::INSET;
 
 use super::{Palette, theme::player as color};
 
+pub(crate) use fullscreen::{FULLSCREEN_HEADER_HEIGHT, FullscreenHeader};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlaybackTitlePlacement {
+    TitleBar,
+    Page,
+}
+
 pub(crate) const ASPECT_RATIO: f32 = 16. / 9.;
 pub(crate) const AUDIO_HEIGHT: f32 = 154.;
 pub(crate) const CONTROL_SIZE: f32 = 32.;
 pub(crate) const VOD_STRIP: f32 = vod::TIMELINE_HEIGHT + vod::CONTROL_SIZE + 6.;
-pub(crate) const LIVE_STRIP: f32 = 48.;
 pub(crate) const EXIT_FULLSCREEN_TOOLTIP: &str = "退出全屏  [Esc]";
 const FRAME_RADIUS: f32 = 6.;
 
@@ -412,19 +421,6 @@ pub(crate) fn presence(
     Presence::new(id.into(), visible)
         .transition(Transition::new(duration))
         .sample(window, cx)
-}
-
-pub(crate) fn fullscreen_presence(
-    id: &'static str,
-    visible: bool,
-    keyboard: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> PresenceSample {
-    if window.is_fullscreen_transitioning() {
-        return Presence::new(id, false).sample(window, cx);
-    }
-    presence(id, visible, keyboard, window, cx)
 }
 
 pub(crate) fn danmaku_hint(enabled: bool) -> &'static str {

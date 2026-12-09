@@ -22,10 +22,10 @@ use gpui_kit::{
 use crate::{
     detail::danmaku::overlay::{Cue, Overlay, Style, Timeline},
     preferences::media::{LiveDisplay, MediaChange, SuperChatDisplay},
-    ui::{self, export},
+    ui::export,
 };
 
-use super::LiveView;
+use super::{LiveView, PlaybackSurface};
 
 const CHAT_ROWS: usize = 300;
 const RETAINED_CHAT_ROWS: usize = 40;
@@ -48,7 +48,7 @@ pub(super) struct Messages {
     super_chats: Vec<SuperChat>,
     error: Option<String>,
     listener: Option<Task<()>>,
-    expiry: Option<Task<()>>,
+    super_chat_tick: Option<Task<()>>,
     export: Option<Task<()>>,
 }
 
@@ -65,7 +65,7 @@ impl Default for Messages {
             super_chats: Vec::new(),
             error: None,
             listener: None,
-            expiry: None,
+            super_chat_tick: None,
             export: None,
         }
     }
@@ -144,6 +144,11 @@ impl LiveView {
                     );
                 }
                 Ok(LiveEvent::SuperChat(chat)) => {
+                    if !following {
+                        self.chat.follow_tail();
+                        following = true;
+                    }
+                    self.messages.error = None;
                     self.messages.upsert_super_chat(chat);
                     super_chats_changed = true;
                 }
@@ -151,25 +156,31 @@ impl LiveView {
             }
         }
         if super_chats_changed {
-            self.schedule_chat_expiry(cx);
+            self.schedule_super_chat_tick(cx);
         }
         cx.notify();
     }
 
-    fn schedule_chat_expiry(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn schedule_super_chat_tick(&mut self, cx: &mut Context<Self>) {
+        if self.surface != PlaybackSurface::Page
+            || self.prefs.live_display.super_chat == SuperChatDisplay::Hidden
+        {
+            self.messages.super_chat_tick = None;
+            return;
+        }
         let now = SystemTime::now();
-        self.messages.expiry = self
+        self.messages.super_chat_tick = self
             .messages
             .super_chats
             .iter()
-            .filter_map(|chat| chat.expires_at.duration_since(now).ok())
-            .filter(|delay| !delay.is_zero())
+            .filter_map(|chat| SuperChatTime::remaining(chat, now))
+            .map(SuperChatTime::next_tick)
             .min()
             .map(|delay| {
                 cx.spawn(async move |view, cx| {
                     cx.background_executor().timer(delay).await;
                     let _ = view.update(cx, |view, cx| {
-                        view.schedule_chat_expiry(cx);
+                        view.schedule_super_chat_tick(cx);
                         cx.notify();
                     });
                 })
@@ -187,6 +198,7 @@ impl LiveView {
     ) {
         self.chat.follow_tail();
         let prefs = &mut self.prefs.live_display;
+        let super_chat = prefs.super_chat;
         edit(prefs);
         if !prefs.danmaku {
             self.messages.cues = Arc::default();
@@ -194,7 +206,11 @@ impl LiveView {
                 row.position = None;
             }
         }
+        let refresh_super_chat = prefs.super_chat != super_chat;
         cx.emit(MediaChange::LiveDisplay(*prefs));
+        if refresh_super_chat {
+            self.schedule_super_chat_tick(cx);
+        }
         cx.notify();
     }
 
@@ -221,58 +237,30 @@ impl LiveView {
         })
     }
 
-    pub(super) fn super_chat_list(&self, cx: &Context<Self>) -> Option<Div> {
-        let chats = self.visible_chats().rev().collect::<Vec<_>>();
-        (!chats.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("SuperChat"))
-                .children(chats.into_iter().map(|chat| {
-                    let save = chat.clone();
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .items_center()
-                        .child(self.super_chat_card(chat).flex_1())
-                        .child(
-                            ui::button(
-                                ("save-superchat", chat.id.get() as usize),
-                                "保存图片",
-                                false,
-                            )
-                            .on_click(cx.listener(
-                                move |view, _, window, cx| {
-                                    view.export_chat(save.clone(), window, cx)
-                                },
-                            )),
-                        )
-                }))
-        })
-    }
-
     pub(super) fn fullscreen_super_chat(&self, width: f32) -> Option<Div> {
         if !self.prefs.live_display.super_chat_fullscreen {
             return None;
         }
         let prefs = self.prefs.live_display;
-        self.visible_chats().next_back().map(|chat| {
-            div()
-                .absolute()
-                .right_3()
-                .top_3()
-                .w(px(
-                    f32::from(prefs.super_chat_width).min((width - 24.).max(1.))
-                ))
-                .opacity(f32::from(prefs.super_chat_opacity) / 100.)
-                .child(self.super_chat_card(chat))
-        })
+        self.visible_chats(SystemTime::now())
+            .next_back()
+            .map(|chat| {
+                div()
+                    .absolute()
+                    .right_3()
+                    .top(px(crate::ui::player::FULLSCREEN_HEADER_HEIGHT + 8.))
+                    .w(px(
+                        f32::from(prefs.super_chat_width).min((width - 24.).max(1.))
+                    ))
+                    .opacity(f32::from(prefs.super_chat_opacity) / 100.)
+                    .child(self.super_chat_card(chat))
+            })
     }
 
-    fn visible_chats(&self) -> impl DoubleEndedIterator<Item = &SuperChat> {
-        let now = SystemTime::now();
+    pub(super) fn visible_chats(
+        &self,
+        now: SystemTime,
+    ) -> impl DoubleEndedIterator<Item = &SuperChat> {
         self.messages.super_chats.iter().filter(move |chat| {
             match self.prefs.live_display.super_chat {
                 SuperChatDisplay::Keep => true,
@@ -308,7 +296,7 @@ impl LiveView {
         self.messages.error.as_deref()
     }
 
-    fn export_chat(&mut self, chat: SuperChat, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn export_chat(&mut self, chat: SuperChat, window: &Window, cx: &mut Context<Self>) {
         if self.messages.export.is_some() {
             return;
         }
@@ -366,6 +354,40 @@ impl LiveView {
                 cx.notify();
             });
         }));
+    }
+}
+
+pub(super) struct SuperChatTime(Duration);
+
+impl SuperChatTime {
+    pub(super) fn remaining(chat: &SuperChat, now: SystemTime) -> Option<Self> {
+        let delay = chat.expires_at.duration_since(now).ok()?;
+        (!delay.is_zero()).then_some(Self(delay))
+    }
+
+    fn seconds(&self) -> u64 {
+        self.0
+            .as_secs()
+            .saturating_add(u64::from(self.0.subsec_nanos() > 0))
+    }
+
+    pub(super) fn label(&self) -> String {
+        let seconds = self.seconds();
+        if seconds > 60 {
+            format!("{} 分", seconds.div_ceil(60))
+        } else {
+            format!("{seconds} 秒")
+        }
+    }
+
+    fn next_tick(self) -> Duration {
+        let until = self.seconds() - 1;
+        let boundary = if until >= 60 {
+            (until / 60) * 60
+        } else {
+            until
+        };
+        (self.0 - Duration::from_secs(boundary)).max(Duration::from_millis(1))
     }
 }
 
@@ -585,6 +607,26 @@ mod tests {
                 kind: 1,
             }),
         }
+    }
+
+    #[test]
+    fn super_chat_countdown_switches_to_seconds_and_stops_at_expiry() {
+        let start = SystemTime::UNIX_EPOCH;
+        let chat = SuperChat {
+            id: NonZeroU64::MIN,
+            author: "观众".into(),
+            message: "加油".into(),
+            price: 30,
+            expires_at: start + Duration::from_millis(61_250),
+        };
+        let minutes = SuperChatTime::remaining(&chat, start).unwrap();
+        assert_eq!(minutes.label(), "2 分");
+        assert_eq!(minutes.next_tick(), Duration::from_millis(1250));
+
+        let seconds = SuperChatTime::remaining(&chat, start + Duration::from_millis(1250)).unwrap();
+        assert_eq!(seconds.label(), "60 秒");
+        assert_eq!(seconds.next_tick(), Duration::from_secs(1));
+        assert!(SuperChatTime::remaining(&chat, chat.expires_at).is_none());
     }
 
     #[test]

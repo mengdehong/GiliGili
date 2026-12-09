@@ -139,7 +139,10 @@ impl DetailView {
                 SidebarTab::Related,
                 self.source.video_link().is_some()
                     && self.cached.is_none()
-                    && self.season.is_none(),
+                    && self
+                        .season
+                        .as_ref()
+                        .is_none_or(|season| !season.is_course()),
             ),
             (
                 SidebarTab::Episodes,
@@ -356,10 +359,7 @@ impl DetailView {
             );
         let body = match selected {
             SidebarTab::Comments => comments.map(IntoElement::into_any_element),
-            SidebarTab::Related => Some(
-                self.player_sidebar_related_videos(window, cx)
-                    .into_any_element(),
-            ),
+            SidebarTab::Related => Some(self.player_sidebar_related(window, cx).into_any_element()),
             SidebarTab::Episodes => {
                 episode_tab.and_then(|(tab, _)| self.player_sidebar_episode_list(tab, cx))
             }

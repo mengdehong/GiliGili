@@ -1,9 +1,12 @@
 mod anchor;
 mod chat;
+mod info;
 mod input;
 mod messages;
 #[cfg(target_os = "linux")]
 mod notification;
+mod presentation;
+mod related;
 mod render;
 mod snapshot;
 
@@ -34,6 +37,7 @@ use crate::{
         Palette,
         cdn::CdnProbe,
         player::{
+            PlaybackTitlePlacement,
             input::{FullscreenMode, PressedKeys},
             menu::{ControlMenu, MenuPanel},
             pip::PlayerWindow,
@@ -44,6 +48,9 @@ use crate::{
 use media_core::playback::{Command, Phase, Player, Status, Update};
 
 use self::{anchor::Anchor, chat::Chat, messages::Messages};
+pub(crate) use presentation::RoomStatus;
+use presentation::{ControlsOverlay, ExpandedChat};
+use related::RelatedRooms;
 pub(crate) use snapshot::LiveSnapshot;
 
 const RECONNECT_LIMIT: u8 = 2;
@@ -66,7 +73,7 @@ enum State {
     Active(Active),
     Offline,
     Failed(RequestError),
-    Dismissed,
+    Dismissed(RoomStatus),
 }
 
 struct Active {
@@ -160,16 +167,19 @@ pub struct LiveView {
     state: State,
     focus: FocusHandle,
     interaction_focus: FocusHandle,
-    fullscreen_chat: bool,
+    expanded_chat: ExpandedChat,
+    theater: bool,
+    title_placement: PlaybackTitlePlacement,
+    details_open: bool,
+    details_focus: FocusHandle,
     scroll: ScrollHandle,
     frame: Entity<VideoFrame>,
     player_window: PlayerWindow<Self>,
     fullscreen: Option<FullscreenMode>,
     pressed_keys: PressedKeys,
     controls_locked: bool,
-    controls_visible: bool,
-    controls_hovered: bool,
-    controls_timer: Option<Task<()>>,
+    overlay: ControlsOverlay,
+    controls_focus: FocusHandle,
     long_controls: bool,
     fullscreen_button_focus: FocusHandle,
     fullscreen_focus: Option<FocusHandle>,
@@ -184,6 +194,7 @@ pub struct LiveView {
     control_menu: ControlMenu<Panel>,
     messages: Messages,
     chat: Chat,
+    related: RelatedRooms,
     #[cfg(target_os = "linux")]
     media_notification: Option<async_channel::Sender<()>>,
     prefs: MediaPrefs,
@@ -194,7 +205,7 @@ pub struct LiveView {
     chat_width: Option<f32>,
     timer: Entity<shutdown::Timer>,
     _timer_events: Subscription,
-    _input_events: [Subscription; 3],
+    _input_events: [Subscription; 5],
 }
 
 #[derive(Clone, Copy)]
@@ -228,14 +239,23 @@ impl LiveView {
         let volume = VolumeControl::new(prefs.volume, window, cx, Self::on_volume_action);
         let timer_events = cx.observe(&timer, |_, _, cx| cx.notify());
         let focus = cx.focus_handle().tab_stop(true);
+        let controls_focus = cx.focus_handle();
         let input_events = [
+            cx.on_focus_in(&controls_focus, window, |view, window, cx| {
+                view.show_controls(window, cx);
+            }),
+            cx.on_focus_out(&controls_focus, window, |view, _, window, cx| {
+                view.refresh_controls(window, cx);
+            }),
             cx.on_blur(&focus, window, |view, _, _| view.player_focus_lost()),
             cx.observe_window_activation(window, |view, window, _| {
                 if !window.is_window_active() {
                     view.player_focus_lost();
                 }
             }),
-            cx.observe_window_bounds(window, |view, window, cx| view.sync_pip_menu(window, cx)),
+            cx.observe_window_bounds(window, |view, window, cx| {
+                view.sync_menu_controls(window, cx)
+            }),
         ];
         let chat = Chat::new(window, cx);
         let snapshot = snapshot.filter(|snapshot| snapshot.room == room);
@@ -261,16 +281,19 @@ impl LiveView {
             state: State::Idle,
             focus,
             interaction_focus: cx.focus_handle().tab_stop(true),
-            fullscreen_chat: false,
+            expanded_chat: ExpandedChat::new(cx),
+            theater: false,
+            title_placement: PlaybackTitlePlacement::Page,
+            details_open: false,
+            details_focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             frame: cx.new(|_| VideoFrame::default()),
             player_window: PlayerWindow::default(),
             fullscreen: None,
             pressed_keys: PressedKeys::default(),
             controls_locked: false,
-            controls_visible: false,
-            controls_hovered: false,
-            controls_timer: None,
+            overlay: ControlsOverlay::default(),
+            controls_focus,
             long_controls: false,
             fullscreen_button_focus: cx.focus_handle().tab_stop(true),
             fullscreen_focus: None,
@@ -285,6 +308,7 @@ impl LiveView {
             control_menu: ControlMenu::default(),
             messages,
             chat,
+            related: RelatedRooms::default(),
             #[cfg(target_os = "linux")]
             media_notification: None,
             prefs,
@@ -315,6 +339,12 @@ impl LiveView {
             active.media_track.set_on_playback_page(true);
         }
         self.prefs = prefs;
+        self.long_controls = cx
+            .global::<crate::LocalHistory>()
+            .store()
+            .ok()
+            .and_then(|store| store.player_options().ok())
+            .is_some_and(|options| options.long_controls);
         self.accounts = LiveAccounts::current(cx);
         self.volume.sync_slider(self.prefs.volume, window, cx);
         if !self.chat_composer_focused(window, cx) {
@@ -328,6 +358,8 @@ impl LiveView {
                 self.focus_player(window, cx);
             }
         }
+        self.load_related_rooms(false, cx);
+        self.schedule_super_chat_tick(cx);
     }
 
     pub(crate) fn deactivate(
@@ -342,6 +374,14 @@ impl LiveView {
             active,
         );
         self.surface = PlaybackSurface::on_departure(presentation);
+        self.schedule_super_chat_tick(cx);
+        self.theater = false;
+        self.expanded_chat.clear();
+        self.details_open = false;
+        self.related = RelatedRooms::default();
+        if self.player_pinned() {
+            self.toggle_player_pin(window, cx);
+        }
         if let State::Active(active) = &self.state {
             active.media_track.set_on_playback_page(false);
         }
@@ -353,10 +393,8 @@ impl LiveView {
             if presentation == Presentation::Embedded {
                 self.fullscreen = None;
                 self.fullscreen_focus = None;
-                self.fullscreen_chat = false;
                 self.controls_locked = false;
-                self.controls_hovered = false;
-                self.sync_pip_menu(window, cx);
+                self.sync_menu_controls(window, cx);
             }
         } else {
             self.stop(Some(window), cx);
@@ -372,6 +410,7 @@ impl LiveView {
         }
         let room = self.info.as_ref().map(|info| info.id);
         if previous.main != next.main {
+            self.refresh_followed_rooms(cx);
             self.refresh_anchor_follow(cx);
             self.chat.reset(Some(window), cx);
             self.refresh_live_cues();
@@ -394,13 +433,20 @@ impl LiveView {
         &mut self,
         width: f32,
         height: f32,
+        title_placement: PlaybackTitlePlacement,
         palette: Palette,
         cx: &mut Context<Self>,
     ) {
-        if self.width != width || self.height != height || self.palette != palette {
+        if self.width != width
+            || self.height != height
+            || self.palette != palette
+            || self.title_placement != title_placement
+        {
+            self.chat.follow_tail();
             self.width = width;
             self.height = height;
             self.palette = palette;
+            self.title_placement = title_placement;
             cx.notify();
         }
     }
@@ -409,14 +455,14 @@ impl LiveView {
         if self.surface == PlaybackSurface::Embedded {
             self.surface = PlaybackSurface::Hidden;
         }
-        self.player_window.remove(cx);
+        self.player_window.reset(window.as_deref(), cx);
         self.fullscreen = None;
+        self.theater = false;
         self.controls_locked = false;
-        self.controls_visible = false;
-        self.controls_hovered = false;
-        self.controls_timer.take();
+        self.overlay.reset();
         self.fullscreen_focus = None;
-        self.fullscreen_chat = false;
+        self.expanded_chat.clear();
+        self.details_open = false;
         self.hint.clear();
         self.volume.reset_input();
         self.screenshot.take();
@@ -425,6 +471,7 @@ impl LiveView {
         self.close_control_panel();
         self.messages = Messages::default();
         self.chat.reset(window.as_deref_mut(), cx);
+        self.related = RelatedRooms::default();
         #[cfg(target_os = "linux")]
         self.media_notification.take();
         self.frame.update(cx, |frame, cx| frame.clear(window, cx));
@@ -435,15 +482,22 @@ impl LiveView {
     }
 
     fn title(&self) -> String {
-        self.info.as_ref().map_or_else(
-            || format!("直播间 {}", self.room),
-            |info| info.title.clone(),
-        )
+        self.info
+            .as_ref()
+            .map(|info| info.title.trim())
+            .filter(|title| !title.is_empty())
+            .map_or_else(
+                || format!("直播间 {}", self.canonical_room()),
+                str::to_owned,
+            )
+    }
+
+    fn canonical_room(&self) -> NonZeroU64 {
+        self.info.as_ref().map_or(self.room, |info| info.id)
     }
 
     fn url(&self) -> String {
-        let id = self.info.as_ref().map_or(self.room, |info| info.id);
-        format!("https://live.bilibili.com/{id}")
+        format!("https://live.bilibili.com/{}", self.canonical_room())
     }
 
     fn active(&self) -> Option<&Active> {
@@ -513,20 +567,18 @@ impl LiveView {
             }
             #[cfg(target_os = "macos")]
             TrackCommand::Menu(MenuAction::Pin) => {
-                self.player_window.toggle_parent_pin(window, cx);
-                if let State::Active(active) = &self.state {
-                    active.media_track.update_menu_controls(|controls| {
-                        controls.pinned = self.player_window.is_pinned()
-                    });
-                }
-                cx.notify();
+                self.toggle_player_pin(window, cx);
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            TrackCommand::Menu(MenuAction::Theater) => {
+                self.toggle_theater(window, cx);
                 return;
             }
             #[cfg(target_os = "macos")]
             TrackCommand::Menu(
                 MenuAction::Captions
                 | MenuAction::Rate(_)
-                | MenuAction::Theater
                 | MenuAction::Repeat
                 | MenuAction::Screenshot
                 | MenuAction::Rotate
@@ -613,7 +665,7 @@ impl LiveView {
 
     fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
         if self.has_notice() {
-            self.state = State::Dismissed;
+            self.state = State::Dismissed(self.room_status());
             cx.notify();
         }
     }
@@ -702,6 +754,7 @@ impl LiveView {
     ) -> Result<(), RequestError> {
         let id = room.info.id;
         self.info = Some(Arc::new(room.info));
+        self.load_related_rooms(false, cx);
         self.sync_anchor(cx);
         self.start_chat(id, window, cx);
         let Some(mut stream) = room.stream else {
@@ -833,12 +886,18 @@ impl LiveView {
         }
     }
 
-    fn sync_pip_menu(&self, window: &Window, cx: &App) {
+    fn sync_menu_controls(&self, window: &Window, cx: &App) {
         if let Some(active) = self.active() {
             let pip = self.menu_pip(window, cx);
-            active
-                .media_track
-                .update_menu_controls(|controls| controls.pip = pip);
+            active.media_track.update_menu_controls(|controls| {
+                controls.pip = pip;
+                #[cfg(target_os = "macos")]
+                {
+                    controls.theater = self
+                        .theater_shortcut_available(window)
+                        .then_some(self.theater);
+                }
+            });
         }
     }
 
@@ -883,6 +942,10 @@ impl LiveView {
         let panel = self.visible_status_panel();
         let level = self.player_volume().level;
         let pip = self.menu_pip(window, cx);
+        #[cfg(target_os = "macos")]
+        let theater = self
+            .theater_shortcut_available(window)
+            .then_some(self.theater);
         let State::Active(active) = &mut self.state else {
             return false;
         };
@@ -906,6 +969,8 @@ impl LiveView {
                 MenuControls {
                     muted: level == 0,
                     pip,
+                    #[cfg(target_os = "macos")]
+                    theater,
                     danmaku: (!self.audio_only).then_some(self.prefs.live_display.danmaku),
                     #[cfg(target_os = "macos")]
                     pinned: self.player_window.is_pinned(),
