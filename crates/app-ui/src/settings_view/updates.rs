@@ -28,7 +28,6 @@ use crate::{
 use super::about;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const BUILT_WITH: &str = "基于 Rust 与 GPUI 构建";
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 const BYTES_PER_MB: f64 = 1_000_000.;
 
@@ -118,7 +117,7 @@ impl Card {
         match state {
             State::Idle => Self {
                 action: Some(check_button()),
-                ..Self::new(format!("尚未检查更新 · {BUILT_WITH}"))
+                ..Self::new("尚未检查更新")
             },
             State::Checking { .. } => Self {
                 action: Some(
@@ -142,10 +141,7 @@ impl Card {
                     };
                     Self {
                         action: Some(check_button()),
-                        ..Self::new(format!(
-                            "{status} · {BUILT_WITH} · 上次检查于 {}",
-                            at.format(format)
-                        ))
+                        ..Self::new(format!("{status} · 上次检查于 {}", at.format(format)))
                     }
                 }
                 Check::Available(release) => {
