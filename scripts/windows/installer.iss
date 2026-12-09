@@ -16,6 +16,7 @@ DisableReadyPage=yes
 DisableStartupPrompt=yes
 DirExistsWarning=no
 SetupIconFile={#APP_ICON}
+WizardSmallImageFile={#APP_WIZARD_ICON}
 UninstallDisplayIcon={app}\{#AppExe}
 VersionInfoVersion={#WINDOWS_VERSION}
 VersionInfoTextVersion={#APP_VERSION}
@@ -27,14 +28,33 @@ SolidCompression=yes
 SetupMutex={#AppId}Setup
 RestartApplications=no
 
+[Languages]
+Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "zh_cn"; MessagesFile: "languages\zh-CN\ChineseSimplified.isl"
+
 [Messages]
-SelectDirBrowseLabel=To choose a different installation folder, click Browse.
+en.SelectTasksLabel2=Choose any additional tasks, then click Install.
+zh_cn.SelectTasksLabel2=请选择要执行的附加任务，然后点击“安装”。
+
+[CustomMessages]
+en.UpdateDirectoryMissing=The existing {#APP_NAME} installation was not found.
+zh_cn.UpdateDirectoryMissing=找不到已安装的 {#APP_NAME}。
+en.UpdateWaitFailed=Could not wait for {#APP_NAME} to exit.
+zh_cn.UpdateWaitFailed=无法等待 {#APP_NAME} 退出。
+en.UpdateWaitTimedOut=Close {#APP_NAME} and try the update again.
+zh_cn.UpdateWaitTimedOut=请关闭 {#APP_NAME}，然后重试更新。
+en.UpdateLaunchFailed=Could not start the {#APP_NAME} update.
+zh_cn.UpdateLaunchFailed=无法启动 {#APP_NAME} 的更新程序。
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
 Source: "{#APP_DIR}\*"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\{#APP_NAME}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"
+Name: "{userdesktop}\{#APP_NAME}"; Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,{#APP_NAME}}"; Flags: nowait postinstall skipifsilent
@@ -49,7 +69,6 @@ const
   UpdatePidSwitch = '/UPDATEPID=';
   LegacyDirSwitch = '/D=';
   DirSwitch = '/DIR=';
-  UpdateDirectoryMissing = 'The existing {#APP_NAME} installation was not found.';
   ClassesKey = 'Software\Classes';
   VideoProgId = '{#AppId}.Video';
   VideoClassKey = ClassesKey + '\' + VideoProgId;
@@ -174,7 +193,7 @@ begin
   if Process = 0 then
   begin
     if DLLGetLastError <> ErrorInvalidParameter then
-      Result := 'Could not wait for {#APP_NAME} to exit.';
+      Result := CustomMessage('UpdateWaitFailed');
     Exit;
   end;
   try
@@ -183,7 +202,7 @@ begin
     CloseHandle(Process);
   end;
   if WaitResult <> WaitObjectSignaled then
-    Result := 'Close {#APP_NAME} and try the update again.';
+    Result := CustomMessage('UpdateWaitTimedOut');
 end;
 
 function InitializeSetup: Boolean;
@@ -198,7 +217,7 @@ begin
   if Result then
     Exit;
 
-  Failure := UpdateDirectoryMissing;
+  Failure := CustomMessage('UpdateDirectoryMissing');
   Pid := StrToInt64Def(PidArgument, 0);
   if (Pid > 0) and (Pid <= $FFFFFFFF) then
   begin
@@ -210,7 +229,7 @@ begin
         if ShellExecute(0, 'open', ExpandConstant('{srcexe}'), '/VERYSILENT /NORESTART ' +
           UpdatePidSwitch + IntToStr(Pid) + ' ' + DirSwitch + Quoted(LegacyDirectory),
           '', SW_HIDE) <= ShellExecuteErrorLimit then
-          SuppressibleMsgBox('Could not start the {#APP_NAME} update.', mbError, MB_OK, IDOK);
+          SuppressibleMsgBox(CustomMessage('UpdateLaunchFailed'), mbError, MB_OK, IDOK);
         Exit;
       end;
     end
@@ -231,7 +250,7 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if CurPageID = wpSelectDir then
+  if CurPageID = wpSelectTasks then
     WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
 end;
 
@@ -240,7 +259,7 @@ begin
   Result := '';
   if (UpdateDirectory <> '') and
     (CompareText(NormalizeInstallDirectory(WizardDirValue), UpdateDirectory) <> 0) then
-    Result := UpdateDirectoryMissing;
+    Result := CustomMessage('UpdateDirectoryMissing');
 end;
 
 procedure RetireLegacyUninstaller(const Directory: String);

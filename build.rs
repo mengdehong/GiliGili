@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use image::ExtendedColorType;
 use image::codecs::ico::{IcoEncoder, IcoFrame};
-use resvg::tiny_skia::{Pixmap, Transform};
+use resvg::tiny_skia::{NonZeroRect, Pixmap, Transform};
 use resvg::usvg::{Options, Tree};
 
 const PRODUCT_NAME: &str = "GiliGili";
@@ -36,13 +36,29 @@ fn load_logo() -> Tree {
 }
 
 fn render_png(logo: &Tree, size: u32) -> Vec<u8> {
+    render_logo(logo, size, logo.size().to_non_zero_rect(0.0, 0.0), 1.0)
+}
+
+fn render_shell_icon(logo: &Tree, size: u32) -> Vec<u8> {
+    const ARTWORK_FILL: f32 = 0.92;
+    render_logo(
+        logo,
+        size,
+        logo.root().abs_layer_bounding_box(),
+        ARTWORK_FILL,
+    )
+}
+
+fn render_logo(logo: &Tree, size: u32, bounds: NonZeroRect, fill: f32) -> Vec<u8> {
     let mut pixmap = Pixmap::new(size, size).expect("allocate icon pixmap");
-    let width = logo.size().width();
-    let height = logo.size().height();
+    let width = bounds.width();
+    let height = bounds.height();
     let edge = size as f32;
-    let scale = edge / width.max(height);
-    let transform = Transform::from_scale(scale, scale)
-        .post_translate((edge - width * scale) / 2.0, (edge - height * scale) / 2.0);
+    let scale = edge * fill / width.max(height);
+    let transform = Transform::from_scale(scale, scale).post_translate(
+        (edge - width * scale) / 2.0 - bounds.x() * scale,
+        (edge - height * scale) / 2.0 - bounds.y() * scale,
+    );
     resvg::render(logo, transform, &mut pixmap.as_mut());
     pixmap.encode_png().expect("encode icon PNG")
 }
@@ -61,18 +77,23 @@ fn write_macos_iconset(out_dir: &Path, logo: &Tree) {
 fn write_windows_resources(out_dir: &Path, logo: &Tree, version: &str) {
     const ICON_FILE: &str = "giligili.ico";
     let frames = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256].map(|size| {
-        IcoFrame::with_encoded(render_png(logo, size), size, size, ExtendedColorType::Rgba8)
-            .expect("create Windows icon frame")
+        IcoFrame::with_encoded(
+            render_shell_icon(logo, size),
+            size,
+            size,
+            ExtendedColorType::Rgba8,
+        )
+        .expect("create Windows icon frame")
     });
     let ico = File::create(out_dir.join(ICON_FILE)).expect("create Windows icon");
     IcoEncoder::new(ico)
         .encode_images(&frames)
         .expect("write Windows icon");
 
-    for size in [44, 50, 150] {
-        let path = out_dir.join(format!("msix-logo-{size}.png"));
-        fs::write(path, render_png(logo, size)).expect("write MSIX logo PNG");
-    }
+    fs::write(out_dir.join("installer-logo.png"), render_png(logo, 256))
+        .expect("write installer logo PNG");
+
+    write_msix_assets(out_dir, logo);
 
     let [major, minor, patch] = [
         env!("CARGO_PKG_VERSION_MAJOR"),
@@ -114,4 +135,30 @@ END
     embed_resource::compile_for(rc, [BINARY_NAME], embed_resource::NONE)
         .manifest_required()
         .expect("embed Windows icon and version resources");
+}
+
+fn write_msix_assets(out_dir: &Path, logo: &Tree) {
+    const APP_LIST_ICON: &str = "msix-logo-44";
+    const TARGET_SIZES: [u32; 14] = [16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256];
+
+    let assets = out_dir.join("msix-assets");
+    fs::create_dir_all(&assets).expect("create MSIX assets directory");
+    for (name, size) in [
+        (APP_LIST_ICON, 44),
+        ("msix-logo-50", 50),
+        ("msix-logo-150", 150),
+    ] {
+        for (scale, suffix) in [(1, ""), (2, ".scale-200"), (4, ".scale-400")] {
+            let path = assets.join(format!("{name}{suffix}.png"));
+            fs::write(path, render_png(logo, size * scale)).expect("write MSIX logo PNG");
+        }
+    }
+
+    for size in TARGET_SIZES {
+        let png = render_shell_icon(logo, size);
+        for suffix in ["", "_altform-unplated", "_altform-lightunplated"] {
+            let path = assets.join(format!("{APP_LIST_ICON}.targetsize-{size}{suffix}.png"));
+            fs::write(path, &png).expect("write MSIX app list icon PNG");
+        }
+    }
 }

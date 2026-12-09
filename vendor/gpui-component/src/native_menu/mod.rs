@@ -40,6 +40,8 @@ use std::{path::Path, sync::Arc};
 mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(target_os = "windows")]
+pub use windows::apply_menu_theme;
 
 // Drawn-menu fallback (used on platforms without an OS-native popup, e.g. Linux).
 // Compiled on all platforms because `Root` holds the overlay entity.

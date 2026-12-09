@@ -24,6 +24,7 @@ if (!$compiler) {
 $BinaryDir = (Resolve-Path -LiteralPath $BinaryDir).ProviderPath
 $version = (Get-Content -LiteralPath (Join-Path $ResourcesDir 'release-version') -Raw).Trim()
 $icon = (Resolve-Path -LiteralPath (Join-Path $ResourcesDir 'giligili.ico')).ProviderPath
+$wizardIcon = (Resolve-Path -LiteralPath (Join-Path $ResourcesDir 'installer-logo.png')).ProviderPath
 $metadata = (Get-Item -LiteralPath (Join-Path $BinaryDir 'giligili.exe')).VersionInfo
 if (!$metadata.ProductName -or $metadata.ProductVersion -cne $version) {
     throw "Executable metadata does not match the Cargo build version $version."
@@ -55,6 +56,7 @@ try {
         "/F$outputName"
         "/DAPP_DIR=$payload"
         "/DAPP_ICON=$icon"
+        "/DAPP_WIZARD_ICON=$wizardIcon"
         "/DAPP_NAME=$($metadata.ProductName)"
         "/DAPP_VERSION=$version"
         "/DWINDOWS_VERSION=$windowsVersion"

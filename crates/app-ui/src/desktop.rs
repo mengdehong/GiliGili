@@ -15,11 +15,19 @@ pub(crate) fn is_wayland(cx: &App) -> bool {
 impl platform::desktop::DesktopView for MainView {
     type TrayAction = shell::ShellAction;
 
-    fn tray_items(
+    fn tray_content(
         main_frontmost: bool,
         cx: &App,
-    ) -> Vec<platform::desktop::TrayItem<Self::TrayAction>> {
-        shell::tray_items(main_frontmost, cx)
+    ) -> platform::desktop::TrayContent<Self::TrayAction> {
+        shell::tray_content(main_frontmost, cx)
+    }
+
+    #[cfg(windows)]
+    fn tray_menu_is_dark(cx: &App) -> bool {
+        use gpui_kit::component::ThemeMode;
+
+        let theme = cx.global::<crate::CurrentSettings>().0.theme;
+        theme.effective_mode(cx.window_appearance()) == ThemeMode::Dark
     }
 
     fn on_tray_action(action: Self::TrayAction, cx: &mut App) {
