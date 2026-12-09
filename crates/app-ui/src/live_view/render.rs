@@ -249,7 +249,7 @@ impl Render for LiveView {
                         .flex()
                         .flex_col()
                         .min_h_0()
-                        .child(ui::scroll_area(
+                        .child(ui::scroll_area_without_scrollbar(
                             &self.scroll,
                             div()
                                 .id("live-player-scroll")
@@ -284,7 +284,7 @@ impl Render for LiveView {
 
         let chat_height = (stacked_height - stage_height).max(STACKED_CHAT_MIN_HEIGHT);
         root.child(
-            ui::scroll_area(
+            ui::scroll_area_without_scrollbar(
                 &self.scroll,
                 div().id("live-room-scroll").child(
                     div()
@@ -298,6 +298,7 @@ impl Render for LiveView {
                                 .flex_none()
                                 .border_t_1()
                                 .border_color(rgb(palette.border))
+                                .on_scroll(ui::stop_vertical_scroll_propagation)
                                 .child(chat),
                         )
                         .children(super_chat),

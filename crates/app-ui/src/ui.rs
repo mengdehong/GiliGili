@@ -238,7 +238,11 @@ fn with_vertical_scrollbar(
     )
 }
 
-fn stop_vertical_scroll_propagation(event: &ScrollEvent, window: &mut Window, cx: &mut App) {
+pub(crate) fn stop_vertical_scroll_propagation(
+    event: &ScrollEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let delta = event.delta.pixel_delta(window.line_height());
     if (delta.x != px(0.) || delta.y != px(0.))
         && (!event.source.is_trackpad() || delta.y.abs() >= delta.x.abs())
