@@ -5,7 +5,9 @@ use app_core::{
     dynamics::{Person, Segment, Topic},
 };
 use gpui_kit::{
-    AnyElement, AppContext, Context, Div, Entity, ObjectFit, Subscription, Task, Window,
+    AnyElement, AppContext, Context, Div, Entity, FocusHandle, ObjectFit, Subscription, Task,
+    Window,
+    assets::IconName,
     base::input::{InputEvent, InputState},
     component::{
         Disableable, Selectable,
@@ -17,7 +19,7 @@ use gpui_kit::{
     px, rgb,
 };
 
-use super::{ComposeMode, ComposerView, caption, flow};
+use super::{ComposeMode, ComposerView, caption, flow, icon_button};
 use crate::ui::{self, Load};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -28,11 +30,39 @@ pub(super) enum Kind {
 }
 
 impl Kind {
-    fn control(self) -> (&'static str, &'static str) {
+    fn control(self) -> (&'static str, &'static str, IconName) {
         match self {
-            Self::Emotes => ("dynamic-picker-emotes", "表情"),
-            Self::People => ("dynamic-picker-people", "@ 用户"),
-            Self::Topics => ("dynamic-picker-topics", "选择话题"),
+            Self::Emotes => (
+                "dynamic-picker-emotes",
+                "表情",
+                IconName::FaceSlightlySmiling,
+            ),
+            Self::People => ("dynamic-picker-people", "@ 用户", IconName::AtSign),
+            Self::Topics => ("dynamic-picker-topics", "选择话题", IconName::Hash),
+        }
+    }
+}
+
+pub(super) struct Triggers {
+    emotes: FocusHandle,
+    people: FocusHandle,
+    topics: FocusHandle,
+}
+
+impl Triggers {
+    pub(super) fn new(cx: &Context<ComposerView>) -> Self {
+        Self {
+            emotes: cx.focus_handle(),
+            people: cx.focus_handle(),
+            topics: cx.focus_handle(),
+        }
+    }
+
+    fn for_kind(&self, kind: Kind) -> &FocusHandle {
+        match kind {
+            Kind::Emotes => &self.emotes,
+            Kind::People => &self.people,
+            Kind::Topics => &self.topics,
         }
     }
 }
@@ -53,17 +83,26 @@ pub(super) struct Picker {
 
 impl ComposerView {
     pub(super) fn picker_button(&self, kind: Kind, cx: &Context<Self>) -> Button {
-        let (id, label) = kind.control();
-        Button::new(id)
-            .secondary()
-            .label(label)
-            .selected(
-                self.picker
-                    .as_ref()
-                    .is_some_and(|picker| picker.kind == kind),
-            )
+        let (id, label, icon) = kind.control();
+        let open = self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.kind == kind);
+        icon_button(id, icon, label)
+            .track_focus(self.picker_triggers.for_kind(kind))
+            .aria_expanded(open)
+            .selected(open)
             .disabled(self.is_submitting())
             .on_click(cx.listener(move |view, _, window, cx| view.toggle_picker(kind, window, cx)))
+    }
+
+    pub(super) fn dismiss_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(picker) = self.picker.take() else {
+            return false;
+        };
+        window.focus(self.picker_triggers.for_kind(picker.kind), cx);
+        cx.notify();
+        true
     }
 
     fn toggle_picker(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
@@ -72,8 +111,7 @@ impl ComposerView {
             .as_ref()
             .is_some_and(|picker| picker.kind == kind)
         {
-            self.picker = None;
-            cx.notify();
+            self.dismiss_picker(window, cx);
             return;
         }
         let placeholder = match kind {
@@ -81,6 +119,9 @@ impl ComposerView {
             Kind::Topics => Some("搜索话题"),
             Kind::Emotes => None,
         };
+        if placeholder.is_none() {
+            window.focus(self.picker_triggers.for_kind(kind), cx);
+        }
         let input = placeholder.map(|placeholder| {
             cx.new(|cx| {
                 let input = InputState::new(window, cx).placeholder(placeholder);
@@ -123,7 +164,10 @@ impl ComposerView {
                 .background_executor()
                 .spawn(async move {
                     match kind {
-                        Kind::Emotes => api.comments().comment_emotes(Some(&cookie)).map(Choices::Emotes),
+                        Kind::Emotes => api
+                            .comments()
+                            .comment_emotes(Some(&cookie))
+                            .map(Choices::Emotes),
                         Kind::People => api
                             .dynamic_feed()
                             .dynamic_mentions(keyword.as_deref(), Some(&cookie))
@@ -169,6 +213,12 @@ impl ComposerView {
 }
 
 impl Picker {
+    pub(super) fn is_composing(&self, cx: &Context<ComposerView>) -> bool {
+        self.input
+            .as_ref()
+            .is_some_and(|input| input.read(cx).is_composing())
+    }
+
     pub(super) fn render(&self, view: &ComposerView, cx: &Context<ComposerView>) -> Div {
         let prime = match (&view.mode, self.kind) {
             (ComposeMode::Repost(post), Kind::People) => post.author.as_ref(),

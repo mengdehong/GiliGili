@@ -46,7 +46,7 @@ impl RichText {
                     .placeholder(if repost {
                         "转发留言选填"
                     } else {
-                        "分享你的动态"
+                        "分享你的动态…"
                     });
             input.set_value(value, window, cx);
             input

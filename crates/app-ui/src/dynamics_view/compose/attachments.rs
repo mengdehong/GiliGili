@@ -21,7 +21,7 @@ use gpui_kit::{
     assets::IconName,
     base::input::InputState,
     component::{
-        Disableable, Selectable,
+        Disableable, Selectable, Sizable,
         button::{Button, ButtonVariants},
         input::Input,
     },
@@ -33,7 +33,7 @@ use http::HeaderValue;
 use tempfile::NamedTempFile;
 use url::Url;
 
-use super::{ComposerView, caption, date_input, date_value, field, flow, new_date};
+use super::{ComposerView, caption, date_input, date_value, field, flow, icon_button, new_date};
 use crate::ui::{self, Palette};
 
 #[derive(Clone)]
@@ -309,9 +309,7 @@ impl ComposerView {
     }
 
     pub(super) fn add_pictures_button(&self, cx: &Context<Self>) -> Button {
-        Button::new("dynamic-add-pictures")
-            .secondary()
-            .label("添加图片")
+        icon_button("dynamic-add-pictures", IconName::Image, "添加图片")
             .disabled(self.picture_input_busy() || self.pictures.len() >= PICTURE_LIMIT)
             .on_click(cx.listener(|view, _, _, cx| view.choose_pictures(Target::Post, cx)))
     }
@@ -451,25 +449,19 @@ impl ComposerView {
         true
     }
 
-    pub(super) fn picture_tools(&self, cx: &Context<Self>) -> Div {
-        flow()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(self.palette.border))
-            .px_3()
-            .py_2()
-            .child(caption("拖入 PNG、JPEG 或 WebP 图片", self.palette))
-            .child(
-                Button::new("dynamic-paste-picture")
-                    .ghost()
-                    .label("粘贴图片")
-                    .disabled(self.picture_input_busy())
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        if !view.paste_pictures(cx) {
-                            view.set_message("剪贴板中没有图片。", cx);
-                        }
-                    })),
-            )
+    pub(super) fn paste_picture_button(&self, cx: &Context<Self>) -> Button {
+        Button::new("dynamic-paste-picture")
+            .ghost()
+            .small()
+            .text_color(rgb(self.palette.muted))
+            .label("粘贴图片")
+            .tooltip("粘贴 PNG、JPEG 或 WebP 图片")
+            .disabled(self.picture_input_busy() || self.pictures.len() >= PICTURE_LIMIT)
+            .on_click(cx.listener(|view, _, _, cx| {
+                if !view.paste_pictures(cx) {
+                    view.set_message("剪贴板中没有图片。", cx);
+                }
+            }))
     }
 
     pub(super) fn picture_list(&self, cx: &Context<Self>) -> Div {
@@ -514,18 +506,22 @@ impl ComposerView {
                         .child(
                             flow()
                                 .child(self.move_picture_button(index, false, cx))
-                                .child(self.move_picture_button(index, true, cx)),
-                        )
-                        .child(
-                            Button::new(("dynamic-remove-picture", index))
-                                .ghost()
-                                .label(format!("移除图片 {}", index + 1))
-                                .disabled(disabled)
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.pictures.remove(index);
-                                    view.preview = None;
-                                    cx.notify();
-                                })),
+                                .child(self.move_picture_button(index, true, cx))
+                                .gap_0()
+                                .child(
+                                    Button::new(("dynamic-remove-picture", index))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::X)
+                                        .accessibility_label(format!("移除图片 {}", index + 1))
+                                        .tooltip("移除图片")
+                                        .disabled(disabled)
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            view.pictures.remove(index);
+                                            view.preview = None;
+                                            cx.notify();
+                                        })),
+                                ),
                         )
                 })),
             )
@@ -550,6 +546,7 @@ impl ComposerView {
         let label = format!("{label} {}", index + 1);
         Button::new((id, index))
             .ghost()
+            .xsmall()
             .icon(icon)
             .accessibility_label(label.clone())
             .tooltip(label)

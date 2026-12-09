@@ -143,6 +143,7 @@ impl RenderOnce for BodyText {
         let text = InteractiveText::new(format!("dynamic-body-{}", self.id.0), styled).on_click(
             ranges,
             move |index, _, cx| {
+                cx.stop_propagation();
                 let _ = view.update(cx, |view, cx| match &plan.spans[actions[index]].kind {
                     SpanKind::Accent(Some(TextAction::User(id))) => {
                         cx.emit(DynamicsEvent::User(*id))

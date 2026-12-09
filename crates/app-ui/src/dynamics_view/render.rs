@@ -1,5 +1,6 @@
 mod body;
 mod card;
+mod followed;
 mod panel;
 
 use app_core::{
@@ -15,7 +16,7 @@ use gpui_kit::{
     AnyElement, Context, Div, Entity, FontWeight, Stateful, Window,
     assets::IconName,
     component::{
-        Disableable, Selectable, Sizable,
+        Disableable, Selectable,
         button::{Button, ButtonVariants},
     },
     div, list,
@@ -24,15 +25,15 @@ use gpui_kit::{
 };
 
 use crate::{
-    ListPlayback,
+    ListPlayback, MainView,
     content::ReadingPage,
-    navigation::chrome::{INSET, ToolbarTab},
+    navigation::chrome::{INSET, TOOLBAR_BUTTON, ToolbarButton, ToolbarTab},
     ui::{self, Load},
 };
 
 use super::{
     Body, Discussion, DiscussionTab, DynamicsEvent, DynamicsView, FeedRow, FeedTab, Listing,
-    Reader, Screen, actions::ReactionKind, allows_post, compose::ComposeMode,
+    Reader, Screen, actions::ReactionKind, allows_post, compose::ComposeMode, feed::Feed,
 };
 
 fn dynamic_video(post: &Post) -> Option<Episode> {
@@ -149,10 +150,13 @@ impl Render for DynamicsView {
                         },
                         |header| header.px(ui::rem(INSET)),
                     )
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(palette.border))
-                    .bg(rgb(palette.background))
+                    .when(!feed, |header| {
+                        header
+                            .py_2()
+                            .border_b_1()
+                            .border_color(rgb(palette.border))
+                            .bg(rgb(palette.background))
+                    })
                     .child(
                         div()
                             .w_full()
@@ -178,7 +182,8 @@ impl Render for DynamicsView {
                     .min_h_0()
                     .w_full()
                     .when(!virtualized, |column| column.max_w(max_width).mx_auto())
-                    .when(!detail, |column| column.py_3())
+                    .when(!detail, |column| column.pb_3())
+                    .when(!feed && !detail, |column| column.pt_3())
                     .when(virtualized, |column| column.flex_1())
                     .child(content);
                 if virtualized {
@@ -217,9 +222,13 @@ const FEED_PADDING: f32 = 17.;
 const INLINE_COMMENTS_PADDING: f32 = 10.5;
 
 impl DynamicsView {
+    pub(crate) fn composer_title(&self, cx: &gpui_kit::App) -> Option<&'static str> {
+        self.composer.as_ref().map(|(editor, _)| editor.read(cx).heading())
+    }
+
     pub(crate) fn topic_query(&self) -> Option<&Entity<gpui_kit::base::input::InputState>> {
         match &self.body {
-            Body::Topics { query, .. } => Some(query),
+            Body::Topics { query, .. } if self.composer.is_none() => Some(query),
             _ => None,
         }
     }
@@ -259,13 +268,48 @@ impl DynamicsView {
         (self.post_body_width(detail) - inset).max(1.)
     }
 
-    pub(crate) fn toolbar_tabs(&self, entity: &Entity<Self>) -> Vec<ToolbarTab> {
+    fn toolbar_feed(&self) -> Option<&Feed> {
         let Body::Feed(feed) = &self.body else {
+            return None;
+        };
+        (self.signed_in().is_some() && self.composer.is_none() && self.panel.is_none())
+            .then_some(feed)
+    }
+
+    pub(crate) fn toolbar_actions(&self, entity: &Entity<Self>) -> Option<[ToolbarButton; 2]> {
+        self.toolbar_feed()?;
+        let topics = entity.downgrade();
+        let compose = entity.downgrade();
+        Some([
+            ToolbarButton::icon(
+                MainView::icon_button("dynamic-topics", IconName::Hash, "话题广场", TOOLBAR_BUTTON)
+                    .on_click(move |_, _, cx| {
+                        let _ = topics.update(cx, |_, cx| {
+                            cx.emit(DynamicsEvent::Open(Screen::Topics(String::new())));
+                        });
+                    }),
+            ),
+            ToolbarButton::icon(
+                MainView::icon_button(
+                    "dynamic-compose",
+                    IconName::FileText,
+                    "发布动态",
+                    TOOLBAR_BUTTON,
+                )
+                .disabled(self.work.is_some())
+                .on_click(move |_, window, cx| {
+                    let _ = compose.update(cx, |view, cx| {
+                        view.open_editor(ComposeMode::New(None), window, cx);
+                    });
+                }),
+            ),
+        ])
+    }
+
+    pub(crate) fn toolbar_tabs(&self, entity: &Entity<Self>) -> Vec<ToolbarTab> {
+        let Some(feed) = self.toolbar_feed() else {
             return Vec::new();
         };
-        if self.signed_in().is_none() || self.composer.is_some() || self.panel.is_some() {
-            return Vec::new();
-        }
         let followed = feed.followed_tab_selected();
         let feed_tab = |target, label| {
             let entity = entity.downgrade();
@@ -290,16 +334,11 @@ impl DynamicsView {
             feed_tab(FeedTab::All, "全部"),
             ToolbarTab::new("关注UP", followed, move |event, _, cx| {
                 let _ = followed_entity.update(cx, |view, cx| {
-                    if event.click_count() == 2 {
-                        let Body::Feed(feed) = &mut view.body else {
-                            return;
-                        };
-                        feed.reselect_followed_after_toggle();
+                    let reselect = event.click_count() == 2;
+                    if reselect {
                         cx.stop_propagation();
-                        cx.notify();
-                    } else {
-                        view.toggle_followed(cx);
                     }
+                    view.toggle_followed(reselect, cx);
                 });
             }),
             feed_tab(FeedTab::Video, "投稿"),
@@ -351,34 +390,21 @@ impl DynamicsView {
 
     fn header(&self, cx: &Context<Self>) -> Option<Div> {
         let busy = self.work.is_some();
-        let playback = self
-            .body
-            .listing()
-            .filter(|listing| self.queued_videos(listing).next().is_some())
-            .map(|_| ui::page::list_playback_button(
-                "dynamic-playback",
-                !busy,
-                "播放已加载的动态视频",
-                cx,
-                Self::play_loaded,
-            ));
-        let actions = flow().children(playback);
+        let actions = |listing| {
+            flow().children(self.queued_videos(listing).next().is_some().then(|| {
+                ui::page::list_playback_button(
+                    "dynamic-playback",
+                    !busy,
+                    "播放已加载的动态视频",
+                    cx,
+                    Self::play_loaded,
+                )
+            }))
+        };
         let row = flow().justify_between();
         Some(match &self.body {
-            Body::Feed(_) => row
-                .child(
-                    Button::new("dynamic-topics")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Hash)
-                        .label("话题")
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(DynamicsEvent::Open(Screen::Topics(String::new())));
-                        })),
-                )
-                .child(actions.child(self.compose_button(None, busy, cx))),
-            Body::Topics { .. } => return None,
-            Body::User(person, _) => {
+            Body::Feed(_) | Body::Topics { .. } => return None,
+            Body::User(person, listing) => {
                 let own = self
                     .signed_in()
                     .is_some_and(|writer| writer.uid() == person.id);
@@ -387,35 +413,59 @@ impl DynamicsView {
                 } else {
                     person.name.clone()
                 }))
-                .child(actions.when(own, |actions| {
+                .child(actions(listing).when(own, |actions| {
                     actions.child(self.compose_button(None, busy, cx))
                 }))
             }
-            Body::Topic { topic, .. } => row
+            Body::Topic { topic, listing, .. } => row
                 .child(heading(if topic.name.is_empty() {
                     "话题".into()
                 } else {
                     format!("#{}#", topic.name)
                 }))
-                .child(actions.child(self.compose_button(
+                .child(actions(listing).child(self.compose_button(
                     Some(topic.clone()),
                     busy || topic.name.is_empty(),
                     cx,
                 ))),
-            Body::Folded(topic, _) => row
+            Body::Folded(topic, listing) => row
                 .child(heading(if topic.name.is_empty() {
                     "折叠的动态".into()
                 } else {
                     format!("#{}# 折叠的动态", topic.name)
                 }))
-                .child(actions),
+                .child(actions(listing)),
             Body::Post(..) => row.child(heading("动态详情")),
         })
     }
 
     fn content(&self, cx: &Context<Self>) -> Div {
         match &self.body {
-            Body::Feed(feed) => self.listing(&feed.active.listing, cx),
+            Body::Feed(feed) => {
+                let followed = if feed.picker {
+                    Some(self.followed_picker(feed, cx))
+                } else {
+                    feed.active
+                        .person
+                        .as_ref()
+                        .map(|person| self.followed_context(person, cx))
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .children(followed.map(|row| {
+                        div()
+                            .flex_none()
+                            .w_full()
+                            .max_w(px(self.reading_width()))
+                            .mx_auto()
+                            .px(ui::rem(FEED_PADDING))
+                            .child(row)
+                    }))
+                    .child(self.listing(&feed.active.listing, cx))
+            }
             Body::User(_, listing) | Body::Folded(_, listing) => self.listing(listing, cx),
             Body::Post(_, post, discussion) => match post {
                 Load::Loading => ui::notice(self.palette, "正在加载动态…", None)
@@ -491,101 +541,6 @@ impl DynamicsView {
 
     fn listing_header(&self, cx: &Context<Self>) -> Div {
         let controls = match &self.body {
-            Body::Feed(feed) => {
-                let entry = &feed.active;
-                let followed = &feed.followed;
-                let controls =
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .children(
-                            entry
-                                .person
-                                .as_ref()
-                                .map(|person| self.muted(person.name.clone())),
-                        )
-                        .when(feed.picker, |body| {
-                            body.child(
-                                self.section()
-                                    .child(
-                                        flow()
-                                            .justify_between()
-                                            .child(heading("关注的 UP 主"))
-                                            .child(
-                                                Button::new("dynamic-mine")
-                                                    .ghost()
-                                                    .label("我的动态")
-                                                    .on_click(cx.listener(|view, _, _, cx| {
-                                                        view.own_posts(cx)
-                                                    })),
-                                            ),
-                                    )
-                                    .child(flow().children(followed.rows.iter().map(|person| {
-                                        let author = person.clone();
-                                        Button::new(format!("dynamic-up-{}", person.id))
-                                            .ghost()
-                                            .label(person.name.clone())
-                                            .on_click(cx.listener(move |view, _, _, cx| {
-                                                view.choose_feed(
-                                                    Source::Followed(author.id),
-                                                    Some(author.clone()),
-                                                    cx,
-                                                );
-                                            }))
-                                    })))
-                                    .children(followed.error.as_ref().map(|error| {
-                                        let append = error.append;
-                                        let retry = if error.error.needs_sign_in() {
-                                            crate::account_view::login_button(
-                                                "dynamic-up-login",
-                                                Purpose::Main,
-                                                cx,
-                                                move |view, _, cx| {
-                                                    view.load_followed(append, cx);
-                                                },
-                                            )
-                                            .secondary()
-                                            .into_any_element()
-                                        } else {
-                                            Button::new("dynamic-up-retry")
-                                                .label("重试")
-                                                .on_click(cx.listener(move |view, _, _, cx| {
-                                                    view.load_followed(append, cx);
-                                                }))
-                                                .into_any_element()
-                                        };
-                                        flow()
-                                            .child(self.muted(error.error.to_string()))
-                                            .child(retry)
-                                    }))
-                                    .when(followed.request.is_some(), |body| {
-                                        body.child(self.muted("正在加载关注列表…"))
-                                    })
-                                    .when(followed.loaded && followed.rows.is_empty(), |body| {
-                                        body.child(self.muted("关注列表为空。"))
-                                    })
-                                    .when(
-                                        followed.next.is_some() && followed.request.is_none(),
-                                        |body| {
-                                            body.child(
-                                                Button::new("dynamic-more-up")
-                                                    .ghost()
-                                                    .label("更多 UP 主")
-                                                    .on_click(cx.listener(|view, _, _, cx| {
-                                                        view.load_followed(true, cx)
-                                                    })),
-                                            )
-                                        },
-                                    ),
-                            )
-                        });
-                if entry.person.is_some() || feed.picker {
-                    controls
-                } else {
-                    div()
-                }
-            }
             Body::Topic {
                 details, listing, ..
             } => {

@@ -2,7 +2,7 @@ pub(in crate::bilibili) mod response;
 
 use std::{collections::HashSet, num::NonZeroU64};
 
-use app_core::dynamics::DynamicRead;
+use app_core::dynamics::{DynamicRead, FollowedAuthor};
 use http::{HeaderValue, header};
 use serde::Deserialize;
 use serde_json::Value;
@@ -38,6 +38,29 @@ fn feed_type(source: Source) -> Option<&'static str> {
         | Source::Topic { .. }
         | Source::FoldedTopic { .. } => None,
     }
+}
+
+fn followed_page(data: &Value, offset: Option<&str>) -> Result<Page<FollowedAuthor>, RequestError> {
+    let list = if offset.is_some() {
+        data.get("uplist").unwrap_or(data)
+    } else {
+        &data["up_list"]
+    };
+    let items = list["items"]
+        .as_array()
+        .ok_or_else(|| RequestError::InvalidResponse("关注列表缺少 UP 主数据。".into()))?;
+    Ok(Page {
+        items: items
+            .iter()
+            .filter_map(|item| {
+                Some(FollowedAuthor {
+                    person: person(item)?,
+                    has_update: flag(&item["has_update"]),
+                })
+            })
+            .collect(),
+        next: next(list, offset),
+    })
 }
 
 impl Api {
@@ -340,7 +363,7 @@ impl DynamicRead for Api {
         &self,
         offset: Option<&str>,
         cookie: Option<&HeaderValue>,
-    ) -> Result<Page<Person>, RequestError> {
+    ) -> Result<Page<FollowedAuthor>, RequestError> {
         let data: Value = if let Some(offset) = offset {
             self.get_envelope(
                 "/x/polymer/web-dynamic/v1/uplist",
@@ -354,20 +377,15 @@ impl DynamicRead for Api {
             )?
             .into_data()?
         } else {
-            let data: Value = self
-                .get_envelope(
-                    "/x/polymer/web-dynamic/v1/portal",
-                    REFERER,
-                    [("up_list_more", "1"), ("web_location", "333.1365")],
-                    cookie,
-                )?
-                .into_data()?;
-            data.get("up_list").cloned().unwrap_or_default()
+            self.get_envelope(
+                "/x/polymer/web-dynamic/v1/portal",
+                REFERER,
+                [("up_list_more", "1"), ("web_location", "333.1365")],
+                cookie,
+            )?
+            .into_data()?
         };
-        Ok(Page {
-            items: array(&data["items"]).iter().filter_map(person).collect(),
-            next: next(&data, offset),
-        })
+        followed_page(&data, offset)
     }
 
     fn dynamic_topics(
@@ -534,6 +552,59 @@ impl DynamicRead for Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn followed_pages_decode_update_flags_and_cursors() {
+        let list = serde_json::json!({
+            "items": [
+                {"mid": 11, "name": "十一", "face": "//i.example.com/avatar.jpg", "has_update": true},
+                {"mid": 12, "name": "十二", "has_update": 1},
+                {"mid": 13, "name": "十三", "has_update": false},
+                {"mid": 14, "name": "十四", "has_update": 0},
+                {"mid": 15, "name": "十五"},
+                {"mid": 0, "has_update": true}
+            ],
+            "has_more": true,
+            "offset": "next"
+        });
+        for (data, offset) in [
+            (serde_json::json!({"up_list": list}), None),
+            (serde_json::json!({"uplist": list}), Some("previous")),
+            (list.clone(), Some("previous")),
+        ] {
+            let page = followed_page(&data, offset).unwrap();
+            let flags: Vec<_> = page
+                .items
+                .iter()
+                .map(|author| (author.person.id.get(), author.has_update))
+                .collect();
+            assert_eq!(
+                flags,
+                [
+                    (11, true),
+                    (12, true),
+                    (13, false),
+                    (14, false),
+                    (15, false)
+                ]
+            );
+            assert_eq!(page.items[0].person.name, "十一");
+            assert!(page.items[0].person.avatar.is_some());
+            assert_eq!(page.next.as_deref(), Some("next"));
+        }
+        assert_eq!(followed_page(&list, Some("next")).unwrap().next, None);
+    }
+
+    #[test]
+    fn followed_page_distinguishes_empty_and_malformed_lists() {
+        let empty = serde_json::json!({"up_list": {"items": [], "has_more": false}});
+        assert!(followed_page(&empty, None).unwrap().items.is_empty());
+        let malformed = serde_json::json!({"uplist": {"items": {}}});
+        assert!(matches!(
+            followed_page(&malformed, Some("cursor")),
+            Err(RequestError::InvalidResponse(_))
+        ));
+    }
 
     #[test]
     fn update_count_distinguishes_zero_from_malformed_data() {

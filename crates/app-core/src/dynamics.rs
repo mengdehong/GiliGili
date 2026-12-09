@@ -64,6 +64,12 @@ pub struct Person {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FollowedAuthor {
+    pub person: Person,
+    pub has_update: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Topic {
     pub id: NonZeroU64,
     pub name: String,
@@ -301,7 +307,7 @@ pub trait DynamicRead {
         &self,
         offset: Option<&str>,
         cookie: Option<&HeaderValue>,
-    ) -> Result<Page<Person>, RequestError>;
+    ) -> Result<Page<FollowedAuthor>, RequestError>;
 
     fn dynamic_topics(
         &self,

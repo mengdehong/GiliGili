@@ -3,11 +3,13 @@ use app_core::{
         Access, DetailTarget, DynamicAction, DynamicId, MediaKind, MediaTarget, Post, Reservation,
         ReservationControl,
     },
-    links::LinkTarget,
+    links::{LinkTarget, SpaceLink},
 };
 use gpui_kit::{
-    Context, Div, FontWeight, ObjectFit, Stateful,
+    ClickEvent, Context, Div, FontWeight, ObjectFit, Stateful,
+    accesskit::Role,
     assets::IconName,
+    base::TextSelection,
     component::{
         Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
@@ -18,6 +20,7 @@ use gpui_kit::{
 };
 
 use crate::{
+    OpenSpace,
     gallery::{OpenLightbox, PicturePresentation, VideoCardMenu, VideoCreator},
     ui,
 };
@@ -27,7 +30,10 @@ use crate::dynamics_view::{
     DynamicsEvent, DynamicsView, PostSnapshot, Screen, compose::ComposeMode, snapshot::CardContent,
 };
 
-const QUOTED_POST_INDENT: f32 = 12.;
+const QUOTED_CARD_PADDING: f32 = 12.;
+const QUOTED_CARD_BORDER: f32 = 1.;
+const QUOTED_CARD_GROUP: &str = "dynamic-quoted-card";
+const QUOTED_CARD_DRAG_THRESHOLD: f64 = 2.;
 const PHOTO_GAP: f32 = 4.;
 const LANDSCAPE_PHOTO_MAX_HEIGHT: f32 = 480.;
 
@@ -48,37 +54,7 @@ impl DynamicsView {
             .when(!detail, |body| body.pl(ui::rem(AVATAR_SIZE + AUTHOR_GAP)))
             .child(self.post_content(post.content(), detail, width, cx));
         if let Some(original) = post.quoted_content() {
-            let target = original.post.id;
-            body = body.child(
-                div()
-                    .id("dynamic-original")
-                    .pl(ui::rem(QUOTED_POST_INDENT))
-                    .py_2()
-                    .border_l_1()
-                    .border_color(rgb(self.palette.border))
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        Button::new("dynamic-original-detail")
-                            .ghost()
-                            .label(original.post.author.as_ref().map_or_else(
-                                || "原动态".into(),
-                                |author| format!("@{} 的动态", author.name),
-                            ))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(DynamicsEvent::Open(Screen::Post(DetailTarget::Dynamic(
-                                    target,
-                                ))));
-                            })),
-                    )
-                    .child(self.post_content(
-                        original,
-                        detail,
-                        (width - QUOTED_POST_INDENT * self.scale - 1.).max(1.),
-                        cx,
-                    )),
-            );
+            body = body.child(self.quoted_card(original, detail, width, cx));
         }
         if !post.folded_ids.is_empty() {
             let snapshot = post.handle();
@@ -125,6 +101,132 @@ impl DynamicsView {
             .group("dynamic-post")
             .child(self.author_row(post, detail, cx))
             .child(body)
+    }
+
+    fn quoted_card(
+        &self,
+        original: CardContent<'_>,
+        detail: bool,
+        width: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let target = original.post.id;
+        let palette = self.palette;
+        let border = rgb(palette.border);
+        let hover_border = border.blend(rgb(palette.ink).opacity(0.18));
+        let inset = QUOTED_CARD_PADDING * self.scale + QUOTED_CARD_BORDER;
+        div()
+            .id("dynamic-original")
+            .group(QUOTED_CARD_GROUP)
+            .role(Role::Group)
+            .aria_label("原动态")
+            .focusable()
+            .tab_stop(true)
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap_2()
+            .p(ui::rem(QUOTED_CARD_PADDING))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(border)
+            .bg(rgb(palette.hover).opacity(0.32))
+            .cursor_pointer()
+            .hover(move |card| card.border_color(hover_border))
+            .focus_visible(move |card| card.border_color(rgb(palette.accent)))
+            .on_click(cx.listener(move |_, event, window, cx| {
+                if let ClickEvent::Mouse(mouse) = event
+                    && ((mouse.up.position - mouse.down.position).magnitude()
+                        > QUOTED_CARD_DRAG_THRESHOLD
+                        || TextSelection::has_selection(window, cx))
+                {
+                    return;
+                }
+                cx.emit(DynamicsEvent::Open(Screen::Post(DetailTarget::Dynamic(
+                    target,
+                ))));
+            }))
+            .child(self.quoted_header(original.post))
+            .child(self.post_content(original, detail, (width - 2. * inset).max(1.), cx))
+    }
+
+    fn quoted_header(&self, post: &Post) -> Div {
+        let palette = self.palette;
+        let muted = rgb(palette.muted);
+        let ink = rgb(palette.ink);
+        let author = post.author.as_ref();
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_1()
+                    .text_sm()
+                    .child(
+                        div()
+                            .size(ui::rem(18.))
+                            .flex_none()
+                            .rounded_full()
+                            .overflow_hidden()
+                            .child(ui::avatar(author.and_then(|author| author.avatar.as_ref()))),
+                    )
+                    .child(
+                        div()
+                            .id("dynamic-original-author")
+                            .min_w_0()
+                            .truncate()
+                            .text_color(ink)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(
+                                author
+                                    .map_or_else(|| "原动态".into(), |author| author.name.clone()),
+                            )
+                            .when_some(author.map(|author| author.id), |name, uid| {
+                                name.role(Role::Link)
+                                    .focusable()
+                                    .tab_stop(true)
+                                    .cursor_pointer()
+                                    .hover(move |name| name.text_color(rgb(palette.accent)))
+                                    .focus_visible(move |name| {
+                                        name.underline().text_color(rgb(palette.accent))
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        window.dispatch_action(
+                                            Box::new(OpenSpace(SpaceLink::home(uid))),
+                                            cx,
+                                        );
+                                    })
+                            }),
+                    )
+                    .when(!post.published.is_empty(), |identity| {
+                        identity.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(format!("· {}", post.published)),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .text_xs()
+                    .text_color(muted)
+                    .group_hover(QUOTED_CARD_GROUP, move |hint| hint.text_color(ink))
+                    .child("原动态")
+                    .child(Icon::new(IconName::ChevronRight).size(ui::rem(12.))),
+            )
     }
 
     fn author_row(&self, post: &Post, detail: bool, cx: &Context<Self>) -> Div {
@@ -243,6 +345,7 @@ impl DynamicsView {
                     .icon(IconName::Hash)
                     .label(topic.name.clone())
                     .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
                         cx.emit(DynamicsEvent::Open(Screen::Topic(topic.clone())));
                     }))
             }))
@@ -269,6 +372,7 @@ impl DynamicsView {
                         "展开全文"
                     })
                     .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.stop_propagation();
                         if open_full {
                             cx.emit(DynamicsEvent::Open(Screen::Post(DetailTarget::Dynamic(id))));
                         } else {
@@ -344,6 +448,7 @@ impl DynamicsView {
                                     },
                                 ))
                                 .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
                                     OpenLightbox {
                                         pictures: photos.clone(),
                                         index,
@@ -415,12 +520,17 @@ impl DynamicsView {
                 .when_some(target, |card, target| {
                     card.cursor_pointer()
                         .hover(move |card| card.border_color(rgb(palette.muted).opacity(0.55)))
-                        .on_click(cx.listener(move |_, _, _, cx| match &target {
-                            MediaTarget::Content(url) => cx.emit(DynamicsEvent::Link(url.clone())),
-                            MediaTarget::Dynamic(id) => {
-                                cx.emit(DynamicsEvent::Open(Screen::Post(DetailTarget::Dynamic(
-                                    *id,
-                                ))));
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            match &target {
+                                MediaTarget::Content(url) => {
+                                    cx.emit(DynamicsEvent::Link(url.clone()))
+                                }
+                                MediaTarget::Dynamic(id) => {
+                                    cx.emit(DynamicsEvent::Open(Screen::Post(
+                                        DetailTarget::Dynamic(*id),
+                                    )));
+                                }
                             }
                         }))
                 })
@@ -478,7 +588,10 @@ impl DynamicsView {
                     .self_start()
                     .outline()
                     .label("查看投票")
-                    .on_click(cx.listener(move |view, _, _, cx| view.open_vote(id, vote, cx))),
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        cx.stop_propagation();
+                        view.open_vote(id, vote, cx);
+                    })),
             );
         }
         content.children(
@@ -548,14 +661,16 @@ impl DynamicsView {
         match &reservation.control {
             ReservationControl::Link { url, .. } => {
                 let url = url.clone();
-                button.on_click(
-                    cx.listener(move |_, _, _, cx| cx.emit(DynamicsEvent::Link(url.clone()))),
-                )
+                button.on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(DynamicsEvent::Link(url.clone()));
+                }))
             }
             ReservationControl::Toggle(..) => {
                 let reservation = reservation.clone();
                 button.disabled(self.work.is_some()).on_click(cx.listener(
                     move |view, _, window, cx| {
+                        cx.stop_propagation();
                         view.click_reservation(post, reservation.clone(), window, cx);
                     },
                 ))

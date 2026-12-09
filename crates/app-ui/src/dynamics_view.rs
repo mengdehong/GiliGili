@@ -1054,27 +1054,27 @@ impl DynamicsView {
     }
 
     fn change_feed_tab(&mut self, tab: FeedTab) -> bool {
-        if let Body::Feed(feed) = &mut self.body {
+        self.apply_feed_selection(|feed| {
             feed.tab = tab;
-        }
-        self.change_feed_source(tab.source(), None)
+            feed.picker = false;
+            feed.select(tab.source(), None)
+        })
     }
 
-    fn choose_feed(&mut self, source: Source, author: Option<Person>, cx: &mut Context<Self>) {
-        if self.change_feed_source(source, author) {
+    fn choose_followed_author(&mut self, id: Option<NonZeroU64>, cx: &mut Context<Self>) {
+        if self.apply_feed_selection(|feed| feed.select_followed_author(id)) {
             self.resume_feed(cx);
         }
         cx.notify();
     }
 
-    fn change_feed_source(&mut self, source: Source, author: Option<Person>) -> bool {
-        if let Body::Feed(feed) = &mut self.body {
-            feed.picker = false;
-            if feed.select(source, author) {
-                self.expanded.clear();
-                self.comments = None;
-                return true;
-            }
+    fn apply_feed_selection(&mut self, select: impl FnOnce(&mut Feed) -> bool) -> bool {
+        if let Body::Feed(feed) = &mut self.body
+            && select(feed)
+        {
+            self.expanded.clear();
+            self.comments = None;
+            return true;
         }
         false
     }
@@ -1094,17 +1094,21 @@ impl DynamicsView {
         }
     }
 
-    fn toggle_followed(&mut self, cx: &mut Context<Self>) {
+    fn toggle_followed(&mut self, reselect: bool, cx: &mut Context<Self>) {
         if self.writer(cx).is_none() {
             return;
         }
-        if let Body::Feed(feed) = &mut self.body {
-            feed.picker = !feed.picker;
-            if feed.picker && !feed.followed.loaded && feed.followed.request.is_none() {
-                self.load_followed(false, cx);
-            }
-            cx.notify();
+        if self.apply_feed_selection(|feed| feed.toggle_followed_picker(reselect)) {
+            self.resume_feed(cx);
         }
+        if let Body::Feed(feed) = &self.body
+            && feed.picker
+            && !feed.followed.loaded
+            && feed.followed.request.is_none()
+        {
+            self.load_followed(false, cx);
+        }
+        cx.notify();
     }
 
     fn load_followed(&mut self, append: bool, cx: &mut Context<Self>) {
@@ -1124,7 +1128,7 @@ impl DynamicsView {
                     .await;
                 let _ = view.update(cx, |view, cx| {
                     if let Body::Feed(feed) = &mut view.body {
-                        feed.followed.receive(result, offset.as_deref());
+                        feed.receive_followed(result, offset.as_deref());
                     }
                     cx.notify();
                 });

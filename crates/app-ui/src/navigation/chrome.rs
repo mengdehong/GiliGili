@@ -51,8 +51,13 @@ pub(crate) const INSET: f32 = 24.;
 pub(crate) const CARD_GAP: f32 = 16.;
 pub(crate) const TOP_HEIGHT: f32 = 48.;
 const TOOLBAR_INSET: f32 = 8.;
-const TOOLBAR_BUTTON: f32 = 32.;
+pub(crate) const TOOLBAR_BUTTON: f32 = 32.;
 const TOOLBAR_GAP: f32 = 4.;
+const HISTORY_BUTTONS_WIDTH: f32 = 2. * TOOLBAR_BUTTON + TOOLBAR_GAP;
+const GLOBAL_ACTION_COUNT: usize = 3;
+const GLOBAL_ACTIONS_WIDTH: f32 =
+    GLOBAL_ACTION_COUNT as f32 * TOOLBAR_BUTTON + (GLOBAL_ACTION_COUNT - 1) as f32 * TOOLBAR_GAP;
+const COMPOSER_TITLE_MIN_WIDTH: f32 = 72.;
 const TITLEBAR_START_INSET: f32 = if cfg!(target_os = "macos") { 80. } else { 12. };
 const SEGMENT_INSET: f32 = 3.;
 const COLLAPSED_TABS: f32 = 96.;
@@ -76,6 +81,11 @@ fn scroll_reselected_home_tab(route: &Route, tab: HomeTab, click_count: usize) -
         return false;
     };
     ui::browse::scroll_reselected_tab(*active == tab, click_count, || state.reset_scroll())
+}
+
+fn toolbar_center_bounds(width: f32, left: f32, right: f32, scale: f32) -> (f32, f32) {
+    let inset = (TOOLBAR_INSET + TOOLBAR_GAP) * scale;
+    (inset + left * scale, width - inset - right * scale)
 }
 
 fn titlebar_insets(window: &Window, cx: &App) -> (f32, f32) {
@@ -792,6 +802,23 @@ impl MainView {
         }
     }
 
+    pub(crate) fn composer_title_span(&self, window: &Window, cx: &App) -> Option<(f32, f32)> {
+        if window.is_fullscreen() || !crate::desktop::Desktop::draws_custom_titlebar(window, cx) {
+            return None;
+        }
+        let (start, end) = titlebar_insets(window, cx);
+        let viewport = f32::from(window.viewport_size().width);
+        let scale = self.settings.scale();
+        let (left, right) = toolbar_center_bounds(
+            viewport - start - end,
+            HISTORY_BUTTONS_WIDTH,
+            GLOBAL_ACTIONS_WIDTH,
+            scale,
+        );
+        theater::title_span(true, viewport / 2. - start, left, right)
+            .filter(|&(_, width)| width >= COMPOSER_TITLE_MIN_WIDTH * scale)
+    }
+
     pub(crate) fn toolbar(
         &self,
         sidebar: Option<f32>,
@@ -829,7 +856,7 @@ impl MainView {
         let incognito = *cx.global::<Incognito>();
         let enabled = incognito.is_enabled();
         let accent = rgb(palette.accent);
-        let [search_button, refresh_button, incognito_button] = [
+        let [search_button, refresh_button, incognito_button]: [ToolbarButton; GLOBAL_ACTION_COUNT] = [
             ToolbarButton::icon(
                 Self::icon_button("global-search", IconName::Search, "搜索", TOOLBAR_BUTTON)
                     .tooltip_with_action("搜索", &Search, Some("Global"))
@@ -873,7 +900,15 @@ impl MainView {
         let actions = if let Some(detail) = &self.theater_view {
             vec![incognito_button, theater::pin_button(detail, palette, cx)]
         } else {
-            vec![search_button, refresh_button, incognito_button]
+            let mut actions = Vec::new();
+            if let Route::Dynamics { view, .. } = route
+                && let Some(buttons) = view.read(cx).toolbar_actions(view)
+            {
+                actions.extend(buttons);
+            }
+            actions.extend([search_button, refresh_button, incognito_button]);
+            actions
+
         };
 
         let viewport = f32::from(window.viewport_size().width);
@@ -884,7 +919,7 @@ impl MainView {
         };
         let width = viewport - start - end;
         let content_center = (viewport + sidebar.unwrap_or_default()) / 2. - start;
-        let left = 2. * TOOLBAR_BUTTON + TOOLBAR_GAP;
+        let left = HISTORY_BUTTONS_WIDTH;
         let right = actions.iter().map(|action| action.width).sum::<f32>()
             + actions.len().saturating_sub(1) as f32 * TOOLBAR_GAP;
         let center_inset = TOOLBAR_INSET + TOOLBAR_GAP;
@@ -904,11 +939,38 @@ impl MainView {
         let scale = self.settings.scale().min(scale_limit);
         let inset = TOOLBAR_INSET * scale;
         let gap = TOOLBAR_GAP * scale;
-        let center_left = inset + left * scale + gap;
-        let center_right = width - inset - right * scale - gap;
+        let (center_left, center_right) = toolbar_center_bounds(width, left, right, scale);
         let tabs_width = (tabs.iter().map(ToolbarTab::width).sum::<f32>()
             + SEGMENT_INSET * (tabs.len() + 1) as f32)
             * scale;
+        let composer_title = match route {
+            Route::Dynamics { view, .. } => view.read(cx).composer_title(cx),
+            _ => None,
+        };
+        let composer_title = composer_title.and_then(|title| {
+            let (start, width) = self.composer_title_span(window, cx)?;
+            Some(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(px(start))
+                    .w(px(width))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("dynamic-composer-title")
+                            .role(gpui_kit::Role::Label)
+                            .text_size(px(14. * scale))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(palette.ink))
+                            .when(titlebar_controls, |label| label.occlude())
+                            .child(title),
+                    ),
+            )
+        });
         let center_title = if let Route::Detail { view, .. } = route
             && let Some(span) =
                 theater::title_span(titlebar, window_center, center_left, center_right)
@@ -1054,6 +1116,7 @@ impl MainView {
             .children(search_input)
             .children(tab_switcher)
             .children(center_title)
+            .children(composer_title)
             .child(
                 div()
                     .flex()
