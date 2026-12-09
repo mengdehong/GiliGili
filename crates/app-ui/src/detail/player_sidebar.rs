@@ -185,7 +185,6 @@ impl DetailView {
             )
             .selected(open)
             .aria_expanded(open)
-            .track_focus(&self.player_sidebar_toggle)
             .on_click(cx.listener(|view, _, window, cx| view.toggle_player_sidebar(window, cx))),
         )
     }
@@ -231,7 +230,7 @@ impl DetailView {
         if !self.player_sidebar.close() {
             return false;
         }
-        window.focus(&self.player_sidebar_toggle, cx);
+        window.focus(&self.focus, cx);
         self.show_controls(window, cx);
         cx.notify();
         true
