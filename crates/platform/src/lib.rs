@@ -6,7 +6,7 @@ pub mod media_session;
 pub mod memory_pressure;
 #[cfg(target_os = "linux")]
 pub mod notification;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod uninstall;
 pub mod updates;
 

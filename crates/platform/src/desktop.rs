@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod entry;
 mod geometry;
 pub mod links;
 mod native_window;
@@ -17,6 +19,8 @@ use gpui_kit::{
 use serde::{Deserialize, Serialize};
 
 use crate::{APP_ID, APP_NAME};
+#[cfg(target_os = "linux")]
+use entry::{desktop_entry_path, write_desktop_entry};
 pub use geometry::PipZoom;
 use geometry::{Placement, Screen};
 #[cfg(target_os = "linux")]
@@ -588,57 +592,17 @@ fn fit_window(window: &mut Window, cx: &mut App) {
 }
 
 #[cfg(target_os = "linux")]
-fn desktop_entry_path(file_name: &str) -> std::io::Result<std::path::PathBuf> {
-    let data = dirs::data_dir()
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "找不到应用数据目录"))?;
-    Ok(data.join("applications").join(file_name))
-}
-
-#[cfg(target_os = "linux")]
-fn write_desktop_entry(
-    file_name: &str,
-    arguments: &str,
-    mime_types: &str,
-) -> std::io::Result<std::path::PathBuf> {
-    use std::{env, fs, io, io::Write, path::PathBuf};
-
-    let executable = env::var_os("APPIMAGE")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute() && path.is_file())
-        .map_or_else(env::current_exe, Ok)?;
-    let executable = executable
-        .to_str()
-        .filter(|path| !path.contains(['=', '\n', '\r']))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "应用路径无法写入桌面入口"))?;
-    let mut command = String::new();
-    for ch in executable.chars() {
-        match ch {
-            '\\' => command.push_str(r"\\\\"),
-            '"' | '`' | '$' => {
-                command.push_str(r"\\");
-                command.push(ch);
-            }
-            '%' => command.push_str("%%"),
-            '\t' => command.push_str(r"\t"),
-            ch => command.push(ch),
-        }
-    }
-    if executable
-        .bytes()
-        .any(|byte| b" \t\"'\\><~|&;$*?#()`".contains(&byte))
-    {
-        command = format!("\"{command}\"");
-    }
-    let path = desktop_entry_path(file_name)?;
-    let applications = path.parent().expect("desktop entry directory");
-    fs::create_dir_all(applications)?;
-    let mut entry = tempfile::NamedTempFile::new_in(applications)?;
-    write!(
-        entry,
-        "[Desktop Entry]\nType=Application\nName={APP_NAME}\nExec={command} {arguments}\nMimeType={mime_types}\nStartupWMClass={APP_ID}\nStartupNotify=true\nNoDisplay=true\n",
-    )?;
-    entry.persist(&path)?;
-    Ok(path)
+pub(crate) fn remove_appimage_associations(
+    image: &std::path::Path,
+    launch_path: &std::path::Path,
+) -> std::io::Result<()> {
+    let _write = MIME_ASSOCIATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let images = [image, launch_path];
+    let links = links::remove_appimage_entry(&images);
+    let videos = video::remove_appimage_entry(&images);
+    links.and(videos)
 }
 
 #[cfg(test)]

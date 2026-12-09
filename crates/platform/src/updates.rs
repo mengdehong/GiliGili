@@ -56,7 +56,7 @@ impl UpdateTarget {
 }
 
 #[cfg(target_os = "linux")]
-fn installed_path() -> Option<PathBuf> {
+pub(crate) fn installed_path() -> Option<PathBuf> {
     let path = PathBuf::from(env::var_os("APPIMAGE")?);
     path.is_absolute().then_some(())?;
     let path = path.canonicalize().ok()?;

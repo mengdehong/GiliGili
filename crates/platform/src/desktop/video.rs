@@ -38,6 +38,9 @@ pub fn validate_path(path: &Path) -> io::Result<()> {
 pub use association::{enabled, set_enabled};
 
 #[cfg(target_os = "linux")]
+pub(super) use association::remove_appimage_entry;
+
+#[cfg(target_os = "linux")]
 mod association {
     use super::{FORMATS, fs, io};
     use crate::desktop::{
@@ -46,6 +49,10 @@ mod association {
     use gio_unix::{DesktopAppInfo, prelude::AppInfoExt};
 
     const DESKTOP_ID: &str = "giligili-local-video.desktop";
+
+    fn mime_types() -> String {
+        FORMATS.iter().flat_map(|(mime, _)| [*mime, ";"]).collect()
+    }
 
     pub fn enabled() -> io::Result<bool> {
         desktop_entry_path(DESKTOP_ID)?.try_exists()
@@ -59,11 +66,7 @@ mod association {
         if !enable {
             return if registered { unregister() } else { Ok(()) };
         }
-        let mime_types = FORMATS
-            .iter()
-            .flat_map(|(mime, _)| [*mime, ";"])
-            .collect::<String>();
-        let path = write_desktop_entry(DESKTOP_ID, &format!("{OPEN_FILE} %f"), &mime_types)?;
+        let path = write_desktop_entry(DESKTOP_ID, &format!("{OPEN_FILE} %f"), &mime_types())?;
         let result = DesktopAppInfo::from_filename(&path)
             .ok_or_else(|| io::Error::other("系统无法读取 GiliGili 的视频桌面入口"))
             .and_then(|app| {
@@ -75,6 +78,15 @@ mod association {
             let _ = unregister();
         }
         result
+    }
+
+    pub(in crate::desktop) fn remove_appimage_entry(images: &[&std::path::Path]) -> io::Result<()> {
+        crate::desktop::entry::remove_appimage_entry(
+            DESKTOP_ID,
+            &format!("{OPEN_FILE} %f"),
+            &mime_types(),
+            images,
+        )
     }
 
     fn unregister() -> io::Result<()> {

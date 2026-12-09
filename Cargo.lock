@@ -5887,6 +5887,7 @@ dependencies = [
  "dirs",
  "dispatch2",
  "futures-util",
+ "gio",
  "gio-unix",
  "gpui-kit",
  "interprocess",

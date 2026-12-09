@@ -5,6 +5,8 @@ use gpui_kit::Window;
 mod ipc;
 #[cfg(any(target_os = "linux", windows))]
 pub(super) use ipc::OPEN_FILE;
+#[cfg(target_os = "linux")]
+pub(super) use ipc::remove_appimage_entry;
 #[cfg(any(target_os = "linux", windows))]
 pub use ipc::{Startup, register_protocol, start};
 

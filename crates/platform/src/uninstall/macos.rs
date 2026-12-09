@@ -1,17 +1,12 @@
 use std::{
     fs, io,
-    os::unix::{fs::MetadataExt as _, process::CommandExt as _},
+    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     process::Command,
-    thread,
-    time::Duration,
 };
 
 use objc2_foundation::{NSBundle, NSFileManager, NSString, NSURL};
-use rustix::{
-    fs::{Access, access},
-    process::{Pid, getppid},
-};
+use rustix::fs::{Access, access};
 
 use super::Removal;
 
@@ -52,6 +47,10 @@ impl Installation {
         self.removal
     }
 
+    pub(super) fn is_current(&self) -> bool {
+        Self::detect().as_ref() == Some(self)
+    }
+
     pub(super) fn remove(self) -> io::Result<()> {
         if self.identity != identity(&self.bundle)? {
             return Err(io::Error::other("应用文件已被替换"));
@@ -74,26 +73,6 @@ impl Installation {
                 self.bundle.display()
             ))
         })
-    }
-}
-
-pub(super) fn configure_helper(command: &mut Command) {
-    command.current_dir("/").process_group(0);
-}
-
-pub(super) struct Parent(Pid);
-
-impl Parent {
-    pub(super) fn open(pid: u32) -> Option<Self> {
-        let pid = i32::try_from(pid).ok().and_then(Pid::from_raw)?;
-        (pid.as_raw_pid() > 1 && getppid() == Some(pid)).then_some(Self(pid))
-    }
-
-    pub(super) fn wait(self) -> io::Result<()> {
-        while getppid() == Some(self.0) {
-            thread::sleep(Duration::from_millis(50));
-        }
-        Ok(())
     }
 }
 

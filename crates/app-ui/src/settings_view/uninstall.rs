@@ -32,6 +32,7 @@ pub(super) fn description(removal: Removal) -> &'static str {
         Removal::Reveal => "在访达中定位应用以手动移除，并可选择清理本地数据",
         Removal::Installer => "启动 Windows 卸载程序，可选择清理本地数据",
         Removal::Package => "由 Windows 移除当前用户的应用包，可选择清理本地数据",
+        Removal::AppImage => "定位 AppImage，可清理本地数据和本应用创建的桌面关联",
     }
 }
 
@@ -127,6 +128,11 @@ fn open(target: Target, window: &mut Window, cx: &mut App) {
                 "退出后将清理勾选的数据，再由 Windows 移除应用包。Windows 还可能清理它管理的应用数据。".to_owned(),
                 "卸载并退出",
                 "由 Windows 移除",
+            ),
+            Removal::AppImage => (
+                "退出后会清理勾选的数据，以及 GiliGili 为此镜像创建的桌面关联。随后可在文件管理器中手动移除 AppImage。".to_owned(),
+                "退出并定位 AppImage",
+                "手动移除",
             ),
         };
         let options = {

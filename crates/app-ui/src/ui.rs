@@ -790,7 +790,7 @@ fn status_panel(
 #[derive(Clone, Copy)]
 pub(crate) enum DialogSize {
     Small,
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     Uninstall,
     Large,
 }
@@ -799,7 +799,7 @@ impl DialogSize {
     fn width(self, window: &Window) -> Pixels {
         let width = match self {
             Self::Small => 420.,
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Self::Uninstall => 440.,
             Self::Large => 720.,
         };

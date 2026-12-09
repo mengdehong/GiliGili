@@ -15,7 +15,7 @@ mod sections;
 mod segments;
 mod shortcuts;
 mod typography;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod uninstall;
 mod updates;
 
@@ -184,13 +184,7 @@ impl Card {
             Self::Dynamics => "动态",
             Self::WindowAndSystem => "窗口与系统",
             Self::AboutAndUpdates => "关于与更新",
-            Self::Diagnostics => {
-                if cfg!(any(target_os = "macos", windows)) {
-                    "诊断与卸载"
-                } else {
-                    "诊断"
-                }
-            }
+            Self::Diagnostics => "诊断",
             Self::Transport => "传输协议",
             Self::ProxyAndRetry => "代理与重试",
             Self::RequestCache => "图片与网络请求缓存",
@@ -407,9 +401,20 @@ impl MainView {
             selected == Section::Messages
         };
         let appearance_mode = settings.theme.mode();
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        let uninstall_target = (filtering || selected == Section::Desktop)
+            .then(platform::uninstall::Target::detect)
+            .flatten();
+        let heading = |card: Card| {
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            if card == Card::Diagnostics && uninstall_target.is_some() {
+                return "诊断与卸载";
+            }
+            card.heading()
+        };
         let matches = |card: Card, title: &str| {
             if filtering {
-                #[cfg(any(target_os = "macos", windows))]
+                #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 if card == Card::Diagnostics
                     && title == uninstall::TITLE
                     && uninstall::BUTTON_LABEL.contains(query)
@@ -417,7 +422,7 @@ impl MainView {
                     return true;
                 }
                 title.to_lowercase().contains(&query)
-                    || card.heading().to_lowercase().contains(&query)
+                    || heading(card).to_lowercase().contains(&query)
                     || card.section().label().contains(&query)
                     || card == Card::Theme && appearance::matches_theme(title, &query)
                     || card == Card::ProxyAndRetry && MaintenanceSettings::proxy_matches(&query)
@@ -1018,10 +1023,11 @@ impl MainView {
                 }),
             matches(Card::Diagnostics, LOG_TITLE)
                 .then(|| (Card::Diagnostics, self.log_row(cx).id(LOG_TITLE))),
-            #[cfg(any(target_os = "macos", windows))]
-            matches(Card::Diagnostics, uninstall::TITLE)
-                .then(platform::uninstall::Target::detect)
-                .flatten()
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            uninstall_target
+                .as_ref()
+                .filter(|_| matches(Card::Diagnostics, uninstall::TITLE))
+                .cloned()
                 .and_then(|target| {
                     row(
                         Card::Diagnostics,
@@ -1300,10 +1306,10 @@ impl MainView {
                         expanded.then_some(rows),
                         cx,
                     )
-                    .id(card.heading());
+                    .id(heading(card));
                 }
                 section(
-                    card.heading(),
+                    heading(card),
                     if card == Card::PlaybackSpeed && can_reset_rates {
                         Some(Self::reset_speed_list(cx))
                     } else {
@@ -1312,7 +1318,7 @@ impl MainView {
                     rows,
                     cx,
                 )
-                .id(card.heading())
+                .id(heading(card))
             }))
     }
 

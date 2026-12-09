@@ -1,9 +1,14 @@
+#[cfg(target_os = "linux")]
+#[path = "uninstall/linux.rs"]
+mod native;
 #[cfg(target_os = "macos")]
 #[path = "uninstall/macos.rs"]
 mod native;
 #[cfg(windows)]
 #[path = "uninstall/windows.rs"]
 mod native;
+#[cfg(unix)]
+mod unix;
 
 use std::{
     env,
@@ -16,7 +21,11 @@ use std::{
 
 use app_core::backup::{UninstallData, UninstallScope};
 
-use native::{Installation, Parent};
+use native::Installation;
+#[cfg(windows)]
+use native::{Parent, configure_helper};
+#[cfg(unix)]
+use unix::{Parent, configure_helper};
 
 const HELPER: &str = "--uninstall-after-exit";
 const READY: u8 = b'1';
@@ -27,6 +36,7 @@ pub enum Removal {
     Reveal,
     Installer,
     Package,
+    AppImage,
 }
 
 #[derive(Clone)]
@@ -58,7 +68,7 @@ impl Target {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        native::configure_helper(&mut command);
+        configure_helper(&mut command);
 
         let mut child = command.spawn()?;
         let result = (|| {
@@ -114,7 +124,7 @@ pub fn run_helper(clear: impl Fn(UninstallData) -> io::Result<()>) -> Option<i32
 
     let result = (|| {
         parent.wait()?;
-        if Installation::detect().as_ref() != Some(&installation) {
+        if !installation.is_current() {
             return Err(io::Error::other(
                 "卸载目标已发生变化，请重新打开应用后重试。",
             ));

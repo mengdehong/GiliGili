@@ -36,7 +36,7 @@ pub(crate) struct AppUpdate(State);
 
 impl Global for AppUpdate {}
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 impl AppUpdate {
     pub(super) fn installing(cx: &App) -> bool {
         match cx.global::<Self>().0 {

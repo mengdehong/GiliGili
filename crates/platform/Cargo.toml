@@ -26,6 +26,7 @@ interprocess.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+gio.workspace = true
 gio-unix.workspace = true
 ksni.workspace = true
 md-5.workspace = true

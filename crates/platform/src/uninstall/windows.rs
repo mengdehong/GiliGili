@@ -56,6 +56,10 @@ impl Installation {
         }
     }
 
+    pub(super) fn is_current(&self) -> bool {
+        Self::detect().as_ref() == Some(self)
+    }
+
     pub(super) fn remove(self) -> io::Result<()> {
         match self {
             Self::Exe { uninstaller, inno } => {

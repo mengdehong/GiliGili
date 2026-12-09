@@ -26,6 +26,7 @@ crc32fast = "1.5"
 dirs = "5"
 flate2 = "1"
 futures-util = { version = "0.3", features = ["sink"] }
+gio = "0.22.11"
 gio-unix = "0.22.11"
 glow = "0.17"
 gpui-kit = "0.12.0"
@@ -108,7 +109,7 @@ media-mpv.workspace = true
 memory-allocator.workspace = true
 storage.workspace = true
 
-[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 platform.workspace = true
 
 [build-dependencies]
