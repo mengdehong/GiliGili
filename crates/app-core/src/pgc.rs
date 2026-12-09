@@ -122,6 +122,23 @@ pub struct SeasonChoice {
     pub title: String,
 }
 
+#[derive(Debug, PartialEq)]
+pub struct RelatedSeason {
+    pub season_id: NonZeroU64,
+    pub title: String,
+    pub cover: Option<String>,
+    pub rating_score: Option<f32>,
+    pub badge: Option<String>,
+    pub subtitle: Option<String>,
+    pub stat: Option<RelatedSeasonStat>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelatedSeasonStat {
+    Views(u64),
+    Followers(u64),
+}
+
 pub struct Rating {
     pub score: f32,
     pub count: Option<u64>,
@@ -232,13 +249,21 @@ impl FollowStatus {
     }
 }
 
-pub trait Seasons {
+pub trait SeasonCatalog {
     fn season(
         &self,
         link: SeasonLink,
         cookie: Option<&HeaderValue>,
     ) -> Result<Season, RequestError>;
 
+    fn related_seasons(
+        &self,
+        season_id: NonZeroU64,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Vec<RelatedSeason>, RequestError>;
+}
+
+pub trait Seasons: SeasonCatalog {
     fn season_follow(
         &self,
         season: NonZeroU64,

@@ -22,7 +22,7 @@ use super::{
     API, Api, Detail, Flag, Page, RequestError, SITE, Season, SeasonEpisode, api_error,
     canonical_bvid, cover_url, http_error, https_url,
     links::{Bvid, VideoId, VideoLink},
-    pgc::{PlaybackEpisode, SeasonLink, Seasons},
+    pgc::{PlaybackEpisode, SeasonCatalog, SeasonLink},
     segments::pgc_kind,
     streams::{
         AudioQuality, AudioTranslation, PlaybackAccess, PlaybackRestriction, TranslationCode,

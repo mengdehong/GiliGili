@@ -6,7 +6,7 @@ use app_core::{
     video::{Relation, TripleOutcome, VideoAccount, Vote},
 };
 use http::{HeaderValue, header};
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 
 use super::{API, Api, Envelope, Flag, RequestError, http_error, image_url, links::Bvid};
 
@@ -38,6 +38,96 @@ struct WireTriple {
     like: Option<Flag>,
     favorite: Option<Flag>,
     coin: Option<Flag>,
+}
+
+#[derive(Deserialize)]
+struct WireRecommendations {
+    season: Option<Vec<WireRelatedSeason>>,
+    relates: Option<Vec<IgnoredAny>>,
+}
+
+#[derive(Deserialize)]
+struct WireRelatedSeason {
+    season_id: Option<serde_json::Value>,
+    title: Option<String>,
+    cover: Option<String>,
+    rating: Option<WireRelatedRating>,
+    badge: Option<String>,
+    badge_info: Option<WireBadge>,
+    subtitle: Option<String>,
+    new_ep: Option<WireRelatedEpisode>,
+    stat: Option<WireRelatedStats>,
+}
+
+#[derive(Deserialize)]
+struct WireRelatedRating {
+    score: Option<f32>,
+}
+
+#[derive(Deserialize)]
+struct WireBadge {
+    text: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireRelatedEpisode {
+    index_show: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WireRelatedStats {
+    view: Option<u64>,
+    follow: Option<u64>,
+}
+
+impl WireRecommendations {
+    fn into_seasons(self, current: NonZeroU64) -> Result<Vec<RelatedSeason>, RequestError> {
+        let Some(seasons) = self.season else {
+            return if self.relates.is_some() {
+                Ok(Vec::new())
+            } else {
+                Err(RequestError::InvalidResponse(
+                    "哔哩哔哩未返回相关推荐列表。".into(),
+                ))
+            };
+        };
+        let mut seen = HashSet::from([current]);
+        Ok(seasons
+            .into_iter()
+            .filter_map(WireRelatedSeason::into_season)
+            .filter(|season| seen.insert(season.season_id))
+            .collect())
+    }
+}
+
+impl WireRelatedSeason {
+    fn into_season(self) -> Option<RelatedSeason> {
+        let id = self.season_id?;
+        let season_id = NonZeroU64::new(id.as_u64().or_else(|| id.as_str()?.parse().ok())?)?;
+        let clean = |text: Option<String>| {
+            text.and_then(|text| {
+                let text = text.trim();
+                (!text.is_empty()).then(|| text.to_owned())
+            })
+        };
+        Some(RelatedSeason {
+            season_id,
+            title: clean(self.title)?,
+            cover: normalized_cover(clean(self.cover)),
+            rating_score: self
+                .rating
+                .and_then(|rating| rating.score)
+                .filter(|score| *score > 0. && *score <= 10.),
+            badge: clean(self.badge).or_else(|| clean(self.badge_info?.text)),
+            subtitle: clean(self.subtitle).or_else(|| clean(self.new_ep?.index_show)),
+            stat: self.stat.and_then(|stat| {
+                stat.view
+                    .filter(|&views| views > 0)
+                    .map(RelatedSeasonStat::Views)
+                    .or_else(|| stat.follow.map(RelatedSeasonStat::Followers))
+            }),
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -329,7 +419,7 @@ fn normalized_cover(text: Option<String>) -> Option<String> {
     text.as_deref().and_then(image_url).map(Into::into)
 }
 
-impl Seasons for Api {
+impl SeasonCatalog for Api {
     fn season(
         &self,
         link: SeasonLink,
@@ -366,6 +456,23 @@ impl Seasons for Api {
         wire.into_season(link, episode.then_some(id))
     }
 
+    fn related_seasons(
+        &self,
+        season_id: NonZeroU64,
+        cookie: Option<&HeaderValue>,
+    ) -> Result<Vec<RelatedSeason>, RequestError> {
+        let wire: WireRecommendations = self.authenticated_get(
+            API,
+            "/pgc/season/web/related/recommend",
+            &SeasonLink::Season(season_id).address(),
+            &[("season_id", &season_id.to_string())],
+            cookie,
+        )?;
+        wire.into_seasons(season_id)
+    }
+}
+
+impl Seasons for Api {
     fn season_follow(
         &self,
         season: NonZeroU64,
@@ -526,5 +633,77 @@ mod entitlement_tests {
             Some(PlaybackRestriction::Region)
         );
         assert_eq!(episode_restriction(Some("会员画质"), false), None);
+    }
+}
+
+#[cfg(test)]
+mod recommendation_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn recommendations(payload: Value) -> Result<Vec<RelatedSeason>, RequestError> {
+        serde_json::from_value::<WireRecommendations>(payload)
+            .map_err(|error| http_error(error.into()))?
+            .into_seasons(NonZeroU64::MIN)
+    }
+
+    #[test]
+    fn maps_related_seasons_in_order_without_invalid_current_or_duplicate_ids() {
+        let rows = recommendations(json!({
+            "relates": [{"item_id": 123, "type_name": "漫画"}],
+            "season": [
+                {"season_id": 0, "title": "Zero"},
+                {"season_id": 1, "title": "Current"},
+                {"season_id": -2, "title": "Negative"},
+                {"season_id": "bad", "title": "Invalid"},
+                {"season_id": 2, "title": "  推荐番剧  ",
+                    "cover": " //i0.hdslb.com/bfs/bangumi/poster.jpg ",
+                    "rating": {"score": 9.7, "count": 1234}, "badge": " ",
+                    "badge_info": {"text": " 出品 "}, "subtitle": " 看点 ",
+                    "stat": {"view": 140000, "follow": 6000}},
+                {"season_id": 2, "title": "Duplicate"},
+                {"season_id": 3, "title": " "},
+                {"season_id": "4", "title": "相关影视", "cover": "file:///invalid",
+                    "rating": {"score": 11}, "new_ep": {"index_show": "全1集"},
+                    "stat": {"view": 0, "follow": 4000}}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            rows,
+            [
+                RelatedSeason {
+                    season_id: NonZeroU64::new(2).unwrap(),
+                    title: "推荐番剧".into(),
+                    cover: Some("https://i0.hdslb.com/bfs/bangumi/poster.jpg".into()),
+                    rating_score: Some(9.7),
+                    badge: Some("出品".into()),
+                    subtitle: Some("看点".into()),
+                    stat: Some(RelatedSeasonStat::Views(140000)),
+                },
+                RelatedSeason {
+                    season_id: NonZeroU64::new(4).unwrap(),
+                    title: "相关影视".into(),
+                    cover: None,
+                    rating_score: None,
+                    badge: None,
+                    subtitle: Some("全1集".into()),
+                    stat: Some(RelatedSeasonStat::Followers(4000)),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn distinguishes_empty_seasons_from_an_unrecognized_response() {
+        for payload in [json!({"season": []}), json!({"relates": []})] {
+            assert!(recommendations(payload).unwrap().is_empty());
+        }
+        for payload in [json!({}), json!({"season": {}, "relates": []})] {
+            assert!(matches!(
+                recommendations(payload),
+                Err(RequestError::InvalidResponse(_))
+            ));
+        }
     }
 }
