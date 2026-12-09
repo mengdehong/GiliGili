@@ -280,21 +280,3 @@ pub(in crate::desktop) fn remove_appimage_entry(images: &[&std::path::Path]) -> 
         images,
     )
 }
-
-#[cfg(windows)]
-pub fn register_protocol() -> io::Result<()> {
-    use std::ffi::OsString;
-
-    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
-
-    crate::package::require_unpacked()?;
-    let mut command = OsString::from("\"");
-    command.push(env::current_exe()?);
-    command.push("\" \"%1\"");
-    let (protocol, _) =
-        RegKey::predef(HKEY_CURRENT_USER).create_subkey(r"Software\Classes\bilibili")?;
-    protocol.set_value("", &"URL:Bilibili Protocol")?;
-    protocol.set_value("URL Protocol", &"")?;
-    let (open, _) = protocol.create_subkey(r"shell\open\command")?;
-    open.set_value("", &command)
-}

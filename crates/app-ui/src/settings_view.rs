@@ -14,6 +14,8 @@ mod playback;
 mod sections;
 mod segments;
 mod shortcuts;
+#[cfg(windows)]
+mod system_switches;
 mod typography;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod uninstall;
@@ -80,6 +82,10 @@ const RESTART: &str = "下次启动生效";
 const CACHE_PATH_LABEL: &str = "缓存路径";
 const WEBDAV_SYNC_LABEL: &str = "手动同步";
 const CUSTOM_RATE_TITLE: &str = "自定义倍速";
+#[cfg(any(target_os = "linux", windows))]
+const OPEN_WITH_TITLE: &str = "添加到系统打开方式";
+#[cfg(windows)]
+const DEFAULT_APPS_TITLE: &str = "默认应用";
 const READING_WIDTH: f32 = 720.;
 const READING_PADDING: f32 = 40.;
 
@@ -414,6 +420,25 @@ impl MainView {
         };
         let matches = |card: Card, title: &str| {
             if filtering {
+                #[cfg(windows)]
+                if card == Card::WindowAndSystem {
+                    use system_switches::Setting;
+
+                    if title == DEFAULT_APPS_TITLE
+                        && (Setting::LinkProtocol.title().to_lowercase().contains(query)
+                            || Setting::LinkProtocol.search_matches(query)
+                            || OPEN_WITH_TITLE.contains(query)
+                            || "文件关联".contains(query))
+                    {
+                        return true;
+                    }
+                    if [Setting::DesktopShortcut, Setting::LinkProtocol]
+                        .into_iter()
+                        .any(|setting| title == setting.title() && setting.search_matches(query))
+                    {
+                        return true;
+                    }
+                }
                 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                 if card == Card::Diagnostics
                     && title == uninstall::TITLE
@@ -474,6 +499,8 @@ impl MainView {
             row_with_layout(card, title, description, controls, RowLayout::Inline)
         };
         let can_register_associations = crate::desktop::can_register_associations();
+        #[cfg(windows)]
+        let packaged = matches!(platform::package::is_packaged(), Ok(true));
         let row = |card, title, description, controls| {
             custom_row(card, title, describe(description), controls)
         };
@@ -924,6 +951,12 @@ impl MainView {
                 )
                 .into_any_element(),
             ),
+            #[cfg(windows)]
+            {
+                let setting = system_switches::Setting::DesktopShortcut;
+                let (description, control) = setting.controls(cx);
+                custom_row(Card::WindowAndSystem, setting.title(), description, control)
+            },
             row(
                 Card::WindowAndSystem,
                 "托盘图标",
@@ -975,13 +1008,41 @@ impl MainView {
                 .then(|| {
                     row(
                         Card::WindowAndSystem,
-                        "添加到系统打开方式",
+                        OPEN_WITH_TITLE,
                         "在系统菜单中用 GiliGili 打开常用视频文件",
                         self.video_association_control(palette, cx)
                             .into_any_element(),
                     )
                 })
                 .flatten(),
+            #[cfg(windows)]
+            can_register_associations
+                .then(|| {
+                    let setting = system_switches::Setting::LinkProtocol;
+                    let (description, control) = setting.controls(cx);
+                    custom_row(Card::WindowAndSystem, setting.title(), description, control)
+                })
+                .flatten(),
+            #[cfg(windows)]
+            packaged
+                .then(|| {
+                    row(
+                        Card::WindowAndSystem,
+                        DEFAULT_APPS_TITLE,
+                        "在 Windows 中管理 B 站深度链接和视频文件关联",
+                        Button::new("windows-default-apps")
+                            .secondary()
+                            .outline()
+                            .small()
+                            .label("在 Windows 中管理")
+                            .on_click(|_, _, cx| {
+                                cx.open_url(platform::package::default_apps_settings_url().as_str());
+                            })
+                            .into_any_element(),
+                    )
+                })
+                .flatten(),
+            #[cfg(not(windows))]
             can_register_associations
                 .then(|| {
                     row(

@@ -3,6 +3,8 @@ mod entry;
 mod geometry;
 pub mod links;
 mod native_window;
+#[cfg(windows)]
+pub mod shortcut;
 mod topmost;
 mod tray;
 pub mod video;

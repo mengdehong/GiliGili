@@ -381,6 +381,8 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        #[cfg(windows)]
+        super::system_switches::refresh_on_entry(section, cx);
         if let Some(page) = self.current_page()
             && let PageContent::Settings { sections, .. } = &page.content
             && sections.picker.read(cx).selected_value() != Some(&section)

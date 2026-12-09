@@ -3,12 +3,18 @@ use gpui_kit::Window;
 
 #[cfg(any(target_os = "linux", windows))]
 mod ipc;
+#[cfg(windows)]
+mod protocol;
 #[cfg(any(target_os = "linux", windows))]
 pub(super) use ipc::OPEN_FILE;
 #[cfg(target_os = "linux")]
+pub use ipc::register_protocol;
+#[cfg(target_os = "linux")]
 pub(super) use ipc::remove_appimage_entry;
 #[cfg(any(target_os = "linux", windows))]
-pub use ipc::{Startup, register_protocol, start};
+pub use ipc::{Startup, start};
+#[cfg(windows)]
+pub use protocol::{protocol_enabled, set_protocol_enabled};
 
 const MAX_URI_BYTES: usize = 32 * 1024;
 const ROOT_URI: &str = "bilibili://root";

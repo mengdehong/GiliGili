@@ -162,6 +162,7 @@ pub(crate) fn can_register_associations() -> bool {
     true
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn register_link_protocol(window: &Window, cx: &App) {
     use gpui_kit::component::WindowExt;
 
@@ -169,7 +170,7 @@ pub(crate) fn register_link_protocol(window: &Window, cx: &App) {
     let registration = cx.register_url_scheme(platform::desktop::links::SCHEME);
     window
         .spawn(cx, async |cx| {
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(target_os = "linux")]
             let result = cx
                 .background_executor()
                 .spawn(async { platform::desktop::links::register_protocol() })
