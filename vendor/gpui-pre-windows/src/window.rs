@@ -29,6 +29,7 @@ use windows::{
 };
 
 use crate::direct_manipulation::DirectManipulationHandler;
+use crate::events::notify_frame_changed;
 use crate::*;
 use gpui::*;
 
@@ -100,7 +101,7 @@ pub(crate) struct WindowsWindowInner {
     pub(crate) state: WindowsWindowState,
     system_settings: WindowsSystemSettings,
     pub(crate) handle: AnyWindowHandle,
-    pub(crate) hide_title_bar: bool,
+    pub(crate) hide_title_bar: Cell<bool>,
     pub(crate) is_movable: bool,
     pub(crate) is_resizable: bool,
     pub(crate) is_minimizable: bool,
@@ -288,7 +289,7 @@ impl WindowsWindowInner {
             drop_target_helper: context.drop_target_helper.clone(),
             state,
             handle: context.handle,
-            hide_title_bar: context.hide_title_bar,
+            hide_title_bar: Cell::new(context.hide_title_bar),
             is_movable: context.is_movable,
             is_resizable: context.is_resizable,
             is_minimizable: context.is_minimizable,
@@ -360,6 +361,9 @@ impl WindowsWindowInner {
                     )
                 }
                 .log_err();
+                if !this.state.is_fullscreen() {
+                    this.state.border_offset.update(this.hwnd).log_err();
+                }
             })
             .detach();
     }
@@ -637,6 +641,23 @@ impl Drop for WindowsWindow {
 }
 
 impl PlatformWindow for WindowsWindow {
+    fn request_decorations(&self, decorations: WindowDecorations) {
+        let this = self.0.clone();
+        self.executor
+            .spawn(async move {
+                let hide_title_bar = decorations != WindowDecorations::Server;
+                if this.hide_title_bar.replace(hide_title_bar) == hide_title_bar {
+                    return;
+                }
+                this.state.nc_button_pressed.set(None);
+                if !this.state.is_fullscreen() {
+                    notify_frame_changed(this.hwnd);
+                    this.state.border_offset.update(this.hwnd).log_err();
+                }
+            })
+            .detach();
+    }
+
     fn bounds(&self) -> Bounds<Pixels> {
         self.state.bounds()
     }

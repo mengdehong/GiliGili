@@ -206,7 +206,7 @@ impl Card {
             Self::DanmakuFilters => Some("避开人物仅在支持的视频中生效"),
             Self::PlaybackQuality | Self::PlaybackAdvanced => Some("修改后下次播放生效"),
             Self::Transport | Self::ProxyAndRetry => Some(RESTART),
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "linux")]
             Self::WindowAndSystem => Some("系统标题栏修改后重启生效"),
             _ => None,
         }

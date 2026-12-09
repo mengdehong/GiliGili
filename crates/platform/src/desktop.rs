@@ -303,6 +303,29 @@ impl<T: DesktopView> Desktop<T> {
         }
     }
 
+    #[cfg(windows)]
+    pub fn set_system_titlebar(enabled: bool, cx: &mut App) {
+        cx.global_mut::<Self>().prefs.system_titlebar = enabled;
+        cx.defer(|cx| {
+            let desktop = cx.global::<Self>();
+            let decorations = if desktop.prefs.uses_system_titlebar() {
+                WindowDecorations::Server
+            } else {
+                WindowDecorations::Automatic
+            };
+            let windows: Vec<_> = desktop
+                .main
+                .handle()
+                .into_iter()
+                .chain(desktop.browsers.keys().copied())
+                .collect();
+            for handle in windows {
+                let _ = handle.update(cx, |_, window, _| window.request_decorations(decorations));
+            }
+            cx.refresh_windows();
+        });
+    }
+
     pub fn set_close_behavior(behavior: CloseBehavior, cx: &mut App) {
         cx.global_mut::<Self>().prefs.close = behavior;
     }

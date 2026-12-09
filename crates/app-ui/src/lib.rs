@@ -811,6 +811,8 @@ impl MainView {
         let cache_limit_changed = current.network.cache_max_bytes != next.network.cache_max_bytes;
         let shortcuts_changed = next.shortcuts != current.shortcuts;
         let watch_sync_changed = next.watch_sync_enabled() != current.watch_sync_enabled();
+        #[cfg(windows)]
+        let system_titlebar_changed = current.window.system_titlebar != next.window.system_titlebar;
         let sponsor_changed = next.segments.enabled != current.segments.enabled
             || next.segments.server != current.segments.server;
         if motion_changed {
@@ -818,6 +820,10 @@ impl MainView {
         }
         if close_changed {
             desktop::Desktop::set_close_behavior(next.window.close, cx);
+        }
+        #[cfg(windows)]
+        if system_titlebar_changed {
+            desktop::Desktop::set_system_titlebar(next.window.system_titlebar, cx);
         }
         if tray_changed {
             desktop::Desktop::set_tray_enabled(next.window.tray, cx);
