@@ -34,6 +34,7 @@ use crate::{
     ui::{
         self, Load,
         player::{SIDEBAR_COLUMN_GAP, SIDEBAR_ROW_HEIGHT, sidebar_tool_button, sidebar_toolbar},
+        scroll_latch::ScrollFrame,
         split::vertical_split_handle,
     },
     watch_sync,
@@ -102,13 +103,17 @@ impl SidebarTabs {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum EpisodeListLayout {
+pub(super) enum EpisodeListLayout<'a> {
     Inline,
-    Bounded(f32),
+    Bounded {
+        height: f32,
+        frame: &'a ScrollFrame<SidebarTab>,
+        tab: SidebarTab,
+    },
     PlayerSidebar,
 }
 
-impl EpisodeListLayout {
+impl EpisodeListLayout<'_> {
     pub(super) fn palette(self, page: Palette) -> Palette {
         match self {
             Self::PlayerSidebar => page.player(),
@@ -123,7 +128,8 @@ impl EpisodeListLayout {
     pub(super) fn scroll(self, list: Stateful<Div>, scroll: &ScrollHandle) -> Stateful<Div> {
         match self {
             Self::Inline => list,
-            Self::Bounded(height) => ui::chain_vertical_scroll(
+            Self::Bounded { height, frame, tab } => frame.chain_vertical_scroll(
+                tab,
                 scroll,
                 list.max_h(px(height))
                     .overflow_y_scroll()
@@ -1366,6 +1372,7 @@ impl DetailView {
     pub(super) fn episode_lists(
         &self,
         in_column: bool,
+        frame: &ScrollFrame<SidebarTab>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
@@ -1429,6 +1436,7 @@ impl DetailView {
         let keyboard_focus = self.episodes_focus.is_focused(window);
         let keyboard_row = self.keyboard_sidebar_row(in_column, window);
         let collapsible = tabs.collapsible;
+        let bounded = |tab| EpisodeListLayout::Bounded { height, frame, tab };
         let lists = div()
             .id("player-episodes-region")
             .flex()
@@ -1471,7 +1479,7 @@ impl DetailView {
                     self.episode_list(
                         source,
                         list,
-                        EpisodeListLayout::Bounded(height),
+                        bounded(SidebarTab::Episodes(source)),
                         keyboard_row.as_ref(),
                         cx,
                     )
@@ -1479,7 +1487,7 @@ impl DetailView {
                 }),
                 Some(SidebarTab::Season) => self.season_episodes(
                     if in_column {
-                        EpisodeListLayout::Bounded(height)
+                        bounded(SidebarTab::Season)
                     } else {
                         EpisodeListLayout::Inline
                     },
@@ -1490,6 +1498,7 @@ impl DetailView {
                     .sidebar_danmaku_list(
                         (in_column || collapsible).then_some(height),
                         keyboard_focus,
+                        frame,
                         cx,
                     )
                     .map(IntoElement::into_any_element),
@@ -1635,7 +1644,7 @@ impl DetailView {
         &self,
         source: EpisodeList,
         list: &Playlist<Episode>,
-        layout: EpisodeListLayout,
+        layout: EpisodeListLayout<'_>,
         keyboard_row: Option<&SidebarRow>,
         cx: &Context<Self>,
     ) -> impl IntoElement {

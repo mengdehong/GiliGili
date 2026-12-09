@@ -34,6 +34,7 @@ use crate::{
         player::{
             self, SIDEBAR_COLUMN_GAP, SIDEBAR_ROW_HEIGHT, sidebar_tool_button, sidebar_toolbar, vod,
         },
+        scroll_latch::ScrollFrame,
         theme::player as color,
     },
 };
@@ -101,9 +102,12 @@ impl List {
     }
 }
 
-enum ListSurface {
+enum ListSurface<'a> {
     Popover,
-    Sidebar { focused: bool },
+    Sidebar {
+        focused: bool,
+        frame: &'a ScrollFrame<SidebarTab>,
+    },
 }
 
 struct Report {
@@ -283,10 +287,11 @@ impl DetailView {
         &self,
         height: Option<f32>,
         focused: bool,
+        frame: &ScrollFrame<SidebarTab>,
         cx: &Context<Self>,
     ) -> Option<Div> {
         self.danmaku.list.as_ref().map(|list| {
-            self.render_danmaku_list(list, height, ListSurface::Sidebar { focused }, cx)
+            self.render_danmaku_list(list, height, ListSurface::Sidebar { focused, frame }, cx)
         })
     }
 
@@ -450,7 +455,7 @@ impl DetailView {
         &self,
         list: &List,
         height: Option<f32>,
-        surface: ListSurface,
+        surface: ListSurface<'_>,
         cx: &Context<Self>,
     ) -> Div {
         let state = &self.danmaku;
@@ -477,7 +482,7 @@ impl DetailView {
         });
         let selected = list.selected;
         let keyboard_row = match surface {
-            ListSurface::Sidebar { focused } => {
+            ListSurface::Sidebar { focused, .. } => {
                 let row = focused
                     .then(|| list.keyboard_index(&rows))
                     .flatten()
@@ -665,9 +670,9 @@ impl DetailView {
                 rows.track_scroll(list_scroll)
             });
             match surface {
-                ListSurface::Sidebar { .. } => {
+                ListSurface::Sidebar { frame, .. } => {
                     let scroll = &list_scroll.0.borrow().base_handle;
-                    crate::ui::chain_vertical_scroll(scroll, list)
+                    frame.chain_vertical_scroll(SidebarTab::Danmaku, scroll, list)
                 }
                 ListSurface::Popover => div()
                     .id("danmaku-list-scroll")

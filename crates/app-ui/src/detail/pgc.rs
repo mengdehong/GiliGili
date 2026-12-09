@@ -489,7 +489,7 @@ impl DetailView {
 
     pub(super) fn season_episodes(
         &self,
-        layout: EpisodeListLayout,
+        layout: EpisodeListLayout<'_>,
         keyboard_row: Option<&SidebarRow>,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {

@@ -94,6 +94,7 @@ use crate::{
             pip::PlayerWindow,
             volume::VolumeControl,
         },
+        scroll_latch::ScrollLatch,
         split::{HandleEdge, horizontal_split_handle},
         theme::player as player_color,
     },
@@ -472,6 +473,7 @@ pub struct DetailView {
     episodes_anchor: ScrollAnchor,
     sidebar_anchor: ScrollAnchor,
     sidebar_scroll: ScrollHandle,
+    sidebar_scroll_latch: ScrollLatch<SidebarTab>,
     episodes_focus: FocusHandle,
     sidebar_cursor: Option<SidebarRow>,
     reveal_related_row: std::rc::Rc<std::cell::Cell<bool>>,
@@ -543,6 +545,7 @@ pub struct DetailView {
     playback_request: Option<Task<()>>,
     prefetched_catalog: Option<PrefetchedCatalog>,
     scroll: ScrollHandle,
+    page_scroll_latch: ScrollLatch<SidebarTab>,
     scroll_mini_player: scroll_mini_player::ScrollMiniPlayer,
     comments: Option<Entity<CommentsView>>,
     narrow_content_tab: NarrowContentTab,
@@ -753,6 +756,7 @@ impl DetailView {
             episodes_anchor: ScrollAnchor::for_handle(scroll.clone()),
             sidebar_anchor: ScrollAnchor::for_handle(sidebar_scroll.clone()),
             sidebar_scroll,
+            sidebar_scroll_latch: ScrollLatch::default(),
             episodes_focus: cx.focus_handle().tab_stop(true),
             sidebar_cursor: None,
             reveal_related_row: Default::default(),
@@ -824,6 +828,7 @@ impl DetailView {
             playback_request: None,
             prefetched_catalog: None,
             scroll,
+            page_scroll_latch: ScrollLatch::default(),
             scroll_mini_player: scroll_mini_player::ScrollMiniPlayer::default(),
             comments: None,
             narrow_content_tab: NarrowContentTab::default(),
@@ -2639,13 +2644,21 @@ impl Render for DetailView {
                     .into_any_element()
             }
         };
+        let page_scroll_frame = self.page_scroll_latch.frame();
+        let sidebar_scroll_frame = self.sidebar_scroll_latch.frame();
+        let in_column = sidebar_width.is_some();
+        let episode_scroll_frame = if in_column {
+            &sidebar_scroll_frame
+        } else {
+            &page_scroll_frame
+        };
         let library = (!theater)
             .then(|| {
                 let mut rail = div().flex().flex_col().gap_4().min_w_0();
                 if self.cached.is_some() {
                     rail = rail.child(self.cached_controls(cx));
                 } else if let Some(episodes) =
-                    self.episode_lists(sidebar_width.is_some(), window, cx)
+                    self.episode_lists(in_column, episode_scroll_frame, window, cx)
                 {
                     rail = rail.child(episodes);
                 } else if narrow_page {
@@ -2667,10 +2680,10 @@ impl Render for DetailView {
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(ui::scroll_area(
+                .child(sidebar_scroll_frame.observe(ui::scroll_area(
                     &self.sidebar_scroll,
                     div().id("video-sidebar-scroll").pr_2().children(library),
-                ))
+                )))
                 .child(horizontal_split_handle(
                     "video-sidebar-split",
                     px(width),
@@ -2755,6 +2768,7 @@ impl Render for DetailView {
             &self.scroll,
             div().id("video-main-scroll").child(main),
         )
+        .when(!theater, |viewport| page_scroll_frame.observe(viewport))
         .id("video-main-viewport")
         .when(pushed_sidebar.is_some(), |left| {
             left.flex_none().w(px(stage_width))
