@@ -4,6 +4,7 @@ use crate::{
     detail::screenshot::save_png,
     shortcuts::Shortcut,
     ui::player::{
+        danmaku_hint,
         input::{FullscreenMode, ScrollAction},
         volume::{STEP, VolumeAction},
     },
@@ -183,11 +184,7 @@ impl LiveView {
                 Shortcut::VolumeUp | Shortcut::VolumeDown | Shortcut::Mute => {
                     Some(format!("音量 {}%", self.player_volume().level))
                 }
-                Shortcut::Danmaku => Some(if self.prefs.live_display.danmaku {
-                    "弹幕已开启".into()
-                } else {
-                    "弹幕已关闭".into()
-                }),
+                Shortcut::Danmaku => Some(danmaku_hint(self.prefs.live_display.danmaku).into()),
                 _ => None,
             };
             if let Some(message) = message {

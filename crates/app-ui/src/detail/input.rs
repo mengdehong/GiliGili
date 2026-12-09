@@ -14,7 +14,10 @@ use crate::{
     },
 };
 
-use super::{DetailView, FullscreenMode, Playback, Screenshot, fullscreen::HoldTrigger, timestamp};
+use super::{
+    DanmakuPreferences, DetailView, FullscreenMode, Playback, Screenshot, fullscreen::HoldTrigger,
+    timestamp,
+};
 
 const POINTER_SCROLL_IDLE: Duration = Duration::from_millis(250);
 const SCROLL_AXIS_THRESHOLD: Pixels = px(8.);
@@ -316,6 +319,7 @@ impl DetailView {
             Shortcut::RateDown => self.step_rate(Direction::Backward, cx),
             Shortcut::RateUp => self.step_rate(Direction::Forward, cx),
             Shortcut::RateNormal => self.set_shortcut_rate(NORMAL_RATE, cx),
+            Shortcut::Danmaku if fullscreen => cx.emit(DanmakuPreferences::ToggleWithHint),
             Shortcut::Danmaku => self.toggle_danmaku(cx),
             Shortcut::Mute => self.on_volume_action(VolumeAction::ToggleMute, window, cx),
             Shortcut::Pip if !fullscreen => self.enter_pip(window, cx),
@@ -379,11 +383,6 @@ impl DetailView {
                     "倍速 {}",
                     super::options::rate_label(self.video_options().rate)
                 )),
-                Shortcut::Danmaku => Some(if self.danmaku_toggle_label() == "关闭弹幕" {
-                    "弹幕已开启".into()
-                } else {
-                    "弹幕已关闭".into()
-                }),
                 Shortcut::SeekBackward => Some(format!("后退 {} 秒", self.settings.seek_seconds)),
                 Shortcut::SeekForward => Some(format!("快进 {} 秒", self.settings.seek_seconds)),
                 _ => None,

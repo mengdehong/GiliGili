@@ -1636,6 +1636,14 @@ impl MainView {
                     view.edit_settings(window, cx, |settings| event.apply(&mut settings.danmaku));
                     detail.update(cx, |detail, cx| {
                         detail.set_danmaku_preferences(view.settings.danmaku.clone(), view.settings_error.clone(), cx);
+                        if matches!(event, DanmakuPreferences::ToggleWithHint)
+                            && detail.is_player_fullscreen(window)
+                        {
+                            let message = view.settings_error.as_deref().unwrap_or_else(|| {
+                                ui::player::danmaku_hint(view.settings.danmaku.enabled)
+                            });
+                            detail.player_hint(message, window, cx);
+                        }
                     });
                     if let DanmakuPreferences::AddKeyword(keyword) = event
                         && view.settings_error.is_none()

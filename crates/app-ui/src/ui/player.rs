@@ -427,6 +427,14 @@ pub(crate) fn fullscreen_presence(
     presence(id, visible, keyboard, window, cx)
 }
 
+pub(crate) fn danmaku_hint(enabled: bool) -> &'static str {
+    if enabled {
+        "弹幕已开启"
+    } else {
+        "弹幕已关闭"
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Hint {
     message: Option<String>,

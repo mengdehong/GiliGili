@@ -39,13 +39,14 @@ const SEGMENT_SECONDS: u64 = 360;
 
 pub enum DanmakuPreferences {
     Toggle,
+    ToggleWithHint,
     AddKeyword(String),
 }
 
 impl DanmakuPreferences {
     pub(crate) fn apply(&self, prefs: &mut Prefs) {
         match self {
-            Self::Toggle => prefs.enabled = !prefs.enabled,
+            Self::Toggle | Self::ToggleWithHint => prefs.enabled = !prefs.enabled,
             Self::AddKeyword(keyword) if !prefs.has_keyword(keyword) => {
                 prefs.rules.push(Rule::Keyword(keyword.clone()));
             }
