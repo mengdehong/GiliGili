@@ -142,28 +142,24 @@ pub(crate) fn reaction_count(count: u64) -> String {
 
 #[track_caller]
 pub(crate) fn scroll_area(scroll: &ScrollHandle, content: Stateful<Div>) -> Div {
-    scroll_area_with_scrollbar(scroll, content, true)
+    let content_id = gpui_kit::Element::id(&content);
+    with_vertical_scrollbar(scroll_viewport(scroll, content), scroll, content_id)
 }
 
 #[track_caller]
-pub(crate) fn scroll_area_with_scrollbar(
-    scroll: &ScrollHandle,
-    content: Stateful<Div>,
-    show_scrollbar: bool,
-) -> Div {
-    let content_id = gpui_kit::Element::id(&content);
-    let content = content
-        .flex_1()
-        .min_h_0()
-        .overflow_y_scroll()
-        .track_scroll(scroll);
-    let viewport = div().flex().flex_col().flex_1().min_h_0().min_w_0();
-    let viewport = viewport.child(content);
-    if show_scrollbar {
-        with_vertical_scrollbar(viewport, scroll, content_id)
-    } else {
-        viewport.relative()
-    }
+pub(crate) fn scroll_area_without_scrollbar(scroll: &ScrollHandle, content: Stateful<Div>) -> Div {
+    scroll_viewport(scroll, content).relative()
+}
+
+#[track_caller]
+fn scroll_viewport(scroll: &ScrollHandle, content: Stateful<Div>) -> Div {
+    div().flex().flex_col().flex_1().min_h_0().min_w_0().child(
+        content
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(scroll),
+    )
 }
 
 pub(crate) fn nested_vertical_scroll(content: Stateful<Div>) -> Stateful<Div> {

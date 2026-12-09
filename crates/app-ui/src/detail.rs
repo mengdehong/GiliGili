@@ -2697,10 +2697,9 @@ impl Render for DetailView {
         } else {
             stage_width + sidebar_width.map_or(0., |width| width + inset)
         };
-        let left = ui::scroll_area_with_scrollbar(
+        let left = ui::scroll_area_without_scrollbar(
             &self.scroll,
             div().id("video-main-scroll").child(main),
-            expanded.is_none_or(|layout| layout.sidebar.is_none()),
         )
         .id("video-main-viewport")
         .when(pushed_sidebar.is_some(), |left| {
