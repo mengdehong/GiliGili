@@ -1630,14 +1630,15 @@ mod tests {
 
     #[test]
     fn only_double_clicking_the_current_home_tab_resets_its_scroll() {
-        for (index, active) in HomeTab::ALL.into_iter().enumerate() {
+        for active in HomeTab::ALL {
             let scroll = ScrollHandle::new();
             let below_top = point(px(0.), px(-400.));
             scroll.set_offset(below_top);
             let route = PageState::list(Page::Home(active), scroll.clone(), PageContent::Plain);
-            let other = HomeTab::ALL[(index + 1) % HomeTab::ALL.len()];
             assert!(!scroll_reselected_home_tab(&route, active, 1));
-            assert!(!scroll_reselected_home_tab(&route, other, 2));
+            for other in HomeTab::ALL.into_iter().filter(|&tab| tab != active) {
+                assert!(!scroll_reselected_home_tab(&route, other, 2));
+            }
             assert_eq!(scroll.offset(), below_top);
             assert!(scroll_reselected_home_tab(&route, active, 2));
             assert_eq!(scroll.offset(), Default::default());

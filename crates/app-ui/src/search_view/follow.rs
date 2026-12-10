@@ -5,6 +5,7 @@ use app_core::{
     accounts::Purpose,
     links::LinkTarget,
     pgc::{FollowStatus, SeasonLink},
+    pgc_browse::{BrowseKind, FollowChange, PgcCard},
     space::relations::{RelationEdit, RelationshipChange},
 };
 use gpui_kit::{
@@ -19,21 +20,23 @@ use gpui_kit::{
     px, rgb,
 };
 
-use crate::{account_view::AccountChanges, detail::VideoIdentity};
+use crate::{
+    account_view::AccountChanges, detail::VideoIdentity, pgc_browse::publish_follow_change,
+};
 
 use super::SearchView;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum FollowTarget {
     User(NonZeroU64),
-    Season(NonZeroU64),
+    Season(NonZeroU64, BrowseKind),
 }
 
 impl FollowTarget {
-    pub(super) fn season(target: &LinkTarget) -> Option<Self> {
+    pub(super) fn season(target: &LinkTarget, kind: BrowseKind) -> Option<Self> {
         match target {
             LinkTarget::Page(url) => match SeasonLink::from_url(url)? {
-                SeasonLink::Season(id) => Some(Self::Season(id)),
+                SeasonLink::Season(id) => Some(Self::Season(id, kind)),
                 _ => None,
             },
             _ => None,
@@ -45,7 +48,8 @@ impl FollowTarget {
         intent: FollowIntent,
         api: &Application,
         identity: &VideoIdentity,
-    ) -> Result<(), RequestError> {
+        card: Option<PgcCard>,
+    ) -> Result<Option<FollowChange>, RequestError> {
         match self {
             Self::User(uid) => {
                 let client = api.space_client()?;
@@ -68,20 +72,25 @@ impl FollowTarget {
                     client.edit_relations(owner, RelationEdit::Relationship(uid, change))?;
                 }
             }
-            Self::Season(id) => {
+            Self::Season(id, kind) => {
                 let account = identity.account();
                 let seasons = api.seasons();
                 let previous = seasons.season_follow(id, &account)?;
+                let mut status = previous;
                 if (previous != FollowStatus::Unfollowed) != intent.followed() {
-                    let next = match intent {
+                    status = match intent {
                         FollowIntent::Follow => FollowStatus::Watching,
                         FollowIntent::Unfollow => FollowStatus::Unfollowed,
                     };
-                    seasons.set_season_follow(id, previous, next, &account)?;
+                    seasons.set_season_follow(id, previous, status, &account)?;
                 }
+                return Ok(Some(match card {
+                    Some(card) => FollowChange::with_card(account.mid, id, status, kind, card),
+                    None => FollowChange::new(account.mid, id, status, Some(kind)),
+                }));
             }
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -133,10 +142,6 @@ pub(super) struct SearchFollows {
 
 impl Global for SearchFollows {}
 
-pub(crate) struct SearchSeasonFollowChanged;
-
-impl Global for SearchSeasonFollowChanged {}
-
 impl SearchFollows {
     fn state(target: FollowTarget, cx: &App) -> Option<&FollowState> {
         let follows = cx.try_global::<Self>()?;
@@ -153,6 +158,7 @@ impl SearchView {
         &self,
         target: FollowTarget,
         label: &'static str,
+        card: Option<PgcCard>,
         cx: &Context<Self>,
     ) -> Div {
         let state = SearchFollows::state(target, cx);
@@ -173,7 +179,7 @@ impl SearchView {
                 .active(rgb(self.palette.pressed).into())
         };
         let action_icon = match target {
-            FollowTarget::Season(_) => IconName::Heart,
+            FollowTarget::Season(..) => IconName::Heart,
             FollowTarget::User(_) => IconName::Plus,
         };
         let button = Button::new("follow-search-result")
@@ -194,7 +200,9 @@ impl SearchView {
                     .tooltip(format!("取消{label}"))
                     .accessibility_label(format!("已{label}，点击取消{label}"))
             })
-            .on_click(cx.listener(move |view, _, _, cx| view.follow_result(target, cx)));
+            .on_click(
+                cx.listener(move |view, _, _, cx| view.follow_result(target, card.clone(), cx)),
+            );
         div()
             .min_w_0()
             .flex()
@@ -219,7 +227,12 @@ impl SearchView {
             )
     }
 
-    fn follow_result(&mut self, target: FollowTarget, cx: &mut Context<Self>) {
+    fn follow_result(
+        &mut self,
+        target: FollowTarget,
+        card: Option<PgcCard>,
+        cx: &mut Context<Self>,
+    ) {
         let state = SearchFollows::state(target, cx);
         let Some(intent) = FollowState::intent(state) else {
             return;
@@ -227,6 +240,7 @@ impl SearchView {
         let followed = state.is_some_and(FollowState::followed);
         let api = crate::application(cx);
         let revision = AccountChanges::revision(cx, Purpose::Main);
+        let snapshot_revision = api.snapshots().revision();
         let identity = VideoIdentity::required(&api);
         let follows = cx.default_global::<SearchFollows>();
         if follows.revision != revision {
@@ -251,17 +265,19 @@ impl SearchView {
         cx.spawn(async move |_, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { target.apply(intent, &api, &identity) })
+                .spawn(async move { target.apply(intent, &api, &identity, card) })
                 .await;
             cx.update(|cx| {
+                if let Ok(Some(change)) = &result {
+                    publish_follow_change(cx, change.clone(), snapshot_revision);
+                }
                 if revision != AccountChanges::revision(cx, Purpose::Main) {
                     return;
                 }
-                let season_changed = result.is_ok() && matches!(target, FollowTarget::Season(_));
                 cx.global_mut::<SearchFollows>().states.insert(
                     target,
                     match result {
-                        Ok(()) => FollowState::Confirmed(intent.followed()),
+                        Ok(_) => FollowState::Confirmed(intent.followed()),
                         Err(error) => FollowState::Failed {
                             followed,
                             intent,
@@ -269,9 +285,6 @@ impl SearchView {
                         },
                     },
                 );
-                if season_changed {
-                    cx.set_global(SearchSeasonFollowChanged);
-                }
             });
         })
         .detach();

@@ -187,7 +187,7 @@ impl MainView {
                 .pgc_contents(kind, grid, palette, window, cx)
                 .into_any_element(),
             (_, Page::Home(tab)) => self
-                .feed_contents(tab, grid, palette, window, cx)
+                .feed_contents(tab, grid, inner, palette, window, cx)
                 .into_any_element(),
             (_, Page::Section(Destination::Live)) => self
                 .live_browse_contents(grid, palette, window, cx)
@@ -211,16 +211,7 @@ impl MainView {
                     }
                 }))
             })
-            .child(
-                pane.column()
-                    .when(recommended, |column| {
-                        column.relative().child(ui::browse::section_divider(
-                            div().absolute().top(inset / 2.).left_0().right_0(),
-                            palette,
-                        ))
-                    })
-                    .child(body),
-            );
+            .child(pane.column().child(body));
         let show_actions = recommended && ui::browse::scroll_actions_visible(&state.scroll);
         let scroll_area = ui::scroll_area(&state.scroll, scroll).when(recommended, |scroll_area| {
             let scroll = state.scroll.clone();

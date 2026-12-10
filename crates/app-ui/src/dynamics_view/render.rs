@@ -310,37 +310,24 @@ impl DynamicsView {
         let Some(feed) = self.toolbar_feed() else {
             return Vec::new();
         };
-        let followed = feed.followed_tab_selected();
         let feed_tab = |target, label| {
             let entity = entity.downgrade();
-            ToolbarTab::new(
-                label,
-                !followed && target == feed.tab,
-                move |event, _, cx| {
-                    let _ = entity.update(cx, |view, cx| {
-                        let Body::Feed(feed) = &view.body else { return };
-                        if feed.scroll_reselected_feed(target, event.click_count()) {
-                            cx.stop_propagation();
-                            cx.notify();
-                        } else {
-                            cx.emit(DynamicsEvent::SelectFeed(target));
-                        }
-                    });
-                },
-            )
+            ToolbarTab::new(label, target == feed.tab, move |event, _, cx| {
+                let _ = entity.update(cx, |view, cx| {
+                    let Body::Feed(feed) = &view.body else { return };
+                    if feed.scroll_reselected_feed(target, event.click_count()) {
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if feed.tab == target {
+                        view.select_feed_tab(target, cx);
+                    } else {
+                        cx.emit(DynamicsEvent::SelectFeed(target));
+                    }
+                });
+            })
         };
-        let followed_entity = entity.downgrade();
         vec![
             feed_tab(FeedTab::All, "全部"),
-            ToolbarTab::new("关注UP", followed, move |event, _, cx| {
-                let _ = followed_entity.update(cx, |view, cx| {
-                    let reselect = event.click_count() == 2;
-                    if reselect {
-                        cx.stop_propagation();
-                    }
-                    view.toggle_followed(reselect, cx);
-                });
-            }),
             feed_tab(FeedTab::Video, "投稿"),
             feed_tab(FeedTab::Pgc, "番剧"),
         ]
@@ -441,31 +428,21 @@ impl DynamicsView {
 
     fn content(&self, cx: &Context<Self>) -> Div {
         match &self.body {
-            Body::Feed(feed) => {
-                let followed = if feed.picker {
-                    Some(self.followed_picker(feed, cx))
-                } else {
-                    feed.active
-                        .person
-                        .as_ref()
-                        .map(|person| self.followed_context(person, cx))
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .children(followed.map(|row| {
-                        div()
-                            .flex_none()
-                            .w_full()
-                            .max_w(px(self.reading_width()))
-                            .mx_auto()
-                            .px(ui::rem(FEED_PADDING))
-                            .child(row)
-                    }))
-                    .child(self.listing(&feed.active.listing, cx))
-            }
+            Body::Feed(feed) => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .children(feed.shows_followed().then(|| {
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .max_w(px(self.reading_width()))
+                        .mx_auto()
+                        .px(ui::rem(FEED_PADDING))
+                        .child(self.followed_rail(feed, cx))
+                }))
+                .child(self.listing(&feed.active.listing, cx)),
             Body::User(_, listing) | Body::Folded(_, listing) => self.listing(listing, cx),
             Body::Post(_, post, discussion) => match post {
                 Load::Loading => ui::notice(self.palette, "正在加载动态…", None)

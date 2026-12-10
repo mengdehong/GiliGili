@@ -1,7 +1,6 @@
 use app_core::{
     accounts::Purpose,
     dynamics::{Person, Source},
-    links::SpaceLink,
 };
 use gpui_kit::{
     Context, Div, ElementId,
@@ -16,14 +15,14 @@ use gpui_kit::{
     px, rgb,
 };
 
-use crate::{OpenSpace, ui};
+use crate::ui;
 
 use super::super::{DynamicsView, feed::Feed};
 
 const AVATAR_SIZE: f32 = 22.;
 
 impl DynamicsView {
-    pub(super) fn followed_picker(&self, feed: &Feed, cx: &Context<Self>) -> Div {
+    pub(super) fn followed_rail(&self, feed: &Feed, cx: &Context<Self>) -> Div {
         let followed = &feed.followed;
         let scroll = &feed.followed_scroll;
         let source = feed.active.listing.source;
@@ -146,26 +145,6 @@ impl DynamicsView {
                     .small()
                     .label("我的动态")
                     .on_click(cx.listener(|view, _, _, cx| view.own_posts(cx))),
-            )
-    }
-
-    pub(super) fn followed_context(&self, person: &Person, cx: &Context<Self>) -> Div {
-        let id = person.id;
-        followed_row()
-            .child(self.followed_identity(person, false))
-            .child(
-                chevron_button("dynamic-followed-space", "进入主页").on_click(
-                    move |_, window, cx| {
-                        window.dispatch_action(Box::new(OpenSpace(SpaceLink::home(id))), cx);
-                    },
-                ),
-            )
-            .child(
-                Button::new("dynamic-followed-return")
-                    .ghost()
-                    .small()
-                    .label("全部动态")
-                    .on_click(cx.listener(|view, _, _, cx| view.choose_followed_author(None, cx))),
             )
     }
 

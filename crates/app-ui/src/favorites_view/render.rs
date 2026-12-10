@@ -881,15 +881,8 @@ impl FavoritesView {
                                         menu.item(PopupMenuItem::new(follow_label(next)).on_click(
                                             move |_, window, cx| {
                                                 let _ = view.update(cx, |this, cx| {
-                                                    this.change(
-                                                        window,
-                                                        cx,
-                                                        None,
-                                                        move |api, account| {
-                                                            api.seasons().set_season_follow(
-                                                                season, status, next, account,
-                                                            )
-                                                        },
+                                                    this.set_pgc_follow(
+                                                        season, status, next, window, cx,
                                                     );
                                                 });
                                             },
@@ -911,10 +904,20 @@ impl FavoritesView {
                             })
                             .disabled(self.busy())
                             .on_click(cx.listener(move |view, _, window, cx| {
-                                view.change(window, cx, None, move |api, account| {
-                                    api.favorite_categories()
-                                        .remove_favorite_entry(account, action)
-                                });
+                                if let FavoriteEntryTarget::Pgc { season, status } = action {
+                                    view.set_pgc_follow(
+                                        season,
+                                        status,
+                                        FollowStatus::Unfollowed,
+                                        window,
+                                        cx,
+                                    );
+                                } else {
+                                    view.change(window, cx, None, move |api, account| {
+                                        api.favorite_categories()
+                                            .remove_favorite_entry(account, action)
+                                    });
+                                }
                             })),
                     ),
                 )

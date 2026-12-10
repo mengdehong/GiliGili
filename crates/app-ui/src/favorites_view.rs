@@ -14,7 +14,7 @@ use app_core::{
     links::{LinkTarget, VideoLink},
     list::ListAction,
     pgc::FollowStatus,
-    pgc_browse::BrowseKind,
+    pgc_browse::{BrowseKind, FollowChange},
     video::VideoAccount,
 };
 use gpui_kit::{
@@ -34,6 +34,7 @@ use crate::{
     detail::VideoIdentity,
     mine::MineSubpage,
     navigation::{Route, Subpage},
+    pgc_browse::publish_follow_change,
     settings_view::{OpenSettings, Section},
     ui::{Palette, Read},
 };
@@ -95,7 +96,6 @@ enum Event {
     Playlist(crate::ListPlayback),
     SignIn,
     CloseFolder,
-    FollowChanged,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -816,9 +816,45 @@ impl FavoritesView {
                 if let Some(receipt) = receipt {
                     window.push_notification(receipt, cx);
                 }
-                if matches!(tab, FavoritesTab::Anime | FavoritesTab::Films) {
-                    cx.emit(Event::FollowChanged);
+                if view.tab == tab {
+                    view.panel = None;
+                    view.first(cx);
                 }
+            },
+        );
+    }
+
+    fn set_pgc_follow(
+        &mut self,
+        season: NonZeroU64,
+        previous: FollowStatus,
+        next: FollowStatus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.uid.is_none() {
+            cx.emit(Event::SignIn);
+            return;
+        }
+        let tab = self.tab;
+        let kind = match tab {
+            FavoritesTab::Anime => Some(BrowseKind::Anime),
+            FavoritesTab::Films => Some(BrowseKind::Film),
+            _ => None,
+        };
+        let revision = crate::application(cx).snapshots().revision();
+        self.run(
+            window,
+            cx,
+            move |api, account| {
+                let account =
+                    account.ok_or_else(|| RequestError::Unavailable("请先登录主账号。".into()))?;
+                api.seasons()
+                    .set_season_follow(season, previous, next, account)?;
+                Ok(FollowChange::new(account.mid, season, next, kind))
+            },
+            move |view, change, _, cx| {
+                publish_follow_change(cx, change, revision);
                 if view.tab == tab {
                     view.panel = None;
                     view.first(cx);
@@ -1234,9 +1270,6 @@ impl MainView {
             &favorites,
             window,
             |view, entity, event: &Event, window, cx| {
-                if matches!(event, Event::FollowChanged) {
-                    view.refresh_pgc_account(cx);
-                }
                 if view.current_favorites() != Some(&entity) {
                     return;
                 }
@@ -1265,7 +1298,6 @@ impl MainView {
                         view.open_list_playback(playback, window, cx);
                     }
                     Event::CloseFolder => view.travel(-1, window, cx),
-                    Event::FollowChanged => {}
                     Event::SignIn => {
                         view.open_settings(OpenSettings::Section(Section::Accounts), window, cx)
                     }

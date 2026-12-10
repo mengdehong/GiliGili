@@ -43,6 +43,7 @@ pub(crate) mod scroll_latch;
 pub(crate) mod search_picker;
 pub(crate) mod secondary_sidebar;
 pub(crate) mod settings;
+pub(crate) mod snapshot;
 pub(crate) mod split;
 pub(crate) mod theme;
 pub(crate) mod tick_slider;

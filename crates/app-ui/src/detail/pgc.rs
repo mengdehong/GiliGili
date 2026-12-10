@@ -10,6 +10,7 @@ use app_core::{
     pgc::{
         FollowStatus, PlaybackEpisode, RelatedSeason, Season, SeasonEpisode, SeasonKind, SeasonLink,
     },
+    pgc_browse::FollowChange,
 };
 use gpui_kit::{
     Anchor, AnyElement, Context, Div, FontWeight, ScrollHandle, Task, Window,
@@ -26,6 +27,7 @@ use gpui_kit::{
 
 use crate::{
     account_view::AccountChanges,
+    pgc_browse::publish_follow_change,
     ui::{self, Load},
 };
 
@@ -41,7 +43,6 @@ pub(crate) enum SeasonEvent {
         media: NonZeroU64,
         title: String,
     },
-    FollowChanged,
     Collection {
         id: NonZeroU64,
         owner: Option<NonZeroU64>,
@@ -76,7 +77,14 @@ struct Follow {
     revision: Option<u64>,
     status: Option<Load<FollowStatus>>,
     pending: Option<Task<()>>,
+    saving: bool,
     notice: Option<String>,
+}
+
+impl Follow {
+    fn busy(&self) -> bool {
+        self.saving || self.pending.is_some()
+    }
 }
 
 impl SeasonPlayback {
@@ -386,7 +394,7 @@ impl DetailView {
         let Some(Load::Ready(previous)) = season.follow.status else {
             return;
         };
-        if previous == next || season.follow.pending.is_some() {
+        if previous == next || season.follow.busy() {
             return;
         }
         let identity = match VideoIdentity::required(&self.api) {
@@ -399,8 +407,12 @@ impl DetailView {
         };
         let api = self.api.clone();
         let id = season.work.id;
+        let revision = api.snapshots().revision();
+        let change = FollowChange::for_season(identity.mid(), &season.work, next);
+        let account_revision = AccountChanges::revision(cx, Purpose::Main);
         season.follow.notice = None;
-        season.follow.pending = Some(cx.spawn(async move |view, cx| {
+        season.follow.saving = true;
+        cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
@@ -408,21 +420,28 @@ impl DetailView {
                         .set_season_follow(id, previous, next, &identity.account())
                 })
                 .await;
+            if result.is_ok() {
+                cx.update(|cx| publish_follow_change(cx, change, revision));
+            }
             let _ = view.update(cx, |view, cx| {
+                if account_revision != AccountChanges::revision(cx, Purpose::Main) {
+                    return;
+                }
                 let Some(season) = &mut view.season else {
                     return;
                 };
-                season.follow.pending = None;
+                if season.work.id != id {
+                    return;
+                }
+                season.follow.saving = false;
                 match result {
-                    Ok(()) => {
-                        season.follow.status = Some(Load::Ready(next));
-                        cx.emit(SeasonEvent::FollowChanged);
-                    }
+                    Ok(()) => season.follow.status = Some(Load::Ready(next)),
                     Err(error) => season.follow.notice = Some(error.to_string()),
                 }
                 cx.notify();
             });
-        }));
+        })
+        .detach();
         cx.notify();
     }
 
@@ -511,7 +530,7 @@ impl DetailView {
                 .into_any_element(),
             Some(Load::Ready(FollowStatus::Unfollowed)) => button(follow.to_owned(), false)
                 .primary()
-                .disabled(season.follow.pending.is_some())
+                .disabled(season.follow.busy())
                 .on_click(cx.listener(|view, _, _, cx| {
                     view.set_season_follow(FollowStatus::Watching, cx);
                 }))
@@ -522,7 +541,7 @@ impl DetailView {
                 let view = cx.weak_entity();
                 button(label, true)
                     .child(Icon::new(IconName::ChevronDown).size(px(12.)))
-                    .disabled(season.follow.pending.is_some())
+                    .disabled(season.follow.busy())
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
                         for next in FollowStatus::FOLLOWING
                             .into_iter()

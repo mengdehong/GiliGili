@@ -12,7 +12,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, relative, rems, rgb, transparent_black,
+    px, rems, rgb, transparent_black,
 };
 
 use super::Palette;
@@ -131,26 +131,8 @@ pub(crate) fn sub_tab_row() -> Div {
     div().flex().items_center().min_w_0().gap_2()
 }
 
-pub(crate) fn centered_sub_tab_row(bar: Tabs, actions: Div, clearance: Rems) -> Div {
-    sub_tab_row()
-        .relative()
-        .w_full()
-        .flex_wrap()
-        .gap_x(px(0.))
-        .child(bar.absolute().top_0().left_0())
-        .child(
-            div()
-                .flex_none()
-                .w(relative(0.5))
-                .mr(clearance)
-                .h(ROW_HEIGHT),
-        )
-        .child(actions.flex_none().ml_auto().max_w_full())
-}
-
 pub(crate) enum SubTabAlignment {
     Start,
-    Center,
 }
 
 pub(crate) fn sub_tab_bar(
@@ -460,8 +442,6 @@ impl RenderOnce for ScrollStrip {
         let (state, items, reveal) = window.with_id(self.id, |window| {
             let state = window.use_keyed_state("scroll-strip", cx, |_, _| StripScroll::default());
             let mut keyboard_item = None;
-            let centered = matches!(self.alignment, SubTabAlignment::Center);
-            let item_count = self.items.len();
             let items = self
                 .items
                 .into_iter()
@@ -472,12 +452,7 @@ impl RenderOnce for ScrollStrip {
                     if window.last_input_was_keyboard() && focus.contains_focused(window, cx) {
                         keyboard_item = Some(index);
                     }
-                    div()
-                        .flex_none()
-                        .when(centered && index == 0, |item| item.ml_auto())
-                        .when(centered && index + 1 == item_count, |item| item.mr_auto())
-                        .track_focus(focus)
-                        .child(item)
+                    div().flex_none().track_focus(focus).child(item)
                 })
                 .collect::<Vec<_>>();
             let scroll = state.read(cx);
@@ -501,6 +476,9 @@ impl RenderOnce for ScrollStrip {
             .restrict_scroll_to_axis()
             .track_scroll(&scroll)
             .children(items);
+        let viewport = match self.alignment {
+            SubTabAlignment::Start => viewport.justify_start(),
+        };
         let strip = div()
             .relative()
             .flex_1()

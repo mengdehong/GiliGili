@@ -6,7 +6,7 @@ use std::{
 
 use app_core::{
     RequestError,
-    dynamics::{DynamicId, FeedItem, FeedPage, FollowedAuthor, Page, Person, Source},
+    dynamics::{DynamicId, FeedItem, FeedPage, FollowedAuthor, Page, Source},
 };
 use gpui_kit::{Context, Entity, ScrollHandle, Task};
 
@@ -23,7 +23,6 @@ pub(super) struct Feed {
     pub(super) active: FeedEntry,
     pub(super) followed: Pages<FollowedAuthor>,
     pub(super) followed_scroll: ScrollHandle,
-    pub(super) picker: bool,
     recent: VecDeque<FeedEntry>,
 }
 
@@ -32,21 +31,25 @@ impl Feed {
         Self {
             owner,
             tab,
-            active: FeedEntry::new(tab.source(), None),
+            active: FeedEntry::new(tab.source()),
             followed: Pages::default(),
             followed_scroll: ScrollHandle::new(),
-            picker: false,
             recent: VecDeque::new(),
         }
     }
 
-    pub(super) fn followed_tab_selected(&self) -> bool {
-        self.picker || matches!(self.active.listing.source, Source::Followed(_))
+    pub(super) fn shows_followed(&self) -> bool {
+        self.owner.is_some() && self.tab == FeedTab::All
+    }
+
+    pub(super) fn select_tab(&mut self, tab: FeedTab) -> bool {
+        self.tab = tab;
+        self.select(tab.source())
     }
 
     pub(super) fn scroll_reselected_feed(&self, tab: FeedTab, click_count: usize) -> bool {
         crate::ui::browse::scroll_reselected_tab(
-            !self.followed_tab_selected() && tab == self.tab,
+            tab == self.tab && self.active.listing.source == tab.source(),
             click_count,
             || {
                 self.active
@@ -58,61 +61,25 @@ impl Feed {
         )
     }
 
-    pub(super) fn toggle_followed_picker(&mut self, reselect: bool) -> bool {
-        let author_selected = matches!(self.active.listing.source, Source::Followed(_));
-        self.picker = (reselect && !author_selected) || !self.picker;
-        if self.picker
-            && let Source::Followed(id) = self.active.listing.source
-            && let Some(index) = self
-                .followed
-                .rows
-                .iter()
-                .position(|author| author.person.id == id)
-        {
-            self.followed_scroll.scroll_to_item(index);
-        }
-        let changed = !author_selected
-            && self.select(
-                if self.picker {
-                    Source::All
-                } else {
-                    self.tab.source()
-                },
-                None,
-            );
-        if reselect {
-            self.active
-                .listing
-                .viewport
-                .state
-                .scroll_to(Default::default());
-        }
-        changed
-    }
-
     pub(super) fn select_followed_author(&mut self, id: Option<NonZeroU64>) -> bool {
-        let person = match id {
-            Some(id) if self.active.listing.source != Source::Followed(id) => {
-                let Some((index, author)) = self
-                    .followed
-                    .rows
-                    .iter_mut()
-                    .enumerate()
-                    .find(|(_, author)| author.person.id == id)
-                else {
-                    return false;
-                };
-                author.has_update = false;
-                self.followed_scroll.scroll_to_item(index);
-                Some(author.person.clone())
-            }
-            _ => None,
+        if !self.shows_followed() {
+            return false;
+        }
+        let Some(id) = id else {
+            return self.select(Source::All);
         };
-        self.picker = true;
-        let source = person
-            .as_ref()
-            .map_or(Source::All, |person| Source::Followed(person.id));
-        self.select(source, person)
+        let Some((index, author)) = self
+            .followed
+            .rows
+            .iter_mut()
+            .enumerate()
+            .find(|(_, author)| author.person.id == id)
+        else {
+            return false;
+        };
+        author.has_update = false;
+        self.followed_scroll.scroll_to_item(index);
+        self.select(Source::Followed(id))
     }
 
     pub(super) fn receive_followed(
@@ -141,7 +108,7 @@ impl Feed {
         }
     }
 
-    pub(super) fn select(&mut self, source: Source, person: Option<Person>) -> bool {
+    fn select(&mut self, source: Source) -> bool {
         if self.active.listing.source == source {
             return false;
         }
@@ -150,7 +117,7 @@ impl Feed {
             .iter()
             .position(|entry| entry.listing.source == source)
             .and_then(|index| self.recent.remove(index))
-            .unwrap_or_else(|| FeedEntry::new(source, person));
+            .unwrap_or_else(|| FeedEntry::new(source));
         self.recent
             .push_front(std::mem::replace(&mut self.active, entry));
         if self.recent.len() > RETAINED_FEEDS {
@@ -187,7 +154,6 @@ impl Feed {
 
 pub(super) struct FeedEntry {
     pub(super) listing: Listing,
-    pub(super) person: Option<Person>,
     pub(super) refresh_error: Option<RequestError>,
     pub(super) refreshed_unchanged: Option<Entity<Feedback>>,
     fetched_at: Option<Instant>,
@@ -216,10 +182,9 @@ enum OnEntry {
 }
 
 impl FeedEntry {
-    fn new(source: Source, person: Option<Person>) -> Self {
+    fn new(source: Source) -> Self {
         Self {
             listing: Listing::new(source),
-            person,
             refresh_error: None,
             refreshed_unchanged: None,
             fetched_at: None,
@@ -340,10 +305,12 @@ impl DynamicsView {
             OnEntry::Load => self.load_feed_head(false, cx),
             OnEntry::Check => self.check_feed_head(cx),
         }
+        self.ensure_followed(cx);
     }
 
     pub(super) fn refresh_feed(&mut self, cx: &mut Context<Self>) {
         self.load_feed_head(true, cx);
+        self.ensure_followed(cx);
     }
 
     pub(crate) fn reselect_feed(&mut self, cx: &mut Context<Self>) {
@@ -544,7 +511,7 @@ mod tests {
 
     use app_core::{
         comments::Picture,
-        dynamics::{Post, Segment},
+        dynamics::{Person, Post, Segment},
     };
     use gpui_kit::{ListOffset, px};
 
@@ -552,7 +519,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reselecting_dynamic_tabs_scrolls_without_replacing_the_feed_or_picker() {
+    fn reselecting_dynamic_tabs_scrolls_without_replacing_the_feed() {
         let offset = ListOffset {
             item_ix: 1,
             offset_in_item: px(36.),
@@ -580,41 +547,30 @@ mod tests {
             );
             assert_eq!(feed.active.listing.posts.next.as_deref(), Some("cursor"));
         }
-        for following_author in [false, true] {
-            for was_open in [false, true] {
-                let mut feed = Feed::new(FeedTab::All, None);
-                if following_author {
-                    feed.select(Source::Followed(NonZeroU64::MIN), None);
-                }
-                feed.picker = !was_open;
-                feed.active.listing.viewport.state.scroll_to(offset);
-                feed.toggle_followed_picker(true);
-                assert_eq!(feed.picker, !following_author || was_open);
-                assert_eq!(
-                    feed.active.listing.viewport.state.logical_scroll_top(),
-                    Default::default()
-                );
-            }
+    }
+
+    #[test]
+    fn followed_rail_is_visible_only_on_the_signed_in_all_tab() {
+        let mut feed = Feed::new(FeedTab::All, None);
+        assert!(!feed.shows_followed());
+
+        feed.set_owner(Some(NonZeroU64::MIN));
+        assert!(feed.shows_followed());
+        for tab in [FeedTab::Video, FeedTab::Pgc] {
+            assert!(feed.select_tab(tab));
+            assert!(!feed.shows_followed());
+            assert_eq!(feed.active.listing.source, tab.source());
+
+            assert!(feed.select_tab(FeedTab::All));
+            assert!(feed.shows_followed());
+            assert_eq!(feed.active.listing.source, Source::All);
         }
     }
 
     #[test]
-    fn followed_picker_uses_all_dynamics_and_restores_the_regular_tab_when_closed() {
-        let mut feed = Feed::new(FeedTab::Video, None);
-        assert!(feed.toggle_followed_picker(false));
-        assert!(feed.picker);
-        assert!(feed.followed_tab_selected());
-        assert_eq!(feed.active.listing.source, Source::All);
-        assert_eq!(feed.tab, FeedTab::Video);
-
-        assert!(feed.toggle_followed_picker(false));
-        assert!(!feed.followed_tab_selected());
-        assert_eq!(feed.active.listing.source, Source::Video);
-    }
-
-    #[test]
-    fn selecting_a_followed_author_clears_only_their_update_and_all_restores_the_feed() {
-        let mut feed = Feed::new(FeedTab::All, None);
+    fn followed_author_filter_keeps_the_all_tab_and_both_all_controls_reset_it() {
+        let mut feed = Feed::new(FeedTab::All, Some(NonZeroU64::MIN));
+        assert!(feed.shows_followed());
         let first = followed_author(1);
         let other = followed_author(2);
         let id = first.person.id;
@@ -628,9 +584,10 @@ mod tests {
         );
 
         assert!(feed.select_followed_author(Some(id)));
-        assert!(feed.picker);
+        assert!(feed.shows_followed());
+        assert_eq!(feed.tab, FeedTab::All);
         assert_eq!(feed.active.listing.source, Source::Followed(id));
-        assert_eq!(feed.active.person.as_ref(), Some(&first.person));
+        assert!(!feed.scroll_reselected_feed(FeedTab::All, 2));
         assert!(!feed.followed.rows[0].has_update);
         assert!(feed.followed.rows[1].has_update);
 
@@ -655,19 +612,15 @@ mod tests {
         );
         assert_eq!(feed.followed.next, None);
 
-        assert!(feed.select_followed_author(Some(id)));
-        assert!(feed.picker);
+        assert!(!feed.select_followed_author(Some(id)));
+        assert!(feed.select_tab(FeedTab::All));
+        assert!(feed.shows_followed());
         assert_eq!(feed.active.listing.source, Source::All);
         assert_eq!(feed.active.listing.posts.next.as_deref(), Some("all"));
 
         assert!(feed.select_followed_author(Some(id)));
-        assert!(!feed.toggle_followed_picker(false));
-        assert!(!feed.picker);
-        assert!(feed.followed_tab_selected());
-        assert_eq!(feed.active.listing.source, Source::Followed(id));
-
         assert!(feed.select_followed_author(None));
-        assert!(feed.picker);
+        assert!(feed.shows_followed());
         assert_eq!(feed.active.listing.source, Source::All);
     }
 
@@ -727,7 +680,7 @@ mod tests {
 
     #[test]
     fn reopening_checks_only_after_the_freshness_window() {
-        let mut entry = FeedEntry::new(Source::All, None);
+        let mut entry = FeedEntry::new(Source::All);
         let now = Instant::now();
         assert_eq!(entry.on_entry(now), OnEntry::Load);
         entry.replace(page(10, "next"), now, false);
@@ -751,7 +704,7 @@ mod tests {
 
     #[test]
     fn new_page_replaces_the_visible_list_only_after_accepting_it() {
-        let mut entry = FeedEntry::new(Source::All, None);
+        let mut entry = FeedEntry::new(Source::All);
         let now = Instant::now();
         entry.replace(page(10, "old"), now, false);
         let offset = ListOffset {
@@ -779,7 +732,7 @@ mod tests {
 
     #[test]
     fn a_failed_refresh_keeps_the_cached_list_and_scroll_position() {
-        let mut entry = FeedEntry::new(Source::Video, None);
+        let mut entry = FeedEntry::new(Source::Video);
         let now = Instant::now();
         entry.replace(page(10, "old"), now, false);
         let offset = ListOffset {
@@ -812,20 +765,20 @@ mod tests {
         };
         feed.active.listing.viewport.state.scroll_to(offset);
         for id in 2..=10 {
-            feed.select(Source::Followed(NonZeroU64::new(id).unwrap()), None);
+            feed.select(Source::Followed(NonZeroU64::new(id).unwrap()));
             feed.active.replace(page(id, "followed"), now, false);
         }
         assert!(
             feed.entry_mut(Source::Followed(NonZeroU64::new(2).unwrap()))
                 .is_none()
         );
-        assert!(feed.select(Source::All, None));
+        assert!(feed.select(Source::All));
         assert_eq!(feed.active.listing.posts.next.as_deref(), Some("all"));
         assert_eq!(
             feed.active.listing.viewport.state.logical_scroll_top(),
             offset
         );
-        assert!(feed.select(Source::Followed(NonZeroU64::new(10).unwrap()), None));
+        assert!(feed.select(Source::Followed(NonZeroU64::new(10).unwrap())));
         assert_eq!(feed.active.listing.posts.next.as_deref(), Some("followed"));
     }
 
@@ -835,7 +788,7 @@ mod tests {
         let mut feed = Feed::new(FeedTab::All, original);
         let now = Instant::now();
         feed.active.replace(page(10, "all"), now, false);
-        feed.select(Source::Video, None);
+        feed.select(Source::Video);
         feed.active.replace(page(20, "video"), now, false);
         feed.active.stage(Some(page(30, "pending")), now);
 
@@ -854,8 +807,37 @@ mod tests {
     }
 
     #[test]
+    fn switching_accounts_resets_the_followed_rail_and_author_filter() {
+        let original = Some(NonZeroU64::MIN);
+        let mut feed = Feed::new(FeedTab::All, original);
+        let author = followed_author(42);
+        let id = author.person.id;
+        feed.receive_followed(
+            Ok(Page {
+                items: vec![author],
+                next: Some("more".into()),
+            }),
+            None,
+        );
+        assert!(feed.select_followed_author(Some(id)));
+        feed.followed.request = Some(Task::ready(()));
+
+        feed.set_owner(original);
+        assert_eq!(feed.active.listing.source, Source::Followed(id));
+        assert!(feed.followed.request.is_some());
+
+        feed.set_owner(NonZeroU64::new(2));
+        assert!(feed.shows_followed());
+        assert_eq!(feed.active.listing.source, Source::All);
+        assert!(feed.followed.rows.is_empty());
+        assert!(!feed.followed.loaded);
+        assert!(feed.followed.request.is_none());
+        assert!(feed.followed.next.is_none());
+    }
+
+    #[test]
     fn appending_history_does_not_turn_an_unchanged_head_into_new_items() {
-        let mut entry = FeedEntry::new(Source::All, None);
+        let mut entry = FeedEntry::new(Source::All);
         let now = Instant::now();
         entry.replace(page(30, "head"), now, false);
         entry.listing.receive(Ok(page(10, "older")), Some("head"));
@@ -1104,7 +1086,7 @@ mod tests {
             offset_in_item: px(27.),
         };
         for source in [Source::All, Source::Video] {
-            feed.select(source, None);
+            feed.select(source);
             let mut page = page(10, "next");
             page.items.push(item(post(11)));
             feed.active.replace(page, now, false);

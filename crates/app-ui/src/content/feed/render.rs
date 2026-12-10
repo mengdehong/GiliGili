@@ -12,7 +12,7 @@ use gpui_kit::{
     Anchor, AnyElement, App, Context, Div, FontWeight, Pixels, RenderOnce, Window,
     assets::IconName,
     component::{
-        Disableable, Sizable,
+        Sizable,
         button::{Button, ButtonVariants},
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     },
@@ -23,26 +23,22 @@ use gpui_kit::{
 
 use crate::{
     InterfaceFonts, MainView,
-    browse_nav::BrowseSubpage,
     content::{CardGrid, PaginationTrigger, plain_browse_grid},
     gallery::{VideoCardMenu, VideoCreator, VideoTile},
-    navigation::{HomeTab, Subpage},
+    navigation::HomeTab,
     shortcuts::GridCommand,
     ui::{
         self, Palette,
-        browse::{
-            BrowseSections, FilterSelection, SubTabAlignment, centered_sub_tab_row, filter_select,
-            sub_tab, sub_tab_bar, sub_tab_row,
-        },
+        browse::{BrowseSections, SubTabAlignment, sub_tab, sub_tab_bar},
     },
 };
 
-use super::{AppendTrigger, CardFocus, Feed, Popular, Status, actions::Feedback};
+use super::{AppendTrigger, CardFocus, Feed, Status, actions::Feedback};
 
 impl MainView {
     pub(crate) fn home_grid_available(&self, tab: HomeTab, command: GridCommand) -> bool {
         match command {
-            GridCommand::PreviousCategory | GridCommand::NextCategory => tab == HomeTab::Popular,
+            GridCommand::PreviousCategory | GridCommand::NextCategory => tab == HomeTab::Ranking,
             GridCommand::Top => true,
             _ => {
                 let home = self.home_feed().borrow();
@@ -62,21 +58,15 @@ impl MainView {
     ) -> bool {
         match command {
             GridCommand::PreviousCategory | GridCommand::NextCategory => {
-                if tab != HomeTab::Popular {
+                if tab != HomeTab::Ranking {
                     return false;
                 }
-                let active = self.home_feed().borrow().popular;
-                let categories = Popular::ENTRIES.map(|(category, _, _)| category);
-                if let Some(category) = super::super::adjacent_category(
-                    &categories,
-                    active,
-                    command == GridCommand::NextCategory,
-                ) {
-                    self.open_subpage(
-                        Subpage::Browse(BrowseSubpage::Popular(category)),
-                        window,
-                        cx,
-                    );
+                let category = self
+                    .home_feed()
+                    .borrow()
+                    .adjacent_rank_category(command == GridCommand::NextCategory);
+                if let Some(category) = category {
+                    self.select_ranking(category, cx);
                 }
                 return true;
             }
@@ -134,14 +124,21 @@ impl MainView {
         &self,
         tab: HomeTab,
         grid: CardGrid,
+        width: f32,
         palette: Palette,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let body = if tab == HomeTab::Popular {
-            BrowseSections::tabbed(self.popular_entries(grid, palette, cx), palette).render()
-        } else {
-            plain_browse_grid(self.settings.scale())
+        let body = match tab {
+            HomeTab::Ranking => {
+                BrowseSections::tabbed(self.ranking_categories(palette, cx), palette).render()
+            }
+            HomeTab::Weekly => {
+                BrowseSections::tabbed(self.weekly_toolbar(width, palette, cx), palette).render()
+            }
+            HomeTab::Recommend | HomeTab::Popular | HomeTab::Classics => {
+                plain_browse_grid(self.settings.scale())
+            }
         };
         body.children(
             self.home_feed()
@@ -153,70 +150,12 @@ impl MainView {
 
     fn ranking_categories(&self, palette: Palette, cx: &Context<Self>) -> impl IntoElement {
         let region = self.home_feed().borrow().region;
-        let view = cx.weak_entity();
-        filter_select(
-            "ranking-categories",
-            FilterSelection::Value {
-                name: region.label(),
-                selected: None,
-            },
-            palette,
-            cx,
-        )
-        .accessibility_label(format!("排行榜分区 · {}", region.label()))
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-            menu = menu.scrollable(true).max_h(px(288.));
-            for category in RankCategory::ALL {
-                let view = view.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(category.label())
-                        .checked(region == category)
-                        .on_click(move |_, _, cx| {
-                            let _ = view.update(cx, |view, cx| view.select_ranking(category, cx));
-                        }),
-                );
-            }
-            menu
-        })
-    }
-
-    fn popular_entries(&self, grid: CardGrid, palette: Palette, cx: &Context<Self>) -> Div {
-        const COMPACT_WIDTH: f32 = 780.;
-        const TAB_CLEARANCE: gpui_kit::Rems = ui::rem(160.);
-
-        let scale = self.settings.scale();
-        let width = grid.width * f32::from(grid.columns) + grid.gap * f32::from(grid.columns - 1);
-        let active = self.home_feed().borrow().popular;
-        let compact = width < COMPACT_WIDTH * scale;
-        let controls = match active {
-            Popular::Ranking => Some(div().child(self.ranking_categories(palette, cx))),
-            Popular::Weekly => Some(div().child(self.weekly_controls(compact, palette, cx))),
-            Popular::Videos | Popular::Classics => None,
-        };
-        let categories = Popular::ENTRIES.map(|(page, label, icon)| {
-            sub_tab(
-                label,
-                label,
-                (!compact).then_some(icon),
-                active == page,
-                palette,
-            )
-            .on_click(Self::select_browse_tab(
-                self.feed_page(),
-                BrowseSubpage::Popular(page),
-                cx,
-            ))
+        let tabs = RankCategory::ALL.map(|category| {
+            let label = category.label();
+            sub_tab(label, label, None, region == category, palette)
+                .on_click(cx.listener(move |view, _, _, cx| view.select_ranking(category, cx)))
         });
-        let bar = sub_tab_bar(
-            "popular-entries",
-            categories,
-            palette,
-            SubTabAlignment::Center,
-        );
-        match controls {
-            Some(controls) => centered_sub_tab_row(bar, controls, TAB_CLEARANCE),
-            None => sub_tab_row().child(bar),
-        }
+        sub_tab_bar("ranking-categories", tabs, palette, SubTabAlignment::Start)
     }
 
     pub(crate) fn feed_status_bar(
@@ -225,10 +164,9 @@ impl MainView {
         palette: Palette,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let feed = self.home_feed().borrow().current(tab)?;
+        self.home_feed().borrow().current(tab)?;
         let actions = &self.home_feeds.actions;
         let busy = actions.pending();
-        let undo = actions.can_undo(feed, self.home_feeds.feedback_uid(feed));
         let notice = if busy {
             Some("正在处理…")
         } else {
@@ -237,9 +175,7 @@ impl MainView {
                 .as_deref()
                 .or(self.home_feeds.platform_notice.as_deref())
         };
-        if !(undo || notice.is_some()) {
-            return None;
-        }
+        let notice = notice?;
         Some(
             div()
                 .flex()
@@ -251,23 +187,12 @@ impl MainView {
                 .bg(rgb(palette.surface))
                 .border_b_1()
                 .border_color(rgb(palette.border))
-                .children(notice.map(|notice| {
+                .child(
                     div()
                         .text_sm()
                         .text_color(rgb(palette.muted))
-                        .child(notice.to_owned())
-                }))
-                .when(undo, |row| {
-                    row.child(
-                        Button::new("undo-feed-feedback")
-                            .small()
-                            .label("撤销反馈")
-                            .disabled(busy)
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.undo_feedback(feed, window, cx)
-                            })),
-                    )
-                })
+                        .child(notice.to_owned()),
+                )
                 .when(actions.notice.is_some(), |row| {
                     row.child(
                         Button::new("close-feed-notice")

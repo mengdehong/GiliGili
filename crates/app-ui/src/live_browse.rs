@@ -10,9 +10,10 @@ use app_core::{
     accounts::Purpose,
     links::LinkTarget,
     live_browse::{LiveArea, LiveRoomCard, LiveRoomPage},
+    snapshots::LIVE_AREAS,
 };
 use gpui_kit::{
-    App, ClickEvent, Context, Div, FontWeight, Window,
+    App, ClickEvent, Context, Div, FontWeight, Task, Window,
     component::{
         WindowExt,
         button::{Button, ButtonVariants},
@@ -40,6 +41,7 @@ use crate::{
     ui::{
         self, AppendPage, DialogSize, Palette, Read,
         browse::{BrowseSections, SubTabAlignment, sub_tab, sub_tab_bar, sub_tab_row},
+        snapshot::{LoadMode, SnapshotRead},
     },
 };
 
@@ -99,7 +101,7 @@ impl LiveTab {
 pub(crate) struct LiveBrowse {
     tab: LiveTab,
     area: Option<AreaSelection>,
-    areas: Read<Vec<LiveArea>>,
+    areas: SnapshotRead<Vec<LiveArea>>,
     list: RoomList,
     main_account_revision: u64,
 }
@@ -109,6 +111,7 @@ struct RoomList {
     keyboard: RefCell<GridSelection<NonZeroU64>>,
     rooms: Vec<LiveRoomCard>,
     load: AppendPage,
+    refresh: Option<Task<()>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -135,12 +138,6 @@ impl LiveBrowse {
         }
         self.tab = tab;
         self.list = RoomList::default();
-        if tab == LiveTab::Area
-            && self.area.is_none()
-            && !matches!(self.areas, Read::Loading { .. })
-        {
-            self.areas = Read::Idle;
-        }
         true
     }
 
@@ -152,8 +149,37 @@ impl LiveBrowse {
         }
     }
 
+    fn sync_area_selection(&mut self) {
+        let Some(areas) = self.areas.ready() else {
+            return;
+        };
+        let selection = self
+            .area
+            .and_then(|selection| {
+                let parent = areas.iter().find(|area| area.id == selection.parent)?;
+                Some(AreaSelection {
+                    parent: parent.id,
+                    child: selection
+                        .child
+                        .filter(|id| parent.children.iter().any(|area| area.id == *id)),
+                })
+            })
+            .or_else(|| {
+                areas.first().map(|area| AreaSelection {
+                    parent: area.id,
+                    child: None,
+                })
+            });
+        if self.area != selection {
+            self.area = selection;
+            if self.tab == LiveTab::Area {
+                self.list = RoomList::default();
+            }
+        }
+    }
+
     fn initial_load(&self) -> Option<InitialLoad> {
-        if self.tab == LiveTab::Area && matches!(self.areas, Read::Idle) {
+        if self.tab == LiveTab::Area {
             Some(InitialLoad::Areas)
         } else if self.scope().is_some()
             && matches!(self.list.load, AppendPage::Available(NonZeroU32::MIN))
@@ -199,7 +225,10 @@ impl MainView {
         }
         let load = page.live().borrow().initial_load();
         match load {
-            Some(InitialLoad::Areas) => Self::load_live_areas(page, cx),
+            Some(InitialLoad::Areas) => {
+                Self::load_live_areas(page, LoadMode::Open, cx);
+                Self::ensure_area_rooms(page, cx);
+            }
             Some(InitialLoad::Rooms) => Self::load_live_rooms(page, cx),
             None => {}
         }
@@ -248,49 +277,82 @@ impl MainView {
         cx.notify();
     }
 
-    fn load_live_areas(page: &Rc<PageState>, cx: &mut Context<Self>) {
-        let visit = Rc::downgrade(page);
+    fn ensure_area_rooms(page: &Rc<PageState>, cx: &mut Context<Self>) {
+        let state = page.live().borrow();
+        let load = state.tab == LiveTab::Area
+            && matches!(state.list.load, AppendPage::Available(NonZeroU32::MIN));
+        drop(state);
+        if load {
+            Self::load_live_rooms(page, cx);
+        }
+    }
+
+    fn load_live_areas(page: &Rc<PageState>, mode: LoadMode, cx: &mut Context<Self>) {
         let api = crate::application(cx);
+        let mut state = page.live().borrow_mut();
+        let (hydrated, fetch) =
+            state
+                .areas
+                .begin(mode, || LIVE_AREAS.read(api.snapshots()), |areas| areas);
+        if hydrated {
+            state.sync_area_selection();
+            cx.notify();
+        }
+        if !fetch {
+            return;
+        }
+
+        let visit = Rc::downgrade(page);
+        let revision = api.snapshots().revision();
         let task = cx.spawn(async move |view, cx| {
+            let request = api.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { api.live_directory().live_areas() })
+                .spawn(async move { request.live_directory().live_areas() })
                 .await;
             let Some(page) = visit.upgrade() else { return };
             let _ = view.update(cx, |_, cx| {
-                let first = result
-                    .as_ref()
-                    .ok()
-                    .and_then(|areas| areas.first())
-                    .map(|area| AreaSelection {
-                        parent: area.id,
-                        child: None,
-                    });
-                let mut state = page.live().borrow_mut();
-                state.areas = result.into();
-                let load_rooms =
-                    state.tab == LiveTab::Area && state.area.is_none() && first.is_some();
-                state.area = state.area.or(first);
-                drop(state);
-                if load_rooms {
-                    Self::load_live_rooms(&page, cx);
+                if let Ok(areas) = &result {
+                    LIVE_AREAS.write_at(api.snapshots(), revision, areas);
                 }
-                cx.notify();
+                let mut state = page.live().borrow_mut();
+                if state.areas.finish(result) {
+                    state.sync_area_selection();
+                    drop(state);
+                    Self::ensure_area_rooms(&page, cx);
+                    cx.notify();
+                }
             });
         });
-        page.live().borrow_mut().areas = Read::Loading { _task: task };
-        cx.notify();
+        if state.areas.track(task) {
+            cx.notify();
+        }
     }
 
     fn load_live_rooms(page: &Rc<PageState>, cx: &mut Context<Self>) {
+        Self::request_live_rooms(page, LoadMode::Open, cx);
+    }
+
+    fn request_live_rooms(page: &Rc<PageState>, mode: LoadMode, cx: &mut Context<Self>) {
         let visit = Rc::downgrade(page);
         let mut state = page.live().borrow_mut();
         let Some(scope) = state.scope() else {
             return;
         };
-        let Some(page_number) = state.list.load.page_to_load() else {
+        let head = mode == LoadMode::Refresh;
+        let page_number = if head {
+            NonZeroU32::MIN
+        } else if let Some(page) = state
+            .list
+            .load
+            .page_to_load()
+            .filter(|_| state.list.refresh.is_none())
+        {
+            page
+        } else {
             return;
         };
+        let retain = head && !state.list.rooms.is_empty();
         let api = crate::application(cx);
         let task = cx.spawn(async move |view, cx| {
             let result = cx
@@ -300,8 +362,17 @@ impl MainView {
             let Some(visit) = visit.upgrade() else { return };
             let _ = view.update(cx, |_, cx| {
                 let list = &mut visit.live().borrow_mut().list;
+                if retain {
+                    list.refresh = None;
+                    if result.is_err() {
+                        return;
+                    }
+                }
                 list.load = match result {
                     Ok(Some(result)) => {
+                        if head {
+                            list.rooms.clear();
+                        }
                         let mut seen = list
                             .rooms
                             .iter()
@@ -324,8 +395,12 @@ impl MainView {
                 cx.notify();
             });
         });
-        state.list.load = AppendPage::Loading { _task: task };
-        cx.notify();
+        if retain {
+            state.list.refresh = Some(task);
+        } else {
+            state.list.load = AppendPage::Loading { _task: task };
+            cx.notify();
+        }
     }
 
     pub(crate) fn live_toolbar_tabs(&self, cx: &Context<Self>) -> Vec<ToolbarTab> {
@@ -350,13 +425,10 @@ impl MainView {
     pub(crate) fn refresh_live_browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_live_preview(Some(window), cx);
         let page = self.live_page();
-        if page.live().borrow().scope().is_none() {
-            Self::load_live_areas(page, cx);
-        } else {
-            page.live().borrow_mut().list = RoomList::default();
-            page.reset_scroll();
-            Self::load_live_rooms(page, cx);
+        if page.live().borrow().tab == LiveTab::Area {
+            Self::load_live_areas(page, LoadMode::Refresh, cx);
         }
+        Self::request_live_rooms(page, LoadMode::Refresh, cx);
     }
 
     pub(crate) fn live_grid_available(&self, command: GridCommand) -> bool {
@@ -386,7 +458,7 @@ impl MainView {
             GridCommand::PreviousCategory | GridCommand::NextCategory => {
                 let state = page.live().borrow();
                 let (LiveTab::Area, Some(selection), Read::Ready(areas)) =
-                    (state.tab, state.area, &state.areas)
+                    (state.tab, state.area, &state.areas.read)
                 else {
                     return false;
                 };
@@ -514,10 +586,10 @@ impl MainView {
             ui::button("live-areas-retry", "重新加载分区", false).on_click(Self::live_click(
                 page,
                 cx,
-                |_, page, _, cx| Self::load_live_areas(page, cx),
+                |_, page, _, cx| Self::load_live_areas(page, LoadMode::Refresh, cx),
             ))
         };
-        let areas = match &state.areas {
+        let areas = match &state.areas.read {
             Read::Idle | Read::Loading { .. } => {
                 return ui::notice(palette, "正在加载分区…", None);
             }
@@ -543,17 +615,21 @@ impl MainView {
                     selected,
                     palette,
                 )
-                .on_click(Self::live_click(page, cx, move |view, page, window, cx| {
-                    view.select_live_area(
-                        page,
-                        AreaSelection {
-                            parent,
-                            child: None,
-                        },
-                        window,
-                        cx,
-                    );
-                }))
+                .on_click(Self::live_click(
+                    page,
+                    cx,
+                    move |view, page, window, cx| {
+                        view.select_live_area(
+                            page,
+                            AreaSelection {
+                                parent,
+                                child: None,
+                            },
+                            window,
+                            cx,
+                        );
+                    },
+                ))
             }),
             palette,
             SubTabAlignment::Start,
@@ -635,7 +711,10 @@ impl MainView {
                 let layout = BrowseCardLayout::new(grid.width * 9. / 16., scale, window);
                 let size = [grid.width, f32::from(layout.cover)];
                 let preview = self.live_preview.as_ref().and_then(|preview| {
-                    let index = list.rooms.iter().position(|room| room.room == preview.room)?;
+                    let index = list
+                        .rooms
+                        .iter()
+                        .position(|room| room.room == preview.room)?;
                     Some((index / usize::from(grid.columns), preview.frame.entity_id()))
                 });
                 let show_status = list.rooms.iter().any(|card| !card.live);
@@ -802,6 +881,55 @@ impl MainView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_live_areas_are_selectable_before_validation_and_refresh_bypasses_cache() {
+        use crate::ui::snapshot::tests::Snapshots;
+        use app_core::live_browse::LiveSubarea;
+
+        let areas = || {
+            vec![LiveArea {
+                id: NonZeroU32::MIN,
+                name: "音乐".into(),
+                children: vec![LiveSubarea {
+                    id: NonZeroU32::MAX,
+                    name: "演奏".into(),
+                }],
+            }]
+        };
+        let store = Snapshots::stale();
+        LIVE_AREAS.write(&store, &areas());
+        let mut page = LiveBrowse::default();
+        assert_eq!(
+            page.areas
+                .begin(LoadMode::Open, || LIVE_AREAS.read(&store), |value| value),
+            (true, true)
+        );
+        page.sync_area_selection();
+        assert_eq!(
+            page.area.map(|selection| selection.parent),
+            Some(NonZeroU32::MIN)
+        );
+        assert_eq!(
+            page.areas.ready().unwrap()[0].children[0].id,
+            NonZeroU32::MAX
+        );
+        assert!(!page.areas.finish(Ok(areas())));
+        assert_eq!(
+            page.areas.begin(
+                LoadMode::Refresh,
+                || -> app_core::snapshots::SnapshotLookup<Vec<LiveArea>> { panic!() },
+                |value| value
+            ),
+            (false, true)
+        );
+        assert!(
+            !page
+                .areas
+                .finish(Err(RequestError::Retryable("offline".into())))
+        );
+        assert_eq!(page.areas.ready().unwrap()[0].name, "音乐");
+    }
 
     #[test]
     fn entering_the_saved_live_tab_only_loads_when_its_list_is_missing() {

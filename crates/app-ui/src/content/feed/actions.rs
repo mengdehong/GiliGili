@@ -11,7 +11,7 @@ use gpui_kit::{
     Context, Task, Window,
     component::{
         Sizable, WindowExt,
-        button::Button,
+        button::{Button, ButtonVariants},
         notification::{Notification, NotificationDelivery},
     },
 };
@@ -64,12 +64,6 @@ pub(super) struct CardActions {
 impl CardActions {
     pub(super) fn pending(&self) -> bool {
         self.work.is_some()
-    }
-
-    pub(super) fn can_undo(&self, feed: Feed, uid: Option<NonZeroU64>) -> bool {
-        self.undo
-            .iter()
-            .any(|receipt| feed == Feed::Recommended(receipt.source) && uid == Some(receipt.uid))
     }
 
     pub(super) fn hidden(&self, feed: Feed, target: &CardTarget, uid: Option<NonZeroU64>) -> bool {
@@ -275,6 +269,7 @@ impl MainView {
                             let receipt = receipt.clone();
                             Button::new("undo-feed-feedback-toast")
                                 .small()
+                                .ghost()
                                 .label("撤销反馈")
                                 .on_click(cx.listener(move |note, _, window, cx| {
                                     let started = view.update(cx, |view, cx| {
@@ -290,25 +285,6 @@ impl MainView {
                 );
             },
         );
-    }
-
-    pub(super) fn undo_feedback(
-        &mut self,
-        feed: Feed,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let uid = self.home_feeds.feedback_uid(feed);
-        let receipt = self
-            .home_feeds
-            .actions
-            .undo
-            .iter()
-            .rfind(|receipt| feed == Feed::Recommended(receipt.source) && uid == Some(receipt.uid))
-            .cloned();
-        if let Some(receipt) = receipt {
-            self.undo_receipt(&receipt, window, cx);
-        }
     }
 
     fn undo_receipt(

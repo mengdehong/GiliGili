@@ -16,11 +16,13 @@ use app_core::{
     accounts::{Identity, Purpose},
     pgc::{FollowStatus, SeasonLink},
     pgc_browse::{
-        FollowFilter, FollowLibrary, FollowResume, FollowSort, FollowWatchHistory, FollowedSeason,
+        FollowChange, FollowFilter, FollowLibrary, FollowResume, FollowSort, FollowWatchHistory,
+        FollowedSeason,
     },
+    snapshots::{self, FOLLOW_POLICY, SnapshotStore},
 };
 use gpui_kit::{
-    Anchor, Bounds, Context, Div, Pixels, ScrollHandle, Task, Window,
+    Anchor, App, Bounds, Context, Div, Global, Pixels, ScrollHandle, Task, Window,
     assets::IconName,
     canvas,
     component::{
@@ -46,11 +48,11 @@ use crate::{
         self, Palette,
         browse::{BrowseSections, SubTabAlignment, filter_button, scroll_by, sub_tab, sub_tab_bar},
         reveal::CoverReveal,
+        snapshot::LoadMode,
     },
 };
 
 const UNDO_WINDOW: Duration = Duration::from_secs(5);
-const REFRESH_AFTER: Duration = Duration::from_secs(90);
 const CONTINUE_FOLLOWING_LIMIT: u16 = 8;
 
 #[derive(PartialEq, Eq)]
@@ -100,7 +102,6 @@ fn visible_rail_posters(
 }
 
 pub(crate) struct PgcLibrary {
-    pub(super) kind: BrowseKind,
     updates_only: bool,
     sort: FollowSort,
     anime: FollowList,
@@ -112,7 +113,6 @@ pub(crate) struct PgcLibrary {
 impl Default for PgcLibrary {
     fn default() -> Self {
         Self {
-            kind: BrowseKind::Anime,
             updates_only: false,
             sort: FollowSort::default(),
             anime: FollowList::default(),
@@ -127,11 +127,14 @@ impl Default for PgcLibrary {
 struct FollowList {
     snapshot: Option<FollowSnapshot>,
     cover_revision: u64,
+    cache_revision: Option<u64>,
     fetch: Option<FollowFetch>,
     loaded_at: Option<Instant>,
+    revalidate: bool,
     error: Option<RequestError>,
     writes: BTreeMap<NonZeroU64, FollowWrite>,
     notice: Option<String>,
+    unapplied: Vec<FollowChange>,
 }
 
 enum FollowSnapshot {
@@ -209,25 +212,104 @@ impl FollowList {
         None
     }
 
-    fn finish_history(&mut self, replacement: Option<FollowLibrary>, history: FollowWatchHistory) {
-        if let Some(mut library) = replacement {
-            library.merge_history(history);
-            if let Some(error) = library.history_error.take() {
-                if let Some(FollowSnapshot::HistoryReady(current)) = &mut self.snapshot {
-                    current.history_error = Some(error);
-                }
-            } else {
-                self.replace_snapshot(Some(FollowSnapshot::HistoryReady(library)));
-            }
-        } else if let Some(FollowSnapshot::PendingHistory(mut library)) = self.snapshot.take() {
-            library.merge_history(history);
-            let snapshot = if library.history_error.is_none() {
-                FollowSnapshot::HistoryReady(library)
-            } else {
-                FollowSnapshot::PendingHistory(library)
-            };
-            self.replace_snapshot(Some(snapshot));
+    fn begin(
+        &mut self,
+        store: &dyn SnapshotStore,
+        kind: BrowseKind,
+        uid: NonZeroU64,
+        forced: bool,
+    ) -> (bool, bool) {
+        let mode = if forced {
+            LoadMode::Refresh
+        } else {
+            LoadMode::Open
+        };
+        let revision = store.revision();
+        let (cached, fetch) = mode.plan(|| {
+            snapshots::follows(kind, uid)
+                .read(store)
+                .and_then(|library| (library.account == uid).then_some(library))
+        });
+        let mut hydrated = false;
+        if self.snapshot.is_none()
+            && let Some(cached) = cached
+        {
+            self.hydrate(cached, revision);
+            hydrated = true;
         }
+        let fresh_in_memory = !forced
+            && self
+                .loaded_at
+                .is_some_and(|at| at.elapsed() < FOLLOW_POLICY.fresh_for);
+        (hydrated, fetch && !fresh_in_memory)
+    }
+
+    fn hydrate(&mut self, library: FollowLibrary, revision: u64) {
+        self.cache_revision = Some(revision);
+        self.replace_snapshot(Some(FollowSnapshot::HistoryReady(library)));
+    }
+
+    fn finish_history(
+        &mut self,
+        kind: BrowseKind,
+        replacement: Option<FollowLibrary>,
+        history: FollowWatchHistory,
+    ) -> bool {
+        let Some(mut library) = replacement.or_else(|| match self.snapshot.take() {
+            Some(FollowSnapshot::PendingHistory(library)) => Some(library),
+            snapshot => {
+                self.snapshot = snapshot;
+                None
+            }
+        }) else {
+            return false;
+        };
+        library.merge_history(history);
+        if library.history_error.is_none() {
+            for change in std::mem::take(&mut self.unapplied) {
+                change.apply(kind, &mut library);
+            }
+        }
+        if let Some(FollowSnapshot::HistoryReady(current)) = &mut self.snapshot {
+            if library.history_error.is_some() {
+                return false;
+            }
+            if current.account == library.account && current.items == library.items {
+                return false;
+            }
+        }
+        let snapshot = if library.history_error.is_none() {
+            FollowSnapshot::HistoryReady(library)
+        } else {
+            FollowSnapshot::PendingHistory(library)
+        };
+        self.replace_snapshot(Some(snapshot));
+        true
+    }
+
+    fn persist(&self, store: &dyn SnapshotStore, kind: BrowseKind, revision: u64) {
+        if self.cache_revision != Some(revision) {
+            return;
+        }
+        let Some(FollowSnapshot::HistoryReady(library)) = &self.snapshot else {
+            return;
+        };
+        if self.writes.is_empty() {
+            snapshots::follows(kind, library.account).write_at(store, revision, library);
+            return;
+        }
+        let mut library = library.clone();
+        for item in &mut library.items {
+            if let Some(FollowWrite::Undo { previous, .. } | FollowWrite::Saving { previous }) =
+                self.writes.get(&item.id)
+            {
+                item.status = *previous;
+            }
+        }
+        library
+            .items
+            .retain(|item| item.status != FollowStatus::Unfollowed);
+        snapshots::follows(kind, library.account).write_at(store, revision, &library);
     }
 
     fn replace_snapshot(&mut self, snapshot: Option<FollowSnapshot>) {
@@ -252,7 +334,9 @@ enum FollowWrite {
         previous: FollowStatus,
         _timer: Task<()>,
     },
-    Saving,
+    Saving {
+        previous: FollowStatus,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -277,12 +361,10 @@ impl PgcLibrary {
         }
     }
 
-    pub(super) fn visible(&self, filter: FollowFilter) -> Vec<&FollowedSeason> {
-        self.list(self.kind)
-            .library()
-            .map_or_else(Vec::new, |library| {
-                library.select(filter, self.updates_only, self.sort)
-            })
+    pub(super) fn visible(&self, kind: BrowseKind, filter: FollowFilter) -> Vec<&FollowedSeason> {
+        self.list(kind).library().map_or_else(Vec::new, |library| {
+            library.select(filter, self.updates_only, self.sort)
+        })
     }
 
     pub(super) fn follows_anime(&self, id: NonZeroU64) -> bool {
@@ -294,19 +376,14 @@ impl PgcLibrary {
         })
     }
 
-    pub(super) fn cover_revision(&self) -> (BrowseKind, u64, u64) {
-        (
-            self.kind,
-            self.revision,
-            self.list(self.kind).cover_revision,
-        )
+    pub(super) fn cover_revision(&self, kind: BrowseKind) -> (BrowseKind, u64, u64) {
+        (kind, self.revision, self.list(kind).cover_revision)
     }
 
-    pub(super) fn invalidate(&mut self) {
+    pub(super) fn invalidate_reads(&mut self) {
         for list in [&mut self.anime, &mut self.film] {
-            list.loaded_at = None;
             list.fetch = None;
-            list.error = None;
+            list.revalidate = true;
         }
     }
 
@@ -317,7 +394,76 @@ impl PgcLibrary {
     }
 }
 
+pub(crate) struct FollowSnapshotChanged {
+    change: FollowChange,
+    revision: u64,
+}
+
+impl Global for FollowSnapshotChanged {}
+
+pub(crate) fn publish_follow_change(cx: &mut App, change: FollowChange, snapshot_revision: u64) {
+    let api = crate::application(cx);
+    change.write_through(api.snapshots(), snapshot_revision);
+    cx.set_global(FollowSnapshotChanged {
+        change,
+        revision: snapshot_revision,
+    });
+}
+
 impl MainView {
+    pub(crate) fn follow_snapshot_changed(&mut self, cx: &mut Context<Self>) {
+        let api = crate::application(cx);
+        let event = cx.global::<FollowSnapshotChanged>();
+        let change = event.change.clone();
+        let revision = event.revision;
+        let persist = api.snapshots().revision() == revision;
+        if !matches!(VideoIdentity::selected(&api), Ok(Some(identity)) if identity.mid() == change.account)
+        {
+            return;
+        }
+        for kind in [BrowseKind::Anime, BrowseKind::Film] {
+            if change.kind.is_some_and(|target| target != kind) {
+                continue;
+            }
+            let list = self.pgc_library.list_mut(kind);
+            if list.writes.contains_key(&change.id) {
+                continue;
+            }
+            let (hydrated, changed) = match &mut list.snapshot {
+                Some(FollowSnapshot::HistoryReady(library)) => (false, change.apply(kind, library)),
+                _ if persist => {
+                    let cached = snapshots::follows(kind, change.account)
+                        .read(api.snapshots())
+                        .into_value()
+                        .filter(|library| library.account == change.account);
+                    if let Some(library) = cached {
+                        list.hydrate(library, revision);
+                        (true, false)
+                    } else {
+                        (false, false)
+                    }
+                }
+                _ => (false, false),
+            };
+            if hydrated || changed {
+                list.fetch = None;
+                if changed {
+                    list.cover_revision = list.cover_revision.wrapping_add(1);
+                    if persist {
+                        list.persist(api.snapshots(), kind, revision);
+                    }
+                }
+                cx.notify();
+            } else if !matches!(list.snapshot, Some(FollowSnapshot::HistoryReady(_)))
+                && change.kind == Some(kind)
+            {
+                list.unapplied.retain(|prior| prior.id != change.id);
+                list.unapplied.push(change.clone());
+                self.load_follow_library(kind, false, cx);
+            }
+        }
+    }
+
     pub(super) fn load_follow_library(
         &mut self,
         kind: BrowseKind,
@@ -325,30 +471,50 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         let list = self.pgc_library.list_mut(kind);
-        if list.fetch.is_some() || !list.writes.is_empty() {
+        if !list.writes.is_empty() {
+            list.revalidate |= refresh;
             return;
         }
-        if !refresh
-            && (list.error.is_some()
-                || list
-                    .loaded_at
-                    .is_some_and(|time| time.elapsed() < REFRESH_AFTER))
-        {
+        if !refresh && list.fetch.is_some() {
             return;
         }
+        let api = crate::application(cx);
+        let identity = match VideoIdentity::selected(&api) {
+            Ok(Some(identity)) => identity,
+            Ok(None) => {
+                *list = FollowList::default();
+                return;
+            }
+            Err(error) => {
+                if list.snapshot.is_none() {
+                    list.error = Some(error);
+                    cx.notify();
+                }
+                return;
+            }
+        };
+        let uid = identity.mid();
+        if list.library().is_some_and(|library| library.account != uid) {
+            *list = FollowList::default();
+        }
+        let (hydrated, fetch) = list.begin(api.snapshots(), kind, uid, refresh || list.revalidate);
+        if hydrated {
+            cx.notify();
+        }
+        if !fetch {
+            return;
+        }
+
         list.error = None;
         let cancel = Arc::new(AtomicBool::new(false));
         let is_cancelled = cancel.clone();
-        let api = crate::application(cx);
+        let persist_revision = api.snapshots().revision();
         let task = cx.spawn(async move |view, cx| {
             let request = api.clone();
             let cancel = is_cancelled.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let Some(identity) = VideoIdentity::selected(&request)? else {
-                        return Ok(None);
-                    };
                     FollowLibrary::load(
                         request.season_directory(),
                         kind,
@@ -364,14 +530,12 @@ impl MainView {
                     let _ = view.update(cx, |view, cx| {
                         let list = view.pgc_library.list_mut(kind);
                         list.fetch = None;
-                        match result {
-                            Ok(_) => {
-                                list.replace_snapshot(None);
-                                list.loaded_at = Some(Instant::now());
-                            }
-                            Err(error) => list.error = Some(error),
+                        if let Err(error) = result
+                            && !matches!(list.snapshot, Some(FollowSnapshot::HistoryReady(_)))
+                        {
+                            list.error = Some(error);
+                            cx.notify();
                         }
-                        cx.notify();
                     });
                     return;
                 }
@@ -380,17 +544,19 @@ impl MainView {
             let Ok(replacement) = view.update(cx, |view, cx| {
                 let list = view.pgc_library.list_mut(kind);
                 let replacement = list.stage(library);
-                list.loaded_at = Some(Instant::now());
-                cx.notify();
+                if replacement.is_none() {
+                    cx.notify();
+                }
                 replacement
             }) else {
                 return;
             };
+            let request = api.clone();
             let history = cx
                 .background_executor()
                 .spawn(async move {
                     FollowLibrary::watch_history(
-                        api.season_directory(),
+                        request.season_directory(),
                         identity.account().cookie,
                         seasons,
                         || is_cancelled.load(Ordering::Relaxed),
@@ -400,15 +566,26 @@ impl MainView {
             let _ = view.update(cx, |view, cx| {
                 let list = view.pgc_library.list_mut(kind);
                 list.fetch = None;
-                list.finish_history(replacement, history);
-                cx.notify();
+                let complete = history.is_complete();
+                let changed = list.finish_history(kind, replacement, history);
+                if complete {
+                    list.cache_revision = Some(persist_revision);
+                    list.loaded_at = Some(Instant::now());
+                    list.revalidate = false;
+                    list.persist(api.snapshots(), kind, persist_revision);
+                }
+                if changed {
+                    cx.notify();
+                }
             });
         });
         list.fetch = Some(FollowFetch {
             cancel,
             _task: task,
         });
-        cx.notify();
+        if list.snapshot.is_none() {
+            cx.notify();
+        }
     }
 
     pub(super) fn activate_follow(
@@ -438,7 +615,7 @@ impl MainView {
                     watch: item.watch,
                     position: item.position(),
                 };
-                list.loaded_at = None;
+                list.revalidate = true;
                 self.load_season(
                     SeasonLink::Season(id),
                     None,
@@ -463,11 +640,20 @@ impl MainView {
                 }
                 list.fetch = None;
                 list.notice = None;
+                let persist_revision = crate::application(cx).snapshots().revision();
                 if next == FollowStatus::Unfollowed {
                     let timer = cx.spawn(async move |view, cx| {
                         cx.background_executor().timer(UNDO_WINDOW).await;
                         let _ = view.update(cx, |view, cx| {
-                            view.save_follow(kind, account, id, previous, next, cx);
+                            view.save_follow(
+                                kind,
+                                account,
+                                id,
+                                previous,
+                                next,
+                                persist_revision,
+                                cx,
+                            );
                         });
                     });
                     Self::update_follow_status(list, id, next);
@@ -480,7 +666,7 @@ impl MainView {
                     );
                     cx.notify();
                 } else {
-                    self.save_follow(kind, account, id, previous, next, cx);
+                    self.save_follow(kind, account, id, previous, next, persist_revision, cx);
                 }
             }
         }
@@ -507,19 +693,21 @@ impl MainView {
         id: NonZeroU64,
         previous: FollowStatus,
         next: FollowStatus,
+        persist_revision: u64,
         cx: &mut Context<Self>,
     ) {
         self.pgc_library
             .list_mut(kind)
             .writes
-            .insert(id, FollowWrite::Saving);
+            .insert(id, FollowWrite::Saving { previous });
         let revision = self.pgc_library.revision;
         let api = crate::application(cx);
         cx.spawn(async move |view, cx| {
+            let request = api.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let identity = VideoIdentity::required(&api)?;
+                    let identity = VideoIdentity::required(&request)?;
                     if identity.mid() != account {
                         return Err(RequestError::SignIn("主账号已切换，请重新操作。".into()));
                     }
@@ -529,27 +717,48 @@ impl MainView {
                             "当前主账号登录已失效，请重新登录。".into(),
                         ));
                     }
-                    api.seasons()
+                    request
+                        .seasons()
                         .set_season_follow(id, previous, next, &session)
                 })
                 .await;
+            if result.is_ok() {
+                cx.update(|cx| {
+                    publish_follow_change(
+                        cx,
+                        FollowChange::new(account, id, next, Some(kind)),
+                        persist_revision,
+                    )
+                });
+            }
             let _ = view.update(cx, |view, cx| {
                 if view.pgc_library.revision != revision {
                     return;
                 }
                 let list = view.pgc_library.list_mut(kind);
                 if list.library().map(|library| library.account) != Some(account)
-                    || !matches!(list.writes.remove(&id), Some(FollowWrite::Saving))
+                    || !matches!(list.writes.remove(&id), Some(FollowWrite::Saving { .. }))
                 {
                     return;
                 }
                 match result {
-                    Ok(()) => Self::update_follow_status(list, id, next),
+                    Ok(()) => {
+                        Self::update_follow_status(list, id, next);
+                        if next == FollowStatus::Unfollowed
+                            && let Some(snapshot) = &mut list.snapshot
+                        {
+                            snapshot.library_mut().items.retain(|item| item.id != id);
+                        }
+                        list.persist(api.snapshots(), kind, persist_revision);
+                    }
                     Err(error) => {
                         Self::update_follow_status(list, id, previous);
                         let label = follow_label(kind);
                         list.notice = Some(format!("{label}状态保存失败。{error}"));
                     }
+                }
+                if list.revalidate && list.writes.is_empty() {
+                    view.load_follow_library(kind, true, cx);
                 }
                 cx.notify();
             });
@@ -564,6 +773,9 @@ impl MainView {
             && let Some(FollowWrite::Undo { previous, .. }) = list.writes.remove(&id)
         {
             Self::update_follow_status(list, id, previous);
+            if list.revalidate && list.writes.is_empty() {
+                self.load_follow_library(kind, true, cx);
+            }
             cx.notify();
         }
     }
@@ -574,10 +786,6 @@ impl MainView {
         palette: Palette,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let kind = match kind {
-            BrowseKind::Anime => self.pgc_library.kind,
-            BrowseKind::Film => BrowseKind::Film,
-        };
         let list = self.pgc_library.list(kind);
         let library = list.library()?;
         if list.notice.is_none()
@@ -649,35 +857,47 @@ impl MainView {
 
     pub(super) fn follow_contents(
         &self,
+        kind: BrowseKind,
         count: usize,
         grid: CardGrid,
         palette: Palette,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let kind = self.pgc_library.kind;
         let list = self.pgc_library.list(kind);
         let has_items = count != 0;
         let message = if let Some(error) = &list.error {
             Some(
-                ui::notice(palette, "追番加载失败", Some(&error.to_string())).child(
-                    ui::button("follow-retry", "重新加载", false).on_click(cx.listener(
-                        move |view, _, _, cx| {
-                            view.load_follow_library(kind, true, cx);
-                        },
-                    )),
-                ),
+                ui::notice(
+                    palette,
+                    &format!("{}加载失败", follow_label(kind)),
+                    Some(&error.to_string()),
+                )
+                .child(ui::button("follow-retry", "重新加载", false).on_click(
+                    cx.listener(move |view, _, _, cx| {
+                        view.load_follow_library(kind, true, cx);
+                    }),
+                )),
             )
         } else if list.fetch.is_some() && list.snapshot.is_none() {
-            Some(ui::notice(palette, "正在更新追番…", None))
-        } else if list.snapshot.is_none() {
-            Some(ui::notice(palette, "登录主账号后查看追番", None).child(
-                ui::button("follow-sign-in", "账号与登录", true).on_click(cx.listener(
-                    |view, _, window, cx| {
-                        view.open_settings(OpenSettings::Section(Section::Accounts), window, cx);
-                    },
-                )),
+            Some(ui::notice(
+                palette,
+                &format!("正在更新{}…", follow_label(kind)),
+                None,
             ))
+        } else if list.snapshot.is_none() {
+            Some(
+                ui::notice(
+                    palette,
+                    &format!("登录主账号后查看{}", follow_label(kind)),
+                    None,
+                )
+                .child(ui::button("follow-sign-in", "账号与登录", true).on_click(
+                    cx.listener(|view, _, window, cx| {
+                        view.open_settings(OpenSettings::Section(Section::Accounts), window, cx);
+                    }),
+                )),
+            )
         } else if !has_items {
             let label = if self.pgc_library.updates_only {
                 "没有未看的连载更新"
@@ -688,7 +908,7 @@ impl MainView {
         } else {
             None
         };
-        BrowseSections::tabbed(self.follow_controls(palette, cx), palette)
+        BrowseSections::tabbed(self.follow_controls(kind, palette, cx), palette)
             .render()
             .children(
                 list.library()
@@ -701,13 +921,17 @@ impl MainView {
                     }),
             )
             .when(has_items, |body| {
-                body.child(self.pgc_grid(BrowseKind::Anime, count, grid, palette, window, cx))
+                body.child(self.pgc_grid(kind, count, grid, palette, window, cx))
             })
             .children(message)
     }
 
-    fn follow_controls(&self, palette: Palette, cx: &Context<Self>) -> Div {
-        let kind = self.pgc_library.kind;
+    fn follow_controls(
+        &self,
+        kind: BrowseKind,
+        palette: Palette,
+        cx: &Context<Self>,
+    ) -> Div {
         let sort = self.pgc_library.sort;
         let filter = self.settings.pgc_follow_filter;
         let updates_only = self.pgc_library.updates_only;
@@ -762,28 +986,6 @@ impl MainView {
                 cx.notify();
             }));
         let view = cx.weak_entity();
-        let kind_select = pill("follow-kind", kind != BrowseKind::Anime)
-            .label(kind_label(kind))
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                for option in [BrowseKind::Anime, BrowseKind::Film] {
-                    let view = view.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(kind_label(option))
-                            .checked(kind == option)
-                            .on_click(move |_, _, cx| {
-                                let _ = view.update(cx, |view, cx| {
-                                    view.pgc_library.kind = option;
-                                    view.reset_follow_grid();
-                                    view.load_follow_library(option, false, cx);
-                                    cx.notify();
-                                });
-                            }),
-                    );
-                }
-                menu
-            });
-        let view = cx.weak_entity();
         let sort_select = pill("follow-sort", sort != FollowSort::default())
             .icon(IconName::ArrowUpDown)
             .accessibility_label(format!("排序 · {}", sort_label(sort)))
@@ -826,7 +1028,6 @@ impl MainView {
                     .gap_1()
                     .ml_auto()
                     .child(update)
-                    .child(kind_select)
                     .child(sort_select),
             )
     }
@@ -1103,7 +1304,7 @@ impl MainView {
                 let visit = visit.clone();
                 PopupMenuItem::new(label).on_click(move |_, window, cx| {
                     let _ = view.update(cx, |view, cx| {
-                        if view.active_page(&visit).is_some() && view.pgc_library.kind == kind {
+                        if view.active_page(&visit).is_some() {
                             view.activate_follow(kind, id, action, window, cx);
                         }
                     });
@@ -1112,7 +1313,7 @@ impl MainView {
             let status_item = item.clone();
             let menu = menu
                 .item(item(label.clone(), FollowAction::Resume))
-                .item(item("查看番剧选集".into(), FollowAction::Episodes))
+                .item(item("查看选集".into(), FollowAction::Episodes))
                 .separator()
                 .submenu("标记为", window, cx, move |mut menu, _, _| {
                     for next in FollowStatus::FOLLOWING {
@@ -1126,7 +1327,7 @@ impl MainView {
                 })
                 .item(
                     item(
-                        "取消追番".into(),
+                        format!("取消{}", follow_label(kind)),
                         FollowAction::SetStatus(FollowStatus::Unfollowed),
                     )
                     .danger()
@@ -1194,13 +1395,6 @@ fn status_label(status: FollowStatus) -> &'static str {
 fn follow_label(kind: BrowseKind) -> &'static str {
     match kind {
         BrowseKind::Anime => "追番",
-        BrowseKind::Film => "追剧",
-    }
-}
-
-fn kind_label(kind: BrowseKind) -> &'static str {
-    match kind {
-        BrowseKind::Anime => "番剧",
         BrowseKind::Film => "追剧",
     }
 }
@@ -1365,7 +1559,11 @@ mod tests {
             ContinueWatching::Hidden
         ));
 
-        list.finish_history(pending, history(Ok(&[(1, 10), (2, 20)]), &[1, 2]));
+        list.finish_history(
+            BrowseKind::Anime,
+            pending,
+            history(Ok(&[(1, 10), (2, 20)]), &[1, 2]),
+        );
         assert_eq!(continue_ids(&list), [2, 1]);
     }
 
@@ -1376,7 +1574,11 @@ mod tests {
         assert!(list.library().is_some());
         assert!(continue_ids(&list).is_empty());
 
-        list.finish_history(pending, history(Ok(&[(1, 10), (2, 20)]), &[1, 2]));
+        list.finish_history(
+            BrowseKind::Anime,
+            pending,
+            history(Ok(&[(1, 10), (2, 20)]), &[1, 2]),
+        );
         assert_eq!(continue_ids(&list), [2, 1]);
     }
 
@@ -1384,12 +1586,20 @@ mod tests {
     fn refresh_keeps_the_previous_merged_order_until_the_new_history_is_ready() {
         let mut list = FollowList::default();
         let pending = list.stage(library(&[1, 2]));
-        list.finish_history(pending, history(Ok(&[(1, 10), (2, 20)]), &[1, 2]));
+        list.finish_history(
+            BrowseKind::Anime,
+            pending,
+            history(Ok(&[(1, 10), (2, 20)]), &[1, 2]),
+        );
 
         let pending = list.stage(library(&[2, 3]));
         assert_eq!(continue_ids(&list), [2, 1]);
 
-        list.finish_history(pending, history(Ok(&[(2, 20), (3, 30)]), &[2, 3]));
+        list.finish_history(
+            BrowseKind::Anime,
+            pending,
+            history(Ok(&[(2, 20), (3, 30)]), &[2, 3]),
+        );
         assert_eq!(continue_ids(&list), [3, 2]);
     }
 
@@ -1397,13 +1607,94 @@ mod tests {
     fn a_failed_history_refresh_preserves_the_last_merged_rail() {
         let mut list = FollowList::default();
         let pending = list.stage(library(&[1, 2]));
-        list.finish_history(pending, history(Ok(&[(1, 10), (2, 20)]), &[1, 2]));
+        list.finish_history(
+            BrowseKind::Anime,
+            pending,
+            history(Ok(&[(1, 10), (2, 20)]), &[1, 2]),
+        );
 
         let pending = list.stage(library(&[2, 3]));
         let error = RequestError::InvalidResponse("history unavailable".into());
-        list.finish_history(pending, history(Err(error), &[2, 3]));
+        list.finish_history(BrowseKind::Anime, pending, history(Err(error), &[2, 3]));
         assert_eq!(continue_ids(&list), [2, 1]);
-        assert!(list.library().unwrap().history_error.is_some());
+        assert!(list.library().unwrap().history_error.is_none());
+    }
+
+    #[test]
+    fn merged_snapshots_restore_the_continue_order_and_only_change_revision_for_new_data() {
+        use crate::ui::snapshot::tests::Snapshots;
+
+        let kind = BrowseKind::Anime;
+        let store = Snapshots::stale();
+        let mut original = FollowList::default();
+        let pending = original.stage(library(&[1, 2]));
+        original.finish_history(kind, pending, history(Ok(&[(1, 10), (2, 20)]), &[1, 2]));
+        original.cache_revision = Some(0);
+        original.persist(&store, kind, 0);
+
+        let mut reopened = FollowList::default();
+        assert_eq!(
+            reopened.begin(&store, kind, library(&[]).account, false),
+            (true, true)
+        );
+        assert!(matches!(
+            reopened.snapshot,
+            Some(FollowSnapshot::HistoryReady(_))
+        ));
+        assert_eq!(continue_ids(&reopened), [2, 1]);
+        let revision = reopened.cover_revision;
+        let next = reopened.stage(library(&[1, 2]));
+        assert!(!reopened.finish_history(kind, next, history(Ok(&[(1, 10), (2, 20)]), &[1, 2])));
+        assert_eq!(reopened.cover_revision, revision);
+
+        let next = reopened.stage(library(&[1, 2]));
+        assert!(reopened.finish_history(kind, next, history(Ok(&[(1, 30), (2, 20)]), &[1, 2])));
+        assert_eq!(reopened.cover_revision, revision + 1);
+        assert_eq!(continue_ids(&reopened), [1, 2]);
+    }
+
+    #[test]
+    fn a_confirmed_local_follow_edit_writes_through_without_disturbing_other_follow_progress() {
+        use crate::ui::snapshot::tests::Snapshots;
+
+        let kind = BrowseKind::Anime;
+        let store = Snapshots::default();
+        let mut list = FollowList::default();
+        let pending = list.stage(library(&[1, 2]));
+        list.finish_history(kind, pending, history(Ok(&[(1, 10), (2, 20)]), &[1, 2]));
+        list.cache_revision = Some(0);
+        list.persist(&store, kind, 0);
+        let change = FollowChange::new(
+            library(&[]).account,
+            NonZeroU64::MIN,
+            FollowStatus::Plan,
+            Some(kind),
+        );
+        change.write_through(&store, 0);
+        let mut reopened = FollowList::default();
+        assert_eq!(
+            reopened.begin(&store, kind, change.account, false),
+            (true, false)
+        );
+        assert_eq!(
+            reopened.library().unwrap().items[0].status,
+            FollowStatus::Plan
+        );
+        assert_eq!(continue_ids(&reopened), [2]);
+
+        FollowChange::new(
+            change.account,
+            change.id,
+            FollowStatus::Watching,
+            Some(kind),
+        )
+        .write_through(&store, 0);
+        let mut again = FollowList::default();
+        assert_eq!(
+            again.begin(&store, kind, change.account, false),
+            (true, false)
+        );
+        assert_eq!(continue_ids(&again), [2, 1]);
     }
 
     #[test]

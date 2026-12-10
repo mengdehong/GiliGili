@@ -1054,11 +1054,7 @@ impl DynamicsView {
     }
 
     fn change_feed_tab(&mut self, tab: FeedTab) -> bool {
-        self.apply_feed_selection(|feed| {
-            feed.tab = tab;
-            feed.picker = false;
-            feed.select(tab.source(), None)
-        })
+        self.apply_feed_selection(|feed| feed.select_tab(tab))
     }
 
     fn choose_followed_author(&mut self, id: Option<NonZeroU64>, cx: &mut Context<Self>) {
@@ -1094,27 +1090,23 @@ impl DynamicsView {
         }
     }
 
-    fn toggle_followed(&mut self, reselect: bool, cx: &mut Context<Self>) {
-        if self.writer(cx).is_none() {
-            return;
-        }
-        if self.apply_feed_selection(|feed| feed.toggle_followed_picker(reselect)) {
-            self.resume_feed(cx);
-        }
+    fn ensure_followed(&mut self, cx: &mut Context<Self>) {
         if let Body::Feed(feed) = &self.body
-            && feed.picker
             && !feed.followed.loaded
-            && feed.followed.request.is_none()
         {
             self.load_followed(false, cx);
         }
-        cx.notify();
     }
 
     fn load_followed(&mut self, append: bool, cx: &mut Context<Self>) {
+        let Some(writer) = self.signed_in() else {
+            return;
+        };
+        let cookie = writer.cookie.clone();
         let api = self.api.clone();
-        let cookie = self.cookie();
         if let Body::Feed(feed) = &mut self.body
+            && feed.shows_followed()
+            && feed.followed.request.is_none()
             && let Some(offset) = feed.followed.offset(append)
         {
             let cursor = offset.clone();
@@ -1123,7 +1115,7 @@ impl DynamicsView {
                     .background_executor()
                     .spawn(async move {
                         api.dynamic_feed()
-                            .dynamic_followed(cursor.as_deref(), cookie.as_ref())
+                            .dynamic_followed(cursor.as_deref(), Some(&cookie))
                     })
                     .await;
                 let _ = view.update(cx, |view, cx| {

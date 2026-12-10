@@ -88,6 +88,8 @@ enum StoredHomeTab {
     Recommend,
     Popular,
     Ranking,
+    Weekly,
+    Classics,
     Film,
 }
 
@@ -117,7 +119,10 @@ impl From<StoredNavigationPrefs> for NavigationPrefs {
                 let item = match item {
                     StoredHomeTab::Recommend => HomeTab::Recommend,
                     StoredHomeTab::Popular => HomeTab::Popular,
-                    StoredHomeTab::Ranking | StoredHomeTab::Film => return None,
+                    StoredHomeTab::Ranking => HomeTab::Ranking,
+                    StoredHomeTab::Weekly => HomeTab::Weekly,
+                    StoredHomeTab::Classics => HomeTab::Classics,
+                    StoredHomeTab::Film => return None,
                 };
                 Some(Placement { item, visible })
             })
@@ -698,10 +703,10 @@ mod tests {
     };
 
     #[test]
-    fn legacy_film_and_ranking_do_not_change_the_remaining_home_views() {
+    fn legacy_ranking_keeps_its_placement_and_film_moves_to_destinations() {
         let mut navigation: NavigationPrefs = serde_json::from_value(serde_json::json!({
             "home_views": [
-                { "item": "ranking", "visible": true },
+                { "item": "ranking", "visible": false },
                 { "item": "film", "visible": true },
                 { "item": "popular", "visible": false },
                 { "item": "recommend", "visible": true }
@@ -716,7 +721,13 @@ mod tests {
                 .iter()
                 .map(|entry| (entry.item, entry.visible))
                 .collect::<Vec<_>>(),
-            [(HomeTab::Popular, false), (HomeTab::Recommend, true)]
+            [
+                (HomeTab::Ranking, false),
+                (HomeTab::Popular, false),
+                (HomeTab::Recommend, true),
+                (HomeTab::Weekly, true),
+                (HomeTab::Classics, true),
+            ],
         );
         assert_eq!(
             navigation.primary_destinations().last(),
@@ -757,7 +768,10 @@ mod tests {
             saved["home_views"],
             serde_json::json!([
                 { "item": "popular", "visible": true },
-                { "item": "recommend", "visible": false }
+                { "item": "recommend", "visible": false },
+                { "item": "ranking", "visible": true },
+                { "item": "weekly", "visible": true },
+                { "item": "classics", "visible": true }
             ]),
         );
         let restored: NavigationPrefs = serde_json::from_value(saved).unwrap();
@@ -783,7 +797,7 @@ mod tests {
     }
 
     #[test]
-    fn film_only_profiles_keep_home_view_visibility_and_have_a_home_fallback() {
+    fn legacy_profiles_with_hidden_recommend_and_popular_start_at_ranking() {
         let navigation: NavigationPrefs = serde_json::from_value(serde_json::json!({
             "home_views": [
                 { "item": "film", "visible": true },
@@ -799,8 +813,44 @@ mod tests {
                 .iter()
                 .map(|entry| (entry.item, entry.visible))
                 .collect::<Vec<_>>(),
-            [(HomeTab::Popular, false), (HomeTab::Recommend, false)]
+            [
+                (HomeTab::Popular, false),
+                (HomeTab::Recommend, false),
+                (HomeTab::Ranking, true),
+                (HomeTab::Weekly, true),
+                (HomeTab::Classics, true),
+            ],
         );
+        assert_eq!(navigation.first_home_tab(), HomeTab::Ranking);
+    }
+
+    #[test]
+    fn startup_prefers_recommend_then_the_first_visible_tab_then_recommend_as_fallback() {
+        assert_eq!(
+            NavigationPrefs::default().first_home_tab(),
+            HomeTab::Recommend
+        );
+        let mut navigation: NavigationPrefs = serde_json::from_value(serde_json::json!({
+            "home_views": [
+                { "item": "classics", "visible": false },
+                { "item": "weekly", "visible": true },
+                { "item": "ranking", "visible": true },
+                { "item": "popular", "visible": false },
+                { "item": "recommend", "visible": true }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(navigation.home_views[0].item, HomeTab::Classics);
+        assert!(!navigation.home_views[0].visible);
+        assert_eq!(navigation.home_views[1].item, HomeTab::Weekly);
+        assert_eq!(navigation.first_home_tab(), HomeTab::Recommend);
+
+        navigation.home_views[4].visible = false;
+        assert_eq!(navigation.first_home_tab(), HomeTab::Weekly);
+
+        for entry in &mut navigation.home_views {
+            entry.visible = false;
+        }
         assert_eq!(navigation.first_home_tab(), HomeTab::Recommend);
     }
 

@@ -1,11 +1,11 @@
 use std::rc::Rc;
 
 use app_core::pgc_browse::FilmCategory;
-use gpui_kit::{App, ClickEvent, Context, Window, assets::IconName};
+use gpui_kit::{App, ClickEvent, Context, Window};
 
 use crate::{
     MainView, PageContent, PageState,
-    navigation::{Destination, HomeTab, Page, Route, Subpage},
+    navigation::{Destination, Page, Route, Subpage},
     ui::browse::scroll_reselected_tab,
 };
 
@@ -14,7 +14,6 @@ pub(crate) enum BrowseSubpage {
     Live(LiveTab),
     Anime(PgcMode),
     Film(FilmTab),
-    Popular(PopularTab),
 }
 
 impl BrowseSubpage {
@@ -23,7 +22,6 @@ impl BrowseSubpage {
             Self::Live(_) => Page::Section(Destination::Live),
             Self::Anime(_) => Page::Section(Destination::Anime),
             Self::Film(_) => Page::Section(Destination::Film),
-            Self::Popular(_) => Page::Home(HomeTab::Popular),
         }
     }
 
@@ -49,9 +47,6 @@ impl BrowseSubpage {
             }
             (Page::Section(Destination::Film), PageContent::Pgc(state)) => {
                 Some(Self::Film(state.borrow().film_tab()))
-            }
-            (Page::Home(HomeTab::Popular), PageContent::HomeFeed(state)) => {
-                Some(Self::Popular(state.borrow().popular_tab()))
             }
             _ => None,
         }
@@ -101,24 +96,6 @@ impl FilmTab {
     ];
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum PopularTab {
-    #[default]
-    Videos,
-    Ranking,
-    Weekly,
-    Classics,
-}
-
-impl PopularTab {
-    pub(crate) const ENTRIES: [(Self, &'static str, IconName); 4] = [
-        (Self::Videos, "综合热门", IconName::Activity),
-        (Self::Ranking, "排行榜", IconName::SortDescending),
-        (Self::Weekly, "每周必看", IconName::Calendar),
-        (Self::Classics, "入站必刷", IconName::Star),
-    ];
-}
-
 impl MainView {
     pub(crate) fn browse_subpage(&self) -> Option<BrowseSubpage> {
         BrowseSubpage::selected_in(self.history.current())
@@ -152,7 +129,6 @@ impl MainView {
             Some(BrowseSubpage::Live(tab)) => self.enter_live_browse(tab, cx),
             Some(BrowseSubpage::Anime(mode)) => self.enter_anime(mode, cx),
             Some(BrowseSubpage::Film(tab)) => self.enter_film(tab, cx),
-            Some(BrowseSubpage::Popular(tab)) => self.enter_popular(tab, cx),
             None => {}
         }
     }
@@ -161,6 +137,7 @@ impl MainView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::navigation::HomeTab;
     use gpui_kit::{ScrollHandle, point, px};
 
     #[test]
@@ -221,13 +198,6 @@ mod tests {
                 BrowseSubpage::Film(FilmTab::Following),
                 PageContent::Pgc(Default::default()),
             ),
-            (
-                BrowseSubpage::Popular(PopularTab::Videos),
-                BrowseSubpage::Popular(PopularTab::Ranking),
-                PageContent::HomeFeed(
-                    crate::content::HomeFeed::new(app_core::feed::Source::Web).into(),
-                ),
-            ),
         ] {
             let scroll = ScrollHandle::new();
             let offset = point(px(0.), px(-400.));
@@ -239,6 +209,20 @@ mod tests {
             assert!(tab.scroll_reselected(&route, 2));
             assert_eq!(scroll.offset(), Default::default());
             assert_eq!(BrowseSubpage::selected_in(&route), Some(tab));
+        }
+    }
+
+    #[test]
+    fn home_feeds_have_no_browse_subpage() {
+        for tab in HomeTab::ALL {
+            let route = PageState::list(
+                Page::Home(tab),
+                ScrollHandle::new(),
+                PageContent::HomeFeed(
+                    crate::content::HomeFeed::new(app_core::feed::Source::Web).into(),
+                ),
+            );
+            assert_eq!(BrowseSubpage::selected_in(&route), None);
         }
     }
 }

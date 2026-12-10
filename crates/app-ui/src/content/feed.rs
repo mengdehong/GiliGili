@@ -19,19 +19,24 @@ use app_core::{
     accounts::{Account, Purpose},
     feed::{Card, CardTarget, Page as CardPage, PageRequest, RankCategory, Source, WeeklyIssue},
     links::{Bvid, VideoId, VideoLink},
+    snapshots::WEEKLY_ISSUES,
 };
 use gpui_kit::{Context, FocusHandle, ScrollHandle, Task, Window, point};
 
 use crate::{
     LocalHistory, MainView, PageContent, PageState,
     account_view::AccountChanges,
-    browse_nav::PopularTab as Popular,
     navigation::{HomeTab, Page, Route},
     preferences::{
         Settings,
         feed::{FeedPrefs, Filters, Scope},
     },
-    ui::{Read, feedback::Feedback, reveal::CoverReveal},
+    ui::{
+        Read,
+        feedback::Feedback,
+        reveal::CoverReveal,
+        snapshot::{LoadMode, SnapshotRead},
+    },
 };
 
 use super::grid::{BrowseColumns, CardGrid};
@@ -293,23 +298,49 @@ impl FeedState {
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct Weekly {
     issues: Rc<[WeeklyIssue]>,
     selected: usize,
 }
 
 impl Weekly {
-    fn new(mut issues: Vec<WeeklyIssue>) -> Self {
+    fn normalize(issues: &mut Vec<WeeklyIssue>) {
         issues.sort_by_key(|issue| std::cmp::Reverse(issue.number));
         issues.dedup_by_key(|issue| issue.number);
+    }
+
+    fn new(mut issues: Vec<WeeklyIssue>) -> Self {
+        Self::normalize(&mut issues);
         Self {
             issues: issues.into(),
             selected: 0,
         }
     }
 
+    fn refreshed(&self, issues: Vec<WeeklyIssue>) -> Self {
+        let mut next = Self::new(issues);
+        if self.selected != 0
+            && let Some(issue) = self.selected()
+        {
+            next.select(issue.number);
+        }
+        next
+    }
+
     fn selected(&self) -> Option<&WeeklyIssue> {
         self.issues.get(self.selected)
+    }
+
+    fn select(&mut self, number: u32) -> bool {
+        let Some(index) = self.issues.iter().position(|issue| issue.number == number) else {
+            return false;
+        };
+        if index == self.selected {
+            return false;
+        }
+        self.selected = index;
+        true
     }
 }
 
@@ -340,8 +371,7 @@ pub(crate) struct HomeFeed {
     columns: BrowseColumns,
     next_request: u64,
     region: RankCategory,
-    popular: Popular,
-    weekly: Read<Weekly>,
+    weekly: SnapshotRead<Weekly>,
     source: Source,
     initial: Option<(Feed, FeedRequest)>,
 }
@@ -354,8 +384,7 @@ impl HomeFeed {
             columns: BrowseColumns::default(),
             next_request: 0,
             region: RankCategory::All,
-            popular: Popular::default(),
-            weekly: Read::Idle,
+            weekly: SnapshotRead::default(),
             source,
             initial: None,
         }
@@ -373,25 +402,30 @@ impl HomeFeed {
         self.columns.layout(width, settings)
     }
 
-    pub(crate) fn popular_tab(&self) -> Popular {
-        self.popular
+    fn adjacent_rank_category(&self, next: bool) -> Option<RankCategory> {
+        super::adjacent_category(&RankCategory::ALL, self.region, next)
     }
 
     fn current(&self, tab: HomeTab) -> Option<Feed> {
         match tab {
             HomeTab::Recommend => Some(Feed::Recommended(self.source)),
-            HomeTab::Popular => match self.popular {
-                Popular::Videos => Some(Feed::Popular),
-                Popular::Ranking => Some(Feed::Ranking(self.region)),
-                Popular::Weekly => match &self.weekly {
-                    Read::Ready(weekly) => {
-                        weekly.selected().map(|issue| Feed::Weekly(issue.number))
-                    }
-                    _ => None,
-                },
-                Popular::Classics => Some(Feed::Classics),
+            HomeTab::Popular => Some(Feed::Popular),
+            HomeTab::Ranking => Some(Feed::Ranking(self.region)),
+            HomeTab::Weekly => match &self.weekly.read {
+                Read::Ready(weekly) => weekly.selected().map(|issue| Feed::Weekly(issue.number)),
+                _ => None,
             },
+            HomeTab::Classics => Some(Feed::Classics),
         }
+    }
+
+    fn unloaded_feed(&mut self, tab: HomeTab) -> Option<Feed> {
+        let feed = self.current(tab)?;
+        if let Some(list) = self.lists.get_mut(&feed) {
+            list.last_used = Instant::now();
+            return None;
+        }
+        Some(feed)
     }
 
     fn prune_focus(&mut self) {
@@ -481,9 +515,8 @@ impl PageState {
         }
     }
 
-    fn reset_feed(&self, source: Source) {
+    fn reset_feed(&self) {
         let mut feed = self.feed().borrow_mut();
-        feed.source = source;
         feed.initial = None;
         feed.lists.clear();
         feed.focus.get_mut().clear();
@@ -518,41 +551,27 @@ impl MainView {
         if previous.recommendations != revision.recommendations {
             self.home_feeds.recommendation_account = recommendation_account(cx);
             self.sync_recommendations(true, cx);
-            if let Some(page) = self.history.home_page(HomeTab::Popular) {
-                let mut feed = page.feed().borrow_mut();
-                feed.lists.retain(|key, _| !matches!(key, Feed::Ranking(_)));
-                let ranking_active =
-                    tab == Some(HomeTab::Popular) && feed.popular == Popular::Ranking;
-                drop(feed);
-                if ranking_active {
-                    page.reset_scroll();
-                    Self::ensure_home_feed(page, HomeTab::Popular, cx);
+            if let Some(page) = self.history.home_page(HomeTab::Ranking) {
+                page.reset_feed();
+                if tab == Some(HomeTab::Ranking) {
+                    Self::ensure_home_feed(page, HomeTab::Ranking, cx);
                 }
             }
         }
         cx.notify();
     }
 
-    pub(crate) fn enter_popular(&mut self, tab: Popular, cx: &mut Context<Self>) {
-        let page = self.feed_page();
-        let mut feed = page.feed().borrow_mut();
-        if feed.popular != tab {
-            feed.popular = tab;
-            page.reset_scroll();
-        }
-        drop(feed);
-        self.refresh_home_blocks(cx);
-        Self::ensure_home_feed(self.feed_page(), HomeTab::Popular, cx);
-    }
-
-    pub(crate) fn enter_recommendations(&mut self, cx: &mut Context<Self>) {
-        self.refresh_home_blocks(cx);
-        self.sync_recommendations(false, cx);
-    }
-
-    fn refresh_home_blocks(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn enter_home_tab(&mut self, tab: HomeTab, cx: &mut Context<Self>) {
         self.refresh_local_blocks(cx);
         self.refresh_platform_blocks(cx);
+        if tab == HomeTab::Recommend {
+            self.sync_recommendations(false, cx);
+        } else {
+            if tab == HomeTab::Weekly {
+                Self::load_weekly_issues(self.feed_page(), LoadMode::Open, cx);
+            }
+            Self::ensure_home_feed(self.feed_page(), tab, cx);
+        }
     }
 
     pub fn refresh_local_blocks(&mut self, cx: &mut Context<Self>) {
@@ -564,22 +583,7 @@ impl MainView {
     }
 
     fn ensure_home_feed(page: &Rc<PageState>, tab: HomeTab, cx: &mut Context<Self>) {
-        let mut state = page.feed().borrow_mut();
-        let load_weekly = tab == HomeTab::Popular
-            && state.popular == Popular::Weekly
-            && matches!(state.weekly, Read::Idle);
-        let feed = state.current(tab).filter(|feed| {
-            if let Some(list) = state.lists.get_mut(feed) {
-                list.last_used = Instant::now();
-                false
-            } else {
-                true
-            }
-        });
-        drop(state);
-        if load_weekly {
-            Self::load_weekly_issues(page, cx);
-        }
+        let feed = page.feed().borrow_mut().unloaded_feed(tab);
         if let Some(feed) = feed {
             Self::load_home_feed(page, feed, LoadKind::Initial, cx);
         }
@@ -587,6 +591,10 @@ impl MainView {
 
     pub fn refresh_home_tab(&mut self, tab: HomeTab, cx: &mut Context<Self>) {
         let page = self.feed_page().clone();
+        if tab == HomeTab::Weekly {
+            self.refresh_platform_blocks(cx);
+            Self::load_weekly_issues(&page, LoadMode::Refresh, cx);
+        }
         let state = page.feed().borrow();
         if let Some(feed) = state.current(tab) {
             let loaded = state.lists.get(&feed);
@@ -604,13 +612,11 @@ impl MainView {
                 _ => LoadKind::Initial,
             };
             drop(state);
-            self.refresh_platform_blocks(cx);
-            page.reset_scroll();
+            if tab != HomeTab::Weekly {
+                self.refresh_platform_blocks(cx);
+                page.reset_scroll();
+            }
             Self::load_home_feed(&page, feed, kind, cx);
-        } else if tab == HomeTab::Popular && state.popular == Popular::Weekly {
-            drop(state);
-            self.refresh_platform_blocks(cx);
-            Self::load_weekly_issues(&page, cx);
         }
     }
 
@@ -646,7 +652,8 @@ impl MainView {
         };
         let source = self.home_feeds.recommendation_source(&self.settings.feed);
         if account_changed || page.feed().borrow().source != source {
-            page.reset_feed(source);
+            page.reset_feed();
+            page.feed().borrow_mut().source = source;
         }
         if matches!(
             self.history.current(),
@@ -657,64 +664,89 @@ impl MainView {
     }
 
     fn select_ranking(&mut self, region: RankCategory, cx: &mut Context<Self>) {
-        let page = self.feed_page();
+        let Route::List(Page::Home(HomeTab::Ranking), page) = self.history.current() else {
+            return;
+        };
         if page.feed().borrow().region != region {
             page.feed().borrow_mut().region = region;
             page.reset_scroll();
-            Self::ensure_home_feed(page, HomeTab::Popular, cx);
+            Self::ensure_home_feed(page, HomeTab::Ranking, cx);
             cx.notify();
         }
     }
 
     fn select_weekly(&mut self, issue: u32, cx: &mut Context<Self>) {
-        let Some(page) = self
-            .current_page()
-            .filter(|page| matches!(&page.content, PageContent::HomeFeed(_)))
-        else {
+        let Route::List(Page::Home(HomeTab::Weekly), page) = self.history.current() else {
             return;
         };
         let mut state = page.feed().borrow_mut();
-        let Read::Ready(weekly) = &mut state.weekly else {
+        let Read::Ready(weekly) = &mut state.weekly.read else {
             return;
         };
-        if let Some(index) = weekly.issues.iter().position(|entry| entry.number == issue)
-            && weekly.selected != index
-        {
-            weekly.selected = index;
+        if weekly.select(issue) {
             drop(state);
             page.reset_scroll();
-            Self::ensure_home_feed(page, HomeTab::Popular, cx);
+            Self::ensure_home_feed(page, HomeTab::Weekly, cx);
             cx.notify();
         }
     }
 
-    fn load_weekly_issues(page: &Rc<PageState>, cx: &mut Context<Self>) {
-        if matches!(page.feed().borrow().weekly, Read::Loading { .. }) {
+    fn load_weekly_issues(page: &Rc<PageState>, mode: LoadMode, cx: &mut Context<Self>) {
+        let api = crate::application(cx);
+        let (hydrated, fetch) = page.feed().borrow_mut().weekly.begin(
+            mode,
+            || WEEKLY_ISSUES.read(api.snapshots()),
+            Weekly::new,
+        );
+        if hydrated {
+            Self::ensure_home_feed(page, HomeTab::Weekly, cx);
+            cx.notify();
+        }
+        if !fetch {
             return;
         }
+
         let target = Rc::downgrade(page);
-        let api = crate::application(cx);
+        let revision = api.snapshots().revision();
         let task = cx.spawn(async move |view, cx| {
+            let request = api.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { api.feeds().weekly_issues() })
+                .spawn(async move {
+                    request.feeds().weekly_issues().map(|mut issues| {
+                        Weekly::normalize(&mut issues);
+                        issues
+                    })
+                })
                 .await;
             let Some(target) = target.upgrade() else {
                 return;
             };
             let _ = view.update(cx, |view, cx| {
-                target.feed().borrow_mut().weekly = result.map(Weekly::new).into();
-                if view
-                    .current_page()
-                    .is_some_and(|page| Rc::ptr_eq(page, &target))
-                {
-                    Self::ensure_home_feed(&target, HomeTab::Popular, cx);
+                let mut state = target.feed().borrow_mut();
+                let result = result.map(|issues| {
+                    WEEKLY_ISSUES.write_at(api.snapshots(), revision, &issues);
+                    match state.weekly.ready() {
+                        Some(weekly) => weekly.refreshed(issues),
+                        None => Weekly::new(issues),
+                    }
+                });
+                let changed = state.weekly.finish(result);
+                drop(state);
+                if changed {
+                    if view
+                        .current_page()
+                        .is_some_and(|page| Rc::ptr_eq(page, &target))
+                    {
+                        Self::ensure_home_feed(&target, HomeTab::Weekly, cx);
+                    }
+                    cx.notify();
                 }
-                cx.notify();
             });
         });
-        page.feed().borrow_mut().weekly = Read::Loading { _task: task };
-        cx.notify();
+        if page.feed().borrow_mut().weekly.track(task) {
+            cx.notify();
+        }
     }
 
     fn append_home_feed(
@@ -957,36 +989,13 @@ impl MainView {
         let Some(state) = feed_state.lists.get(&feed) else {
             return;
         };
-        let cards: Vec<_> = state
-            .cards
-            .iter()
-            .filter_map(|card| {
-                let CardTarget::Video(id) = &card.target else {
-                    return None;
-                };
-                self.home_feeds
-                    .allows(&self.settings.feed, feed, card)
-                    .then_some((card, id))
-            })
-            .collect();
+        let cards: Vec<_> = self.playable_feed_cards(feed, state).collect();
         let Some(index) = cards.iter().position(|(_, card_id)| *card_id == id) else {
             return;
         };
         let entries = cards
             .iter()
-            .map(|(card, id)| Episode {
-                cid: None,
-                link: VideoLink {
-                    id: (*id).clone(),
-                    part: None,
-                    start: None,
-                },
-                title: card.title.clone(),
-                duration: card
-                    .duration
-                    .filter(|&seconds| seconds > 0)
-                    .map(std::time::Duration::from_secs),
-            })
+            .map(|(card, id)| video_episode(card, id))
             .collect();
         if let Some(playlist) = Playlist::new(entries, index, Order::Forward) {
             let (card, _) = cards[index];
@@ -1005,6 +1014,37 @@ impl MainView {
                 cx,
             );
         }
+    }
+
+    fn playable_feed_cards<'a>(
+        &self,
+        feed: Feed,
+        state: &'a FeedState,
+    ) -> impl Iterator<Item = (&'a Card, &'a VideoId)> {
+        state.cards.iter().filter_map(move |card| {
+            let CardTarget::Video(id) = &card.target else {
+                return None;
+            };
+            self.home_feeds
+                .allows(&self.settings.feed, feed, card)
+                .then_some((card, id))
+        })
+    }
+}
+
+fn video_episode(card: &Card, id: &VideoId) -> Episode {
+    Episode {
+        cid: None,
+        link: VideoLink {
+            id: id.clone(),
+            part: None,
+            start: None,
+        },
+        title: card.title.clone(),
+        duration: card
+            .duration
+            .filter(|&seconds| seconds > 0)
+            .map(Duration::from_secs),
     }
 }
 
@@ -1046,6 +1086,56 @@ pub(crate) fn related_videos(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn weekly_snapshot_starts_the_latest_feed_and_preserves_a_selected_past_issue() {
+        use crate::ui::snapshot::tests::Snapshots;
+
+        let issue = |number| WeeklyIssue {
+            number,
+            name: format!("第{number}期"),
+            subject: format!("主题 {number}"),
+            dates: None,
+        };
+        let store = Snapshots::default();
+        WEEKLY_ISSUES.write(&store, &vec![issue(3), issue(2)]);
+        let mut state = HomeFeed::new(Source::default());
+        assert_eq!(
+            state
+                .weekly
+                .begin(LoadMode::Open, || WEEKLY_ISSUES.read(&store), Weekly::new),
+            (true, false)
+        );
+        assert!(matches!(
+            state.current(HomeTab::Weekly),
+            Some(Feed::Weekly(3))
+        ));
+        let Read::Ready(weekly) = &mut state.weekly.read else {
+            unreachable!()
+        };
+        assert_eq!(weekly.selected().unwrap().subject, "主题 3");
+        weekly.select(2);
+        let same = weekly.refreshed(vec![issue(3), issue(2)]);
+        assert!(!state.weekly.finish(Ok(same)));
+        assert_eq!(
+            state.weekly.begin(
+                LoadMode::Refresh,
+                || -> app_core::snapshots::SnapshotLookup<Vec<WeeklyIssue>> { panic!() },
+                Weekly::new
+            ),
+            (false, true)
+        );
+        let next = state
+            .weekly
+            .ready()
+            .unwrap()
+            .refreshed(vec![issue(4), issue(3), issue(2)]);
+        assert!(state.weekly.finish(Ok(next)));
+        assert!(matches!(
+            state.current(HomeTab::Weekly),
+            Some(Feed::Weekly(2))
+        ));
+    }
+
     use super::*;
 
     fn ready_feed() -> FeedState {
@@ -1084,6 +1174,113 @@ mod tests {
             badge: None,
             followed: false,
             app_feedback: None,
+        }
+    }
+
+    #[test]
+    fn ranking_shortcuts_follow_the_category_order_and_reuse_loaded_results() {
+        let mut home = HomeFeed::new(Source::Web);
+        assert!(home.adjacent_rank_category(false).is_none());
+        for category in RankCategory::ALL {
+            assert!(home.current(HomeTab::Ranking) == Some(Feed::Ranking(category)));
+            if let Some(next) = home.adjacent_rank_category(true) {
+                home.region = next;
+                assert_eq!(home.adjacent_rank_category(false), Some(category));
+            }
+        }
+        assert!(home.adjacent_rank_category(true).is_none());
+        assert!(home.unloaded_feed(HomeTab::Ranking) == Some(Feed::Ranking(home.region)));
+        home.lists.insert(Feed::Ranking(home.region), ready_feed());
+        home.region = home.adjacent_rank_category(false).unwrap();
+        assert!(home.unloaded_feed(HomeTab::Ranking) == Some(Feed::Ranking(home.region)));
+        home.region = home.adjacent_rank_category(true).unwrap();
+        assert!(home.unloaded_feed(HomeTab::Ranking).is_none());
+    }
+
+    #[test]
+    fn weekly_loads_issues_before_cards_and_loads_only_uncached_selections() {
+        let mut home = HomeFeed::new(Source::Web);
+        for tab in HomeTab::ALL {
+            assert_eq!(home.current(tab).is_none(), tab == HomeTab::Weekly);
+        }
+        assert!(home.unloaded_feed(HomeTab::Weekly).is_none());
+        let issue = |number| WeeklyIssue {
+            number,
+            name: format!("第 {number} 期"),
+            subject: String::new(),
+            dates: None,
+        };
+        home.weekly.read = Read::Ready(Weekly::new(vec![issue(19), issue(20), issue(19)]));
+        assert!(home.unloaded_feed(HomeTab::Weekly) == Some(Feed::Weekly(20)));
+        let mut list = ready_feed();
+        list.cards.push(card(1));
+        home.lists.insert(Feed::Weekly(20), list);
+
+        let Read::Ready(weekly) = &mut home.weekly.read else {
+            unreachable!();
+        };
+        assert_eq!(weekly.issues.len(), 2);
+        assert!(!weekly.select(21));
+        assert!(!weekly.select(20));
+        assert!(weekly.select(19));
+        assert!(home.unloaded_feed(HomeTab::Weekly) == Some(Feed::Weekly(19)));
+
+        let Read::Ready(weekly) = &mut home.weekly.read else {
+            unreachable!();
+        };
+        assert!(weekly.select(20));
+        assert!(home.unloaded_feed(HomeTab::Weekly).is_none());
+        assert_eq!(
+            home.lists[&Feed::Weekly(20)].cards[0].target,
+            card(1).target
+        );
+
+        home.weekly.read = Read::Ready(Weekly::new(vec![]));
+        assert!(home.unloaded_feed(HomeTab::Weekly).is_none());
+    }
+
+    #[test]
+    fn revisiting_any_home_tab_keeps_its_loaded_cards_and_cursor() {
+        use crate::navigation::History;
+
+        let route = |tab| {
+            PageState::list(
+                Page::Home(tab),
+                ScrollHandle::new(),
+                PageContent::HomeFeed(HomeFeed::new(Source::Web).into()),
+            )
+        };
+        let mut history = History::new(route(HomeTab::Recommend));
+        for (index, tab) in HomeTab::ALL.into_iter().enumerate() {
+            if tab != HomeTab::Recommend {
+                history.push(route(tab));
+            }
+            let mut home = history.home_page(tab).unwrap().feed().borrow_mut();
+            if tab == HomeTab::Weekly {
+                home.weekly.read = Read::Ready(Weekly::new(vec![WeeklyIssue {
+                    number: 20,
+                    name: "第 20 期".into(),
+                    subject: String::new(),
+                    dates: None,
+                }]));
+            }
+            let feed = home.unloaded_feed(tab).unwrap();
+            let mut list = ready_feed();
+            let cursor = u32::try_from(index + 2).unwrap();
+            list.cards.push(card(index + 1));
+            list.next = Some(cursor);
+            home.lists.insert(feed, list);
+        }
+        for (index, tab) in HomeTab::ALL.into_iter().enumerate() {
+            history.push(route(tab));
+            let Route::List(_, page) = history.current() else {
+                unreachable!();
+            };
+            let mut home = page.feed().borrow_mut();
+            assert!(home.unloaded_feed(tab).is_none());
+            let list = &home.lists[&home.current(tab).unwrap()];
+            assert_eq!(list.cards[0].target, card(index + 1).target);
+            assert_eq!(list.next, u32::try_from(index + 2).ok());
         }
     }
 
@@ -1142,7 +1339,10 @@ mod tests {
             allows,
         );
         assert_eq!(state.retained, Some(9..10));
-        assert_eq!(state.cards[..9].iter().filter(|item| allows(item)).count(), 8);
+        assert_eq!(
+            state.cards[..9].iter().filter(|item| allows(item)).count(),
+            8
+        );
         assert_eq!(state.refresh_buffer[0].target, card(10).target);
 
         state.accept(

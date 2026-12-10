@@ -333,7 +333,7 @@ impl SearchView {
                     .children(focus.as_ref().and(item.uid).map(|uid| {
                         card_action(
                             "search-user-follow-action",
-                            self.follow_control(FollowTarget::User(uid), "关注", cx),
+                            self.follow_control(FollowTarget::User(uid), "关注", None, cx),
                         )
                         .flex_none()
                         .self_center()
@@ -356,8 +356,19 @@ impl SearchView {
                 let metadata = self.card_metadata(season_metadata(season));
                 let follow = focus
                     .as_ref()
-                    .and(FollowTarget::season(&item.target))
+                    .and(FollowTarget::season(&item.target, season.category))
                     .map(|target| {
+                        let FollowTarget::Season(id, _) = target else {
+                            unreachable!()
+                        };
+                        let card = app_core::pgc_browse::PgcCard {
+                            target: app_core::pgc::SeasonLink::Season(id),
+                            season_id: Some(id),
+                            title: item.title.clone(),
+                            cover: item.cover.clone(),
+                            badge: None,
+                            details: Vec::new(),
+                        };
                         card_action(
                             "search-season-follow-action",
                             self.follow_control(
@@ -366,6 +377,7 @@ impl SearchView {
                                     BrowseKind::Anime => "追番",
                                     BrowseKind::Film => "追剧",
                                 },
+                                Some(card),
                                 cx,
                             ),
                         )

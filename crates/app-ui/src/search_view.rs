@@ -39,7 +39,6 @@ use crate::{
 };
 use filters::{FilterVisit, SearchFilters};
 use follow::SearchFollows;
-pub(crate) use follow::SearchSeasonFollowChanged;
 use hints::BrowseHints;
 
 const PLACEHOLDER: &str = "搜索视频、番剧、UP主...";

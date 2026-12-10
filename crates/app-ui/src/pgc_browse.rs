@@ -10,12 +10,13 @@ use app_core::{
     pgc::{FollowStatus, SeasonLink},
     pgc_browse::{
         AirDay, CardPage, FilmCategory, FollowedSeason, IndexCategory, IndexField, IndexFilters,
-        IndexGroup, PgcCard,
+        IndexGroup, IndexPageSnapshot, PgcCard,
     },
+    snapshots::{self, SnapshotLookup, SnapshotStore},
 };
 use gpui_kit::{
     Anchor, App, ClickEvent, Context, Div, ElementId, FontWeight, ObjectFit, Pixels, RenderImage,
-    Window,
+    Task, Window,
     assets::IconName,
     base::Tabs,
     black,
@@ -36,9 +37,7 @@ use crate::{
         BrowseCardLayout, CardGrid, GridSelection, PaginationTrigger, adjacent_category,
         copy_link_menu, selection_outline,
     },
-    detail::VideoIdentity,
     navigation::{Destination, Page, Route, Subpage, chrome::ToolbarTab},
-    settings_view::{OpenSettings, Section},
     shortcuts::GridCommand,
     ui::{
         self, AppendPage, Palette, Read,
@@ -47,12 +46,13 @@ use crate::{
             ghost_colors, reset_filters, sort_select, sub_tab, sub_tab_bar,
         },
         reveal::{CoverReveal, RevealFrame},
+        snapshot::{LoadMode, SnapshotRead},
     },
 };
 
 pub(crate) use app_core::pgc_browse::BrowseKind;
-pub(crate) use library::PgcLibrary;
 use library::{FollowAction, episode_unit, follow_details};
+pub(crate) use library::{FollowSnapshotChanged, PgcLibrary, publish_follow_change};
 
 const ANIME_TABS: [(Mode, &str); 4] = [
     (Mode::Cards(CardList::Recommendations), "精选"),
@@ -88,7 +88,6 @@ pub(crate) struct PgcBrowse {
     rail_reveal: RefCell<library::RailReveal>,
     mode: Mode,
     recommendations: PagedCards,
-    follows: PagedCards,
     index: Index,
     schedule: Schedule,
 }
@@ -169,6 +168,7 @@ impl PgcBrowse {
 
     fn active_cards(&self) -> &[PgcCard] {
         match self.mode {
+            Mode::Cards(CardList::Follows) => &[],
             Mode::Cards(list) => &self.cards(list).cards,
             Mode::Schedule => self
                 .schedule
@@ -180,7 +180,7 @@ impl PgcBrowse {
     fn cards(&self, list: CardList) -> &PagedCards {
         match list {
             CardList::Recommendations => &self.recommendations,
-            CardList::Follows => &self.follows,
+            CardList::Follows => unreachable!(),
             CardList::Index => &self.index.cards,
         }
     }
@@ -188,7 +188,7 @@ impl PgcBrowse {
     fn cards_mut(&mut self, list: CardList) -> &mut PagedCards {
         match list {
             CardList::Recommendations => &mut self.recommendations,
-            CardList::Follows => &mut self.follows,
+            CardList::Follows => unreachable!(),
             CardList::Index => &mut self.index.cards,
         }
     }
@@ -203,7 +203,7 @@ impl PgcBrowse {
 
 struct Index {
     film_category: FilmCategory,
-    filters: Read<IndexFilters>,
+    filters: SnapshotRead<IndexFilters>,
     cards: PagedCards,
 }
 
@@ -211,7 +211,7 @@ impl Default for Index {
     fn default() -> Self {
         Self {
             film_category: FilmCategory::Movie,
-            filters: Read::default(),
+            filters: SnapshotRead::default(),
             cards: PagedCards::default(),
         }
     }
@@ -258,12 +258,27 @@ impl IndexChoices {
 #[derive(Default)]
 struct Schedule {
     selected: Option<u64>,
-    days: Read<Vec<AirDay>>,
+    days: SnapshotRead<Vec<AirDay>>,
 }
 
 impl Schedule {
+    fn pick_day(selected: Option<u64>, days: &[AirDay]) -> Option<&AirDay> {
+        days.iter()
+            .find(|day| Some(day.timestamp) == selected)
+            .or_else(|| days.iter().find(|day| day.today))
+            .or_else(|| days.first())
+    }
+
+    fn sync_selection(&mut self) {
+        self.selected = self
+            .days
+            .ready()
+            .and_then(|days| Self::pick_day(self.selected, days))
+            .map(|day| day.timestamp);
+    }
+
     fn selected_day(&self) -> Option<&AirDay> {
-        let Read::Ready(days) = &self.days else {
+        let Read::Ready(days) = &self.days.read else {
             return None;
         };
         days.iter().find(|day| Some(day.timestamp) == self.selected)
@@ -273,45 +288,80 @@ impl Schedule {
 #[derive(Default)]
 struct PagedCards {
     cards: Vec<PgcCard>,
+    head: Option<(usize, bool)>,
+    query_changed: bool,
     status: AppendPage,
+    refresh: Option<Task<()>>,
+}
+
+impl PagedCards {
+    fn replace_head(&mut self, page: CardPage, covers: Option<&mut CoverReveal>) -> bool {
+        let head = (page.cards.len(), page.has_next);
+        if !self.query_changed
+            && self.head == Some(head)
+            && self.cards.get(..head.0) == Some(page.cards.as_slice())
+        {
+            return false;
+        }
+        if let Some(covers) = covers {
+            retain_posters(covers, &self.cards, &page.cards);
+        }
+        self.cards = page.cards;
+        self.head = Some(head);
+        self.query_changed = false;
+        self.status = AppendPage::after(NonZeroU32::MIN, page.has_next);
+        true
+    }
+}
+
+fn retain_posters(covers: &mut CoverReveal, previous: &[PgcCard], cards: &[PgcCard]) {
+    covers.retain_shown(cards.iter().map(|card| {
+        previous
+            .iter()
+            .position(|prior| prior.target == card.target && prior.cover == card.cover)
+    }));
 }
 
 enum CardRequest {
-    Recommendations,
-    Follows,
+    Recommendations(BrowseKind),
     Index(IndexCategory, IndexFilters),
 }
 
 impl CardRequest {
-    fn fetch(
-        self,
-        api: &Application,
-        kind: BrowseKind,
-        page: NonZeroU32,
-    ) -> Result<Option<CardPage>, RequestError> {
+    fn read_snapshot(&self, store: &dyn SnapshotStore) -> SnapshotLookup<CardPage> {
         match self {
-            Self::Recommendations => api
-                .season_directory()
-                .pgc_recommendations(kind, page)
-                .map(Some),
-            Self::Follows => {
-                let Some(identity) = VideoIdentity::selected(api)? else {
-                    return Ok(None);
-                };
-                let account = identity.account();
-                api.season_directory()
-                    .pgc_follows(kind, page.get().into(), account.mid, account.cookie, None)
-                    .map(|page| {
-                        Some(CardPage {
-                            cards: page.items.into_iter().map(|item| item.card).collect(),
-                            has_next: page.has_next,
-                        })
-                    })
+            Self::Recommendations(kind) => snapshots::featured(*kind).read(store),
+            Self::Index(category, filters) if filters.is_default() => {
+                snapshots::index_page(*category)
+                    .read(store)
+                    .and_then(|snapshot| snapshot.for_query(filters))
             }
+            _ => SnapshotLookup::Miss,
+        }
+    }
+
+    fn write_snapshot(&self, store: &dyn SnapshotStore, revision: u64, page: &CardPage) {
+        match self {
+            Self::Recommendations(kind) => {
+                snapshots::featured(*kind).write_at(store, revision, page);
+            }
+            Self::Index(category, filters) if filters.is_default() => {
+                snapshots::index_page(*category).write_at(
+                    store,
+                    revision,
+                    &IndexPageSnapshot::new(filters.clone(), page.clone()),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn fetch(&self, api: &Application, page: NonZeroU32) -> Result<CardPage, RequestError> {
+        match self {
+            Self::Recommendations(kind) => api.season_directory().pgc_recommendations(*kind, page),
             Self::Index(category, filters) => api
                 .season_directory()
-                .pgc_index_page(category, &filters, page)
-                .map(Some),
+                .pgc_index_page(*category, filters, page),
         }
     }
 }
@@ -547,9 +597,8 @@ impl MainView {
         if mode != Mode::Cards(CardList::Follows) {
             Self::enter_pgc(page, BrowseKind::Anime, cx);
         }
-        let kind = self.follow_kind(mode);
         if mode != Mode::Cards(CardList::Index) {
-            self.load_follow_library(kind, false, cx);
+            self.load_follow_library(BrowseKind::Anime, false, cx);
         }
     }
 
@@ -559,66 +608,64 @@ impl MainView {
             page.pgc().borrow_mut().select_film_tab(tab);
             page.reset_scroll();
         }
-        Self::enter_pgc(page, BrowseKind::Film, cx);
+        if tab == FilmTab::Following {
+            self.load_follow_library(BrowseKind::Film, false, cx);
+        } else {
+            Self::enter_pgc(page, BrowseKind::Film, cx);
+        }
     }
 
     fn enter_pgc(page: &Rc<PageState>, kind: BrowseKind, cx: &mut Context<Self>) {
         let mode = page.pgc().borrow().mode;
         match mode {
-            Mode::Cards(CardList::Index)
-                if matches!(page.pgc().borrow().index.filters, Read::Idle) =>
-            {
-                Self::load_pgc_filters(page, kind, cx);
+            Mode::Cards(CardList::Index) => Self::load_pgc_filters(page, kind, LoadMode::Open, cx),
+            Mode::Cards(list @ CardList::Recommendations) => {
+                Self::load_pgc_head(page, kind, list, LoadMode::Open, cx);
             }
-            Mode::Cards(list)
-                if matches!(
-                    page.pgc().borrow().cards(list).status,
-                    AppendPage::Available(NonZeroU32::MIN)
-                ) =>
-            {
-                Self::load_pgc_cards(page, kind, list, cx);
-            }
-            Mode::Schedule if matches!(page.pgc().borrow().schedule.days, Read::Idle) => {
-                Self::load_pgc_schedule(page, cx);
-            }
-            _ => {}
+            Mode::Schedule => Self::load_pgc_schedule(page, LoadMode::Open, cx),
+            Mode::Cards(CardList::Follows) => {}
         }
     }
 
     pub(crate) fn refresh_pgc_account(&mut self, cx: &mut Context<Self>) {
         self.pgc_library.reset_account();
-        self.refresh_pgc_follows(cx);
+        self.ensure_pgc_follows(false, cx);
     }
 
-    pub(crate) fn refresh_pgc_follows(&mut self, cx: &mut Context<Self>) {
-        self.pgc_library.invalidate();
-        for (_, page) in self.history.pages() {
-            if let PageContent::Pgc(state) = &page.content {
-                let mut state = state.borrow_mut();
-                state.follows = PagedCards::default();
-                if state.mode == Mode::Cards(CardList::Follows) {
-                    *state.grid_reveal.get_mut() = PgcGridReveal::default();
-                    page.reset_scroll();
-                }
-            }
-        }
+    pub(crate) fn refresh_pgc_privacy(&mut self, cx: &mut Context<Self>) {
+        self.pgc_library.invalidate_reads();
+        self.ensure_pgc_follows(true, cx);
+    }
+
+    fn ensure_pgc_follows(&mut self, refresh: bool, cx: &mut Context<Self>) {
         let Some(kind) = self.history.current().pgc_kind() else {
             return;
         };
-        let page = self.pgc_page();
-        let mode = page.pgc().borrow().mode;
-        if kind == BrowseKind::Anime && mode != Mode::Cards(CardList::Index) {
-            self.load_follow_library(self.follow_kind(mode), true, cx);
-        } else if mode == Mode::Cards(CardList::Follows) {
-            Self::load_pgc_cards(page, kind, CardList::Follows, cx);
+        let mode = self.pgc_page().pgc().borrow().mode;
+        match (kind, mode) {
+            (
+                BrowseKind::Anime,
+                Mode::Schedule | Mode::Cards(CardList::Recommendations | CardList::Follows),
+            )
+            | (BrowseKind::Film, Mode::Cards(CardList::Follows)) => {
+                self.load_follow_library(kind, refresh, cx);
+            }
+            _ => {}
         }
     }
 
-    fn follow_kind(&self, mode: Mode) -> BrowseKind {
-        if mode == Mode::Cards(CardList::Follows) {
-            self.pgc_library.kind
-        } else {
-            BrowseKind::Anime
+    fn pgc_card_request(
+        state: &PgcBrowse,
+        kind: BrowseKind,
+        list: CardList,
+    ) -> Option<CardRequest> {
+        match list {
+            CardList::Recommendations => Some(CardRequest::Recommendations(kind)),
+            CardList::Index => Some(CardRequest::Index(
+                state.index_category(kind),
+                state.index.filters.ready()?.clone(),
+            )),
+            CardList::Follows => None,
         }
     }
 
@@ -629,38 +676,40 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         let mut state = visit.pgc().borrow_mut();
-        let Some(page) = state.cards(list).status.page_to_load() else {
+        let cards = state.cards(list);
+        let Some(page) = cards
+            .status
+            .page_to_load()
+            .filter(|_| cards.refresh.is_none() && !cards.query_changed)
+        else {
             return;
         };
-        let request = match list {
-            CardList::Recommendations => CardRequest::Recommendations,
-            CardList::Follows => CardRequest::Follows,
-            CardList::Index => {
-                let Read::Ready(filters) = &state.index.filters else {
-                    return;
-                };
-                CardRequest::Index(state.index_category(kind), filters.clone())
-            }
+        if page == NonZeroU32::MIN {
+            drop(state);
+            Self::load_pgc_head(visit, kind, list, LoadMode::Refresh, cx);
+            return;
+        }
+        let Some(request) = Self::pgc_card_request(&state, kind, list) else {
+            return;
         };
         let target = Rc::downgrade(visit);
         let api = crate::application(cx);
         let task = cx.spawn(async move |view, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { request.fetch(&api, kind, page) })
+                .spawn(async move { request.fetch(&api, page) })
                 .await;
             let Some(target) = target.upgrade() else {
                 return;
             };
             let _ = view.update(cx, |_, cx| {
-                let state = &mut target.pgc().borrow_mut();
+                let mut state = target.pgc().borrow_mut();
                 let state = state.cards_mut(list);
                 state.status = match result {
-                    Ok(Some(result)) => {
+                    Ok(result) => {
                         state.cards.extend(result.cards);
                         AppendPage::after(page, result.has_next)
                     }
-                    Ok(None) => AppendPage::LoginRequired,
                     Err(error) => AppendPage::Failed { page, error },
                 };
                 cx.notify();
@@ -670,61 +719,239 @@ impl MainView {
         cx.notify();
     }
 
-    fn load_pgc_filters(visit: &Rc<PageState>, kind: BrowseKind, cx: &mut Context<Self>) {
-        let category = visit.pgc().borrow().index_category(kind);
-        let target = Rc::downgrade(visit);
+    fn load_pgc_head(
+        visit: &Rc<PageState>,
+        kind: BrowseKind,
+        list: CardList,
+        mode: LoadMode,
+        cx: &mut Context<Self>,
+    ) {
+        let mut state = visit.pgc().borrow_mut();
+        let Some(request) = Self::pgc_card_request(&state, kind, list) else {
+            return;
+        };
+        let cards = state.cards(list);
+        if mode == LoadMode::Open
+            && (cards.refresh.is_some()
+                || matches!(&request, CardRequest::Index(_, filters) if !filters.is_default())
+                    && cards.head.is_some()
+                    && !cards.query_changed
+                || cards.head.is_none() && matches!(cards.status, AppendPage::Loading { .. }))
+        {
+            return;
+        }
+
         let api = crate::application(cx);
+        let (cached, fetch) = mode.plan(|| request.read_snapshot(api.snapshots()));
+        if (state.cards(list).head.is_none() || state.cards(list).query_changed)
+            && let Some(page) = cached
+        {
+            state.cards_mut(list).replace_head(page, None);
+            cx.notify();
+        }
+        if !fetch {
+            return;
+        }
+
+        let target = Rc::downgrade(visit);
+        let revision = api.snapshots().revision();
         let task = cx.spawn(async move |view, cx| {
-            let result = cx
+            let request_api = api.clone();
+            let (request, result) = cx
                 .background_executor()
-                .spawn(async move { api.season_directory().pgc_index_filters(category) })
+                .spawn(async move {
+                    let result = request.fetch(&request_api, NonZeroU32::MIN);
+                    (request, result)
+                })
                 .await;
             let Some(target) = target.upgrade() else {
                 return;
             };
             let _ = view.update(cx, |_, cx| {
-                let loaded = result.is_ok();
-                target.pgc().borrow_mut().index.filters = result.into();
-                if loaded {
-                    Self::load_pgc_cards(&target, kind, CardList::Index, cx);
-                } else {
+                let mut state = target.pgc().borrow_mut();
+                let retain = state.mode == Mode::Cards(list);
+                let PgcBrowse {
+                    recommendations,
+                    index,
+                    grid_reveal,
+                    ..
+                } = &mut *state;
+                let cards = match list {
+                    CardList::Recommendations => recommendations,
+                    CardList::Index => &mut index.cards,
+                    CardList::Follows => unreachable!(),
+                };
+                cards.refresh = None;
+                match result {
+                    Ok(page) => {
+                        request.write_snapshot(api.snapshots(), revision, &page);
+                        if cards
+                            .replace_head(page, retain.then(|| &mut grid_reveal.get_mut().covers))
+                        {
+                            cx.notify();
+                        }
+                    }
+                    Err(error) if cards.head.is_none() => {
+                        cards.status = AppendPage::Failed {
+                            page: NonZeroU32::MIN,
+                            error,
+                        };
+                        cx.notify();
+                    }
+                    Err(_) => {}
+                }
+            });
+        });
+        let cards = state.cards_mut(list);
+        if cards.head.is_some() {
+            cards.refresh = Some(task);
+        } else {
+            cards.status = AppendPage::Loading { _task: task };
+            cx.notify();
+        }
+    }
+
+    fn load_pgc_filters(
+        visit: &Rc<PageState>,
+        kind: BrowseKind,
+        mode: LoadMode,
+        cx: &mut Context<Self>,
+    ) {
+        let api = crate::application(cx);
+        let mut state = visit.pgc().borrow_mut();
+        let category = state.index_category(kind);
+        let snapshot = snapshots::index_filters(category);
+        let (hydrated, fetch) =
+            state
+                .index
+                .filters
+                .begin(mode, || snapshot.read(api.snapshots()), |filters| filters);
+        let has_filters = state.index.filters.ready().is_some();
+        drop(state);
+        if has_filters {
+            Self::load_pgc_head(visit, kind, CardList::Index, mode, cx);
+        }
+        if hydrated {
+            cx.notify();
+        }
+        if !fetch {
+            return;
+        }
+
+        let target = Rc::downgrade(visit);
+        let revision = api.snapshots().revision();
+        let task = cx.spawn(async move |view, cx| {
+            let request = api.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { request.season_directory().pgc_index_filters(category) })
+                .await;
+            let Some(target) = target.upgrade() else {
+                return;
+            };
+            let _ = view.update(cx, |_, cx| {
+                let mut state = target.pgc().borrow_mut();
+                let mut query_changed = false;
+                let result = result.map(|mut filters| {
+                    snapshot.write_at(api.snapshots(), revision, &filters);
+                    if let Some(previous) = state.index.filters.ready() {
+                        filters.retain_selections(previous);
+                        query_changed = !filters.same_query(previous);
+                    }
+                    filters
+                });
+                let first = state.index.filters.ready().is_none() && result.is_ok();
+                let changed = state.index.filters.finish(result);
+                if query_changed {
+                    state.index.cards.query_changed = true;
+                    state.index.cards.refresh = None;
+                    if matches!(state.index.cards.status, AppendPage::Loading { .. }) {
+                        state.index.cards.status = AppendPage::Finished;
+                    }
+                }
+                drop(state);
+                if first || query_changed {
+                    let mode = if query_changed {
+                        LoadMode::Refresh
+                    } else {
+                        mode
+                    };
+                    Self::load_pgc_head(&target, kind, CardList::Index, mode, cx);
+                }
+                if changed {
                     cx.notify();
                 }
             });
         });
-        visit.pgc().borrow_mut().index.filters = Read::Loading { _task: task };
-        cx.notify();
+        if visit.pgc().borrow_mut().index.filters.track(task) {
+            cx.notify();
+        }
     }
 
-    fn load_pgc_schedule(visit: &Rc<PageState>, cx: &mut Context<Self>) {
-        let target = Rc::downgrade(visit);
+    fn load_pgc_schedule(visit: &Rc<PageState>, mode: LoadMode, cx: &mut Context<Self>) {
         let api = crate::application(cx);
+        let mut state = visit.pgc().borrow_mut();
+        let (hydrated, fetch) = state.schedule.days.begin(
+            mode,
+            || snapshots::SCHEDULE.read(api.snapshots()),
+            |days| days,
+        );
+        if hydrated {
+            state.schedule.sync_selection();
+            cx.notify();
+        }
+        if !fetch {
+            return;
+        }
+
+        let target = Rc::downgrade(visit);
+        let revision = api.snapshots().revision();
         let task = cx.spawn(async move |view, cx| {
+            let request = api.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { api.season_directory().pgc_schedule() })
+                .spawn(async move { request.season_directory().pgc_schedule() })
                 .await;
             let Some(target) = target.upgrade() else {
                 return;
             };
             let _ = view.update(cx, |_, cx| {
-                let state = &mut target.pgc().borrow_mut().schedule;
                 if let Ok(days) = &result {
-                    state.selected = days
-                        .iter()
-                        .find(|day| Some(day.timestamp) == state.selected)
-                        .or_else(|| days.iter().find(|day| day.today))
-                        .or_else(|| days.first())
-                        .map(|day| day.timestamp);
+                    snapshots::SCHEDULE.write_at(api.snapshots(), revision, days);
                 }
-                state.days = result.into();
-                cx.notify();
+                let mut state = target.pgc().borrow_mut();
+                let PgcBrowse {
+                    schedule,
+                    grid_reveal,
+                    mode,
+                    ..
+                } = &mut *state;
+                if *mode == Mode::Schedule
+                    && let Ok(days) = &result
+                    && let Some(previous) = schedule.selected_day()
+                {
+                    let next = Schedule::pick_day(schedule.selected, days);
+                    if let Some(next) = next.filter(|next| next.timestamp == previous.timestamp) {
+                        if next.cards != previous.cards {
+                            retain_posters(
+                                &mut grid_reveal.get_mut().covers,
+                                &previous.cards,
+                                &next.cards,
+                            );
+                        }
+                    } else {
+                        *grid_reveal.get_mut() = PgcGridReveal::default();
+                    }
+                }
+                if schedule.days.finish(result) {
+                    schedule.sync_selection();
+                    cx.notify();
+                }
             });
         });
-        let mut state = visit.pgc().borrow_mut();
-        state.schedule.days = Read::Loading { _task: task };
-        *state.grid_reveal.get_mut() = PgcGridReveal::default();
-        cx.notify();
+        if state.schedule.days.track(task) {
+            cx.notify();
+        }
     }
 
     pub(crate) fn anime_shortcut_tabs(&self, cx: &Context<Self>) -> Vec<ToolbarTab> {
@@ -766,29 +993,15 @@ impl MainView {
     pub(crate) fn refresh_pgc(&mut self, kind: BrowseKind, cx: &mut Context<Self>) {
         let page = self.pgc_page();
         let mode = page.pgc().borrow().mode;
-        page.reset_scroll();
-        if kind == BrowseKind::Anime && mode != Mode::Cards(CardList::Index) {
-            self.load_follow_library(self.follow_kind(mode), true, cx);
-            if mode == Mode::Cards(CardList::Follows) {
-                return;
-            }
-        }
+        self.ensure_pgc_follows(true, cx);
         let page = self.pgc_page();
         match mode {
-            Mode::Cards(list) => {
-                let mut state = page.pgc().borrow_mut();
-                *state.grid_reveal.get_mut() = PgcGridReveal::default();
-                *state.cards_mut(list) = PagedCards::default();
-                let needs_filters =
-                    list == CardList::Index && !matches!(state.index.filters, Read::Ready(_));
-                drop(state);
-                if needs_filters {
-                    Self::load_pgc_filters(page, kind, cx);
-                } else {
-                    Self::load_pgc_cards(page, kind, list, cx);
-                }
+            Mode::Cards(CardList::Follows) => {}
+            Mode::Cards(CardList::Index) => {
+                Self::load_pgc_filters(page, kind, LoadMode::Refresh, cx)
             }
-            Mode::Schedule => Self::load_pgc_schedule(page, cx),
+            Mode::Cards(list) => Self::load_pgc_head(page, kind, list, LoadMode::Refresh, cx),
+            Mode::Schedule => Self::load_pgc_schedule(page, LoadMode::Refresh, cx),
         }
     }
 
@@ -822,8 +1035,11 @@ impl MainView {
                 let next = command == GridCommand::NextCategory;
                 match state.mode {
                     Mode::Cards(CardList::Index) if kind == BrowseKind::Film => {
-                        let item =
-                            adjacent_category(&FilmTab::CATEGORIES, state.index.film_category, next);
+                        let item = adjacent_category(
+                            &FilmTab::CATEGORIES,
+                            state.index.film_category,
+                            next,
+                        );
                         drop(state);
                         if let Some(item) = item {
                             self.open_subpage(
@@ -835,7 +1051,7 @@ impl MainView {
                     }
                     Mode::Schedule => {
                         if let (Some(active), Read::Ready(days)) =
-                            (state.schedule.selected, &state.schedule.days)
+                            (state.schedule.selected, &state.schedule.days.read)
                         {
                             let dates: Vec<_> = days.iter().map(|day| day.timestamp).collect();
                             if let Some(date) = adjacent_category(&dates, active, next) {
@@ -851,8 +1067,7 @@ impl MainView {
             }
             _ => {
                 let state = page.pgc().borrow();
-                let following =
-                    kind == BrowseKind::Anime && state.mode == Mode::Cards(CardList::Follows);
+                let following = state.mode == Mode::Cards(CardList::Follows);
                 let mut keyboard = state.keyboard.borrow_mut();
                 keyboard.sync_focus(window);
                 let target = keyboard.navigate(command);
@@ -868,13 +1083,7 @@ impl MainView {
                 match command {
                     GridCommand::Open if following => {
                         if let SeasonLink::Season(id) = target {
-                            self.activate_follow(
-                                self.pgc_library.kind,
-                                id,
-                                FollowAction::Resume,
-                                window,
-                                cx,
-                            );
+                            self.activate_follow(kind, id, FollowAction::Resume, window, cx);
                         }
                     }
                     GridCommand::Open => {
@@ -914,7 +1123,7 @@ impl MainView {
         };
         match state.mode {
             Mode::Cards(CardList::Index) => {
-                let (controls, contents) = match &state.index.filters {
+                let (controls, contents) = match &state.index.filters.read {
                     Read::Ready(filters) => (
                         Some(self.pgc_index_controls(
                             kind,
@@ -938,8 +1147,8 @@ impl MainView {
                 };
                 sections.render().child(contents)
             }
-            Mode::Cards(CardList::Follows) if kind == BrowseKind::Anime => {
-                self.follow_contents(row_count, grid, palette, window, cx)
+            Mode::Cards(CardList::Follows) => {
+                self.follow_contents(kind, row_count, grid, palette, window, cx)
             }
             Mode::Cards(CardList::Recommendations) if kind == BrowseKind::Anime => {
                 BrowseSections::new()
@@ -1079,21 +1288,7 @@ impl MainView {
                         .into_any_element(),
                 )
             }
-            AppendPage::LoginRequired => Some(
-                ui::notice(palette, "请登录主账号", None)
-                    .child(
-                        ui::button("pgc-sign-in", "账号与登录", true).on_click(cx.listener(
-                            |view, _, window, cx| {
-                                view.open_settings(
-                                    OpenSettings::Section(Section::Accounts),
-                                    window,
-                                    cx,
-                                )
-                            },
-                        )),
-                    )
-                    .into_any_element(),
-            ),
+            AppendPage::LoginRequired => None,
             AppendPage::Finished if empty => {
                 let label = match list {
                     CardList::Recommendations => "暂无推荐作品",
@@ -1115,7 +1310,7 @@ impl MainView {
                 section.child(self.pgc_grid(kind, state.cards.len(), grid, palette, window, cx))
             })
             .children(footer);
-        let Some(next) = state.status.available() else {
+        let Some(next) = state.status.available().filter(|_| !state.query_changed) else {
             return body;
         };
         let category = (list == CardList::Index).then(|| pgc.index_category(kind));
@@ -1145,7 +1340,9 @@ impl MainView {
         if let Read::Failed(error) = status {
             ui::notice(palette, failed, Some(&error.to_string())).child(
                 ui::button("pgc-filter-retry", "重新加载", false).on_click(cx.listener(
-                    move |view, _, _, cx| Self::load_pgc_filters(view.pgc_page(), kind, cx),
+                    move |view, _, _, cx| {
+                        Self::load_pgc_filters(view.pgc_page(), kind, LoadMode::Refresh, cx)
+                    },
                 )),
             )
         } else {
@@ -1271,7 +1468,7 @@ impl MainView {
         if state.mode != Mode::Cards(CardList::Index) || state.index_category(kind) != category {
             return;
         }
-        let Read::Ready(filters) = &mut state.index.filters else {
+        let Read::Ready(filters) = &mut state.index.filters.read else {
             return;
         };
         let changed = match edit {
@@ -1283,7 +1480,7 @@ impl MainView {
             *state.grid_reveal.get_mut() = PgcGridReveal::default();
             drop(state);
             page.reset_scroll();
-            Self::load_pgc_cards(page, kind, CardList::Index, cx);
+            Self::load_pgc_head(page, kind, CardList::Index, LoadMode::Open, cx);
         }
     }
 
@@ -1296,12 +1493,12 @@ impl MainView {
         cx: &Context<Self>,
     ) -> Div {
         let refresh = || {
-            ui::button("pgc-refresh-schedule", "刷新时间表", false).on_click(
-                cx.listener(|view, _, _, cx| Self::load_pgc_schedule(view.pgc_page(), cx)),
-            )
+            ui::button("pgc-refresh-schedule", "刷新时间表", false).on_click(cx.listener(
+                |view, _, _, cx| Self::load_pgc_schedule(view.pgc_page(), LoadMode::Refresh, cx),
+            ))
         };
-        let Read::Ready(days) = &state.days else {
-            let notice = match &state.days {
+        let Read::Ready(days) = &state.days.read else {
+            let notice = match &state.days.read {
                 Read::Failed(error) => {
                     ui::notice(palette, "时间表加载失败", Some(&error.to_string())).child(refresh())
                 }
@@ -1382,16 +1579,7 @@ impl MainView {
         let scale = self.settings.scale();
         let page = self.pgc_page();
         let state = page.pgc().borrow();
-        let style = PgcCardStyle::new(
-            if kind == BrowseKind::Anime {
-                self.follow_kind(state.mode)
-            } else {
-                kind
-            },
-            grid,
-            scale,
-            window,
-        );
+        let style = PgcCardStyle::new(kind, grid, scale, window);
         let visit = Rc::downgrade(page);
         let view = cx.weak_entity();
         div().w_full().child(
@@ -1413,7 +1601,7 @@ impl MainView {
                         }
                         let cards = view.pgc_rows(kind, &state);
                         let follow_revision = matches!(cards, PgcRows::Following(_))
-                            .then(|| view.pgc_library.cover_revision());
+                            .then(|| view.pgc_library.cover_revision(style.kind));
                         let mut covers = state.grid_reveal.borrow_mut();
                         covers.prepare(cards.len(), follow_revision);
                         let mut reveal = covers.covers.frame(Instant::now(), !cx.reduce_motion());
@@ -1546,8 +1734,11 @@ impl MainView {
     }
 
     fn pgc_rows<'a>(&'a self, kind: BrowseKind, state: &'a PgcBrowse) -> PgcRows<'a> {
-        if kind == BrowseKind::Anime && state.mode == Mode::Cards(CardList::Follows) {
-            PgcRows::Following(self.pgc_library.visible(self.settings.pgc_follow_filter))
+        if state.mode == Mode::Cards(CardList::Follows) {
+            PgcRows::Following(
+                self.pgc_library
+                    .visible(kind, self.settings.pgc_follow_filter),
+            )
         } else if state.mode == Mode::Schedule {
             PgcRows::Scheduled(state.active_cards(), &self.pgc_library)
         } else {
@@ -1695,7 +1886,89 @@ impl MainView {
 
 #[cfg(test)]
 mod tests {
-    use super::{BrowseKind, BrowseSubpage, FilmCategory, FilmTab, PgcBrowse, compact_pgc_details};
+    #[test]
+    fn featured_snapshot_skips_fresh_fetch_and_an_unchanged_head_keeps_appended_cards() {
+        use crate::ui::snapshot::tests::Snapshots;
+
+        let card = |id: std::num::NonZeroU64| PgcCard {
+            target: SeasonLink::Season(id),
+            season_id: Some(id),
+            title: id.to_string(),
+            cover: None,
+            badge: None,
+            details: Vec::new(),
+        };
+        let first = || CardPage {
+            cards: vec![card(std::num::NonZeroU64::MIN)],
+            has_next: true,
+        };
+        let request = CardRequest::Recommendations(BrowseKind::Anime);
+        let store = Snapshots::default();
+        request.write_snapshot(&store, 0, &first());
+        let (cached, fetch) = LoadMode::Open.plan(|| request.read_snapshot(&store));
+        assert!(!fetch);
+        let mut cards = PagedCards::default();
+        assert!(cards.replace_head(cached.unwrap(), None));
+        cards.cards.push(card(std::num::NonZeroU64::MAX));
+        cards.status = AppendPage::Finished;
+        assert!(!cards.replace_head(first(), None));
+        assert_eq!(cards.cards.len(), 2);
+        assert!(matches!(cards.status, AppendPage::Finished));
+
+        let store = Snapshots::stale();
+        request.write_snapshot(&store, 0, &first());
+        let (cached, fetch) = LoadMode::Open.plan(|| request.read_snapshot(&store));
+        assert!(cached.is_some() && fetch);
+        let (cached, fetch) = LoadMode::Refresh.plan::<CardPage>(|| panic!());
+        assert!(cached.is_none() && fetch);
+    }
+
+    #[test]
+    fn default_index_cards_are_not_reused_after_the_default_query_changes() {
+        use crate::ui::snapshot::tests::Snapshots;
+        use app_core::pgc_browse::{
+            IndexCategory, IndexField, IndexFilters, IndexGroup, IndexOption,
+        };
+
+        let filters = |keyword: &str| {
+            IndexFilters(vec![
+                IndexGroup::new(
+                    "排序".into(),
+                    IndexField::Order,
+                    vec![IndexOption {
+                        name: "默认".into(),
+                        keyword: keyword.into(),
+                        sort: None,
+                    }],
+                )
+                .unwrap(),
+            ])
+        };
+        let store = Snapshots::default();
+        let request = CardRequest::Index(IndexCategory::Anime, filters("1"));
+        request.write_snapshot(
+            &store,
+            0,
+            &CardPage {
+                cards: Vec::new(),
+                has_next: false,
+            },
+        );
+        assert!(matches!(
+            request.read_snapshot(&store),
+            app_core::snapshots::SnapshotLookup::Fresh(_)
+        ));
+        let changed = CardRequest::Index(IndexCategory::Anime, filters("2"));
+        assert!(matches!(
+            changed.read_snapshot(&store),
+            app_core::snapshots::SnapshotLookup::Miss
+        ));
+    }
+
+    use super::{
+        AppendPage, BrowseKind, BrowseSubpage, CardPage, CardRequest, FilmCategory, FilmTab,
+        LoadMode, PagedCards, PgcBrowse, PgcCard, SeasonLink, compact_pgc_details,
+    };
 
     #[test]
     fn anime_toolbar_tabs_match_the_shortcut_order() {

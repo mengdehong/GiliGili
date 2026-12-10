@@ -100,13 +100,13 @@ use navigation::{
     swipe::{HistorySwipe, SwipeCue},
 };
 use offline_view::CachePage;
-use pgc_browse::PgcBrowse;
+use pgc_browse::{FollowSnapshotChanged, PgcBrowse};
 use pgc_reviews::PgcReviews;
 use playback::SuspendedPlayback;
 use preferences::AppearanceMode;
 pub use preferences::Settings;
 use preferences::media::MediaChange;
-use search_view::{OpenContent, SearchSeasonFollowChanged, SearchView};
+use search_view::{OpenContent, SearchView};
 use settings_view::{OpenSettings, Section as SettingsSection};
 use space_view::{SpaceEvent, SpaceView};
 use ui::{Palette, player::PlaybackTitlePlacement};
@@ -460,7 +460,7 @@ struct MainView {
     appearance_observer: (AnyWindowHandle, Subscription),
     window_events: Option<[Subscription; 5]>,
     _shared_settings: Subscription,
-    _search_season_follow_changes: Subscription,
+    _follow_snapshot_changes: Subscription,
     _incognito: Subscription,
     _app_update: Subscription,
     _sponsor: Subscription,
@@ -715,9 +715,12 @@ impl MainView {
             appearance_observer: Self::observe_appearance(window, cx),
             window_events: None,
             _shared_settings: shared_settings,
-            _search_season_follow_changes: cx
-                .observe_global::<SearchSeasonFollowChanged>(Self::refresh_pgc_follows),
-            _incognito: cx.observe_global::<Incognito>(|_, cx| cx.notify()),
+            _follow_snapshot_changes: cx
+                .observe_global::<FollowSnapshotChanged>(Self::follow_snapshot_changed),
+            _incognito: cx.observe_global::<Incognito>(|view, cx| {
+                view.refresh_pgc_privacy(cx);
+                cx.notify();
+            }),
             _app_update: cx.observe_global::<settings_view::AppUpdate>(|_, cx| cx.notify()),
             _sponsor: cx.observe(&sponsor::connection(cx), |_, _, cx| cx.notify()),
             #[cfg(any(target_os = "linux", windows))]
@@ -1714,9 +1717,6 @@ impl MainView {
             },
         );
         let season_event = cx.subscribe_in(&detail, window, |view, detail, event: &SeasonEvent, window, cx| {
-            if matches!(event, SeasonEvent::FollowChanged) {
-                view.refresh_pgc_follows(cx);
-            }
             if !matches!(view.history.current(), Route::Detail { view: current, .. } if current == detail) {
                 return;
             }
@@ -1731,7 +1731,6 @@ impl MainView {
                 SeasonEvent::SignIn => {
                     view.open_settings(OpenSettings::Section(SettingsSection::Accounts), window, cx)
                 }
-                SeasonEvent::FollowChanged => {}
                 SeasonEvent::Collection { id, owner, title } => view.open_favorites(
                     favorites_view::Location::Detail {
                         id: SubscriptionId::Season(*id),
@@ -2256,7 +2255,7 @@ impl MainView {
                     search.update(cx, |search, cx| search.restore_category(category, cx));
                 }
                 match page {
-                    Page::Home(HomeTab::Recommend) => self.enter_recommendations(cx),
+                    Page::Home(tab) => self.enter_home_tab(tab, cx),
                     Page::Mine(MineTab::Library(Library::Offline)) => {
                         downloads::global(cx).update(cx, |queue, cx| queue.check_media(cx));
                     }
@@ -2999,7 +2998,14 @@ pub fn run(
             playback_backend: Arc::new(playback_backend),
         });
         media_session::init(&settings.media, cx);
-        cx.set_global(Incognito::from_settings(&settings));
+        let incognito = Incognito::from_settings(&settings);
+        application(cx)
+            .catalog()
+            .set_persist_enabled(!incognito.is_enabled());
+        application(cx)
+            .snapshots()
+            .set_persist_enabled(!incognito.is_enabled());
+        cx.set_global(incognito);
         SuspendedPlayback::init(cx);
         let offline_root = downloads::cache_path(settings.offline_cache_path.as_ref(), cx);
         ui::theme::reduce_motion(settings.reduce_motion, cx);

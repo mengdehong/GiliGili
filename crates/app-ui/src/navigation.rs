@@ -140,15 +140,27 @@ pub enum HomeTab {
     #[default]
     Recommend,
     Popular,
+    Ranking,
+    Weekly,
+    Classics,
 }
 
 impl HomeTab {
-    pub const ALL: [Self; 2] = [Self::Recommend, Self::Popular];
+    pub const ALL: [Self; 5] = [
+        Self::Recommend,
+        Self::Popular,
+        Self::Ranking,
+        Self::Weekly,
+        Self::Classics,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Recommend => "推荐",
             Self::Popular => "热门",
+            Self::Ranking => "排行榜",
+            Self::Weekly => "每周必看",
+            Self::Classics => "入站必刷",
         }
     }
 }
@@ -580,11 +592,11 @@ impl History {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::ScrollHandle;
+    use gpui_kit::{ScrollHandle, point, px};
 
     use crate::{
         PageContent, PageState,
-        browse_nav::{BrowseSubpage, LiveTab, PopularTab},
+        browse_nav::{BrowseSubpage, LiveTab},
     };
 
     use super::*;
@@ -772,80 +784,53 @@ mod tests {
     }
 
     #[test]
-    fn traverses_subpages_before_leaving_their_page_and_replaces_the_forward_branch() {
-        let home = PageState::list(
-            Page::Home(HomeTab::Recommend),
-            ScrollHandle::new(),
-            PageContent::Plain,
-        );
-        let parent = PageState::list(
-            Page::Home(HomeTab::Popular),
-            ScrollHandle::new(),
-            PageContent::Plain,
-        );
-        let popular = |tab| Subpage::Browse(BrowseSubpage::Popular(tab));
-        let mut history = History::new(home);
-        history.push(parent.clone());
-        history.remember_subpage(popular(PopularTab::Videos));
-        history.push_at(parent.clone(), Some(popular(PopularTab::Ranking)));
-        history.push_at(parent.clone(), Some(popular(PopularTab::Weekly)));
-        history.push_at(parent.clone(), Some(popular(PopularTab::Classics)));
-
-        assert!(history.travel(-1));
-        assert!(history.subpage() == Some(popular(PopularTab::Weekly)));
-        assert!(history.travel(-1));
-        assert!(history.subpage() == Some(popular(PopularTab::Ranking)));
-        assert!(matches!(
-            history.current(),
-            Route::List(Page::Home(HomeTab::Popular), _)
-        ));
-        assert!(history.travel(-1));
-        assert!(history.subpage() == Some(popular(PopularTab::Videos)));
-        assert!(history.travel(-1));
-        assert!(matches!(
-            history.current(),
-            Route::List(Page::Home(HomeTab::Recommend), _)
-        ));
-        assert!(history.travel(1));
-        assert!(history.subpage() == Some(popular(PopularTab::Videos)));
-
-        history.push_at(parent, Some(popular(PopularTab::Classics)));
-        assert!(history.route_at_offset(1).is_none());
-        assert_eq!(history.pages().count(), 2);
-    }
-
-    #[test]
-    fn switching_home_tabs_and_revisiting_other_pages_retains_each_home_tab() {
+    fn home_tabs_keep_independent_state_through_history_and_revisits() {
         let home = |tab| PageState::list(Page::Home(tab), ScrollHandle::new(), PageContent::Plain);
-        let section = |destination| {
-            PageState::list(
-                Page::Section(destination),
-                ScrollHandle::new(),
-                PageContent::Plain,
-            )
-        };
         let mut history = History::new(home(HomeTab::Recommend));
-        let recommend = history.home_page(HomeTab::Recommend).unwrap().clone();
+        for tab in HomeTab::ALL.into_iter().skip(1) {
+            history.push(home(tab));
+        }
+        let snapshots = HomeTab::ALL.map(|tab| history.home_page(tab).unwrap().clone());
+        let offsets: [_; HomeTab::ALL.len()] = std::array::from_fn(|index| {
+            point(px(0.), px(-100. * (index + 1) as f32))
+        });
+        for (state, offset) in snapshots.iter().zip(offsets) {
+            state.scroll.set_offset(offset);
+        }
+        let assert_tab = |history: &History, index: usize| {
+            assert!(matches!(
+                history.current(),
+                Route::List(Page::Home(tab), state)
+                    if *tab == HomeTab::ALL[index] && Rc::ptr_eq(state, &snapshots[index])
+            ));
+            assert_eq!(snapshots[index].scroll.offset(), offsets[index]);
+            assert!(history.subpage().is_none());
+        };
 
-        history.push(home(HomeTab::Popular));
-        let popular = history.home_page(HomeTab::Popular).unwrap().clone();
+        history.push(PageState::list(
+            Page::Section(Destination::Live),
+            ScrollHandle::new(),
+            PageContent::Plain,
+        ));
+        for index in (0..HomeTab::ALL.len()).rev() {
+            assert!(history.travel(-1));
+            assert_tab(&history, index);
+        }
+        for index in 1..HomeTab::ALL.len() {
+            assert!(history.travel(1));
+            assert_tab(&history, index);
+        }
+        assert!(history.travel(1));
+        assert_eq!(history.destination(), Some(Destination::Live));
 
-        history.push(section(Destination::Live));
-        history.push(section(Destination::Search));
+        for (index, tab) in HomeTab::ALL.into_iter().enumerate() {
+            history.push(home(tab));
+            assert_tab(&history, index);
+        }
+        assert!(history.travel(-1));
         history.push(home(HomeTab::Recommend));
-
-        assert!(Rc::ptr_eq(
-            &recommend,
-            history.home_page(HomeTab::Recommend).unwrap()
-        ));
-        assert!(Rc::ptr_eq(
-            &popular,
-            history.home_page(HomeTab::Popular).unwrap()
-        ));
-        assert!(matches!(
-            history.current(),
-            Route::List(Page::Home(HomeTab::Recommend), state) if Rc::ptr_eq(state, &recommend)
-        ));
+        assert_tab(&history, 0);
+        assert!(history.route_at_offset(1).is_none());
     }
 
     #[test]
