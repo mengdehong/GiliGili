@@ -19,7 +19,6 @@ use chrono::{DateTime, Local};
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, ClipboardItem, Context, Div, FocusHandle, FontWeight,
     Task, Window,
-    assets::IconName,
     component::{ActiveTheme, Disableable, Icon, WindowExt, button::ButtonVariants},
     div,
     prelude::*,
@@ -28,7 +27,10 @@ use gpui_kit::{
 
 use crate::{
     OpenSpace,
-    ui::{self, Load},
+    ui::{
+        self, Load,
+        player::shell::{details_chevron, details_drawer, footer_action_row},
+    },
 };
 
 use super::{DetailView, OpenRelated, Playback, SearchText, join_metadata};
@@ -285,14 +287,7 @@ impl DetailView {
                 "详情"
             })
             .aria_expanded(details_open)
-            .child(
-                Icon::new(if details_open {
-                    IconName::ChevronUp
-                } else {
-                    IconName::ChevronDown
-                })
-                .size(px(14.)),
-            )
+            .child(details_chevron(details_open))
             .track_focus(&action_buttons.details)
             .on_click(cx.listener(move |view, _, window, cx| {
                 view.toggle_video_details(PanelOrigin::new(site), window, cx);
@@ -317,11 +312,7 @@ impl DetailView {
                     .child(self.video_more_button(cx))
                     .child(details),
             );
-        let buttons = div()
-            .flex()
-            .gap_1()
-            .when(layout.inline, |row| row.items_center().gap_3())
-            .when(!layout.inline, |row| row.flex_col())
+        let buttons = footer_action_row(layout.inline)
             .children(leading.map(|lead| lead.when(layout.inline, |lead| lead.flex_1())))
             .child(tools);
         Some(self.video_panel_region(buttons, self.video_metadata(video), cx))
@@ -887,15 +878,7 @@ impl DetailView {
     }
 
     fn panel_box(&self) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(self.palette.border))
-            .bg(rgb(self.palette.surface))
+        details_drawer(self.palette).gap_3().rounded_lg()
     }
 }
 

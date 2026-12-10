@@ -2,34 +2,11 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{Div, Pixels, black, div, linear_color_stop, linear_gradient, prelude::*, px};
 
-use crate::preferences::media::PlayerSidebarWidth;
-
-const THEATER_MIN_STAGE_WIDTH: f32 = 720.;
-
-#[derive(Clone, Copy)]
-pub(crate) struct ExpandedSidebar {
-    pub(crate) width: f32,
-    pub(crate) visible_width: f32,
-    push: bool,
-}
+pub(crate) use super::shell::ExpandedSidebar;
 
 impl ExpandedSidebar {
-    pub(crate) fn new(viewport: f32, width: f32, reveal: f32, theater: bool) -> Self {
-        let push =
-            theater && viewport >= THEATER_MIN_STAGE_WIDTH + f32::from(PlayerSidebarWidth::MAX);
-        Self {
-            width,
-            visible_width: width * reveal,
-            push,
-        }
-    }
-
-    pub(crate) fn pushes_stage(self) -> bool {
-        self.push
-    }
-
     pub(crate) fn right(self) -> Pixels {
-        px(self.visible_width - self.width)
+        px(self.right_offset())
     }
 }
 

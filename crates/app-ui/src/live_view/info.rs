@@ -20,7 +20,11 @@ use crate::{
     ui::{
         self, Load,
         feedback::{copy_button, copy_text_item},
-        player::{self, input::focus_after_pointer},
+        player::{
+            self,
+            input::focus_after_pointer,
+            shell::{details_chevron, details_drawer, footer_action_row, footer_section},
+        },
     },
 };
 
@@ -51,14 +55,7 @@ impl LiveView {
                         "展开详情"
                     })
                     .aria_expanded(self.details_open)
-                    .child(
-                        Icon::new(if self.details_open {
-                            IconName::ChevronUp
-                        } else {
-                            IconName::ChevronDown
-                        })
-                        .size(px(14.)),
-                    )
+                    .child(details_chevron(self.details_open))
                     .track_focus(&self.details_focus)
                     .on_click(cx.listener(|view, _, window, cx| {
                         if !view.close_room_details(window, cx) {
@@ -67,15 +64,12 @@ impl LiveView {
                         }
                     })),
             );
-        div()
+        footer_section()
             .id("live-interaction-region")
             .key_context("PlayerInteraction")
             .track_focus(&self.interaction_focus)
             .focus_visible(|region| region.border_1().border_color(rgb(palette.accent)))
             .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_1()
             .children(
                 (self.title_placement == player::PlaybackTitlePlacement::Page).then(|| {
                     self.room_title_row()
@@ -83,11 +77,8 @@ impl LiveView {
                 }),
             )
             .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .when(inline, |row| row.items_center().justify_between().gap_3())
-                    .when(!inline, |row| row.flex_col())
+                footer_action_row(inline)
+                    .when(inline, |row| row.justify_between())
                     .children(
                         self.anchor_byline(cx)
                             .map(|byline| byline.when(inline, |byline| byline.flex_1())),
@@ -158,18 +149,10 @@ impl LiveView {
     }
 
     fn room_details(&self) -> Div {
-        let palette = self.palette;
         let room = self.canonical_room().to_string();
-        div()
+        details_drawer(self.palette)
             .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_2()
             .rounded(px(6.))
-            .border_1()
-            .border_color(rgb(palette.border))
-            .bg(rgb(palette.surface))
-            .p_3()
             .child(div().font_weight(FontWeight::MEDIUM).child(self.title()))
             .children(self.anchor_intro())
             .child(
