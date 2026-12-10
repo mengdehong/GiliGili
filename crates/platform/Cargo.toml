@@ -8,11 +8,15 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+driver = ["gpui-kit/driver"]
+
 [dependencies]
 app-core.workspace = true
 async-channel.workspace = true
 dirs.workspace = true
 futures-util = { workspace = true, features = ["io"] }
+gpui.workspace = true
 gpui-kit.workspace = true
 media-core.workspace = true
 resvg.workspace = true

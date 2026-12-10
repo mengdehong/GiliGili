@@ -8,7 +8,7 @@ use std::time::Instant;
 use gpui_kit::{
     AnyWindowHandle, App, Bounds, Context, DispatchPhase, DisplayId, Div, Entity, FocusHandle,
     Global, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, Size, Subscription, TitlebarOptions, WeakEntity, Window, WindowBounds,
+    Pixels, Point, Size, Subscription, Task, TitlebarOptions, WeakEntity, Window, WindowBounds,
     WindowDecorations, WindowHandle, WindowOptions,
     base::{
         motion::{Presence, Transition},
@@ -124,6 +124,7 @@ pub(crate) struct PipContent {
 
 pub(crate) struct PlayerWindow<T: PipSource> {
     pip: Option<PipSession<T>>,
+    opening: bool,
     pinned: bool,
     notice: Option<String>,
 }
@@ -132,6 +133,7 @@ impl<T: PipSource> Default for PlayerWindow<T> {
     fn default() -> Self {
         Self {
             pip: None,
+            opening: false,
             pinned: false,
             notice: None,
         }
@@ -238,33 +240,71 @@ impl<T: PipSource> PlayerWindow<T> {
                     return;
                 };
                 let view = source.read(cx);
-                if view.pip_window().in_pip() || view.pip_fullscreen(window) {
+                if view.pip_window().in_pip()
+                    || view.pip_window().opening
+                    || view.pip_fullscreen(window)
+                {
                     return;
                 }
-                let opened = view
+                let opening = view
                     .pip_display_size(cx)
                     .and_then(Aspect::new)
                     .ok_or_else(|| "画面尚未就绪，无法进入画中画。".into())
                     .and_then(|aspect| {
                         MiniPlayer::open(&source, window, aspect, PipOpen::Enter, cx)
-                            .map_err(|error| format!("无法打开画中画。{error}"))
                     });
-                source.update(cx, |view, cx| {
-                    let player_window = view.pip_window_mut();
-                    player_window.notice = match opened {
-                        Ok(pip) => {
-                            let detached = matches!(pip.phase, PipPhase::Detached);
-                            player_window.pip = Some(pip);
-                            if detached {
-                                MiniPlayer::<T>::hide_parent(window, cx);
+                let opening = match opening {
+                    Ok(opening) => opening,
+                    Err(error) => {
+                        source.update(cx, |view, cx| {
+                            view.pip_window_mut().notice = Some(error);
+                            view.pip_changed(window, cx);
+                            cx.notify();
+                        });
+                        return;
+                    }
+                };
+                source.update(cx, |view, _| view.pip_window_mut().opening = true);
+                let source = source.downgrade();
+                cx.spawn(async move |cx| {
+                    let result = opening.await;
+                    cx.update(|cx| {
+                        let handle = result.as_ref().ok().map(|pip| pip.window);
+                        let attached = parent.update(cx, |_, window, cx| {
+                            source.update(cx, |view, cx| {
+                                let player = view.pip_window_mut();
+                                player.opening = false;
+                                player.notice = match result {
+                                    Ok(pip) => {
+                                        let detached = matches!(pip.phase, PipPhase::Detached);
+                                        player.pip = Some(pip);
+                                        if detached {
+                                            MiniPlayer::<T>::hide_parent(window, cx);
+                                        }
+                                        None
+                                    }
+                                    Err(error) => Some(format!("无法打开画中画。{error}")),
+                                };
+                                view.pip_changed(window, cx);
+                                cx.notify();
+                            })
+                        });
+                        if let Some(handle) = handle {
+                            if !matches!(attached, Ok(Ok(()))) {
+                                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                            } else {
+                                #[cfg(target_os = "macos")]
+                                let _ =
+                                    handle.update(cx, |view, window, cx| view.appear(window, cx));
                             }
-                            None
                         }
-                        Err(error) => Some(error),
-                    };
-                    view.pip_changed(window, cx);
-                    cx.notify();
-                });
+                        if attached.is_err() {
+                            let _ =
+                                source.update(cx, |view, _| view.pip_window_mut().opening = false);
+                        }
+                    });
+                })
+                .detach();
             });
         });
     }
@@ -420,6 +460,7 @@ struct MiniPlayer<T: PipSource> {
     overlay: Option<Overlay>,
     drag: Option<Drag>,
     pinned: bool,
+    repinning: bool,
     locked: bool,
     #[cfg(any(target_os = "linux", windows))]
     transparent: bool,
@@ -444,7 +485,7 @@ impl<T: PipSource> MiniPlayer<T> {
         aspect: Aspect,
         opening: PipOpen,
         cx: &mut App,
-    ) -> Result<PipSession<T>, String> {
+    ) -> Result<Task<Result<PipSession<T>, String>>, String> {
         let state = cx.default_global::<PipWindowState>();
         let saved = state.placement;
         let zoom = state.zoom;
@@ -541,11 +582,13 @@ impl<T: PipSource> MiniPlayer<T> {
         } else {
             options
         };
-        cx.open_window(options, |window, cx| {
+        let display = display.id();
+        let source = source.clone();
+        let opening = cx.open_window(options, move |window, cx| {
             #[cfg(target_os = "macos")]
             window.set_native_titlebar_visibility(false);
             let view = cx.new(|cx: &mut Context<Self>| {
-                let watch = cx.observe(source, |_, _, cx| cx.notify());
+                let watch = cx.observe(&source, |_, _, cx| cx.notify());
                 let focus = cx.focus_handle().tab_stop(true);
                 window.focus(&focus, cx);
                 let timeline = cx.new(|_| SliderState::new().max(1.).step(0.01));
@@ -579,7 +622,7 @@ impl<T: PipSource> MiniPlayer<T> {
                 Self {
                     source: source.downgrade(),
                     parent,
-                    display: display.id(),
+                    display,
                     aspect,
                     zoom,
                     overlay: overlay.then_some(Overlay {
@@ -588,6 +631,7 @@ impl<T: PipSource> MiniPlayer<T> {
                     }),
                     drag: None,
                     pinned: overlay,
+                    repinning: false,
                     locked: false,
                     #[cfg(any(target_os = "linux", windows))]
                     transparent,
@@ -623,24 +667,21 @@ impl<T: PipSource> MiniPlayer<T> {
                     if pinned {
                         let _ = view.update(cx, |view, cx| view.toggle_pin(window, cx));
                     }
-                    #[cfg(target_os = "macos")]
-                    let _ = view.update(cx, |view, cx| view.appear(window, cx));
                 });
             }
             view
-        })
-        .map(|window| PipSession {
-            window,
-            phase: if animate {
-                PipPhase::Opening(Placement {
-                    display: display.id(),
-                    rect,
-                })
-            } else {
-                PipPhase::Detached
-            },
-        })
-        .map_err(|error| error.to_string())
+        });
+        Ok(cx.spawn(async move |_| {
+            let window = opening.await.map_err(|error| error.to_string())?;
+            Ok(PipSession {
+                window,
+                phase: if animate {
+                    PipPhase::Opening(Placement { display, rect })
+                } else {
+                    PipPhase::Detached
+                },
+            })
+        }))
     }
 
     fn remember(&self, phase: PipPhase, window: &Window, cx: &mut App) {
@@ -1076,25 +1117,65 @@ impl<T: PipSource> MiniPlayer<T> {
         }
         let pinned = !self.pinned;
         if is_wayland(cx) {
+            if self.repinning {
+                return;
+            }
             self.finish_drag(cx);
             self.remember(PipPhase::Detached, window, cx);
-            self.notice = match self.parent.update(cx, |_, parent, cx| {
-                let source = self.source.upgrade().ok_or("播放器已关闭。")?;
-                let pip = Self::open(&source, parent, self.aspect, PipOpen::Repin { pinned }, cx)?;
-                source.update(cx, |view, cx| {
-                    view.pip_window_mut().pip = Some(pip);
-                    view.pip_changed(parent, cx);
-                    cx.notify();
-                });
-                Ok::<_, String>(())
-            }) {
-                Ok(Ok(())) => {
-                    window.remove_window();
-                    None
+            let parent = self.parent;
+            let source = self.source.clone();
+            let opening = parent.update(cx, |_, parent, cx| {
+                let source = source.upgrade().ok_or("播放器已关闭。")?;
+                Self::open(&source, parent, self.aspect, PipOpen::Repin { pinned }, cx)
+            });
+            match opening {
+                Ok(Ok(opening)) => {
+                    let previous = window.window_handle();
+                    self.repinning = true;
+                    cx.spawn(async move |view, cx| {
+                        let pip = match opening.await {
+                            Ok(pip) => pip,
+                            Err(error) => {
+                                let _ = view.update(cx, |view, cx| {
+                                    view.repinning = false;
+                                    view.notice = Some(error);
+                                    cx.notify();
+                                });
+                                return;
+                            }
+                        };
+                        let opened = pip.window;
+                        cx.update(|cx| {
+                            let replaced = parent.update(cx, |_, parent, cx| {
+                                source.update(cx, |view, cx| {
+                                    let player = view.pip_window_mut();
+                                    if !player.pip.as_ref().is_some_and(|pip| {
+                                        AnyWindowHandle::from(pip.window) == previous
+                                    }) {
+                                        return false;
+                                    }
+                                    player.pip = Some(pip);
+                                    view.pip_changed(parent, cx);
+                                    cx.notify();
+                                    true
+                                })
+                            });
+                            if matches!(replaced, Ok(Ok(true))) {
+                                let _ = previous.update(cx, |_, window, _| window.remove_window());
+                            } else {
+                                let _ = opened.update(cx, |_, window, _| window.remove_window());
+                                let _ = view.update(cx, |view, cx| {
+                                    view.repinning = false;
+                                    cx.notify();
+                                });
+                            }
+                        });
+                    })
+                    .detach();
                 }
-                Ok(Err(error)) => Some(error),
-                Err(error) => Some(error.to_string()),
-            };
+                Ok(Err(error)) => self.notice = Some(error),
+                Err(error) => self.notice = Some(error.to_string()),
+            }
             cx.notify();
             return;
         }

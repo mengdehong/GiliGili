@@ -4,7 +4,7 @@ use std::{
     rc::Rc,
 };
 
-use collections::TypeIdHashMap;
+use gpui_util::collections::TypeIdHashMap;
 
 use crate::{
     AnyElement, App, Bounds, Element, ElementId, Global, GlobalElementId, InspectorElementId,

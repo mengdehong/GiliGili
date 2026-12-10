@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, Ref, RefCell, RefMut},
     ffi::c_void,
+    ops::Range,
     ptr::NonNull,
     rc::Rc,
     sync::{Arc, Mutex, Weak},
@@ -8,8 +9,8 @@ use std::{
 };
 
 use calloop::ping::Ping;
-use collections::{FxHashMap, HashMap};
 use futures::channel::oneshot::Receiver;
+use gpui_util::collections::FxHashMap;
 
 use raw_window_handle as rwh;
 use wayland_backend::client::ObjectId;
@@ -47,7 +48,7 @@ use gpui::{
     px, size,
 };
 use gpui_util::ResultExt as _;
-use gpui_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig, wgpu};
+use gpui_renderer_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig, wgpu};
 
 #[derive(Default)]
 pub(crate) struct Callbacks {
@@ -92,6 +93,10 @@ impl rwh::HasDisplayHandle for RawWindow {
     }
 }
 
+fn layer_shell_protocol_size(size: Size<Pixels>) -> Size<u32> {
+    size.map(|dimension| f32::from(dimension) as u32)
+}
+
 #[derive(Debug)]
 struct InProgressConfigure {
     size: Option<Size<Pixels>>,
@@ -116,7 +121,7 @@ pub struct WaylandWindowState {
     kde_blur: Option<org_kde_kwin_blur::OrgKdeKwinBlur>,
     background_effects: Option<ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1>,
     viewport: Option<wp_viewport::WpViewport>,
-    outputs: HashMap<ObjectId, Output>,
+    outputs: FxHashMap<ObjectId, Output>,
     pending_idle_inhibitors: Option<Vec<PendingIdleInhibitor>>,
     display: Option<(ObjectId, Output)>,
     globals: Globals,
@@ -180,9 +185,8 @@ impl WaylandSurfaceState {
                 surface.id(),
             );
 
-            let width = f32::from(params.bounds.size.width);
-            let height = f32::from(params.bounds.size.height);
-            layer_surface.set_size(width as u32, height as u32);
+            let requested_size = layer_shell_protocol_size(params.bounds.size);
+            layer_surface.set_size(requested_size.width, requested_size.height);
 
             layer_surface.set_anchor(super::layer_shell::wayland_anchor(options.anchor));
             layer_surface.set_keyboard_interactivity(
@@ -438,10 +442,8 @@ impl WaylandSurfaceState {
             WaylandSurfaceState::Xdg(WaylandXdgSurfaceState { xdg_surface, .. }) => {
                 xdg_surface.set_window_geometry(x, y, width, height);
             }
-            WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState { layer_surface, .. }) => {
-                // cannot set window position of a layer surface
-                layer_surface.set_size(width as u32, height as u32);
-            }
+            // The layer-shell requested size is independent of the configured drawable size.
+            WaylandSurfaceState::LayerShell(_) => {}
             WaylandSurfaceState::Popup(WaylandPopupSurfaceState { xdg_surface, .. }) => {
                 xdg_surface.set_window_geometry(x, y, width, height);
             }
@@ -583,11 +585,18 @@ impl WaylandWindowState {
         viewport: Option<wp_viewport::WpViewport>,
         client: WaylandClientStatePtr,
         globals: Globals,
-        gpu_context: gpui_wgpu::GpuContext,
+        gpu_context: gpui_renderer_wgpu::GpuContext,
         compositor_gpu: Option<CompositorGpuHint>,
         options: WindowParams,
         parent: Option<WaylandWindowStatePtr>,
     ) -> anyhow::Result<Self> {
+        let mut bounds = options.bounds;
+        if matches!(&surface_state, WaylandSurfaceState::LayerShell(_)) {
+            // Zero is a protocol request for layer-shell, but not a valid drawable dimension.
+            bounds.size = bounds
+                .size
+                .map(|dimension| px(f32::from(dimension).max(1.0)));
+        }
         let renderer = {
             let raw_window = RawWindow {
                 window: surface.id().as_ptr().cast::<c_void>(),
@@ -600,8 +609,8 @@ impl WaylandWindowState {
             };
             let config = WgpuSurfaceConfig {
                 size: Size {
-                    width: DevicePixels(f32::from(options.bounds.size.width) as i32),
-                    height: DevicePixels(f32::from(options.bounds.size.height) as i32),
+                    width: DevicePixels(f32::from(bounds.size.width) as i32),
+                    height: DevicePixels(f32::from(bounds.size.height) as i32),
                 },
                 transparent: true,
                 // Prefer Mailbox to avoid blocking. Falls back to FIFO if Mailbox is unsupported.
@@ -637,11 +646,11 @@ impl WaylandWindowState {
             background_effects: None,
             viewport,
             globals,
-            outputs: HashMap::default(),
+            outputs: FxHashMap::default(),
             pending_idle_inhibitors: Some(Vec::new()),
             display: None,
             renderer: Some(renderer),
-            bounds: options.bounds,
+            bounds,
             scale: 1.0,
             input_handler: None,
             client_decorated: true,
@@ -650,7 +659,7 @@ impl WaylandWindowState {
             maximized: false,
             visibility: WindowVisibility::Visible,
             tiling: Tiling::default(),
-            window_bounds: options.bounds,
+            window_bounds: bounds,
             in_progress_configure: None,
             resize_throttle: false,
             client,
@@ -788,7 +797,7 @@ enum FrameLoop {
 pub(crate) struct WaylandWindow(pub WaylandWindowStatePtr);
 pub enum ImeInput {
     InsertText(String),
-    SetMarkedText(String),
+    SetMarkedText(String, Option<Range<usize>>),
     UnmarkText,
     DeleteText,
 }
@@ -862,7 +871,7 @@ impl WaylandWindow {
     pub fn new(
         handle: AnyWindowHandle,
         globals: Globals,
-        gpu_context: gpui_wgpu::GpuContext,
+        gpu_context: gpui_renderer_wgpu::GpuContext,
         compositor_gpu: Option<CompositorGpuHint>,
         client: WaylandClientStatePtr,
         params: WindowParams,
@@ -1456,7 +1465,7 @@ impl WaylandWindowStatePtr {
     pub fn handle_surface_event(
         &self,
         event: wl_surface::Event,
-        outputs: HashMap<ObjectId, Output>,
+        outputs: FxHashMap<ObjectId, Output>,
     ) {
         let mut state = self.state.borrow_mut();
 
@@ -1535,8 +1544,8 @@ impl WaylandWindowStatePtr {
                 ImeInput::InsertText(text) => {
                     input_handler.replace_text_in_range(None, &text);
                 }
-                ImeInput::SetMarkedText(text) => {
-                    input_handler.replace_and_mark_text_in_range(None, &text, None);
+                ImeInput::SetMarkedText(text, new_selected_range) => {
+                    input_handler.replace_and_mark_text_in_range(None, &text, new_selected_range);
                 }
                 ImeInput::UnmarkText => {
                     input_handler.unmark_text();
@@ -1818,6 +1827,15 @@ impl PlatformWindow for WaylandWindow {
 
     fn resize(&mut self, size: Size<Pixels>) {
         let state = self.borrow();
+
+        if let Some(layer_surface) = state.surface_state.layer_surface() {
+            let size = layer_shell_protocol_size(size);
+            layer_surface.set_size(size.width, size.height);
+            // Wait for configure before changing the drawable size.
+            state.surface.commit();
+            return;
+        }
+
         let state_ptr = self.0.clone();
 
         // A popup's placement is the compositor's, so a resize re-runs the positioner and the

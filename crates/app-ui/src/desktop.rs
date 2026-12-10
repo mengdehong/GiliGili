@@ -1,4 +1,4 @@
-use gpui_kit::{App, Context, Result, Window, component::TitleBar, prelude::*};
+use gpui_kit::{App, Context, Result, Task, Window, component::TitleBar, prelude::*};
 
 use crate::MainView;
 
@@ -126,16 +126,16 @@ impl VideoAssociation {
     }
 }
 
-pub(crate) fn open_browser(cx: &mut App) -> Result<()> {
+pub(crate) fn open_browser(cx: &mut App) -> Task<Result<()>> {
     open_browser_with_link(None, cx)
 }
 
 pub(crate) fn open_browser_with_link(
     target: Option<app_core::links::LinkTarget>,
     cx: &mut App,
-) -> Result<()> {
+) -> Task<Result<()>> {
     let startup = MainView::prepare(cx);
-    Desktop::open_browser(cx, |window, cx| {
+    Desktop::open_browser(cx, move |window, cx| {
         cx.new(|cx| {
             let view = MainView::new(startup, None, false, window, cx);
             if let Some(target) = target {

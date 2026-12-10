@@ -45,7 +45,7 @@ pub fn current_platform_with_startup<T>(
     headless: bool,
     after_environment: impl FnOnce() -> T,
 ) -> (Rc<dyn gpui::Platform>, T) {
-    let modes = if headless || std::env::var_os("ZED_HEADLESS").is_some() {
+    let modes = if headless || std::env::var_os("GPUI_HEADLESS").is_some() {
         WindowingModes::HEADLESS
     } else {
         WindowingModes::all()

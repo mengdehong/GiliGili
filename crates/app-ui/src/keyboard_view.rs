@@ -97,9 +97,15 @@ impl MainView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err(error) = desktop::open_browser_with_link(Some(target), cx) {
-            window.push_notification(format!("无法打开新窗口。{error}"), cx);
-        }
+        let opening = desktop::open_browser_with_link(Some(target), cx);
+        cx.spawn_in(window, async move |view, cx| {
+            if let Err(error) = opening.await {
+                let _ = view.update_in(cx, |_, window, cx| {
+                    window.push_notification(format!("无法打开新窗口。{error}"), cx);
+                });
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn page_can_refresh(&self, cx: &App) -> bool {

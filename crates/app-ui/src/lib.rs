@@ -891,10 +891,16 @@ impl MainView {
     }
 
     fn open_window(&mut self, cx: &mut Context<Self>) {
-        if let Err(error) = desktop::open_browser(cx) {
-            self.link_status = Some(format!("无法打开新窗口。{error}"));
-            cx.notify();
-        }
+        let opening = desktop::open_browser(cx);
+        cx.spawn(async move |view, cx| {
+            if let Err(error) = opening.await {
+                let _ = view.update(cx, |view, cx| {
+                    view.link_status = Some(format!("无法打开新窗口。{error}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn navigate_sidebar(
@@ -2766,9 +2772,16 @@ impl Render for MainView {
                             Some(cx.new(|cx| Lightbox::new(action.clone(), window, cx)));
                     }
                     PicturePresentation::Window => {
-                        if let Err(error) = Lightbox::open_native(action.clone(), window, cx) {
-                            window.push_notification(format!("无法打开看图器。{error}"), cx);
-                        }
+                        let opening = Lightbox::open_native(action.clone(), window, cx);
+                        cx.spawn_in(window, async move |view, cx| {
+                            if let Err(error) = opening.await {
+                                let _ = view.update_in(cx, |_, window, cx| {
+                                    window
+                                        .push_notification(format!("无法打开看图器。{error}"), cx);
+                                });
+                            }
+                        })
+                        .detach();
                     }
                 }
                 cx.notify();
@@ -2935,8 +2948,9 @@ pub fn run(
     };
     #[cfg(target_os = "linux")]
     let (app, prepare) = {
-        let (platform, prepare) =
-            gpui_linux::current_platform_with_startup(false, || std::thread::spawn(prepare));
+        let (platform, prepare) = gpui_platform_linux::current_platform_with_startup(false, || {
+            std::thread::spawn(prepare)
+        });
         (gpui_kit::Application::with_platform(platform), prepare)
     };
     #[cfg(not(target_os = "linux"))]
@@ -2999,18 +3013,23 @@ pub fn run(
         #[cfg(target_os = "macos")]
         desktop::app_menu::init(cx);
         let startup = MainView::prepare(cx);
-        if let Err(error) = desktop::Desktop::open(cx, window_prefs, |window, cx| {
+        let opening = desktop::Desktop::open(cx, window_prefs, move |window, cx| {
             cx.new(|cx| MainView::new(startup, settings_error, true, window, cx))
-        }) {
-            local.record_error("无法打开主窗口", &error.to_string());
-            eprintln!("Could not open the {APP_NAME} window: {error:#}");
-            std::process::exit(1);
-        }
-
-        desktop::Desktop::listen(activations, cx);
+        });
         shortcuts::bind_application_keys(cx);
         ui::player::input::bind_fullscreen_tabs(cx);
         gallery::bind_lightbox_keys(cx);
-        cx.activate(true);
+        cx.spawn(async move |cx| {
+            if let Err(error) = opening.await {
+                local.record_error("无法打开主窗口", &error.to_string());
+                eprintln!("Could not open the {APP_NAME} window: {error:#}");
+                std::process::exit(1);
+            }
+            cx.update(|cx| {
+                desktop::Desktop::listen(activations, cx);
+                cx.activate(true);
+            });
+        })
+        .detach();
     });
 }

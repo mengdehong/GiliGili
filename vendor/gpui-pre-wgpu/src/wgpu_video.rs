@@ -4,7 +4,7 @@ mod vulkan;
 use self::gles::GlesVideo;
 use self::vulkan::VulkanVideo;
 use anyhow::{Context as _, Result, ensure};
-use collections::FxHashMap;
+use gpui_util::collections::FxHashMap;
 use gpui::{
     AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, DevicePixels, Point, Size, TileId,
 };
@@ -278,6 +278,7 @@ impl VideoTexture {
                 | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Self {

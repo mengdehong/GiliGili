@@ -119,6 +119,7 @@ pub(crate) struct Lightbox {
     focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
     native: bool,
+    opening_window: bool,
     saving: SaveStatus,
     copying: Option<Task<()>>,
     copied: Option<Entity<ui::feedback::Feedback>>,
@@ -155,6 +156,7 @@ impl Lightbox {
             focus,
             previous_focus,
             native,
+            opening_window: false,
             saving: SaveStatus::Ready,
             copying: None,
             copied: None,
@@ -581,7 +583,7 @@ impl Lightbox {
         open: OpenLightbox,
         window: &Window,
         cx: &mut App,
-    ) -> gpui_kit::Result<()> {
+    ) -> gpui_kit::Task<gpui_kit::Result<()>> {
         Self::open_picture_window(open, None, window, cx)
     }
 
@@ -590,7 +592,7 @@ impl Lightbox {
         initial: Option<(Photo, Option<Arc<RenderImage>>)>,
         window: &Window,
         cx: &mut App,
-    ) -> gpui_kit::Result<()> {
+    ) -> gpui_kit::Task<gpui_kit::Result<()>> {
         let display = window.display(cx).map(|display| display.id());
         let bounds = Bounds::centered(display, size(px(760.), px(560.)), cx);
         let toast = &cx.theme().notification;
@@ -605,13 +607,16 @@ impl Lightbox {
         if let Some(titlebar) = &mut options.titlebar {
             titlebar.title = Some("看图器 · GiliGili".into());
         }
-        gpui_kit::open_window(options, cx, move |window, cx| {
+        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| Self::with_image(open, initial, window, cx))
-        })?;
-        Ok(())
+        });
+        cx.spawn(async move |_| opening.await.map(|_| ()))
     }
 
     fn pop_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.opening_window {
+            return;
+        }
         let Some(photo) = self.photo().cloned() else {
             return;
         };
@@ -620,13 +625,23 @@ impl Lightbox {
             index: self.index,
             presentation: PicturePresentation::Window,
         };
-        match Self::open_picture_window(open, Some((photo, self.rotated.clone())), window, cx) {
-            Ok(()) => self.dismiss(window, cx),
-            Err(error) => {
-                self.notice = Some(format!("无法打开独立窗口。{error}"));
-                cx.notify();
-            }
-        }
+        let opening =
+            Self::open_picture_window(open, Some((photo, self.rotated.clone())), window, cx);
+        self.opening_window = true;
+        cx.spawn_in(window, async move |view, cx| {
+            let result = opening.await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                view.opening_window = false;
+                match result {
+                    Ok(()) => view.dismiss(window, cx),
+                    Err(error) => {
+                        view.notice = Some(format!("无法打开独立窗口。{error}"));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {

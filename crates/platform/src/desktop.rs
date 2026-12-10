@@ -136,12 +136,15 @@ impl MainWindow {
     }
 }
 
+type WindowRequest = Box<dyn FnOnce(&mut Window, &mut App)>;
+
 pub struct Desktop<T: DesktopView> {
     prefs: WindowPrefs,
     placement: Option<Placement>,
     screens: Vec<Screen>,
     view: Option<Entity<T>>,
     main: MainWindow,
+    reopening: Option<Vec<WindowRequest>>,
     browsers: HashMap<AnyWindowHandle, WeakEntity<T>>,
     _main_observers: Option<[Subscription; 4]>,
     _capture: Option<Task<()>>,
@@ -169,14 +172,15 @@ impl<T: DesktopView> Desktop<T> {
     pub fn open(
         cx: &mut App,
         prefs: WindowPrefs,
-        build: impl FnOnce(&mut Window, &mut App) -> Entity<T>,
-    ) -> Result<()> {
+        build: impl FnOnce(&mut Window, &mut App) -> Entity<T> + 'static,
+    ) -> Task<Result<()>> {
         cx.set_global(Self {
             prefs,
             placement: Placement::load(),
             screens: Screen::all(cx),
             view: None,
             main: MainWindow::Closed,
+            reopening: None,
             browsers: HashMap::new(),
             _main_observers: None,
             _capture: None,
@@ -202,13 +206,14 @@ impl<T: DesktopView> Desktop<T> {
                 T::tray_menu_is_dark,
             ),
         });
-        Self::attach(cx, build)?;
         cx.on_action(|_: &Quit, cx| cx.quit());
-        Self::refresh_tray(cx);
-        Ok(())
+        Self::attach(cx, build)
     }
 
-    fn attach(cx: &mut App, build: impl FnOnce(&mut Window, &mut App) -> Entity<T>) -> Result<()> {
+    fn attach(
+        cx: &mut App,
+        build: impl FnOnce(&mut Window, &mut App) -> Entity<T> + 'static,
+    ) -> Task<Result<()>> {
         let desktop = cx.global::<Self>();
         let place_x11 = cfg!(target_os = "linux")
             && cx.compositor_name() == "X11"
@@ -218,10 +223,9 @@ impl<T: DesktopView> Desktop<T> {
         if place_x11 {
             options.window_bounds = Some(WindowBounds::Windowed(bounds.get_bounds()));
         }
-        let mut observers = None;
-        let (handle, view) = gpui_kit::open_window(options, cx, |window, cx| {
+        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             let view = build(window, cx);
-            observers = Some(view.update(cx, |view, cx| {
+            let observers = view.update(cx, |view, cx| {
                 view.attach_window(window, cx);
                 [
                     cx.observe_window_bounds(window, |_, window, cx| {
@@ -240,7 +244,11 @@ impl<T: DesktopView> Desktop<T> {
                     }),
                     window.observe_window_visibility(|_, _, cx| Self::refresh_tray(cx)),
                 ]
-            }));
+            });
+            let desktop = cx.global_mut::<Self>();
+            desktop.main = MainWindow::Shown(window.window_handle());
+            desktop.view = Some(view.clone());
+            desktop._main_observers = Some(observers);
             window.on_window_should_close(cx, Self::should_close);
             #[cfg(target_os = "linux")]
             if place_x11 {
@@ -252,12 +260,12 @@ impl<T: DesktopView> Desktop<T> {
                 });
             }
             view
-        })?;
-        let desktop = cx.global_mut::<Self>();
-        desktop.main = MainWindow::Shown(handle);
-        desktop.view = Some(view);
-        desktop._main_observers = observers;
-        Ok(())
+        });
+        cx.spawn(async move |cx| {
+            opening.await?;
+            cx.update(Self::refresh_tray);
+            Ok(())
+        })
     }
 
     fn window_options(desktop: &Self, placement: Option<&Placement>) -> WindowOptions {
@@ -281,20 +289,25 @@ impl<T: DesktopView> Desktop<T> {
 
     pub fn open_browser(
         cx: &mut App,
-        build: impl FnOnce(&mut Window, &mut App) -> Entity<T>,
-    ) -> Result<()> {
+        build: impl FnOnce(&mut Window, &mut App) -> Entity<T> + 'static,
+    ) -> Task<Result<()>> {
         let options = Self::window_options(cx.global::<Self>(), None);
-        let (handle, view) = gpui_kit::open_window(options, cx, |window, cx| {
+        let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             let view = build(window, cx);
             view.update(cx, |view, cx| view.attach_window(window, cx));
+            cx.global_mut::<Self>()
+                .browsers
+                .insert(window.window_handle(), view.downgrade());
             window.on_window_should_close(cx, Self::should_close);
             view
-        })?;
-        cx.global_mut::<Self>()
-            .browsers
-            .insert(handle, view.downgrade());
-        let _ = handle.update(cx, |_, window, _| window.activate_window());
-        Ok(())
+        });
+        cx.spawn(async move |cx| {
+            let (handle, _) = opening.await?;
+            cx.update(|cx| {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            });
+            Ok(())
+        })
     }
 
     pub fn draws_custom_titlebar(window: &Window, cx: &App) -> bool {
@@ -356,8 +369,8 @@ impl<T: DesktopView> Desktop<T> {
             .detach();
     }
 
-    pub fn present(cx: &mut App, f: impl FnOnce(&mut T, &mut Window, &mut Context<T>)) {
-        Self::show_window(cx, |window, cx| {
+    pub fn present(cx: &mut App, f: impl FnOnce(&mut T, &mut Window, &mut Context<T>) + 'static) {
+        Self::show_window(cx, move |window, cx| {
             window.activate_window();
             Self::update_view(window, cx, f);
         });
@@ -382,18 +395,45 @@ impl<T: DesktopView> Desktop<T> {
         }
     }
 
-    fn show_window(cx: &mut App, open: impl FnOnce(&mut Window, &mut App)) {
-        let Some(desktop) = cx.try_global::<Self>() else {
+    fn show_window(cx: &mut App, open: impl FnOnce(&mut Window, &mut App) + 'static) {
+        if cx.try_global::<Self>().is_none() {
             return;
-        };
-        if matches!(desktop.main, MainWindow::Closed)
-            && let Some(view) = desktop.view.clone()
-        {
-            cx.global_mut::<Self>().screens = Screen::all(cx);
-            if let Err(error) = Self::attach(cx, |_, _| view) {
-                eprintln!("无法显示主窗口：{error:#}");
-            }
         }
+        let desktop = cx.global_mut::<Self>();
+        if let Some(requests) = &mut desktop.reopening {
+            requests.push(Box::new(open));
+            return;
+        }
+        if matches!(desktop.main, MainWindow::Closed) {
+            let Some(view) = desktop.view.clone() else {
+                return;
+            };
+            let screens = Screen::all(cx);
+            let desktop = cx.global_mut::<Self>();
+            desktop.screens = screens;
+            desktop.reopening = Some(vec![Box::new(open)]);
+            let opening = Self::attach(cx, move |_, _| view);
+            cx.spawn(async move |cx| {
+                let result = opening.await;
+                cx.update(|cx| {
+                    let requests = cx.global_mut::<Self>().reopening.take();
+                    match result {
+                        Ok(()) => {
+                            for request in requests.into_iter().flatten() {
+                                Self::restore_window(cx, request);
+                            }
+                        }
+                        Err(error) => eprintln!("无法显示主窗口：{error:#}"),
+                    }
+                });
+            })
+            .detach();
+        } else {
+            Self::restore_window(cx, open);
+        }
+    }
+
+    fn restore_window(cx: &mut App, open: impl FnOnce(&mut Window, &mut App)) {
         let main = cx.global::<Self>().main;
         let was_hidden = matches!(main, MainWindow::Hidden(_));
         if let Some(handle) = main.handle()

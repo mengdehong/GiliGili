@@ -367,6 +367,7 @@ impl GlesVideo {
                         usage: wgpu::TextureUses::RESOURCE,
                         memory_flags: hal::MemoryFlags::empty(),
                         view_formats: Vec::new(),
+                        texture_binding_view_dimension: None,
                     },
                     None,
                 )
@@ -384,8 +385,10 @@ impl GlesVideo {
                         format: FORMAT,
                         usage: wgpu::TextureUsages::TEXTURE_BINDING,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     },
                     wgpu::TextureUses::RESOURCE,
+                    true,
                 )
             };
             Ok(texture.create_view(&wgpu::TextureViewDescriptor::default()))

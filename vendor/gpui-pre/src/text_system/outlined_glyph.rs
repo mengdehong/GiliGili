@@ -1,6 +1,6 @@
 use super::{RenderGlyphParams, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, TextSystem};
 use crate::{Bounds, DevicePixels, IsZero, Pixels, Point, Result, ScaledPixels, Size, point};
-use collections::FxHashMap;
+use gpui_util::collections::FxHashMap;
 use std::{borrow::Cow, collections::hash_map::Entry};
 
 const OUTLINE_DIRECTIONS: [(f32, f32); 8] = [

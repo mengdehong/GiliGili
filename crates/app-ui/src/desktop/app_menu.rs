@@ -103,7 +103,7 @@ impl Command {
                     });
                 }
             }
-            Self::Appearance(mode) => Desktop::present(cx, |view, window, cx| {
+            Self::Appearance(mode) => Desktop::present(cx, move |view, window, cx| {
                 view.edit_settings(window, cx, |settings| settings.theme.set_mode(mode));
             }),
             Self::CheckUpdates => Desktop::present(cx, |view, window, cx| {
