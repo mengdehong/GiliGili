@@ -5,6 +5,8 @@ use std::{
 };
 
 use app_core::{
+    accounts::Purpose,
+    download,
     comments::{Action, Comment, Emote, Pin, Sort, Source, Vote},
     links::{CommentAnchor, SpaceLink},
 };
@@ -34,17 +36,17 @@ use super::{
     format, scroll_to,
     sent::Sent,
 };
-use ui_core::snapshot::Load;
-use crate::ui::{self, rem};
-use crate::{
-    CurrentSettings, OpenContentLink, OpenSpace,
-    download_panel::{DownloadPanel, Origin, bangumi_source},
-    settings_view::shortcut_keycaps,
+use ui_core::{
+    actions::{OpenContentLink, OpenSpace},
+    browser,
+    services::CurrentSettings,
+    snapshot::Load,
     shortcuts::{
         COMMENT_INPUT_CONTEXT, COMMENT_REPLIES_CONTEXT, CommentCommand, SEND_COMMENT_SHORTCUT,
         SendComment,
     },
 };
+use ui_kit::ui::{self, keycaps::shortcut_keycaps, rem};
 
 const AVATAR_SIZE: f32 = 32.;
 const COMMENT_GAP: f32 = 12.;
@@ -108,7 +110,7 @@ impl Render for CommentsView {
                 Button::new("open-content-source")
                     .secondary()
                     .label("打开原内容")
-                    .on_click(move |_, _, cx| crate::browser::open(url.as_str(), cx)),
+                    .on_click(move |_, _, cx| browser::open(url.as_str(), cx)),
             )
             .when_some(self.source.and_then(bangumi_source), |header, source| {
                 header.child(
@@ -121,9 +123,8 @@ impl Render for CommentsView {
                         })
                         .on_click(cx.listener(move |view, _, window, cx| {
                             if view.download_panel.take().is_none() {
-                                view.download_panel = Some(cx.new(|cx| {
-                                    DownloadPanel::new(source.clone(), Origin::Comments, window, cx)
-                                }));
+                                view.download_panel =
+                                    Some((view.integrations.download_panel)(source.clone(), window, cx));
                             }
                             cx.notify();
                         })),
@@ -138,9 +139,9 @@ impl Render for CommentsView {
                 "登录后查看此评论",
                 Some(&error.to_string()),
             )
-            .child(crate::account_view::login_button(
+            .child((self.integrations.login_button)(
                 "login-comment-content",
-                app_core::accounts::Purpose::Main,
+                Purpose::Main,
                 cx,
                 |view, _, cx| {
                     if !view.sync_reader(cx) {
@@ -460,9 +461,9 @@ impl CommentsView {
                     "登录后查看此评论",
                     Some(&error.to_string()),
                 )
-                .child(crate::account_view::login_button(
+                .child((self.integrations.login_button)(
                     "login-comment-list",
-                    app_core::accounts::Purpose::Main,
+                    Purpose::Main,
                     cx,
                     |view, _, cx| {
                         if !view.sync_reader(cx) {
@@ -1714,4 +1715,13 @@ pub(super) fn highlights(
             ))
         })
         .collect()
+}
+
+fn bangumi_source(source: Source) -> Option<download::Source> {
+    match source {
+        Source::Episode(id) => Some(download::Source::Episode(id)),
+        Source::Season(id) => Some(download::Source::Season(id)),
+        Source::Media(id) => Some(download::Source::Media(id)),
+        _ => None,
+    }
 }

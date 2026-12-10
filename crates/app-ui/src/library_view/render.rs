@@ -18,6 +18,8 @@ use gpui_kit::{
 };
 
 use ui_core::snapshot::Read;
+use ui_core::watch_sync::{self, Status};
+
 use crate::{
     gallery::{VideoCardMenu, VideoCreator},
     ui::{
@@ -26,7 +28,6 @@ use crate::{
         page::*,
         settings::settings_switch,
     },
-    watch_sync::{self, Status},
 };
 
 use super::{Append, Contents, LibraryEvent, LibraryList, LibraryView, actions::Change};

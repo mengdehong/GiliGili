@@ -15,14 +15,10 @@ use media_core::{
 };
 
 use super::{PageState, Scope};
-use ui_core::playback::FrameOutput;
+use ui_core::playback::{FrameOutput, SuspendedPlayback, start_muted_preview, update_in_owner_window};
 use ui_kit::ui::player::frame::{VideoFrame, render_frame};
 
-use crate::{
-    MainView, application,
-    playback::{SuspendedPlayback, start_muted_preview, update_in_owner_window},
-    ui,
-};
+use crate::{MainView, application, ui};
 
 const PREVIEW_DELAY: Duration = Duration::from_millis(550);
 

@@ -9,7 +9,7 @@ use crate::{
     ui::Palette,
 };
 
-use super::controls::SettingsChoice;
+use ui_kit::ui::settings::SettingsChoice;
 
 pub(super) const MODE_LABEL: &str = "外观模式";
 pub(super) const LIGHT_LABEL: &str = "浅色主题";

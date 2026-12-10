@@ -1,7 +1,7 @@
 mod about;
 mod appearance;
 mod cdn;
-pub(crate) mod controls;
+mod controls;
 mod danmaku;
 mod data;
 mod feed;
@@ -33,7 +33,7 @@ pub(crate) use search::{SearchSettings, SearchSettingsChanged};
 pub(crate) use sections::Sections;
 use ui_core::navigation::SettingsSection as Section;
 pub(crate) use segments::SegmentSettings;
-pub(crate) use shortcuts::{ShortcutEditor, render_caps, shortcut_keycaps};
+pub(crate) use shortcuts::ShortcutEditor;
 pub(crate) use updates::AppUpdate;
 #[cfg(target_os = "macos")]
 pub(crate) use updates::check as check_for_updates;

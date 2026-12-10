@@ -22,7 +22,7 @@ use app_core::{
     snapshots::{self, FOLLOW_POLICY, SnapshotStore},
 };
 use gpui_kit::{
-    Anchor, App, Bounds, Context, Div, Global, Pixels, ScrollHandle, Task, Window,
+    Anchor, Bounds, Context, Div, Pixels, ScrollHandle, Task, Window,
     assets::IconName,
     canvas,
     component::{
@@ -40,7 +40,7 @@ use ui_core::accounts::VideoIdentity;
 use ui_core::content_links::SeasonOpen;
 use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
 
-use ui_core::snapshot::LoadMode;
+use ui_core::snapshot::{FollowSnapshotChanged, LoadMode, publish_follow_change};
 use crate::{
     MainView,
     content::{CardGrid, copy_link_menu},
@@ -376,19 +376,6 @@ impl PgcLibrary {
         self.anime = FollowList::default();
         self.film = FollowList::default();
     }
-}
-
-pub(crate) struct FollowSnapshotChanged {
-    change: FollowChange,
-    revision: u64,
-}
-
-impl Global for FollowSnapshotChanged {}
-
-pub(crate) fn publish_follow_change(cx: &mut App, change: FollowChange, snapshot_revision: u64) {
-    let api = crate::application(cx);
-    change.write_through(api.snapshots(), snapshot_revision);
-    cx.set_global(FollowSnapshotChanged { change, revision: snapshot_revision });
 }
 
 impl MainView {
@@ -1468,7 +1455,7 @@ mod tests {
 
     #[test]
     fn merged_snapshots_restore_the_continue_order_and_only_change_revision_for_new_data() {
-        use crate::snapshot_fixtures::Snapshots;
+        use ui_core::snapshot::fixtures::Snapshots;
 
         let kind = BrowseKind::Anime;
         let store = Snapshots::stale();
@@ -1495,7 +1482,7 @@ mod tests {
 
     #[test]
     fn a_confirmed_local_follow_edit_writes_through_without_disturbing_other_follow_progress() {
-        use crate::snapshot_fixtures::Snapshots;
+        use ui_core::snapshot::fixtures::Snapshots;
 
         let kind = BrowseKind::Anime;
         let store = Snapshots::default();

@@ -11,7 +11,7 @@ use gpui_kit::{
     px, quad, rgb, size, transparent_black,
 };
 
-use crate::ui::{self, Palette, rem};
+use ui_kit::ui::{self, Palette, rem};
 
 use super::render::highlights;
 
@@ -32,7 +32,7 @@ impl Slot {
     }
 }
 
-pub(crate) struct Message {
+pub struct Message {
     text: SharedString,
     slots: Vec<Slot>,
     widths: Vec<(usize, Pixels)>,
@@ -40,7 +40,7 @@ pub(crate) struct Message {
 }
 
 impl Message {
-    pub(crate) fn new(message: &str, emotes: &BTreeMap<String, Emote>, rem_size: Pixels) -> Self {
+    pub fn new(message: &str, emotes: &BTreeMap<String, Emote>, rem_size: Pixels) -> Self {
         let mut matches: Vec<_> = emotes
             .values()
             .filter(|emote| !emote.token.is_empty())
@@ -107,7 +107,7 @@ impl Message {
             })
     }
 
-    pub(crate) fn into_text(self, tokens: Vec<String>, hints: bool, palette: Palette) -> AnyElement {
+    pub fn into_text(self, tokens: Vec<String>, hints: bool, palette: Palette) -> AnyElement {
         let styles = highlights(&self.text, tokens, palette.accent);
         if self.slots.is_empty() {
             return gpui_kit::base::SelectableText::new("comment-message", self.text)

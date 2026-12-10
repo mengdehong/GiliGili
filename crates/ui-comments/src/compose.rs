@@ -17,12 +17,8 @@ use gpui_kit::{
 };
 
 use super::{CommentCountChange, CommentsView, Id, Panel, ThreadTarget, format, scroll_to};
-use ui_core::snapshot::Load;
-use crate::{
-    LocalHistory,
-    account_view::offer_login,
-    ui::{ConfirmAction, confirm},
-};
+use ui_core::{services::LocalHistory, snapshot::Load};
+use ui_kit::ui::{ConfirmAction, confirm};
 
 const MAX_PICTURES: usize = 9;
 const MAX_LENGTH: usize = 1000;
@@ -539,6 +535,21 @@ impl CommentsView {
         );
     }
 
+    fn offer_draft_login(
+        &self,
+        target: LoginTarget,
+        submission: Submission,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        (self.integrations.offer_login)(
+            target,
+            window,
+            cx,
+            Box::new(move |view, window, cx| view.send_draft(submission, window, cx)),
+        );
+    }
+
     fn send_draft(&mut self, mut submission: Submission, window: &mut Window, cx: &mut Context<Self>) {
         if self.work.is_some() || self.subject() != Some(submission.subject) {
             return;
@@ -549,9 +560,7 @@ impl CommentsView {
                 (Some(account), Some(uid)) => (account.clone(), uid),
                 _ => {
                     let target = LoginTarget::for_account(Purpose::Main, self.uid());
-                    offer_login(target, window, cx, move |view, window, cx| {
-                        view.send_draft(submission, window, cx);
-                    });
+                    self.offer_draft_login(target, submission, window, cx);
                     return;
                 }
             },
@@ -654,9 +663,7 @@ impl CommentsView {
                     Err(RequestError::SignIn(message)) => {
                         view.composers[editor].notice = Some(message);
                         let target = LoginTarget::for_account(Purpose::Main, Some(uid));
-                        offer_login(target, window, cx, move |view, window, cx| {
-                            view.send_draft(submission, window, cx);
-                        });
+                        view.offer_draft_login(target, submission, window, cx);
                     }
                     Err(error) => view.composers[editor].notice = Some(format!("发送失败。{error}")),
                 }

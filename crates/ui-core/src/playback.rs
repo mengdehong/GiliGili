@@ -1,12 +1,26 @@
 use std::num::NonZeroU64;
 
 use app_core::{Episode, links::Bvid, pgc::PlaybackEpisode, streams::Codec};
-use gpui_kit::Window;
+use gpui_kit::{AsyncWindowContext, Context, WeakEntity, Window};
 use media_core::{playback::PictureFit, playlist::Playlist};
 
 pub use app_core::list::ListAction;
 
 use crate::{navigation::Page, services::LocalHistory};
+
+mod preview;
+mod suspended;
+
+pub use preview::start_muted_preview;
+pub use suspended::{ResumeScope, SuspendedPlayback, SuspendedVisit};
+
+pub fn update_in_owner_window<T: 'static, R>(
+    view: &WeakEntity<T>,
+    cx: &mut AsyncWindowContext,
+    update: impl FnOnce(&mut T, &mut Window, &mut Context<T>) -> R,
+) -> gpui_kit::Result<R> {
+    cx.update(|window, cx| view.update(cx, |view, cx| update(view, window, cx)))?
+}
 
 #[derive(Clone)]
 pub struct CdnSample {

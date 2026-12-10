@@ -36,7 +36,7 @@ impl platform::desktop::DesktopView for MainView {
     }
 
     fn window_hidden(&mut self, window: &Window, cx: &mut Context<Self>) {
-        crate::playback::SuspendedPlayback::release_for_window(window.window_handle().window_id(), cx);
+        ui_core::playback::SuspendedPlayback::release_for_window(window.window_handle().window_id(), cx);
     }
 
     fn open_target(

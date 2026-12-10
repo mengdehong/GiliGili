@@ -15,10 +15,9 @@ pub(crate) use ui_core::actions::MenuAction;
 
 use ui_core::window::is_wayland;
 
-use crate::{
-    playback::update_in_owner_window,
-    preferences::media::{MediaPrefs, SystemMedia, WindowAudio},
-};
+use ui_core::playback::update_in_owner_window;
+
+use crate::preferences::media::{MediaPrefs, SystemMedia, WindowAudio};
 use media_core::playback::{AudioGate, Mode, Phase, Player, Status};
 
 pub(crate) enum TrackCommand {

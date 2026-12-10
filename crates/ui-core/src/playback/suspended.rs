@@ -1,19 +1,17 @@
-use std::time::{Duration, Instant};
+use std::{
+    any::Any,
+    time::{Duration, Instant},
+};
 
 use app_core::accounts::Purpose;
 use gpui_kit::{App, EntityId, Global, Task, WindowId};
 
-use ui_core::accounts::AccountChanges;
-use crate::{
-    Incognito,
-    navigation::{Route, VisitKey},
-    ui, watch_sync,
-};
+use crate::{accounts::AccountChanges, incognito::Incognito, navigation::VisitKey, watch_sync};
 
 const RETENTION: Duration = Duration::from_secs(28);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ResumeScope {
+pub struct ResumeScope {
     playback: u64,
     history: u64,
     sync: Option<watch_sync::Scope>,
@@ -21,7 +19,7 @@ pub(crate) struct ResumeScope {
 }
 
 impl ResumeScope {
-    pub(crate) fn read(cx: &App) -> Self {
+    pub fn read(cx: &App) -> Self {
         Self {
             playback: AccountChanges::revision(cx, Purpose::Playback),
             history: AccountChanges::revision(cx, Purpose::History),
@@ -31,17 +29,23 @@ impl ResumeScope {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct SuspendedPlayback {
+pub trait SuspendedVisit: Any {
+    fn entity_id(&self) -> EntityId;
+    fn can_resume(&self, cx: &App) -> bool;
+    fn stop(self: Box<Self>, cx: &mut App);
+}
+
+pub struct SuspendedPlayback {
     entry: Option<Entry>,
+    reclaim_images: fn(VisitKey, &mut App),
     pressured: bool,
     #[cfg(target_os = "macos")]
-    _pressure_monitor: Option<Task<()>>,
+    _pressure_monitor: Task<()>,
 }
 
 struct Entry {
     key: VisitKey,
-    route: Route,
+    visit: Box<dyn SuspendedVisit>,
     deadline: Instant,
     scope: ResumeScope,
     _expiry: Task<()>,
@@ -51,51 +55,49 @@ impl Global for SuspendedPlayback {}
 
 impl Entry {
     fn release(self, reclaim: bool, cx: &mut App) {
-        if let Route::Detail { view, .. } = self.route {
-            view.update(cx, |view, cx| view.stop(None, cx));
-        }
+        let reclaim_images = cx.global::<SuspendedPlayback>().reclaim_images;
+        self.visit.stop(cx);
         if reclaim {
-            ui::release_visit_images(self.key, cx);
+            reclaim_images(self.key, cx);
         }
     }
 }
 
 impl SuspendedPlayback {
-    pub(crate) fn init(cx: &mut App) {
+    pub fn init(reclaim_images: fn(VisitKey, &mut App), cx: &mut App) {
         #[cfg(target_os = "macos")]
-        {
+        let pressure_monitor = cx.spawn(async move |cx| {
             use platform::memory_pressure::{Monitor, Pressure};
-            let monitor = cx.spawn(async move |cx| {
-                let monitor = Monitor::start();
-                while let Ok(pressure) = monitor.recv().await {
-                    let _ = cx.update(|cx| {
-                        let pressured = pressure == Pressure::Elevated;
-                        cx.global_mut::<Self>().pressured = pressured;
-                        if pressured {
-                            Self::release_if(true, |_| true, cx);
-                        }
-                    });
-                }
-            });
-            cx.set_global(Self {
-                _pressure_monitor: Some(monitor),
-                ..Self::default()
-            });
-        }
-        #[cfg(not(target_os = "macos"))]
-        cx.set_global(Self::default());
+
+            let monitor = Monitor::start();
+            while let Ok(pressure) = monitor.recv().await {
+                let _ = cx.update(|cx| {
+                    let pressured = pressure == Pressure::Elevated;
+                    cx.global_mut::<Self>().pressured = pressured;
+                    if pressured {
+                        Self::release_if(true, |_| true, cx);
+                    }
+                });
+            }
+        });
+        cx.set_global(Self {
+            entry: None,
+            reclaim_images,
+            pressured: false,
+            #[cfg(target_os = "macos")]
+            _pressure_monitor: pressure_monitor,
+        });
     }
 
-    pub(crate) fn can_retain(cx: &App) -> bool {
+    pub fn can_retain(cx: &App) -> bool {
         cx.try_global::<Self>().is_none_or(|state| !state.pressured)
     }
 
-    pub(crate) fn has_entry(cx: &App) -> bool {
+    pub fn has_entry(cx: &App) -> bool {
         cx.try_global::<Self>().is_some_and(|state| state.entry.is_some())
     }
 
-    pub(crate) fn retain(key: VisitKey, route: Route, cx: &mut App) {
-        debug_assert!(matches!(route, Route::Detail { .. }));
+    pub fn retain(key: VisitKey, visit: impl SuspendedVisit, cx: &mut App) {
         Self::release(cx);
         let deadline = Instant::now() + RETENTION;
         let expiry = cx.spawn(async move |cx| {
@@ -107,17 +109,25 @@ impl SuspendedPlayback {
             });
         });
         let scope = ResumeScope::read(cx);
-        cx.default_global::<Self>().entry = Some(Entry { key, route, deadline, scope, _expiry: expiry });
+        cx.global_mut::<Self>().entry = Some(Entry {
+            key,
+            visit: Box::new(visit),
+            deadline,
+            scope,
+            _expiry: expiry,
+        });
     }
 
-    pub(crate) fn take(key: VisitKey, cx: &mut App) -> Option<Route> {
+    pub fn take<T: SuspendedVisit>(key: VisitKey, cx: &mut App) -> Option<T> {
         let entry = Self::take_if(|_| true, cx)?;
         if entry.key == key
             && Instant::now() < entry.deadline
             && entry.scope == ResumeScope::read(cx)
-            && matches!(&entry.route, Route::Detail { view, .. } if view.read(cx).is_suspended_for_history())
+            && (entry.visit.as_ref() as &dyn Any).is::<T>()
+            && entry.visit.can_resume(cx)
         {
-            Some(entry.route)
+            let visit: Box<dyn Any> = entry.visit;
+            visit.downcast::<T>().ok().map(|visit| *visit)
         } else {
             let reclaim = Instant::now() >= entry.deadline;
             entry.release(reclaim, cx);
@@ -125,27 +135,21 @@ impl SuspendedPlayback {
         }
     }
 
-    pub(crate) fn release(cx: &mut App) {
+    pub fn release(cx: &mut App) {
         Self::release_if(false, |_| true, cx);
     }
 
-    pub(crate) fn release_for_window(window: WindowId, cx: &mut App) {
+    pub fn release_for_window(window: WindowId, cx: &mut App) {
         Self::release_if(true, |entry| entry.key.window == window, cx);
     }
 
-    pub(crate) fn release_for_account_change(cx: &mut App) {
+    pub fn release_for_account_change(cx: &mut App) {
         let scope = ResumeScope::read(cx);
         Self::release_if(true, |entry| entry.scope != scope, cx);
     }
 
-    pub(crate) fn forget(view: EntityId, cx: &mut App) {
-        Self::take_if(
-            |entry| {
-                matches!(&entry.route, Route::Detail { view: detail, .. }
-            if detail.entity_id() == view)
-            },
-            cx,
-        );
+    pub fn forget(view: EntityId, cx: &mut App) {
+        Self::take_if(|entry| entry.visit.entity_id() == view, cx);
     }
 
     fn release_if(reclaim: bool, predicate: impl FnOnce(&Entry) -> bool, cx: &mut App) {

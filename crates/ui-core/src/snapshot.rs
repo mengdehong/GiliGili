@@ -1,8 +1,27 @@
-use app_core::{RequestError, snapshots::SnapshotLookup};
-use gpui_kit::Task;
 use std::num::NonZeroU32;
 
+use app_core::{RequestError, pgc_browse::FollowChange, snapshots::SnapshotLookup};
+use gpui_kit::{App, Global, Task};
+
+use crate::services::application;
+
+#[cfg(feature = "test-support")]
+pub mod fixtures;
+
 pub use app_core::snapshots::SnapshotLoad as LoadMode;
+
+pub struct FollowSnapshotChanged {
+    pub change: FollowChange,
+    pub revision: u64,
+}
+
+impl Global for FollowSnapshotChanged {}
+
+pub fn publish_follow_change(cx: &mut App, change: FollowChange, snapshot_revision: u64) {
+    let api = application(cx);
+    change.write_through(api.snapshots(), snapshot_revision);
+    cx.set_global(FollowSnapshotChanged { change, revision: snapshot_revision });
+}
 
 pub struct SnapshotRead<T> {
     pub read: Read<T>,

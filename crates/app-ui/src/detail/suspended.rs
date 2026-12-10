@@ -1,7 +1,7 @@
 use gpui_kit::{Context, Window};
 use media_core::playback::{Command, Phase};
 
-use crate::playback::ResumeScope;
+use ui_core::playback::ResumeScope;
 
 use super::{DetailView, Playback, PlaybackSurface, Progress, RestartPlayback};
 

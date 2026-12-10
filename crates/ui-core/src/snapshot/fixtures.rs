@@ -7,13 +7,13 @@ use app_core::snapshots::{
 type Entries = HashMap<(SnapshotScope, String, u32), Vec<u8>>;
 
 #[derive(Default)]
-pub(crate) struct Snapshots {
+pub struct Snapshots {
     entries: Mutex<Entries>,
     stale: bool,
 }
 
 impl Snapshots {
-    pub(crate) fn stale() -> Self {
+    pub fn stale() -> Self {
         Self { stale: true, ..Self::default() }
     }
 }

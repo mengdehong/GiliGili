@@ -9,7 +9,8 @@ use app_core::{
 };
 
 use ui_core::snapshot::Load;
-use crate::{playback::update_in_owner_window, ui};
+use ui_core::playback::update_in_owner_window;
+use crate::ui;
 use media_core::playback::{Command, Phase, Start, Status};
 
 use super::{DetailView, Playback};

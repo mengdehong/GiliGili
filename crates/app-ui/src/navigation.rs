@@ -36,6 +36,8 @@ use ui_kit::ui::ImageClaimScope;
 
 const MAX_VISITS: usize = 64;
 
+pub(crate) type DetailSubscriptions = Rc<[Subscription; 6]>;
+
 impl Route {
     pub(crate) fn image_claim_scope(&self) -> ImageClaimScope {
         match self {
@@ -76,7 +78,7 @@ pub enum Route {
     },
     Detail {
         view: Entity<DetailView>,
-        _subscriptions: Rc<[Subscription; 6]>,
+        _subscriptions: DetailSubscriptions,
     },
     Live {
         view: Entity<crate::live_view::LiveView>,

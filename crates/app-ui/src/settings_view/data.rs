@@ -16,7 +16,7 @@ use gpui_kit::{
     prelude::*,
 };
 
-use ui_core::accounts::AccountChanges;
+use ui_core::{accounts::AccountChanges, services::DataWork};
 use crate::{
     CurrentSettings, InterfaceFonts, MainView, local_data,
     preferences::Settings,
@@ -33,10 +33,6 @@ const WEBDAV_FIELDS: [(&str, &str); 4] = [
     ("密码", "webdav-password"),
     ("备份目录", "webdav-directory"),
 ];
-
-struct DataWork;
-
-impl Global for DataWork {}
 
 #[derive(Clone, Copy)]
 pub(crate) struct DataRestored {

@@ -69,22 +69,26 @@ use app_core::{
     streams::CatalogRequest,
 };
 
-use ui_core::playback::{Departure, FrameOutput, PlaybackSurface, PlaybackTitlePlacement, Presentation};
+use ui_core::{
+    accounts::AccountChanges,
+    playback::{
+        Departure, FrameOutput, PlaybackSurface, PlaybackTitlePlacement, Presentation, ResumeScope,
+        SuspendedPlayback, update_in_owner_window,
+    },
+    services::WatchedCleared,
+    snapshot::Load,
+    watch_sync,
+};
+use ui_downloads::{DownloadPanel, cache_cover};
 use ui_kit::ui::player::frame::{VideoFrame, render_frame};
 
-use crate::playback::update_in_owner_window;
-
-use ui_core::snapshot::Load;
-use ui_core::accounts::AccountChanges;
 use crate::{
     Incognito, LocalHistory, OpenContentLink,
     comments::{CommentsPresentation, CommentsView, HistoryComments},
     content_links,
-    download_panel::DownloadPanel,
     media_session::{
         self, Command as MediaCommand, MenuAction, MenuControls, MenuItemState, TrackCommand,
     },
-    offline_view::cache_cover,
     preferences::{
         CommentPrefs, InteractionPrefs, Settings, VideoPrefs,
         feed::Filters,
@@ -449,7 +453,7 @@ pub struct DetailView {
     sidebar_tab: Option<SidebarTab>,
     play_on_load: bool,
     return_playback: Option<RestartPlayback>,
-    playback_scope: Option<crate::playback::ResumeScope>,
+    playback_scope: Option<ResumeScope>,
     history_pending: bool,
     history_poster: Option<HistoryPoster>,
     history_comments: Option<Arc<HistoryComments>>,
@@ -688,11 +692,11 @@ impl DetailView {
         let volume = VolumeControl::new(media_prefs.volume, window, cx, Self::on_volume_action);
         let shutdown_events = cx.observe(&timer, |_, _, cx| cx.notify());
         let sponsor = cx.observe(&crate::sponsor::connection(cx), Self::sponsor_changed);
-        let cloud_history = crate::watch_sync::global(cx).clone();
+        let cloud_history = watch_sync::global(cx).clone();
         let watched_events = [
             cx.observe_global::<Incognito>(Self::watched_context_changed),
             cx.observe_global::<AccountChanges>(Self::watched_context_changed),
-            cx.observe_global::<crate::WatchedCleared>(Self::watched_context_changed),
+            cx.observe_global::<WatchedCleared>(Self::watched_context_changed),
             cx.observe(&cloud_history, |view, _, cx| view.collection_sync_changed(cx)),
         ];
         let scroll = ScrollHandle::new();
@@ -975,7 +979,7 @@ impl DetailView {
         if matches!(self.playback, Playback::Resolving(_) | Playback::Active { .. }) {
             return;
         }
-        self.playback_scope = Some(crate::playback::ResumeScope::read(cx));
+        self.playback_scope = Some(ResumeScope::read(cx));
         if matches!(self.playback, Playback::Failed { retry: None, .. }) && self.private_playback
             || matches!(&self.detail, Load::Ready(video)
                 if video.saved_revision != AccountChanges::revision(cx, Purpose::History))
@@ -1766,7 +1770,7 @@ impl DetailView {
                 .as_ref()
                 .is_some_and(|status| matches!(status.phase, Phase::Ended | Phase::Failed(_)))
             {
-                crate::playback::SuspendedPlayback::forget(cx.entity_id(), cx);
+                SuspendedPlayback::forget(cx.entity_id(), cx);
                 self.stop_for_restart(Some(window), cx);
             }
             return;

@@ -27,13 +27,12 @@ use image::{DynamicImage, Frame, GrayImage, ImageFormat, Luma};
 use qrcode::QrCode;
 use smallvec::smallvec;
 
-use crate::{
-    application,
-    ui::{self, DialogSize, Palette},
+use ui_core::{
+    accounts::AccountChanges,
+    services::{CurrentSettings, application},
     watch_sync,
 };
-
-use ui_core::accounts::AccountChanges;
+use ui_kit::ui::{self, DialogSize, Palette};
 
 use super::{Resume, button, muted};
 
@@ -119,7 +118,7 @@ impl Login {
             notice: None,
             _watch_sync_events: [
                 cx.observe_global::<AccountChanges>(Self::clear_stale_watch_sync_offer),
-                cx.observe_global::<crate::CurrentSettings>(Self::clear_stale_watch_sync_offer),
+                cx.observe_global::<CurrentSettings>(Self::clear_stale_watch_sync_offer),
             ],
         };
         login.start_qr(window, cx);
@@ -560,7 +559,7 @@ impl Login {
                         div()
                             .flex()
                             .gap_2()
-                            .child(crate::ui::feedback::copy_button(
+                            .child(ui::feedback::copy_button(
                                 "copy-login-link",
                                 "复制链接",
                                 link,

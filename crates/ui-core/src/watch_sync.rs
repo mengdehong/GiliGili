@@ -16,8 +16,11 @@ use app_core::{
 };
 use gpui_kit::{App, Context, Entity, Global, Subscription, Task, prelude::*};
 
-use ui_core::accounts::AccountChanges;
-use crate::{CurrentSettings, MainView, incognito::Incognito};
+use crate::{
+    accounts::AccountChanges,
+    incognito::Incognito,
+    services::{CurrentSettings, DataWork, LocalHistory, application, local_data},
+};
 
 const SHADOW_TTL: Duration = Duration::from_secs(45);
 const RECENT_HISTORY_TTL: Duration = Duration::from_secs(15);
@@ -48,15 +51,15 @@ impl Policy {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Scope {
+pub struct Scope {
     policy: Policy,
     version: u64,
 }
 
-pub(crate) struct RecentWatchSnapshot {
-    pub(crate) uid: NonZeroU64,
-    pub(crate) loaded_at: Instant,
-    pub(crate) entries: Vec<RemotePlaybackActivity>,
+pub struct RecentWatchSnapshot {
+    pub uid: NonZeroU64,
+    pub loaded_at: Instant,
+    pub entries: Vec<RemotePlaybackActivity>,
 }
 
 struct RecentWatchHistory {
@@ -70,7 +73,7 @@ struct WatchSyncGlobal(Entity<WatchSync>);
 
 impl Global for WatchSyncGlobal {}
 
-pub(crate) fn init(cx: &mut App) {
+pub fn init(cx: &mut App) {
     let sync = cx.new(|cx| WatchSync {
         policy: Policy::read(cx),
         version: 0,
@@ -98,30 +101,30 @@ pub(crate) fn init(cx: &mut App) {
     }
 }
 
-pub(crate) fn global(cx: &App) -> &Entity<WatchSync> {
+pub fn global(cx: &App) -> &Entity<WatchSync> {
     &cx.global::<WatchSyncGlobal>().0
 }
 
-pub(crate) fn reconcile(cx: &mut App) {
+pub fn reconcile(cx: &mut App) {
     if let Some(sync) = cx.try_global::<WatchSyncGlobal>().map(|sync| sync.0.clone()) {
         sync.update(cx, WatchSync::policy_changed);
     }
 }
 
-pub(crate) fn onboarding_pending(cx: &App) -> bool {
+pub fn onboarding_pending(cx: &App) -> bool {
     cx.global::<CurrentSettings>().0.watch_sync_enabled.is_none()
 }
 
-pub(crate) fn set_enabled(enabled: bool, cx: &mut App) -> Result<(), String> {
+pub fn set_enabled(enabled: bool, cx: &mut App) -> Result<(), String> {
     let mut settings = cx.global::<CurrentSettings>().0.clone();
     settings.watch_sync_enabled = Some(enabled);
     if !enabled {
-        MainView::publish_settings(settings.clone(), cx);
+        CurrentSettings::publish(settings.clone(), cx);
     }
-    let save = if crate::settings_view::DataSettings::busy(cx) {
+    let save = if cx.has_global::<DataWork>() {
         Err("应用数据操作正在进行，请稍候。".to_owned())
     } else {
-        let local = crate::local_data(cx);
+        let local = local_data(cx);
         local.save_settings(&settings).map_err(|error| {
             local.record_error("无法保存观看同步设置", &error.kind().to_string());
             error.to_string()
@@ -130,7 +133,7 @@ pub(crate) fn set_enabled(enabled: bool, cx: &mut App) -> Result<(), String> {
     match save {
         Ok(()) => {
             if enabled {
-                MainView::publish_settings(settings, cx);
+                CurrentSettings::publish(settings, cx);
             }
             Ok(())
         }
@@ -139,18 +142,18 @@ pub(crate) fn set_enabled(enabled: bool, cx: &mut App) -> Result<(), String> {
     }
 }
 
-pub(crate) fn scope(cx: &App) -> Option<Scope> {
+pub fn scope(cx: &App) -> Option<Scope> {
     let sync = global(cx).read(cx);
     let policy = Policy::read(cx);
     (policy.allows_sync() && policy == sync.policy).then(|| sync.scope())
 }
 
-pub(crate) fn recent_watch_history(cx: &App) -> Option<&RecentWatchSnapshot> {
+pub fn recent_watch_history(cx: &App) -> Option<&RecentWatchSnapshot> {
     scope(cx)?;
     global(cx).read(cx).recent.as_ref()?.snapshot.as_ref()
 }
 
-pub(crate) fn refresh_recent_watch_history(uid: NonZeroU64, cx: &mut App) {
+pub fn refresh_recent_watch_history(uid: NonZeroU64, cx: &mut App) {
     let Some(scope) = scope(cx) else { return };
     global(cx).clone().update(cx, |sync, cx| {
         if sync.recent.as_ref().is_some_and(|recent| {
@@ -159,7 +162,7 @@ pub(crate) fn refresh_recent_watch_history(uid: NonZeroU64, cx: &mut App) {
         }) {
             return;
         }
-        let api = crate::application(cx);
+        let api = application(cx);
         let permit = sync.permit.clone();
         let request = cx
             .background_executor()
@@ -184,7 +187,7 @@ pub(crate) fn refresh_recent_watch_history(uid: NonZeroU64, cx: &mut App) {
                         if matches!(error, RequestError::SignIn(_)) && recent.snapshot.take().is_some() {
                             cx.notify();
                         }
-                        crate::local_data(cx).record_error("无法读取 B 站观看历史", &error.to_string());
+                        local_data(cx).record_error("无法读取 B 站观看历史", &error.to_string());
                     }
                 }
             });
@@ -203,7 +206,7 @@ pub(crate) fn refresh_recent_watch_history(uid: NonZeroU64, cx: &mut App) {
     });
 }
 
-pub(crate) fn enqueue(scope: Scope, uid: NonZeroU64, report: WatchReport, cx: &mut App) {
+pub fn enqueue(scope: Scope, uid: NonZeroU64, report: WatchReport, cx: &mut App) {
     global(cx).clone().update(cx, |sync, cx| {
         sync.policy_changed(cx);
         if sync.scope() != scope || !sync.policy.allows_sync() || sync.mutating() {
@@ -226,7 +229,7 @@ pub(crate) fn enqueue(scope: Scope, uid: NonZeroU64, report: WatchReport, cx: &m
     });
 }
 
-pub(crate) fn refresh(force: bool, cx: &mut App) {
+pub fn refresh(force: bool, cx: &mut App) {
     global(cx).clone().update(cx, |sync, cx| {
         sync.policy_changed(cx);
         if (force || sync.fresh_shadow().is_none())
@@ -241,11 +244,11 @@ pub(crate) fn refresh(force: bool, cx: &mut App) {
     });
 }
 
-pub(crate) fn history_watermark(cx: &App) -> u64 {
+pub fn history_watermark(cx: &App) -> u64 {
     global(cx).read(cx).data_revision
 }
 
-pub(crate) fn history_revision(uid: NonZeroU64, cx: &App) -> u64 {
+pub fn history_revision(uid: NonZeroU64, cx: &App) -> u64 {
     global(cx)
         .read(cx)
         .data_revisions
@@ -254,7 +257,7 @@ pub(crate) fn history_revision(uid: NonZeroU64, cx: &App) -> u64 {
         .unwrap_or_default()
 }
 
-pub(crate) fn history_paused(uid: NonZeroU64, cx: &App) -> Option<Result<bool, &RequestError>> {
+pub fn history_paused(uid: NonZeroU64, cx: &App) -> Option<Result<bool, &RequestError>> {
     let sync = global(cx).read(cx);
     let result = &sync.shadow_for_account(cx)?.result;
     match result {
@@ -264,7 +267,7 @@ pub(crate) fn history_paused(uid: NonZeroU64, cx: &App) -> Option<Result<bool, &
     }
 }
 
-pub(crate) enum Status<'a> {
+pub enum Status<'a> {
     Incognito,
     Off,
     Checking,
@@ -275,7 +278,7 @@ pub(crate) enum Status<'a> {
     ReportFailed(&'a RequestError),
 }
 
-pub(crate) fn status(cx: &App) -> Status<'_> {
+pub fn status(cx: &App) -> Status<'_> {
     let policy = Policy::read(cx);
     if policy.incognito {
         return Status::Incognito;
@@ -294,7 +297,7 @@ pub(crate) fn status(cx: &App) -> Status<'_> {
     }
 }
 
-pub(crate) fn mutate_history(
+pub fn mutate_history(
     uid: NonZeroU64,
     refresh_shadow: bool,
     request: impl FnOnce(Application) -> MutationResult + Send + 'static,
@@ -469,7 +472,7 @@ impl Work {
     }
 }
 
-pub(crate) struct WatchSync {
+pub struct WatchSync {
     policy: Policy,
     version: u64,
     permit: Arc<AtomicBool>,
@@ -573,7 +576,7 @@ impl WatchSync {
             return;
         };
         let phase = work.phase();
-        let api = crate::application(cx);
+        let api = application(cx);
         let permit = self.permit.clone();
         let request = cx.background_executor().spawn(async move { work.run(api, &permit) });
         let task = cx.spawn(async move |sync, cx| {
@@ -636,13 +639,13 @@ impl WatchSync {
     ) {
         match result {
             ReportResult::Posted(Some(Ok(point))) => {
-                let stored = cx.global::<crate::LocalHistory>().store().and_then(|history| {
+                let stored = cx.global::<LocalHistory>().store().and_then(|history| {
                     history
                         .save_synced_resume(queued.uid, &queued.report.bvid, point)
                         .map_err(|error| error.to_string())
                 });
                 if let Err(error) = stored {
-                    crate::local_data(cx).record_error("无法保存观看同步基线", &error);
+                    local_data(cx).record_error("无法保存观看同步基线", &error);
                 }
                 self.report_error = None;
             }

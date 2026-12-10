@@ -6,9 +6,12 @@ use media_core::{
     source::Source,
 };
 
-use crate::{application, playback_backend, preferences::media::MediaPrefs};
+use crate::{
+    preferences::media::MediaPrefs,
+    services::{application, playback_backend},
+};
 
-pub(crate) fn start_muted_preview(
+pub fn start_muted_preview(
     source: Source,
     title: String,
     mode: Mode,

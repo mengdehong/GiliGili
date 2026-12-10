@@ -305,7 +305,10 @@ dependencies = [
  "serde_json",
  "smallvec",
  "tempfile",
+ "ui-account",
+ "ui-comments",
  "ui-core",
+ "ui-downloads",
  "ui-kit",
  "unicode-segmentation",
  "unicode-width",
@@ -8913,10 +8916,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "ui-account"
+version = "0.1.10"
+dependencies = [
+ "app-core",
+ "async-channel",
+ "chrono",
+ "dirs 5.0.1",
+ "gpui",
+ "gpui-kit",
+ "image",
+ "qrcode",
+ "smallvec",
+ "ui-core",
+ "ui-kit",
+]
+
+[[package]]
+name = "ui-comments"
+version = "0.1.10"
+dependencies = [
+ "app-core",
+ "chrono",
+ "dirs 5.0.1",
+ "gpui-kit",
+ "http",
+ "image",
+ "ui-core",
+ "ui-kit",
+ "url",
+]
+
+[[package]]
 name = "ui-core"
 version = "0.1.10"
 dependencies = [
  "app-core",
+ "async-channel",
  "chrono",
  "gpui",
  "gpui-kit",
@@ -8927,6 +8963,17 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+]
+
+[[package]]
+name = "ui-downloads"
+version = "0.1.10"
+dependencies = [
+ "app-core",
+ "async-channel",
+ "gpui-kit",
+ "ui-core",
+ "ui-kit",
 ]
 
 [[package]]

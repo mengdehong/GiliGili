@@ -65,6 +65,20 @@ pub struct CurrentSettings(pub Settings);
 
 impl Global for CurrentSettings {}
 
+impl CurrentSettings {
+    pub fn publish(next: Settings, cx: &mut App) {
+        let watch_sync_changed = next.watch_sync_enabled() != cx.global::<Self>().0.watch_sync_enabled();
+        cx.global_mut::<Self>().0 = next;
+        if watch_sync_changed {
+            crate::watch_sync::reconcile(cx);
+        }
+    }
+}
+
+pub struct DataWork;
+
+impl Global for DataWork {}
+
 impl LocalHistory {
     pub fn open(application: &Application, local: &dyn LocalData<Settings>) -> Self {
         let result = application.history();

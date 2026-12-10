@@ -28,10 +28,9 @@ use gpui_kit::{
 };
 
 use ui_core::snapshot::Load;
+use ui_downloads::{self as downloads, DownloadPanel, Origin, RefreshRequest, Refreshed};
 use crate::{
     OpenContentLink, OpenSpace,
-    download_panel::{DownloadPanel, Origin},
-    downloads::{self, RefreshRequest, Refreshed},
     ui::{
         self,
         player::shell::{details_chevron, details_drawer, footer_section},

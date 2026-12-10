@@ -12,9 +12,11 @@ use gpui_kit::{
     rems,
 };
 
+use ui_core::services::WatchedCleared;
+
 use crate::{
-    Incognito, LocalHistory, MainView, WatchedCleared, local_data, offline_view::CachePathEditor,
-    preferences::Settings, ui,
+    Incognito, LocalHistory, MainView, local_data, offline_view::CachePathEditor, preferences::Settings,
+    ui,
 };
 
 use crate::ui::settings::{

@@ -24,7 +24,7 @@ use gpui_kit::{
 };
 use media_core::playback::{PictureFit, VideoOptions};
 
-use crate::playback::update_in_owner_window;
+use ui_core::playback::update_in_owner_window;
 use ui_core::playback::{Departure, PlaybackSurface, PlaybackTitlePlacement, Presentation};
 use ui_kit::ui::player::{MiniPlayerToggle, frame::VideoFrame};
 

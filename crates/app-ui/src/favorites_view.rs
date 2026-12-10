@@ -31,7 +31,7 @@ use reorder::OrderList;
 use ui_core::accounts::VideoIdentity;
 use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
 
-use ui_core::snapshot::{LoadMode, Read};
+use ui_core::snapshot::{LoadMode, Read, publish_follow_change};
 use ui_core::accounts::AccountChanges;
 use crate::{
     MainView, PageContent,
@@ -39,7 +39,6 @@ use crate::{
     incognito::Incognito,
     mine::MineSubpage,
     navigation::{Route, Subpage},
-    pgc_browse::publish_follow_change,
     ui::{Palette},
 };
 
@@ -1449,7 +1448,7 @@ impl MainView {
 
 #[cfg(test)]
 mod tests {
-    use crate::snapshot_fixtures::Snapshots;
+    use ui_core::snapshot::fixtures::Snapshots;
 
     use super::*;
 

@@ -25,7 +25,8 @@ use gpui_kit::{
 
 use ui_core::snapshot::Load;
 use ui_core::accounts::AccountChanges;
-use crate::{pgc_browse::publish_follow_change, ui};
+use ui_core::snapshot::publish_follow_change;
+use crate::ui;
 
 use super::{
     DetailView, PlaybackMode, PlaybackTitlePlacement, ReadyVideo, VideoIdentity, VideoTools,

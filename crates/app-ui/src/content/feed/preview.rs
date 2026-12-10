@@ -14,10 +14,9 @@ use media_core::{
 
 use ui_kit::ui::player::frame::VideoFrame;
 
-use crate::{
-    MainView, application,
-    playback::{SuspendedPlayback, start_muted_preview},
-};
+use ui_core::playback::{SuspendedPlayback, start_muted_preview};
+
+use crate::{MainView, application};
 
 pub(super) struct Preview {
     pub(super) id: VideoId,

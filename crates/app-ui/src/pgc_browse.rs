@@ -50,7 +50,7 @@ use crate::{
 
 pub(crate) use app_core::pgc_browse::BrowseKind;
 use library::{FollowAction, episode_unit, follow_details};
-pub(crate) use library::{FollowSnapshotChanged, PgcLibrary, publish_follow_change};
+pub(crate) use library::PgcLibrary;
 
 const ANIME_TABS: [(Mode, &str); 4] = [
     (Mode::Cards(CardList::Recommendations), "精选"),
@@ -1726,7 +1726,7 @@ impl MainView {
 mod tests {
     #[test]
     fn featured_snapshot_skips_fresh_fetch_and_an_unchanged_head_keeps_appended_cards() {
-        use crate::snapshot_fixtures::Snapshots;
+        use ui_core::snapshot::fixtures::Snapshots;
 
         let card = |id: std::num::NonZeroU64| PgcCard {
             target: SeasonLink::Season(id),
@@ -1763,7 +1763,7 @@ mod tests {
 
     #[test]
     fn default_index_cards_are_not_reused_after_the_default_query_changes() {
-        use crate::snapshot_fixtures::Snapshots;
+        use ui_core::snapshot::fixtures::Snapshots;
         use app_core::pgc_browse::{IndexCategory, IndexField, IndexFilters, IndexGroup, IndexOption};
 
         let filters = |keyword: &str| {

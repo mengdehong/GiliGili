@@ -9,10 +9,9 @@ use app_core::{
 };
 use gpui_kit::{Context, SharedString, Task, Window, component::WindowExt};
 
-use ui_core::accounts::AccountChanges;
+use ui_core::{accounts::AccountChanges, watch_sync};
 use crate::{
     ui::{ConfirmAction, confirm},
-    watch_sync,
 };
 
 use super::{LibraryAccount, LibraryEvent, LibraryList, LibraryView};

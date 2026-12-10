@@ -1,14 +1,10 @@
 use media_core::playlist::Playlist;
-mod account_view;
 mod article_view;
 mod background_playback;
 mod browse_nav;
-mod comments;
 mod content;
 mod desktop;
 mod detail;
-mod download_panel;
-mod downloads;
 mod dynamics_view;
 mod favorites_view;
 mod keyboard_view;
@@ -28,7 +24,6 @@ mod search_view;
 mod settings_view;
 mod space_account_view;
 mod space_view;
-mod watch_sync;
 
 use std::{
     borrow::Cow,
@@ -65,7 +60,6 @@ use app_core::{
 };
 use article_view::{ArticleEvent, ArticleView};
 use background_playback::BackgroundPlayback;
-use comments::CommentsView;
 use content::HomeFeeds;
 use detail::{DanmakuPreferences, DetailView, OpenRelated, PlayerContinuation, RelatedAction, SeasonEvent};
 use dynamics_view::{DynamicsEvent, DynamicsView, Screen as DynamicsScreen};
@@ -84,9 +78,9 @@ use navigation::{
     swipe::{HistorySwipe, SwipeCue},
 };
 use offline_view::CachePage;
-use pgc_browse::{FollowSnapshotChanged, PgcBrowse};
+use pgc_browse::PgcBrowse;
 use pgc_reviews::PgcReviews;
-use playback::SuspendedPlayback;
+use playback::SuspendedDetail;
 use preferences::AppearanceMode;
 pub use ui_core::preferences::Settings;
 use preferences::media::MediaChange;
@@ -103,18 +97,17 @@ use ui_core::{
     browser, content_links, diagnostics, incognito, preferences, shortcuts, sponsor,
     content_links::{LinkPlayback, PlaybackLink, SeasonOpen},
     navigation::SettingsSection,
-    playback::{Departure, PlaybackTitlePlacement},
-    services::{
-        CurrentSettings, LocalHistory, Services, WatchedCleared, application, local_data,
-        playback_backend,
-    },
+    playback::{Departure, PlaybackTitlePlacement, SuspendedPlayback},
+    snapshot::FollowSnapshotChanged,
+    watch_sync,
+    services::{CurrentSettings, LocalHistory, Services, application, local_data, playback_backend},
 };
 pub use ui_core::playback::ListPlayback;
+use ui_account as account_view;
+use ui_comments::{self as comments, CommentsView};
+use ui_downloads as downloads;
 use ui_kit::{gallery, ui};
 use ui_kit::ui::player::shutdown;
-
-#[cfg(test)]
-mod snapshot_fixtures;
 
 use app_core::backup::{CustomFont, FontChange, FontFile, LocalData};
 use media_core::playback::Backend;
@@ -651,7 +644,6 @@ impl MainView {
         let system_media_changed = current.media.system_media != next.media.system_media;
         let cache_limit_changed = current.network.cache_max_bytes != next.network.cache_max_bytes;
         let shortcuts_changed = next.shortcuts != current.shortcuts;
-        let watch_sync_changed = next.watch_sync_enabled() != current.watch_sync_enabled();
         #[cfg(windows)]
         let system_titlebar_changed = current.window.system_titlebar != next.window.system_titlebar;
         let sponsor_changed = next.segments.enabled != current.segments.enabled
@@ -687,10 +679,7 @@ impl MainView {
         if sponsor_changed {
             sponsor::set_preferences(&next.segments, cx);
         }
-        cx.global_mut::<CurrentSettings>().0 = next;
-        if watch_sync_changed {
-            watch_sync::reconcile(cx);
-        }
+        CurrentSettings::publish(next, cx);
         if shortcuts_changed {
             bind_application_keys(cx);
         }
@@ -1636,7 +1625,7 @@ impl MainView {
         let visit_id = self.history.current_visit_id();
         let route = self.history.current().clone();
         let background = match &route {
-            Route::Detail { view, .. } => {
+            Route::Detail { view, _subscriptions } => {
                 if let Some(sample) = view.read(cx).cdn_sample() {
                     self.cdn_settings.sample(sample);
                 }
@@ -1647,7 +1636,10 @@ impl MainView {
                     detail::Deactivation::Suspended => {
                         SuspendedPlayback::retain(
                             navigation::VisitKey::new(window, visit_id),
-                            route.clone(),
+                            SuspendedDetail {
+                                view: view.clone(),
+                                subscriptions: _subscriptions.clone(),
+                            },
                             cx,
                         );
                         None
@@ -1941,18 +1933,15 @@ impl MainView {
                 self.stop_background_playback(Some(window), cx);
             }
             if let Route::Archived(ArchivedRoute::Detail(_)) = self.history.current() {
-                if let Some(route) = SuspendedPlayback::take(key, cx) {
-                    if let Route::Detail { view, .. } = &route {
-                        let snapshot = navigation::PageSnapshotCache::get(key, cx);
-                        view.update(cx, |view, cx| {
-                            if let Some(navigation::PageSnapshot::Detail(snapshot)) = snapshot.as_deref()
-                            {
-                                view.seed_history_poster(snapshot);
-                            }
-                            view.resume_suspended(window, cx);
-                        });
-                    }
-                    self.history.replace_current(route);
+                if let Some(detail) = SuspendedPlayback::take::<SuspendedDetail>(key, cx) {
+                    let snapshot = navigation::PageSnapshotCache::get(key, cx);
+                    detail.view.update(cx, |view, cx| {
+                        if let Some(navigation::PageSnapshot::Detail(snapshot)) = snapshot.as_deref() {
+                            view.seed_history_poster(snapshot);
+                        }
+                        view.resume_suspended(window, cx);
+                    });
+                    self.history.replace_current(detail.into());
                 }
             } else {
                 SuspendedPlayback::release(cx);
@@ -2707,7 +2696,7 @@ pub fn run(
         application(cx).catalog().set_persist_enabled(!incognito.is_enabled());
         application(cx).snapshots().set_persist_enabled(!incognito.is_enabled());
         cx.set_global(incognito);
-        SuspendedPlayback::init(cx);
+        SuspendedPlayback::init(ui::release_visit_images, cx);
         let offline_root = downloads::cache_path(settings.offline_cache_path.as_ref(), cx);
         ui::theme::reduce_motion(settings.reduce_motion, cx);
         let window_prefs = settings.window;
@@ -2715,6 +2704,20 @@ pub fn run(
         cx.set_global(CurrentSettings(settings));
         watch_sync::init(cx);
         downloads::init(offline_root, cx);
+        cx.set_global(comments::Integrations {
+            login_button: |id, purpose, cx, resume| {
+                account_view::login_button(id, purpose, cx, resume).into_any_element()
+            },
+            offer_login: |target, window, cx, resume| {
+                account_view::offer_login(target, window, cx, resume);
+            },
+            download_panel: |source, window, cx| {
+                cx.new(|cx| {
+                    downloads::DownloadPanel::new(source, downloads::Origin::Comments, window, cx)
+                })
+                .into()
+            },
+        });
         cx.set_global(settings_view::AppUpdate::default());
         desktop::shell::init(cx);
         #[cfg(target_os = "macos")]

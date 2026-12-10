@@ -30,27 +30,28 @@ use gpui_kit::{
     px, rems, rgb,
 };
 
-use ui_core::snapshot::{LoadMode, SnapshotRead};
-use crate::{
-    settings_view::controls::SettingsChoice,
-    ui::{
-        self, DialogSize, Palette,
-        settings::{SECTION_GAP, SettingRow, hint, row_inset, section},
-    },
+use ui_core::{
+    accounts::AccountChanges,
+    services::application,
+    snapshot::{LoadMode, SnapshotRead},
 };
+use ui_kit::ui::{
+    self, DialogSize, Palette,
+    settings::{SECTION_GAP, SettingRow, SettingsChoice, hint, row_inset, section},
+};
+
 use login::LoginIntent;
-use ui_core::accounts::AccountChanges;
 
 const ANONYMOUS: &str = "匿名";
 const PROFILE_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
-pub(crate) struct SavedAccounts {
-    pub(crate) accounts: Vec<Account>,
-    pub(crate) assignments: Vec<(Purpose, Identity)>,
+pub struct SavedAccounts {
+    pub accounts: Vec<Account>,
+    pub assignments: Vec<(Purpose, Identity)>,
 }
 
 impl SavedAccounts {
-    pub(crate) fn read(store: &dyn Accounts) -> Result<Self, String> {
+    pub fn read(store: &dyn Accounts) -> Result<Self, String> {
         Ok(Self {
             accounts: store.accounts()?,
             assignments: Purpose::ALL
@@ -60,14 +61,14 @@ impl SavedAccounts {
         })
     }
 
-    pub(crate) fn selected(&self, purpose: Purpose) -> Identity {
+    pub fn selected(&self, purpose: Purpose) -> Identity {
         self.assignments
             .iter()
             .find_map(|&(item, identity)| (item == purpose).then_some(identity))
             .expect("every purpose has a saved assignment")
     }
 
-    pub(crate) fn label(&self, identity: Identity) -> String {
+    pub fn label(&self, identity: Identity) -> String {
         match identity {
             Identity::Guest => ANONYMOUS.into(),
             Identity::Saved(uid) => self
@@ -135,11 +136,11 @@ impl SearchableListItem for AccountOption {
     }
 }
 
-pub(crate) fn membership_status(summary: Option<&ProfileSummary>) -> Membership {
+pub fn membership_status(summary: Option<&ProfileSummary>) -> Membership {
     summary.map_or(Membership::Unknown, |profile| profile.membership.at(chrono::Utc::now()))
 }
 
-pub(crate) fn membership_label(membership: Membership) -> String {
+pub fn membership_label(membership: Membership) -> String {
     match membership {
         Membership::Unknown => "会员状态未知".into(),
         Membership::Inactive => "非大会员".into(),
@@ -160,7 +161,7 @@ pub(crate) fn membership_label(membership: Membership) -> String {
     }
 }
 
-pub(crate) fn avatar(url: Option<&String>, diameter: Pixels, palette: Palette) -> Div {
+pub fn avatar(url: Option<&String>, diameter: Pixels, palette: Palette) -> Div {
     div()
         .size(diameter)
         .flex_none()
@@ -187,7 +188,7 @@ fn log_summary_error(uid: NonZeroU64, error: &RequestError) {
     eprintln!("无法读取已保存账号的资料（UID {uid}）：{reason}");
 }
 
-pub(crate) fn composer_account(account: Option<&Account>) -> String {
+pub fn composer_account(account: Option<&Account>) -> String {
     account.map_or_else(
         || "当前账号 · 未登录".into(),
         |account| format!("当前账号 · {}（UID {}）", account.name, account.mid),
@@ -196,7 +197,7 @@ pub(crate) fn composer_account(account: Option<&Account>) -> String {
 
 type Resume = Box<dyn FnOnce(&mut Window, &mut App)>;
 
-pub(crate) fn offer_login<T: 'static>(
+pub fn offer_login<T: 'static>(
     target: LoginTarget,
     window: &mut Window,
     cx: &mut Context<T>,
@@ -229,7 +230,7 @@ pub(crate) fn offer_login<T: 'static>(
     .detach();
 }
 
-pub(crate) fn login_and_resume<T: 'static>(
+pub fn login_and_resume<T: 'static>(
     target: LoginTarget,
     window: &mut Window,
     cx: &mut Context<T>,
@@ -249,7 +250,7 @@ pub(crate) fn login_and_resume<T: 'static>(
 }
 
 #[derive(IntoElement)]
-pub(crate) struct LoginButton {
+pub struct LoginButton {
     id: &'static str,
     owner: EntityId,
     button: Button,
@@ -257,7 +258,7 @@ pub(crate) struct LoginButton {
 }
 
 impl LoginButton {
-    pub(crate) fn secondary(mut self) -> Self {
+    pub fn secondary(mut self) -> Self {
         self.button = self.button.secondary();
         self
     }
@@ -289,7 +290,7 @@ impl RenderOnce for LoginButton {
     }
 }
 
-pub(crate) fn login_button<T: 'static>(
+pub fn login_button<T: 'static>(
     id: &'static str,
     purpose: Purpose,
     cx: &Context<T>,
@@ -301,22 +302,22 @@ pub(crate) fn login_button<T: 'static>(
         owner: cx.entity_id(),
         button: Button::new(id).primary().label("重新登录"),
         login: Box::new(move |window, cx| {
-            let target = LoginTarget::selected(&crate::application(cx), purpose)?;
+            let target = LoginTarget::selected(&application(cx), purpose)?;
             let _ = view.update(cx, |_, cx| login_and_resume(target, window, cx, resume.clone()));
             Ok(())
         }),
     }
 }
 
-pub(crate) fn open_add_account(window: &mut Window, cx: &mut App) {
+pub fn open_add_account(window: &mut Window, cx: &mut App) {
     login::open(LoginIntent::Add, window, cx);
 }
 
-pub(crate) fn open_guest_login(purpose: Purpose, window: &mut Window, cx: &mut App) {
+pub fn open_guest_login(purpose: Purpose, window: &mut Window, cx: &mut App) {
     login_for_purpose(LoginTarget::for_account(purpose, None), window, cx);
 }
 
-pub(crate) fn login_for_purpose(target: LoginTarget, window: &mut Window, cx: &mut App) {
+pub fn login_for_purpose(target: LoginTarget, window: &mut Window, cx: &mut App) {
     login::open(LoginIntent::ForPurpose(target, None), window, cx);
 }
 
@@ -326,7 +327,7 @@ struct AccountProfile {
     requested_at: Option<Instant>,
 }
 
-pub(crate) struct AccountView {
+pub struct AccountView {
     saved: Result<SavedAccounts, String>,
     profiles: BTreeMap<NonZeroU64, AccountProfile>,
     profiles_revision: u64,
@@ -340,7 +341,7 @@ pub(crate) struct AccountView {
 }
 
 impl AccountView {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut view = Self {
             saved: Self::read_saved(cx),
             profiles: BTreeMap::new(),
@@ -357,25 +358,25 @@ impl AccountView {
         view
     }
 
-    pub(crate) fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
+    pub fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
         if self.palette != palette {
             self.palette = palette;
             cx.notify();
         }
     }
 
-    pub(crate) fn snapshot(&self) -> Result<&SavedAccounts, &str> {
+    pub fn snapshot(&self) -> Result<&SavedAccounts, &str> {
         self.saved.as_ref().map_err(String::as_str)
     }
 
-    pub(crate) fn summary(&self, identity: Identity) -> Option<&ProfileSummary> {
+    pub fn summary(&self, identity: Identity) -> Option<&ProfileSummary> {
         match identity {
             Identity::Guest => None,
             Identity::Saved(uid) => self.profiles.get(&uid)?.summary.ready(),
         }
     }
 
-    pub(crate) fn refresh_memberships(&mut self, cx: &mut Context<Self>) {
+    pub fn refresh_memberships(&mut self, cx: &mut Context<Self>) {
         self.refresh_profiles(false, cx);
     }
 
@@ -387,7 +388,7 @@ impl AccountView {
         cx: &App,
         run: impl FnOnce(&dyn Accounts) -> Result<R, String>,
     ) -> Result<R, String> {
-        run(crate::application(cx).accounts()?.as_ref())
+        run(application(cx).accounts()?.as_ref())
     }
 
     fn request<R: Send + 'static, E: Send + 'static>(
@@ -402,7 +403,7 @@ impl AccountView {
             return;
         }
         self.notice = None;
-        let api = crate::application(cx);
+        let api = application(cx);
         let task = cx.spawn_in(window, async move |view, cx| {
             let result = cx.background_executor().spawn(async move { run(api) }).await;
             let _ = view.update_in(cx, |this, window, cx| {
@@ -416,7 +417,7 @@ impl AccountView {
     }
 
     fn switch(&mut self, purpose: Purpose, identity: Identity, cx: &mut Context<Self>) {
-        let result = crate::application(cx)
+        let result = application(cx)
             .accounts()
             .and_then(|store| AccountChanges::switch(store.as_ref(), Some(purpose), identity, cx));
         self.notice = result.err();
@@ -453,7 +454,7 @@ impl AccountView {
             self.device = None;
         }
         let now = Instant::now();
-        let api = crate::application(cx);
+        let api = application(cx);
         let revision = api.snapshots().revision();
         for uid in saved.accounts.iter().map(|account| account.mid) {
             let profile = self.profiles.entry(uid).or_default();
@@ -481,7 +482,7 @@ impl AccountView {
                 continue;
             }
             profile.requested_at = Some(now);
-            let api = crate::application(cx);
+            let api = application(cx);
             let task = cx.spawn(async move |view, cx| {
                 let request = api.clone();
                 let result = cx
@@ -641,7 +642,7 @@ impl AccountView {
     }
 
     fn forget(&mut self, account: &Account, window: &mut Window, cx: &mut Context<Self>) {
-        let result = crate::application(cx)
+        let result = application(cx)
             .forget_account(account.mid)
             .map_err(|error| format!("{}：{error}", account.name));
         match result {
@@ -988,7 +989,7 @@ fn button(id: impl Into<ElementId>, text: &str, selected: bool, disabled: bool) 
 mod tests {
     use app_core::space::account::CoinBalance;
 
-    use crate::snapshot_fixtures::Snapshots;
+    use ui_core::snapshot::fixtures::Snapshots;
 
     use super::*;
 

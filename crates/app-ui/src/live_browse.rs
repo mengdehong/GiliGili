@@ -807,7 +807,7 @@ mod tests {
 
     #[test]
     fn stale_live_areas_are_selectable_before_validation_and_refresh_bypasses_cache() {
-        use crate::snapshot_fixtures::Snapshots;
+        use ui_core::snapshot::fixtures::Snapshots;
         use app_core::live_browse::LiveSubarea;
 
         let areas = || {

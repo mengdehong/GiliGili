@@ -7,7 +7,7 @@ use std::{
 use chrono::{DateTime, Datelike, Local, NaiveDateTime};
 use url::Url;
 
-use crate::content_links;
+use ui_core::content_links;
 
 pub(super) fn comment_links<'a>(
     message: &'a str,

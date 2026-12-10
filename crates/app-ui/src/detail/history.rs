@@ -51,7 +51,7 @@ pub(crate) struct DetailVisit {
     source: VisitSource,
     restart: Option<RestartPlayback>,
     audio_only: bool,
-    scope: crate::playback::ResumeScope,
+    scope: ui_core::playback::ResumeScope,
 }
 
 struct SeasonSnapshot {
@@ -219,7 +219,7 @@ impl DetailView {
             audio_only: self.media.audio_only,
             scope: self
                 .playback_scope
-                .unwrap_or_else(|| crate::playback::ResumeScope::read(cx)),
+                .unwrap_or_else(|| ui_core::playback::ResumeScope::read(cx)),
         }
     }
 
@@ -338,7 +338,7 @@ impl DetailView {
         view.playback_scope = Some(visit.scope);
         view.return_playback = visit
             .restart
-            .filter(|_| visit.scope == crate::playback::ResumeScope::read(cx));
+            .filter(|_| visit.scope == ui_core::playback::ResumeScope::read(cx));
         if let Some(snapshot) = snapshot {
             view.detail = Load::Ready(snapshot.video.clone());
             if view.playback_kind() == PlaybackKind::Vod {

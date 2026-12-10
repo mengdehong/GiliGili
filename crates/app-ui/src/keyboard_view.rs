@@ -1,3 +1,4 @@
+use ui_kit::ui::keycaps::{render_caps, shortcut_keycaps};
 use app_core::links::LinkTarget;
 use gpui_kit::{
     App, Context, Entity, FocusHandle, SharedString, WeakEntity, Window,
@@ -15,7 +16,6 @@ use crate::{
     detail::VideoCommand,
     navigation::{Destination, Page, Route},
     preferences::{AppearanceMode, NavigationLayout},
-    settings_view::{render_caps, shortcut_keycaps},
     shortcuts::{
         self, COMMENT_REPLIES_CONTEXT, FIXED, FixedScope, Shortcut, TabCommand, application_shortcuts,
         player_shortcuts,

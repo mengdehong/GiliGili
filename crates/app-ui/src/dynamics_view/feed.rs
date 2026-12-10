@@ -572,7 +572,7 @@ mod tests {
 
     #[test]
     fn followed_snapshot_is_account_scoped_and_unchanged_head_keeps_appended_authors() {
-        use crate::snapshot_fixtures::Snapshots;
+        use ui_core::snapshot::fixtures::Snapshots;
 
         let uid = NonZeroU64::MIN;
         let first = Page {

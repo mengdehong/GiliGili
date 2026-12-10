@@ -30,7 +30,7 @@ impl MainView {
         cx.set_global(mode);
         crate::watch_sync::reconcile(cx);
         if mode.is_enabled() != previous.is_enabled() {
-            crate::playback::SuspendedPlayback::release_for_account_change(cx);
+            ui_core::playback::SuspendedPlayback::release_for_account_change(cx);
             crate::navigation::PageSnapshotCache::clear(cx);
             self.invalidate_quiet_playback(window, cx);
             if let Some(Route::Detail { view, .. }) = self.playback_route() {

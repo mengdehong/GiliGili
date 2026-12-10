@@ -25,10 +25,12 @@ use gpui_kit::{
         checkbox::Checkbox,
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     },
-    div, img,
+    div,
     prelude::*,
     px, relative, rems, rgb,
 };
+
+use ui_downloads::cache_cover;
 
 use crate::ui::settings::{CONTROL_RADIUS, SECTION_PADDING, control_border, hint, inset_input};
 
@@ -919,13 +921,6 @@ impl MainView {
         }
         cx.notify();
     }
-}
-
-pub fn cache_cover(path: Option<PathBuf>, fit: ObjectFit) -> Div {
-    div()
-        .size_full()
-        .overflow_hidden()
-        .children(path.map(|path| img(path).size_full().object_fit(fit)))
 }
 
 fn metadata_details(info: std::io::Result<Metadata>, palette: Palette) -> Div {

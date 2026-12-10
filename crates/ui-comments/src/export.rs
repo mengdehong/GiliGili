@@ -20,13 +20,8 @@ use http::HeaderValue;
 use image::{ImageReader, RgbaImage};
 
 use super::{CommentsView, Id, comment_visible, format};
-use ui_core::snapshot::Load;
-use crate::{
-    preferences::CommentPrefs,
-    ui::{
-        export::{self, ExportRow},
-    },
-};
+use ui_core::{preferences::CommentPrefs, snapshot::Load};
+use ui_kit::ui::export::{self, ExportRow};
 
 const LABEL: &str = "导出长图";
 

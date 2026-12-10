@@ -79,7 +79,10 @@ tempfile = "3.27"
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 tokio-tungstenite = { version = "0.29", features = ["native-tls"] }
 tray-icon = { version = "0.27.0", default-features = false }
+ui-account = { path = "crates/ui-account" }
+ui-comments = { path = "crates/ui-comments" }
 ui-core = { path = "crates/ui-core" }
+ui-downloads = { path = "crates/ui-downloads" }
 ui-kit = { path = "crates/ui-kit" }
 url = "2"
 video-frame = { path = "crates/video-frame" }
@@ -154,7 +157,16 @@ strip = "symbols"
 [profile.release.package.app-ui]
 opt-level = "s"
 
+[profile.release.package.ui-account]
+opt-level = "s"
+
+[profile.release.package.ui-comments]
+opt-level = "s"
+
 [profile.release.package.ui-core]
+opt-level = "s"
+
+[profile.release.package.ui-downloads]
 opt-level = "s"
 
 [profile.release.package.ui-kit]
@@ -172,7 +184,16 @@ debug = "line-tables-only"
 [profile.dist.package.app-ui]
 opt-level = "z"
 
+[profile.dist.package.ui-account]
+opt-level = "z"
+
+[profile.dist.package.ui-comments]
+opt-level = "z"
+
 [profile.dist.package.ui-core]
+opt-level = "z"
+
+[profile.dist.package.ui-downloads]
 opt-level = "z"
 
 [profile.dist.package.ui-kit]

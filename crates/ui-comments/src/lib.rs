@@ -2,7 +2,7 @@ mod compose;
 mod export;
 mod feed;
 mod format;
-pub(crate) mod inline;
+pub mod inline;
 mod keyboard;
 use ui_kit::gallery::pictures;
 mod render;
@@ -17,24 +17,25 @@ use std::{
 
 use app_core::{
     Application, RequestError,
-    accounts::{Account, Purpose},
+    accounts::{Account, LoginTarget, Purpose},
+    download,
     comments::{Action, Comment, CommentAccount, Content, Page, Pin, Sort, Source, Subject, Vote},
     history::BlockedAuthor,
     links::CommentAnchor,
 };
 use gpui_kit::{
-    AnyElement, App, Context, EventEmitter, FocusHandle, ListState, ScrollHandle, Task, Window,
-    component::WindowExt,
+    AnyElement, AnyView, App, Context, EventEmitter, FocusHandle, Global, ListState, ScrollHandle, Task,
+    Window, component::WindowExt,
 };
 use http::HeaderValue;
 use url::Url;
 
-use ui_core::snapshot::Load;
-use crate::{
-    LocalHistory,
+use ui_core::{
     preferences::{CommentPrefs, InteractionPrefs, contains_keyword},
-    ui::{Palette},
+    services::{LocalHistory, application},
+    snapshot::Load,
 };
+use ui_kit::ui::Palette;
 use compose::Composers;
 use keyboard::KeyboardList;
 use scroll::{Anchor, Position, Target};
@@ -46,7 +47,7 @@ type Id = NonZeroU64;
 const HISTORY_COMMENT_LIMIT: usize = 50;
 const HISTORY_COMMENT_LEAD: usize = 8;
 
-pub(crate) struct HistoryComments {
+pub struct HistoryComments {
     subject: Subject,
     reader: Option<Id>,
     sort: Sort,
@@ -58,7 +59,7 @@ pub(crate) struct HistoryComments {
 }
 
 impl HistoryComments {
-    pub(crate) fn estimated_bytes(&self) -> usize {
+    pub fn estimated_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.expanded.len() * std::mem::size_of::<Id>()
             + self.page.next.as_ref().map_or(0, String::len)
@@ -113,13 +114,13 @@ fn history_comment_range(len: usize, anchor: Option<usize>) -> std::ops::Range<u
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum CommentCountChange {
+pub enum CommentCountChange {
     Added,
     Removed(u64),
 }
 
 impl CommentCountChange {
-    pub(crate) fn apply(self, count: u64) -> u64 {
+    pub fn apply(self, count: u64) -> u64 {
         match self {
             Self::Added => count.saturating_add(1),
             Self::Removed(removed) => count.saturating_sub(removed),
@@ -127,7 +128,7 @@ impl CommentCountChange {
     }
 }
 
-pub(crate) struct CommentCountChanged {
+pub struct CommentCountChanged {
     pub subject: Subject,
     pub change: CommentCountChange,
 }
@@ -176,7 +177,7 @@ struct ReturnToComments {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CommentsPresentation {
+pub enum CommentsPresentation {
     Page,
     PlayerSidebar,
 }
@@ -234,6 +235,18 @@ struct ThreadButtons {
 
 type SectionHeading = Box<dyn Fn(Option<u64>, &Window, &App) -> Option<AnyElement>>;
 
+type Reload = fn(&mut CommentsView, &mut Window, &mut Context<CommentsView>);
+type Resume = Box<dyn FnOnce(&mut CommentsView, &mut Window, &mut Context<CommentsView>)>;
+
+#[derive(Clone, Copy)]
+pub struct Integrations {
+    pub login_button: fn(&'static str, Purpose, &Context<CommentsView>, Reload) -> AnyElement,
+    pub offer_login: fn(LoginTarget, &mut Window, &mut Context<CommentsView>, Resume),
+    pub download_panel: fn(download::Source, &mut Window, &mut Context<CommentsView>) -> AnyView,
+}
+
+impl Global for Integrations {}
+
 pub struct CommentsView {
     keyboard_focus: FocusHandle,
     keyboard: KeyboardList,
@@ -263,7 +276,8 @@ pub struct CommentsView {
     row_notice: Option<(Id, String)>,
     emote_hint: Option<(Option<Id>, String)>,
     episodes_open: bool,
-    download_panel: Option<gpui_kit::Entity<crate::download_panel::DownloadPanel>>,
+    download_panel: Option<AnyView>,
+    integrations: Integrations,
     request: Option<Task<()>>,
     thread_request: Option<Task<()>>,
     sent: Sent,
@@ -290,7 +304,7 @@ impl CommentsView {
         Self::new(None, url, Load::Ready(content), anchor, scroll, None, window, cx)
     }
 
-    pub(crate) fn inline_in_list(
+    pub fn inline_in_list(
         content: Content,
         url: Url,
         list: ListState,
@@ -335,7 +349,7 @@ impl CommentsView {
         )
     }
 
-    pub(crate) fn inline_history(
+    pub fn inline_history(
         content: Content,
         url: Url,
         anchor: Option<CommentAnchor>,
@@ -347,7 +361,7 @@ impl CommentsView {
         Self::new(None, url, Load::Ready(content), anchor, scroll, Some(history), window, cx)
     }
 
-    pub(crate) fn history_snapshot(&self) -> Option<HistoryComments> {
+    pub fn history_snapshot(&self) -> Option<HistoryComments> {
         let Load::Ready(page) = &self.page else {
             return None;
         };
@@ -393,14 +407,14 @@ impl CommentsView {
             feed_layout: feed::FeedLayout::default(),
             keyboard_focus,
             player_pane: false,
-            api: crate::application(cx),
+            api: application(cx),
             source,
             url,
             content,
             page: Load::Loading,
             panel: Panel::Comments,
             section_heading: None,
-            reader: Reader::selected(&crate::application(cx)),
+            reader: Reader::selected(&application(cx)),
             blocked: Vec::new(),
             sort: Sort::Hot,
             opening: anchor,
@@ -422,6 +436,7 @@ impl CommentsView {
             emote_hint: None,
             episodes_open: false,
             download_panel: None,
+            integrations: *cx.global::<Integrations>(),
             request: None,
             thread_request: None,
             sent: Sent::Idle,
@@ -450,7 +465,7 @@ impl CommentsView {
         view
     }
 
-    pub(crate) fn set_section_heading(
+    pub fn set_section_heading(
         &mut self,
         heading: impl Fn(Option<u64>, &Window, &App) -> Option<AnyElement> + 'static,
     ) {
@@ -482,18 +497,14 @@ impl CommentsView {
         self.content().map(|content| content.subject)
     }
 
-    pub(crate) fn total_count(&self) -> Option<u64> {
+    pub fn total_count(&self) -> Option<u64> {
         match &self.page {
             Load::Ready(page) => page.total,
             _ => None,
         }
     }
 
-    pub(crate) fn set_presentation(
-        &mut self,
-        presentation: CommentsPresentation,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_presentation(&mut self, presentation: CommentsPresentation, cx: &mut Context<Self>) {
         if self.scroll.presentation != presentation {
             self.scroll.presentation = presentation;
             cx.notify();
@@ -606,16 +617,16 @@ impl CommentsView {
         None
     }
 
-    pub(crate) fn as_player_pane(mut self) -> Self {
+    pub fn as_player_pane(mut self) -> Self {
         self.player_pane = true;
         self
     }
 
-    pub(crate) fn keyboard_focus(&self) -> &FocusHandle {
+    pub fn keyboard_focus(&self) -> &FocusHandle {
         &self.keyboard_focus
     }
 
-    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.work.is_some() || self.sync_reader(cx) {
             return;
         }
@@ -817,11 +828,11 @@ impl CommentsView {
         }
     }
 
-    pub(crate) fn has_panel(&self) -> bool {
+    pub fn has_panel(&self) -> bool {
         !matches!(self.panel, Panel::Comments)
     }
 
-    pub(crate) fn dismiss_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn dismiss_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.has_panel() {
             return false;
         }

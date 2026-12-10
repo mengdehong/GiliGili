@@ -19,12 +19,11 @@ use http::HeaderValue;
 use ui_core::content_links::LinkPlayback;
 
 use ui_core::snapshot::Read;
-use ui_core::accounts::AccountChanges;
+use ui_core::{accounts::AccountChanges, watch_sync};
 use crate::{
     MainView, PageContent,
     navigation::Library,
     ui::{Palette},
-    watch_sync,
 };
 
 #[derive(Clone, Copy)]

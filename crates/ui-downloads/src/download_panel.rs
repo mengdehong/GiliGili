@@ -3,7 +3,6 @@ use std::collections::{BTreeSet, HashSet};
 use app_core::{
     RequestError,
     accounts::Identity,
-    comments,
     download::{Catalog, EpisodeIndex, Picker, Quality, Source, Streams},
     offline::{Kind, Options},
 };
@@ -25,11 +24,10 @@ use gpui_kit::{
     px, rgb,
 };
 
-use ui_core::snapshot::Read;
-use crate::{
-    ShowOffline, downloads,
-    ui::{self, Palette},
-};
+use ui_core::{actions::ShowOffline, services::application, snapshot::Read};
+use ui_kit::ui::{self, Palette};
+
+use crate::downloads;
 
 const MODES: [(Kind, &str); 2] = [(Kind::Video, "视频"), (Kind::Audio, "仅音频")];
 const EPISODE_COLUMNS: usize = 3;
@@ -112,7 +110,7 @@ impl DownloadPanel {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         let source = self.source.clone();
-        let api = crate::application(cx);
+        let api = application(cx);
         let task = cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
@@ -167,7 +165,7 @@ impl DownloadPanel {
                     .map(|episode| (index, episode))
             })
             .collect::<Vec<_>>();
-        let api = crate::application(cx);
+        let api = application(cx);
         let task = cx.spawn(async move |this, cx| {
             let executor = cx.background_executor();
             let mut selected = reference;
@@ -770,15 +768,6 @@ impl Render for DownloadPanel {
                             .on_click(cx.listener(|panel, _, _, cx| panel.load(cx))),
                     ),
             })
-    }
-}
-
-pub fn bangumi_source(source: comments::Source) -> Option<Source> {
-    match source {
-        comments::Source::Episode(id) => Some(Source::Episode(id)),
-        comments::Source::Season(id) => Some(Source::Season(id)),
-        comments::Source::Media(id) => Some(Source::Media(id)),
-        _ => None,
     }
 }
 

@@ -10,7 +10,7 @@ use app_core::{
 };
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter, Global, Task};
 
-use crate::CurrentSettings;
+use ui_core::services::{CurrentSettings, application, local_data};
 
 struct GlobalDownloads(Entity<Downloads>);
 
@@ -27,7 +27,7 @@ pub fn global(cx: &App) -> Entity<Downloads> {
 
 pub fn cache_path(path: Option<&PathBuf>, cx: &App) -> Result<PathBuf, String> {
     path.cloned()
-        .map_or_else(|| crate::application(cx).offline().default_path(), Ok)
+        .map_or_else(|| application(cx).offline().default_path(), Ok)
 }
 
 pub struct Refreshed {
@@ -35,7 +35,7 @@ pub struct Refreshed {
     pub kind: UpdateKind,
 }
 
-pub(crate) enum RefreshRequest<'a> {
+pub enum RefreshRequest<'a> {
     CachePage { keys: &'a [Key], kinds: &'a [UpdateKind] },
     PlayerDanmaku(&'a Key),
 }
@@ -85,7 +85,7 @@ impl EventEmitter<Refreshed> for Downloads {}
 
 impl Downloads {
     fn open(root: Result<PathBuf, String>, cx: &mut Context<Self>) -> Self {
-        let api = crate::application(cx);
+        let api = application(cx);
         let open = cx
             .background_executor()
             .spawn(async move { api.offline().open_queue() });
@@ -178,8 +178,8 @@ impl Downloads {
         if pending.is_empty() {
             return;
         }
-        let api = crate::application(cx);
-        let local = crate::local_data(cx);
+        let api = application(cx);
+        let local = local_data(cx);
         self.media_check = Some(cx.spawn(async move |this, cx| {
             let results = cx
                 .background_executor()
@@ -305,7 +305,7 @@ impl Downloads {
         };
         let key = entry.key();
         let (sender, receiver) = async_channel::unbounded();
-        let api = crate::application(cx);
+        let api = application(cx);
         let sponsor_server = cx.global::<CurrentSettings>().0.segments.configured_server();
         cx.background_executor()
             .spawn(async move {
@@ -355,21 +355,21 @@ impl Downloads {
         self.refresh.as_ref().is_some_and(|refresh| refresh.task.is_some())
     }
 
-    pub(crate) fn cache_refresh_notice(&self) -> Option<&str> {
+    pub fn cache_refresh_notice(&self) -> Option<&str> {
         self.refresh
             .as_ref()
             .filter(|refresh| refresh.source == RefreshSource::CachePage)
             .map(|refresh| refresh.notice.as_str())
     }
 
-    pub(crate) fn player_refresh_notice(&self, key: &Key) -> Option<&str> {
+    pub fn player_refresh_notice(&self, key: &Key) -> Option<&str> {
         self.refresh
             .as_ref()
             .filter(|refresh| matches!(&refresh.source, RefreshSource::Player(source) if source == key))
             .map(|refresh| refresh.notice.as_str())
     }
 
-    pub(crate) fn refresh(&mut self, request: RefreshRequest<'_>, cx: &mut Context<Self>) {
+    pub fn refresh(&mut self, request: RefreshRequest<'_>, cx: &mut Context<Self>) {
         if self.refreshing() {
             return;
         }
@@ -389,7 +389,7 @@ impl Downloads {
             return;
         }
         let kinds = kinds.to_vec();
-        let api = crate::application(cx);
+        let api = application(cx);
         let sponsor_server = cx.global::<CurrentSettings>().0.segments.configured_server();
         let total = items.len() * kinds.len();
         let task = cx.spawn(async move |this, cx| {

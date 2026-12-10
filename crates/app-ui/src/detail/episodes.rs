@@ -27,6 +27,8 @@ use app_core::{
 };
 
 use ui_core::snapshot::Load;
+use ui_core::watch_sync;
+
 use crate::{
     LocalHistory,
     incognito::Incognito,
@@ -39,7 +41,6 @@ use crate::{
         scroll_latch::ScrollFrame,
         split::vertical_split_handle,
     },
-    watch_sync,
 };
 use media_core::playback::Phase;
 

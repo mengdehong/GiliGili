@@ -12,4 +12,5 @@ pub mod shortcuts;
 pub mod shutdown;
 pub mod snapshot;
 pub mod sponsor;
+pub mod watch_sync;
 pub mod window;

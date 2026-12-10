@@ -1,9 +1,9 @@
 use app_core::comments::{Comment, Sort, Vote};
 use gpui_kit::{Bounds, Context, FocusHandle, Pixels, Subscription, Window, canvas, px};
 
-use ui_core::snapshot::Load;
-use crate::{
+use ui_core::{
     shortcuts::{CommentCommand, MovePlayerPane},
+    snapshot::Load,
 };
 
 use super::{CommentsView, Id, Panel, Thread, thread};
@@ -86,7 +86,7 @@ impl KeyboardList {
 }
 
 impl CommentsView {
-    pub(crate) fn focus_keyboard_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus_keyboard_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keyboard_focus.focus(window, cx);
         self.sync_keyboard(window);
         if self.keyboard.request_reveal() {

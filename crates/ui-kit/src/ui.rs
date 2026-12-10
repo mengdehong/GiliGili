@@ -35,6 +35,7 @@ mod feed_cover;
 pub mod feedback;
 pub mod icons;
 pub(crate) mod image_cache;
+pub mod keycaps;
 pub mod page;
 pub mod player;
 pub mod quality;
