@@ -2,15 +2,12 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     fs,
-    num::NonZeroU64,
     path::PathBuf,
     rc::Rc,
     time::Duration,
 };
 
 use app_core::{
-    download::GroupKind,
-    links::Bvid,
     list::Progress,
     offline::{Entry, Key, Kind, MediaAvailability, Metadata, State, UpdateKind},
 };
@@ -30,7 +27,11 @@ use gpui_kit::{
     px, relative, rems, rgb,
 };
 
-use ui_downloads::cache_cover;
+use ui_core::services::DataWork;
+use ui_downloads::{
+    cache::{GroupKey, episode_order, group_key},
+    cache_cover,
+};
 
 use crate::ui::settings::{CONTROL_RADIUS, SECTION_PADDING, control_border, hint, inset_input};
 
@@ -38,7 +39,6 @@ use crate::{
     MainView, PageContent, downloads,
     mine::MineSubpage,
     navigation::{Library, MineTab, Page, Subpage},
-    settings_view::DataSettings,
     ui::{self, ConfirmAction, Palette, page},
 };
 
@@ -136,12 +136,6 @@ impl OfflineTab {
     fn includes(self, entry: &Entry) -> bool {
         (self == Self::Cached) == (entry.state == State::Complete)
     }
-}
-
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum GroupKey {
-    Album(GroupKind, NonZeroU64),
-    Video(Bvid),
 }
 
 impl MainView {
@@ -754,7 +748,7 @@ impl MainView {
                 .item(
                     PopupMenuItem::new("恢复默认目录")
                         .danger()
-                        .disabled(!customized || DataSettings::busy(cx))
+                        .disabled(!customized || DataWork::busy(cx))
                         .on_click(move |_, window, cx| {
                             let _ = reset.update(cx, |view, cx| view.set_cache_path(None, window, cx));
                         }),
@@ -768,7 +762,7 @@ impl MainView {
                     .outline()
                     .small()
                     .label("选择目录…")
-                    .disabled(DataSettings::busy(cx))
+                    .disabled(DataWork::busy(cx))
                     .on_click(cx.listener(|view, _, window, cx| view.pick_cache_path(window, cx))),
             )
             .child(more);
@@ -823,7 +817,7 @@ impl MainView {
                                             .outline()
                                             .small()
                                             .label("应用路径")
-                                            .disabled(DataSettings::busy(cx))
+                                            .disabled(DataWork::busy(cx))
                                             .on_click(cx.listener(|view, _, window, cx| {
                                                 let path = PathBuf::from(
                                                     view.maintenance
@@ -1022,13 +1016,6 @@ fn matches_query(entry: &Entry, query: &str) -> bool {
         .any(|text| text.to_lowercase().contains(query))
 }
 
-fn group_key(entry: &Entry) -> GroupKey {
-    entry.episode.group.as_ref().map_or_else(
-        || GroupKey::Video(entry.episode.bvid.clone()),
-        |group| GroupKey::Album(group.kind, group.id),
-    )
-}
-
 fn group_title(entry: &Entry) -> &str {
     entry
         .episode
@@ -1043,42 +1030,6 @@ fn episode_title(entry: &Entry) -> &str {
     } else {
         &entry.episode.title
     }
-}
-
-fn episode_order(entry: &Entry) -> (u32, u32) {
-    (
-        entry.episode.group.as_ref().map_or(0, |group| group.order),
-        entry.episode.part.get(),
-    )
-}
-
-pub(crate) fn restore_cached_playlist(
-    key: &Key,
-    order: media_core::playlist::Order,
-    cx: &gpui_kit::App,
-) -> Option<media_core::playlist::Playlist<Key>> {
-    let queue = downloads::global(cx).read(cx);
-    let group = group_key(queue.get(key)?);
-    let mut entries = queue
-        .entries()
-        .ok()?
-        .iter()
-        .filter(|entry| {
-            OfflineTab::Cached.includes(entry)
-                && entry.options.kind() == key.kind
-                && group_key(entry) == group
-        })
-        .filter(|entry| {
-            matches!(
-                queue.media_availability(&entry.key()),
-                Some(MediaAvailability::Available { .. })
-            )
-        })
-        .collect::<Vec<_>>();
-    entries.sort_by_key(|entry| episode_order(entry));
-    let index = entries.iter().position(|entry| entry.has_key(key))?;
-    let keys = entries.into_iter().map(Entry::key).collect();
-    media_core::playlist::Playlist::new(keys, index, order)
 }
 
 fn cache_folder_label() -> &'static str {

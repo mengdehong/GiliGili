@@ -1,0 +1,1043 @@
+mod entitlement;
+mod quality_select;
+mod translation;
+
+use quality_select::QualityAction;
+
+use std::{
+    num::NonZeroU64,
+    time::{Duration, Instant},
+};
+
+use app_core::{
+    Application, RequestError,
+    pgc::PlaybackEpisode,
+    streams::{
+        AudioQualityPreference, AudioTranslation, PlaybackAccess, QualityAvailability, Rebuffering,
+        RebufferingPhase, Selection, StreamCatalog, VideoQuality, VideoQualityPreference,
+    },
+};
+use gpui_kit::{
+    Context, Div, ElementId, SharedString, Task, Window,
+    assets::IconName,
+    base::{Tab, Tabs},
+    component::{
+        ActiveTheme, Disableable, Icon, Sizable,
+        button::{Button, ButtonVariants},
+    },
+    div,
+    prelude::*,
+    px, rems, rgb, transparent_black,
+};
+use media_core::source::LocalMedia;
+use ui_core::playback::CdnSample;
+
+use ui_core::services::CurrentSettings;
+use ui_core::preferences::media::{CdnChoice, CdnKind, MediaChange, MediaPrefs, StreamPrefs};
+use ui_kit::ui::{
+    self,
+    cdn::{CdnLines, CdnProbe},
+    player::volume::{VolumeAction, VolumeChange},
+    quality::video_label,
+    theme::Palette,
+};
+use media_core::{
+    playback::{Command, HardwareDecode, Phase, SuperResolution},
+    source::Source,
+};
+
+use super::{DetailView, Load, Playback, Progress, chrome::ControlPanel};
+
+pub(super) enum ResolvedPlayback {
+    Local(Box<LocalMedia>),
+    Online(StreamCatalog, StreamPrefs),
+}
+
+#[derive(Default)]
+pub(super) struct MediaState {
+    pub(super) audio_only: bool,
+    streams: Option<SelectedStreams>,
+    pub(super) super_resolution: Option<SuperResolution>,
+    cdn: CdnChoice,
+    cdn_probe: CdnProbe,
+    translation: translation::TranslationState,
+    accounts: Option<entitlement::PlaybackAccounts>,
+}
+
+struct SelectedStreams {
+    catalog: StreamCatalog,
+    selection: Selection,
+    profile: StreamPrefs,
+    automatic: Option<AutomaticQuality>,
+    audio_preference: AudioQualityPreference,
+}
+
+#[derive(Default)]
+struct AutomaticQuality {
+    buffering: Rebuffering,
+    timer: Option<Task<()>>,
+}
+
+impl SelectedStreams {
+    fn fixed_quality(&self) -> Option<u32> {
+        self.automatic
+            .is_none()
+            .then(|| self.catalog.video[self.selection.video].quality)
+    }
+
+    fn selection_in(&self, catalog: &StreamCatalog, profile: &StreamPrefs) -> Selection {
+        let video = &self.catalog.video[self.selection.video];
+        let account_changed = self.catalog.account_uid != catalog.account_uid;
+        let preferred = VideoQuality::from_code(video.quality)
+            .map_or(profile.video_quality, VideoQualityPreference::Fixed);
+        let defaults = catalog.default_selection(preferred, self.audio_preference, &profile.codecs);
+        let video = if account_changed && self.automatic.is_some() {
+            catalog.highest_video(&profile.codecs)
+        } else {
+            catalog.video_for_quality(video.quality, video.codec, &profile.codecs)
+        };
+        Selection { video: video.unwrap_or(defaults.video), ..defaults }
+    }
+}
+
+fn stream_track<E: Styled>(element: E, palette: Palette) -> E {
+    element
+        .w_full()
+        .p(px(2.))
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(palette.border))
+        .bg(rgb(palette.background))
+}
+
+impl MediaState {
+    pub(super) fn quality(&self) -> Option<u32> {
+        let streams = self.streams.as_ref()?;
+        Some(streams.catalog.video[streams.selection.video].quality)
+    }
+
+    pub(super) fn resolve(
+        &mut self,
+        playback: ResolvedPlayback,
+        prefs: &MediaPrefs,
+        api: &Application,
+    ) -> Source {
+        self.cdn_probe = CdnProbe::default();
+        match playback {
+            ResolvedPlayback::Local(local) => Source::Local(*local),
+            ResolvedPlayback::Online(catalog, profile) => {
+                let automatic = self
+                    .streams
+                    .as_ref()
+                    .map_or(profile.video_quality == VideoQualityPreference::Automatic, |streams| {
+                        streams.automatic.is_some()
+                    });
+                let audio_preference = self
+                    .streams
+                    .as_ref()
+                    .map_or(profile.audio, |streams| streams.audio_preference);
+                let selection = self.streams.as_ref().map_or_else(
+                    || {
+                        catalog.default_selection(
+                            profile.video_quality,
+                            audio_preference,
+                            &profile.codecs,
+                        )
+                    },
+                    |streams| streams.selection_in(&catalog, &profile),
+                );
+                self.streams = Some(SelectedStreams {
+                    catalog,
+                    selection,
+                    profile,
+                    automatic: automatic.then(AutomaticQuality::default),
+                    audio_preference,
+                });
+                Source::Online(self.online_source(prefs, api).expect("streams were selected"))
+            }
+        }
+    }
+
+    pub(super) fn is_preview(&self) -> bool {
+        matches!(self.access(), PlaybackAccess::Preview { .. })
+    }
+
+    fn access(&self) -> PlaybackAccess {
+        self.streams
+            .as_ref()
+            .map_or(PlaybackAccess::Full, |streams| streams.catalog.access)
+    }
+
+    pub(super) fn cancel_translation(&mut self) {
+        self.translation = translation::TranslationState::default();
+    }
+
+    pub(super) fn selected_translation(&self) -> Option<(Option<NonZeroU64>, AudioTranslation)> {
+        let catalog = &self.streams.as_ref()?.catalog;
+        (catalog.translation != AudioTranslation::Off)
+            .then(|| (catalog.account_uid, catalog.translation.clone()))
+    }
+
+    fn online_source(&self, prefs: &MediaPrefs, api: &Application) -> Option<media_core::source::Media> {
+        let streams = self.streams.as_ref()?;
+        Some(api.vod_media(&streams.catalog, streams.selection, self.cdn_host(prefs), self.audio_only))
+    }
+
+    fn cdn_host<'a>(&'a self, prefs: &'a MediaPrefs) -> Option<&'a str> {
+        self.cdn.host(prefs.cdn_host.as_deref())
+    }
+
+    pub(super) fn reset_cdn(&mut self) {
+        self.cdn = CdnChoice::Preferred;
+        self.cdn_probe = CdnProbe::default();
+    }
+
+    pub(super) fn clear_streams(&mut self) {
+        self.streams = None;
+        self.cdn_probe = CdnProbe::default();
+        self.translation = translation::TranslationState::default();
+    }
+
+    pub(super) fn reset_picture(&mut self) {
+        self.super_resolution = None;
+    }
+
+    pub(super) fn reset_quality_monitor(&mut self) {
+        if let Some(automatic) = self.streams.as_mut().and_then(|streams| streams.automatic.as_mut()) {
+            *automatic = AutomaticQuality::default();
+        }
+    }
+}
+
+impl DetailView {
+    pub fn set_media_preferences(
+        &mut self,
+        prefs: MediaPrefs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.player_volume();
+        let previous_super_resolution = self.super_resolution(cx);
+        self.media_prefs = prefs;
+        let volume = self.player_volume();
+        if previous != volume {
+            self.volume.sync_slider(self.media_prefs.volume, window, cx);
+            self.apply_volume_change(VolumeChange::between(previous.level, volume.level), cx);
+        }
+        let super_resolution = self.super_resolution(cx);
+        if previous_super_resolution != super_resolution
+            && let Playback::Active { player, .. } = &self.playback
+        {
+            player.send(Command::SetSuperResolution(super_resolution));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn bangumi_episode(&self) -> Option<NonZeroU64> {
+        match self.mode.season()?.playback_episode()? {
+            PlaybackEpisode::Bangumi(id) => Some(id),
+            PlaybackEpisode::Course { .. } => None,
+        }
+    }
+
+    pub(super) fn super_resolution(&self, cx: &Context<Self>) -> SuperResolution {
+        if self.media_prefs.hardware == HardwareDecode::Off {
+            return SuperResolution::Off;
+        }
+        self.media.super_resolution.unwrap_or_else(|| {
+            let bangumi = self.bangumi_episode().is_some()
+                || self
+                    .cached_entry(cx)
+                    .is_some_and(|entry| entry.episode.episode_id.is_some());
+            if bangumi {
+                self.media_prefs.bangumi_super_resolution
+            } else {
+                SuperResolution::Off
+            }
+        })
+    }
+
+    pub(super) fn player_volume(&self) -> media_core::playback::Volume {
+        self.volume.effective(self.media_prefs.volume)
+    }
+
+    pub(super) fn on_volume_action(
+        &mut self,
+        action: VolumeAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let change = self.volume.apply(action, &mut self.media_prefs.volume, window, cx);
+        self.apply_volume_change(change, cx);
+    }
+
+    fn apply_volume_change(&mut self, change: VolumeChange, cx: &mut Context<Self>) {
+        if let Some(level) = change.level {
+            if let Playback::Active { player, media_track, .. } = &self.playback {
+                player.send(Command::SetVolume(level));
+                media_track.update_menu_controls(|controls| controls.muted = level == 0);
+            }
+            if change.mute_changed {
+                self.sync_subtitles(cx);
+            }
+            cx.notify();
+        }
+        if let Some(level) = change.committed {
+            cx.emit(MediaChange::Volume(level));
+        }
+    }
+
+    pub fn playing_vod(&self) -> bool {
+        matches!(&self.playback, Playback::Active { status, .. }
+            if status.duration > 0. && matches!(status.phase, Phase::Playing | Phase::Buffering))
+    }
+
+    pub fn pause_for_timer(&mut self, cx: &mut Context<Self>) {
+        self.play_on_load = false;
+        self.return_playback = None;
+        if matches!(self.playback, Playback::Idle | Playback::Resolving(_)) {
+            self.end_startup(media_core::playback::StartupStage::PlaybackCancelled);
+        }
+        self.paused_while_hidden = false;
+        self.media.reset_quality_monitor();
+        match &mut self.playback {
+            Playback::Active { player, initial, status, .. } => {
+                player.send(Command::SetPaused(true));
+                if status.phase == Phase::Loading {
+                    initial.paused = true;
+                }
+            }
+            Playback::Resolving(_) => {
+                self.playback_request.take();
+                self.playback = Playback::Idle;
+                self.fullscreen.pending = false;
+                self.clear_timeline(cx);
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn selection_start(&self) -> Option<media_core::playback::Start> {
+        let (status, initial, checkpoint, progress) = match &self.playback {
+            Playback::Active { status, initial, checkpoint, progress, .. } => {
+                (status, initial, checkpoint, progress)
+            }
+            Playback::Failed { retry, .. } => return *retry,
+            _ => return None,
+        };
+        Some(if status.phase == Phase::Loading {
+            *initial
+        } else {
+            let position = match progress {
+                super::Progress::Seeking { position, .. } | super::Progress::Dragging(position) => {
+                    Duration::try_from_secs_f64(*position).ok()
+                }
+                super::Progress::Following => {
+                    status.confirmed_position.or_else(|| checkpoint.position())
+                }
+            };
+            media_core::playback::Start {
+                position,
+                paused: self.paused_while_hidden || matches!(status.phase, Phase::Paused | Phase::Ended),
+            }
+        })
+    }
+
+    fn restart_selection(
+        &mut self,
+        quality_switch: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(start) = self.selection_start() else {
+            return;
+        };
+        let Load::Ready(video) = &self.detail else {
+            return;
+        };
+        let title = video.detail.title.clone();
+        let source = if let Some(entry) = self.cached_entry(cx) {
+            match self.api.offline().media(entry) {
+                Ok(media) => Source::Local(media),
+                Err(error) => {
+                    self.playback = Playback::Failed {
+                        error: RequestError::Retryable(format!("无法读取缓存媒体。{error}")),
+                        retry: Some(start),
+                    };
+                    cx.notify();
+                    return;
+                }
+            }
+        } else if let Some(media) = self
+            .media
+            .online_source(&cx.global::<CurrentSettings>().0.media, &self.api)
+        {
+            Source::Online(media)
+        } else {
+            return;
+        };
+        self.cancel_player_input(cx);
+        self.frame.update(cx, |frame, cx| frame.replace(None, window, cx));
+        self.start_player(source, title, start, quality_switch, window, cx);
+    }
+
+    fn set_streams(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(streams) = &mut self.media.streams else {
+            return;
+        };
+        if streams.selection == selection {
+            return;
+        }
+        let previous = &streams.catalog.video[streams.selection.video];
+        let next = &streams.catalog.video[selection.video];
+        let quality_switch = (!self.media.audio_only && next.quality != previous.quality)
+            .then(|| video_label(next.quality, &next.label).into());
+        streams.selection = selection;
+        self.media.cdn_probe = CdnProbe::default();
+        if self.control_menu.active() == Some(ControlPanel::Cdn) {
+            self.start_cdn_probe(cx);
+        }
+        self.restart_selection(quality_switch, window, cx);
+    }
+
+    fn active_streams(&self) -> Option<&SelectedStreams> {
+        matches!(self.playback, Playback::Active { .. })
+            .then_some(self.media.streams.as_ref())
+            .flatten()
+    }
+
+    pub fn keyboard_quality_choices(&self) -> Vec<(Option<u32>, String)> {
+        let Some(streams) = self.active_streams() else {
+            return Vec::new();
+        };
+        if self.media.audio_only {
+            return Vec::new();
+        }
+        std::iter::once((None, "自动".into()))
+            .chain(
+                streams
+                    .catalog
+                    .video_qualities()
+                    .into_iter()
+                    .filter(|option| option.availability == QualityAvailability::Playable)
+                    .map(|option| {
+                        (Some(option.quality), video_label(option.quality, option.label).to_owned())
+                    }),
+            )
+            .collect()
+    }
+
+    pub(crate) fn keyboard_quality_available(&self, window: &Window) -> bool {
+        self.active_streams().is_some()
+            && !self.media.audio_only
+            && !self.player_window.in_pip()
+            && !self.controls_locked(window)
+    }
+
+    pub(crate) fn open_keyboard_quality(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.keyboard_quality_available(window) {
+            return;
+        }
+        let Some(streams) = &self.media.streams else {
+            return;
+        };
+        let current = streams.fixed_quality();
+        let index = quality_select::video_choices(streams, self, cx)
+            .iter()
+            .position(|choice| choice.action == QualityAction::Video(current))
+            .unwrap_or(0);
+        self.reveal_keyboard_controls(window, cx);
+        self.open_keyboard_picker(ControlPanel::Quality, index, window, cx);
+    }
+
+    fn keyboard_quality_rows(
+        &self,
+        streams: &SelectedStreams,
+        picker: &super::chrome::KeyboardPicker,
+        cx: &Context<Self>,
+    ) -> Div {
+        let current = QualityAction::Video(streams.fixed_quality());
+        let choices = quality_select::video_choices(streams, self, cx);
+        picker.rows(
+            choices.into_iter().enumerate().map(|(index, choice)| {
+                picker
+                    .choice(
+                        index,
+                        choice.action == current,
+                        div().truncate().child(choice.label),
+                        self,
+                        cx,
+                    )
+                    .disabled(choice.unavailable)
+            }),
+            self.content_height,
+        )
+    }
+
+    pub(crate) fn keyboard_quality_count(&self, cx: &Context<Self>) -> usize {
+        self.active_streams()
+            .map_or(0, |streams| quality_select::video_choices(streams, self, cx).len())
+    }
+
+    pub(crate) fn confirm_quality_row(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let choice = self
+            .active_streams()
+            .and_then(|streams| quality_select::video_choices(streams, self, cx).into_iter().nth(index));
+        if let Some(choice) = choice.filter(|choice| !choice.unavailable) {
+            self.apply_quality_action(choice.action, window, cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn apply_quality_action(
+        &mut self,
+        action: QualityAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_streams().is_none() {
+            return;
+        }
+        match action {
+            QualityAction::Video(quality) => self.apply_quality_choice(quality, window, cx),
+            QualityAction::Audio(preference) => self.select_audio_quality(preference, window, cx),
+            QualityAction::Account(uid) => self.switch_playback_account(uid, window, cx),
+        }
+    }
+
+    pub fn select_keyboard_quality(
+        &mut self,
+        quality: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_control_panel();
+        self.apply_quality_action(QualityAction::Video(quality), window, cx);
+        cx.notify();
+    }
+
+    fn apply_quality_choice(
+        &mut self,
+        quality: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(quality) = quality {
+            self.select_quality(quality, window, cx);
+        } else {
+            self.select_automatic_quality(window, cx);
+        }
+    }
+
+    fn select_quality(&mut self, quality: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(streams) = &mut self.media.streams else {
+            return;
+        };
+        let current = &streams.catalog.video[streams.selection.video];
+        let video = if current.quality == quality {
+            streams.selection.video
+        } else if let Some(video) =
+            streams
+                .catalog
+                .video_for_quality(quality, current.codec, &streams.profile.codecs)
+        {
+            video
+        } else {
+            return;
+        };
+        streams.automatic = None;
+        let selection = Selection { video, ..streams.selection };
+        self.set_streams(selection, window, cx);
+        cx.notify();
+    }
+
+    fn select_automatic_quality(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(streams) = &mut self.media.streams else {
+            return;
+        };
+        if streams.automatic.is_some() {
+            return;
+        }
+        let Some(video) = streams.catalog.highest_video(&streams.profile.codecs) else {
+            return;
+        };
+        streams.automatic = Some(AutomaticQuality::default());
+        let selection = Selection { video, ..streams.selection };
+        self.set_streams(selection, window, cx);
+        self.watch_automatic_quality(window, cx);
+        cx.notify();
+    }
+
+    fn select_audio_quality(
+        &mut self,
+        preference: AudioQualityPreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(streams) = &mut self.media.streams else {
+            return;
+        };
+        let audio = streams.catalog.audio_selection(preference);
+        if let AudioQualityPreference::Fixed(code) = preference
+            && !audio.is_some_and(|index| streams.catalog.audio[index].quality == code)
+        {
+            return;
+        }
+        streams.audio_preference = preference;
+        let selection = Selection { audio, ..streams.selection };
+        self.set_streams(selection, window, cx);
+        cx.notify();
+    }
+
+    fn rebuffering_phase(&self) -> RebufferingPhase {
+        if self.media.audio_only
+            || self.paused_while_hidden
+            || self.return_playback.is_some()
+            || self.previewing_segment()
+            || self.interaction_waiting()
+        {
+            return RebufferingPhase::Inactive;
+        }
+        match &self.playback {
+            Playback::Active { status, progress: Progress::Following, .. }
+                if status.confirmed_position.is_some() =>
+            {
+                match status.phase {
+                    Phase::Playing => RebufferingPhase::Playing,
+                    Phase::Buffering => RebufferingPhase::Buffering,
+                    _ => RebufferingPhase::Inactive,
+                }
+            }
+            _ => RebufferingPhase::Inactive,
+        }
+    }
+
+    pub(super) fn watch_automatic_quality(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .media
+            .streams
+            .as_ref()
+            .is_none_or(|streams| streams.automatic.is_none())
+        {
+            return;
+        }
+        let phase = self.rebuffering_phase();
+        let Some(streams) = &mut self.media.streams else {
+            return;
+        };
+        let Some(automatic) = &mut streams.automatic else {
+            return;
+        };
+        let Some(deadline) = automatic.buffering.observe(phase, Instant::now()) else {
+            automatic.timer = None;
+            return;
+        };
+        if automatic.timer.is_some() {
+            return;
+        }
+        let Some(video) = streams.catalog.lower_video(streams.selection, &streams.profile.codecs) else {
+            return;
+        };
+        let selection = Selection { video, ..streams.selection };
+        automatic.timer = Some(cx.spawn_in(window, async move |view, cx| {
+            cx.background_executor()
+                .timer(deadline.saturating_duration_since(Instant::now()))
+                .await;
+            let _ = view.update_in(cx, |view, window, cx| {
+                if view.rebuffering_phase() == RebufferingPhase::Buffering {
+                    view.set_streams(selection, window, cx);
+                } else {
+                    view.watch_automatic_quality(window, cx);
+                }
+            });
+        }));
+    }
+
+    fn set_cdn(&mut self, choice: CdnChoice, window: &mut Window, cx: &mut Context<Self>) {
+        let prefs = &cx.global::<CurrentSettings>().0.media;
+        let reload = self.media.cdn_host(prefs) != choice.host(prefs.cdn_host.as_deref())
+            || matches!(&choice, CdnChoice::Host(host) if self.current_cdn().is_some_and(|current| current != host));
+        self.media.cdn = choice;
+        if reload {
+            self.restart_selection(None, window, cx);
+        }
+        self.close_control_panel();
+        self.show_controls(window, cx);
+        cx.notify();
+    }
+
+    pub fn cdn_sample(&self) -> Option<CdnSample> {
+        if self.media.audio_only {
+            return None;
+        }
+        let streams = self.media.streams.as_ref()?;
+        let track = streams.catalog.video.get(streams.selection.video)?;
+        let Load::Ready(video) = &self.detail else {
+            return None;
+        };
+        let cid = self.interaction.active_cid().unwrap_or(video.start.as_ref().ok()?.cid);
+        Some(CdnSample {
+            bvid: video.detail.bvid.clone(),
+            cid,
+            episode: self.mode.season().and_then(|season| season.playback_episode()),
+            title: video.detail.title.clone(),
+            quality: track.quality,
+            codec: track.codec,
+        })
+    }
+
+    pub(super) fn start_cdn_probe(&mut self, cx: &mut Context<Self>) {
+        if self.media.cdn_probe.lines().is_empty()
+            && let Some(streams) = &self.media.streams
+        {
+            self.media.cdn_probe = CdnProbe::start(
+                streams.catalog.cdn_probes(streams.selection),
+                |view: &mut DetailView| Some(&mut view.media.cdn_probe),
+                cx,
+            );
+        }
+    }
+
+    fn current_cdn(&self) -> Option<&str> {
+        let Playback::Active { status, .. } = &self.playback else {
+            return None;
+        };
+        ui::cdn::playing_cdn(status, false)
+    }
+
+    pub(super) fn stream_kind(&self) -> Option<&'static str> {
+        let streams = self.active_streams().is_some();
+        if self.media.audio_only {
+            return streams.then_some("音质");
+        }
+        (streams || !self.playback_kind().is_online()).then_some("画质")
+    }
+
+    pub(super) fn stream_menu(
+        &self,
+        width: f32,
+        max_label_width: f32,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let kind = self.stream_kind()?;
+        let streams = self.active_streams();
+        let (label, short_label) = streams.map_or((None, None), |streams| {
+            if self.media.audio_only {
+                let audio = streams.selection.audio.map(|index| &streams.catalog.audio[index]);
+                (
+                    audio.map(|track| track.label.as_str()),
+                    audio.map(quality_select::audio_short_label),
+                )
+            } else {
+                let track = &streams.catalog.video[streams.selection.video];
+                (Some(video_label(track.quality, &track.label)), None)
+            }
+        });
+        let automatic = streams.is_some_and(|streams| {
+            if self.media.audio_only {
+                streams.audio_preference == AudioQualityPreference::Automatic
+            } else {
+                streams.automatic.is_some()
+            }
+        });
+        let caption = label.map_or_else(
+            || kind.to_owned(),
+            |label| format!("{kind} · {label}{}", if automatic { "（自动）" } else { "" }),
+        );
+        let trigger = ui::player::vod::text_button(
+            "track-settings",
+            short_label.or(label).unwrap_or(kind).to_owned(),
+            cx,
+        )
+        .px_2()
+        .max_w(px(max_label_width))
+        .accessibility_label(caption.clone())
+        .when(self.control_menu.active().is_none(), |button| {
+            if let Some(key) = self.shortcut_label(ui_core::shortcuts::Shortcut::Quality, cx) {
+                button.tooltip(format!("{caption}  [{key}]"))
+            } else {
+                button.tooltip(caption)
+            }
+        });
+        let scale = cx.global::<CurrentSettings>().0.scale().max(1.);
+        Some(self.control_popover(
+            "player-quality",
+            ControlPanel::Quality,
+            trigger,
+            width.min(168. * scale),
+            self.stream_options(cx),
+            cx,
+        ))
+    }
+
+    pub(super) fn stream_options(&self, cx: &Context<Self>) -> Option<Div> {
+        let streams = self.active_streams();
+        match self.control_menu.active() {
+            Some(ControlPanel::Cdn) => streams.map(|streams| self.cdn_options(streams, cx)),
+            Some(ControlPanel::Quality) => Some(streams.map_or_else(
+                || self.super_resolution_options(cx),
+                |streams| match &self.keyboard_picker {
+                    Some(picker) => self.keyboard_quality_rows(streams, picker, cx),
+                    None => self.quality_options(streams, cx),
+                },
+            )),
+            _ => None,
+        }
+    }
+
+    pub(super) fn audio_mode_button(&self, cx: &Context<Self>) -> Option<Button> {
+        if self.playback_kind() == super::PlaybackKind::OfflineAudio
+            || !matches!(&self.detail, Load::Ready(video) if !video.detail.interactive)
+        {
+            return None;
+        }
+        let label = if self.media.audio_only {
+            "返回视频"
+        } else {
+            "仅听音频"
+        };
+        Some(
+            ui::button("audio-mode", label, false).on_click(cx.listener(|view, _, window, cx| {
+                view.media.audio_only = !view.media.audio_only;
+                view.fullscreen.pending = false;
+                if view.is_player_fullscreen(window) && view.media.audio_only {
+                    view.toggle_fullscreen(window, cx);
+                }
+                view.restart_selection(None, window, cx);
+                view.close_control_panel();
+                cx.notify();
+            })),
+        )
+    }
+
+    fn quality_options(&self, streams: &SelectedStreams, cx: &Context<Self>) -> Div {
+        let selection = streams.selection;
+        let current = &streams.catalog.video[selection.video];
+        let cdn_hosts = streams.catalog.cdn_hosts(selection);
+        let palette = self.palette.player();
+        let ink = rgb(palette.ink);
+        let muted = rgb(palette.muted);
+        let heading = |label| div().text_size(rems(0.85)).text_color(muted).child(label);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .font_features(ui::tabular_numbers())
+            .when(!self.media.audio_only, |panel| {
+                panel
+                    .child(heading("画质"))
+                    .child(quality_select::QualitySelect::video(streams, self, palette, cx))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .pt_1()
+                    .when(!self.media.audio_only, |row| {
+                        row.border_t_1().border_color(rgb(palette.border))
+                    })
+                    .child(heading("音质"))
+                    .map(|row| {
+                        if let Some(index) = selection.audio
+                            && (self.media.audio_only || current.separate_audio)
+                        {
+                            row.child(quality_select::QualitySelect::audio(
+                                streams,
+                                &streams.catalog.audio[index],
+                                palette,
+                                cx,
+                            ))
+                        } else {
+                            row.child(
+                                stream_track(div(), palette).child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .h_6()
+                                        .px_2()
+                                        .text_sm()
+                                        .text_color(ink)
+                                        .child("随视频流"),
+                                ),
+                            )
+                        }
+                    }),
+            )
+            .when(!self.media.audio_only, |panel| {
+                panel.child(
+                    div()
+                        .pt_1()
+                        .border_t_1()
+                        .border_color(rgb(palette.border))
+                        .child(self.super_resolution_options(cx)),
+                )
+            })
+            .when(!self.media.audio_only && !cdn_hosts.is_empty(), |panel| {
+                let host = self.available_cdn_host(&cdn_hosts, cx);
+                let lines = CdnLines::new(cdn_hosts.iter().map(String::as_str), &self.media.cdn_probe);
+                let name = host.map_or_else(|| "默认".into(), |host| lines.name(host));
+                panel.child(
+                    div().pt_1().border_t_1().border_color(rgb(palette.border)).child(
+                        Button::new("quality-cdn")
+                            .ghost()
+                            .small()
+                            .w_full()
+                            .px_1()
+                            .justify_start()
+                            .label("线路 (CDN)")
+                            .accessibility_label(format!("线路 (CDN) · {name}"))
+                            .when_some(host, |row, host| row.tooltip(host.to_owned()))
+                            .child(div().flex_1())
+                            .child(div().min_w_0().truncate().text_xs().text_color(ink).child(name))
+                            .child(Icon::new(IconName::ChevronRight).size(px(14.)).text_color(muted))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.open_control_panel(ControlPanel::Cdn, window, cx)
+                            })),
+                    ),
+                )
+            })
+    }
+
+    fn quality_segments(&self, id: &'static str) -> Tabs {
+        stream_track(Tabs::new(id).flex().gap(px(2.)), self.palette.player())
+    }
+
+    fn quality_segment(
+        &self,
+        id: impl Into<ElementId>,
+        label: &str,
+        selected: bool,
+        cx: &Context<Self>,
+    ) -> Tab {
+        let palette = self.palette.player();
+        let ring = cx.theme().ring;
+        Tab::new(id)
+            .selected(selected)
+            .flex_1()
+            .min_w_0()
+            .h_6()
+            .rounded_sm()
+            .border_1()
+            .border_color(transparent_black())
+            .text_sm()
+            .text_color(rgb(palette.ink))
+            .styles(|styles| {
+                styles.selected(|tab| {
+                    tab.bg(rgb(palette.popover))
+                        .border_color(rgb(palette.border).opacity(0.75))
+                })
+            })
+            .hover(move |tab| {
+                if selected {
+                    tab
+                } else {
+                    tab.bg(rgb(palette.ink).opacity(0.08))
+                }
+            })
+            .focus_visible(move |tab| tab.border_color(ring))
+            .child(div().min_w_0().truncate().child(label.to_owned()))
+    }
+
+    fn available_cdn_host<'a>(&'a self, hosts: &[String], cx: &'a Context<Self>) -> Option<&'a str> {
+        self.media
+            .cdn_host(&cx.global::<CurrentSettings>().0.media)
+            .filter(|host| hosts.iter().any(|choice| choice == host))
+    }
+
+    fn cdn_options(&self, streams: &SelectedStreams, cx: &Context<Self>) -> Div {
+        let hosts = streams.catalog.cdn_hosts(streams.selection);
+        let selected = self.available_cdn_host(&hosts, cx);
+        let current = self.current_cdn();
+        let preferred = CdnKind::Video.preferred(&cx.global::<CurrentSettings>().0.media);
+        let lines = CdnLines::new(hosts.iter().map(String::as_str), &self.media.cdn_probe).compact();
+        let muted = rgb(self.palette.player().muted);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .pb_1()
+                    .border_b_1()
+                    .border_color(rgb(self.palette.player().border))
+                    .child(
+                        Button::new("cdn-back")
+                            .ghost()
+                            .small()
+                            .w_full()
+                            .px_1()
+                            .accessibility_label("返回画质与音质")
+                            .child(Icon::new(IconName::ChevronLeft).size(px(14.)).text_color(muted))
+                            .child(div().flex_1().child("切换线路"))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.open_control_panel(ControlPanel::Quality, window, cx)
+                            })),
+                    ),
+            )
+            .child(
+                ui::player::menu_choice(
+                    "cdn-auto",
+                    selected.is_none(),
+                    self.palette.player(),
+                    div().child("自动选择线路"),
+                )
+                .accessibility_label("自动选择线路")
+                .on_click(
+                    cx.listener(|view, _, window, cx| view.set_cdn(CdnChoice::Automatic, window, cx)),
+                ),
+            )
+            .children(
+                lines
+                    .choices(selected, preferred, self.palette.player())
+                    .map(|(host, button)| {
+                        let choice = CdnChoice::Host(host.to_owned());
+                        button.on_click(cx.listener(move |view, _, window, cx| {
+                            view.set_cdn(choice.clone(), window, cx)
+                        }))
+                    }),
+            )
+            .child(lines.current_line(current, preferred, CdnKind::Video, self.palette.player(), cx))
+    }
+
+    fn super_resolution_options(&self, cx: &Context<Self>) -> Div {
+        let preference = self.super_resolution(cx);
+        let status = match &self.playback {
+            Playback::Active { status, .. } if status.phase != Phase::Loading => Some(status),
+            _ => None,
+        };
+        let available = self.media_prefs.hardware != HardwareDecode::Off
+            && status.is_none_or(|status| status.supports_super_resolution);
+        let muted = rgb(self.palette.player().muted);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_size(rems(0.85)).text_color(muted).child("超分辨率"))
+            .child(
+                self.quality_segments("super-resolution")
+                    .children(SuperResolution::ALL.map(|mode| {
+                        let disabled = !available && mode != SuperResolution::Off;
+                        self.quality_segment(mode.label(), mode.label(), preference == mode, cx)
+                            .accessibility_label(format!("超分辨率 {}", mode.label()))
+                            .disabled(disabled)
+                            .when(disabled, |tab| tab.opacity(0.45))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.media.super_resolution = Some(mode);
+                                if let Playback::Active { player, .. } = &view.playback {
+                                    player.send(Command::SetSuperResolution(mode));
+                                }
+                                cx.notify();
+                            }))
+                    })),
+            )
+    }
+}

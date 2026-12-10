@@ -31,12 +31,15 @@ use gpui_kit::{
 use http::HeaderValue;
 use url::Url;
 
-use ui_core::snapshot::{Load, LoadMode};
-use ui_core::accounts::AccountChanges;
+use ui_core::{
+    accounts::AccountChanges,
+    feed::local_blocks,
+    snapshot::{Load, LoadMode},
+};
 use crate::{
     account_view::{login_and_resume},
     comments::CommentsView,
-    content::{ReadingPage, local_blocks},
+    content::ReadingPage,
     preferences::{CommentPrefs, DynamicsPrefs, InteractionPrefs, Settings, contains_keyword},
     ui::{Palette},
 };

@@ -84,7 +84,7 @@ impl DataSettings {
     }
 
     pub(crate) fn busy(cx: &App) -> bool {
-        cx.has_global::<DataWork>()
+        DataWork::busy(cx)
     }
 
     pub(super) fn notice(&self) -> Option<&str> {

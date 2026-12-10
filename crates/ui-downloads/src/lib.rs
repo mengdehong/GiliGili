@@ -1,3 +1,4 @@
+pub mod cache;
 mod download_panel;
 mod downloads;
 

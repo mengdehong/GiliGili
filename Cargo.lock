@@ -300,7 +300,6 @@ dependencies = [
  "image",
  "media-core",
  "platform",
- "qrcode",
  "regex",
  "serde_json",
  "smallvec",
@@ -308,8 +307,10 @@ dependencies = [
  "ui-account",
  "ui-comments",
  "ui-core",
+ "ui-detail",
  "ui-downloads",
  "ui-kit",
+ "ui-live",
  "unicode-segmentation",
  "unicode-width",
  "url",
@@ -8966,12 +8967,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "ui-detail"
+version = "0.1.10"
+dependencies = [
+ "app-core",
+ "chrono",
+ "dirs 5.0.1",
+ "gpui",
+ "gpui-kit",
+ "http",
+ "image",
+ "media-core",
+ "qrcode",
+ "regex",
+ "smallvec",
+ "tempfile",
+ "ui-account",
+ "ui-comments",
+ "ui-core",
+ "ui-downloads",
+ "ui-kit",
+ "url",
+]
+
+[[package]]
 name = "ui-downloads"
 version = "0.1.10"
 dependencies = [
  "app-core",
  "async-channel",
  "gpui-kit",
+ "media-core",
  "ui-core",
  "ui-kit",
 ]
@@ -8994,6 +9020,23 @@ dependencies = [
  "smallvec",
  "tempfile",
  "ui-core",
+ "url",
+]
+
+[[package]]
+name = "ui-live"
+version = "0.1.10"
+dependencies = [
+ "app-core",
+ "async-channel",
+ "dirs 5.0.1",
+ "gpui-kit",
+ "http",
+ "media-core",
+ "platform",
+ "ui-account",
+ "ui-core",
+ "ui-kit",
  "url",
 ]
 

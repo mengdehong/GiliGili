@@ -1,5 +1,4 @@
 use media_core::playlist::{Order, Playlist};
-mod account;
 mod actions;
 mod preview;
 mod render;
@@ -15,29 +14,30 @@ use std::{
 };
 
 use app_core::{
-    Application, Episode, RequestError, VideoCard,
+    Application, Episode, RequestError,
     accounts::{Account, Purpose},
     feed::{Card, CardTarget, Page as CardPage, PageRequest, RankCategory, Source, WeeklyIssue},
-    links::{Bvid, VideoId, VideoLink},
+    links::{VideoId, VideoLink},
     snapshots::{self, Snapshot, WEEKLY_ISSUES},
 };
 use gpui_kit::{Context, FocusHandle, ScrollHandle, Task, Window, point};
 
-use ui_core::snapshot::{LoadMode, Read, SnapshotRead};
-use ui_core::accounts::AccountChanges;
+use ui_core::{
+    accounts::AccountChanges,
+    feed::{Reader, local_blocks},
+    snapshot::{LoadMode, Read, SnapshotRead},
+};
 use crate::{
-    LocalHistory, MainView, PageContent, PageState,
+    MainView, PageContent, PageState,
     navigation::{HomeTab, Page, Route},
     preferences::{
         Settings,
-        feed::{FeedPrefs, Filters, Scope},
+        feed::{FeedPrefs, Scope},
     },
     ui::{feedback::Feedback, reveal::CoverReveal},
 };
 
 use super::grid::{BrowseColumns, CardGrid};
-use account::Reader;
-pub(crate) use account::platform_blocks;
 use actions::CardActions;
 
 const RECOMMENDATION_REFRESH_INTERVAL: Duration = Duration::from_millis(500);
@@ -1117,37 +1117,6 @@ fn video_episode(card: &Card, id: &VideoId) -> Episode {
     }
 }
 
-pub(crate) fn local_blocks(cx: &gpui_kit::App) -> Result<BTreeMap<NonZeroU64, String>, RequestError> {
-    let blocked = cx
-        .global::<LocalHistory>()
-        .store()
-        .and_then(|store| store.blocked_authors().map_err(|error| error.to_string()))
-        .map_err(RequestError::Retryable)?;
-    Ok(blocked.into_iter().map(|entry| (entry.uid, entry.label())).collect())
-}
-
-pub(crate) fn related_videos(
-    api: &Application,
-    bvid: &Bvid,
-    filters: &Filters,
-    local: &BTreeMap<NonZeroU64, String>,
-) -> Result<Vec<VideoCard>, RequestError> {
-    let blocked = platform_blocks(api)?;
-    Ok(api
-        .feeds()
-        .related_cards(bvid)?
-        .into_iter()
-        .filter_map(|card| {
-            let blocked = card
-                .owner_id
-                .is_some_and(|uid| blocked.contains(&uid) || local.contains_key(&uid));
-            (!blocked && filters.allows(&card, Scope::Related))
-                .then(|| card.preview())
-                .flatten()
-        })
-        .collect())
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1202,6 +1171,7 @@ mod tests {
 
     #[test]
     fn only_browse_heads_hydrate_and_unchanged_revalidation_keeps_revealed_covers() {
+        use app_core::links::Bvid;
         use ui_core::snapshot::fixtures::Snapshots;
 
         assert!(Feed::Recommended(Source::Web).snapshot().is_none());

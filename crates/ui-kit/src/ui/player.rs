@@ -1,3 +1,4 @@
+pub mod danmaku;
 pub mod frame;
 mod fullscreen;
 pub mod input;

@@ -12,5 +12,6 @@ workspace = true
 app-core.workspace = true
 async-channel.workspace = true
 gpui-kit.workspace = true
+media-core.workspace = true
 ui-core.workspace = true
 ui-kit.workspace = true

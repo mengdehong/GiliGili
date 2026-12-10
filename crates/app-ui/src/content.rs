@@ -6,7 +6,7 @@ mod grid;
 mod resize;
 mod video_card;
 
-pub(crate) use feed::{HomeFeed, HomeFeeds, local_blocks, related_videos};
+pub(crate) use feed::{HomeFeed, HomeFeeds};
 pub(crate) use grid::{BrowseCardLayout, CardGrid, GridSelection};
 pub(crate) use resize::{BrowseResize, ReadingPage};
 

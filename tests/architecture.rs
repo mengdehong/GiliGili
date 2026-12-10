@@ -26,24 +26,49 @@ fn workspace_dependencies_respect_architecture_boundaries() {
                 "platform",
                 "storage",
             ],
-            "app-ui" => &["app-core", "media-core", "memory-allocator", "platform"],
+            "app-ui" => &[
+                "app-core",
+                "media-core",
+                "platform",
+                "ui-account",
+                "ui-comments",
+                "ui-core",
+                "ui-detail",
+                "ui-downloads",
+                "ui-kit",
+                "ui-live",
+            ],
+            "ui-core" => &["app-core", "media-core", "platform"],
+            "ui-kit" => &["app-core", "media-core", "memory-allocator", "platform", "ui-core"],
+            "ui-account" | "ui-comments" => &["app-core", "ui-core", "ui-kit"],
+            "ui-downloads" => &["app-core", "media-core", "ui-core", "ui-kit"],
+            "ui-detail" => &[
+                "app-core",
+                "media-core",
+                "ui-account",
+                "ui-comments",
+                "ui-core",
+                "ui-downloads",
+                "ui-kit",
+            ],
+            "ui-live" => &["app-core", "media-core", "platform", "ui-account", "ui-core", "ui-kit"],
             "adapter" | "platform" | "storage" => &["app-core", "media-core"],
             "app-core" => &["media-core"],
             "media-mpv" => &["media-core", "memory-allocator", "video-frame"],
             "media-core" => &["video-frame"],
-            "memory-allocator" | "video-frame" => &[],
+            "memory-allocator" | "video-frame" | "xtask" => &[],
             _ => panic!("Declare the workspace dependency boundary for {name}"),
         };
 
         for dependency in package["dependencies"].as_array().unwrap() {
-            if dependency["kind"] == "dev" {
-                continue;
-            }
             let dep = dependency["name"].as_str().unwrap();
             if names.contains(dep) {
                 assert!(allowed.contains(&dep), "{name} must not depend on {dep}");
             }
-            if matches!(name, "app-core" | "media-core" | "app-ui") {
+            if dependency["kind"] == "dev" {
+                continue;
+            }
+            if matches!(name, "app-core" | "media-core" | "app-ui") || name.starts_with("ui-") {
                 assert!(
                     !matches!(
                         dep,

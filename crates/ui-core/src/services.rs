@@ -79,6 +79,12 @@ pub struct DataWork;
 
 impl Global for DataWork {}
 
+impl DataWork {
+    pub fn busy(cx: &App) -> bool {
+        cx.has_global::<Self>()
+    }
+}
+
 impl LocalHistory {
     pub fn open(application: &Application, local: &dyn LocalData<Settings>) -> Self {
         let result = application.history();

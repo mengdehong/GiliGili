@@ -21,7 +21,7 @@ use crate::{
     ui::{ConfirmAction, confirm},
 };
 
-use super::{AccountRevision, Feed, account::Reader};
+use super::{AccountRevision, Feed, Reader};
 
 #[derive(Clone)]
 pub(super) enum Feedback {

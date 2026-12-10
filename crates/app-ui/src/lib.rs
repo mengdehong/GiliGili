@@ -4,14 +4,11 @@ mod background_playback;
 mod browse_nav;
 mod content;
 mod desktop;
-mod detail;
 mod dynamics_view;
 mod favorites_view;
 mod keyboard_view;
 mod library_view;
 mod live_browse;
-mod live_view;
-mod media_session;
 mod messages_view;
 mod mine;
 mod navigation;
@@ -94,7 +91,7 @@ use ui_core::{
         OpenCommandPalette, OpenContentLink, OpenSettings, OpenSpace, RefreshPage, Search, SearchText,
         ShareMessage, ShortcutHelp, ShowOffline, ToggleSidebar,
     },
-    browser, content_links, diagnostics, incognito, preferences, shortcuts, sponsor,
+    browser, content_links, diagnostics, incognito, media_session, preferences, shortcuts, sponsor,
     content_links::{LinkPlayback, PlaybackLink, SeasonOpen},
     navigation::SettingsSection,
     playback::{Departure, PlaybackTitlePlacement, SuspendedPlayback},
@@ -105,9 +102,11 @@ use ui_core::{
 pub use ui_core::playback::ListPlayback;
 use ui_account as account_view;
 use ui_comments::{self as comments, CommentsView};
+use ui_detail as detail;
 use ui_downloads as downloads;
 use ui_kit::{gallery, ui};
 use ui_kit::ui::player::shutdown;
+use ui_live as live_view;
 
 use app_core::backup::{CustomFont, FontChange, FontFile, LocalData};
 use media_core::playback::Backend;

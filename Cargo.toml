@@ -82,8 +82,10 @@ tray-icon = { version = "0.27.0", default-features = false }
 ui-account = { path = "crates/ui-account" }
 ui-comments = { path = "crates/ui-comments" }
 ui-core = { path = "crates/ui-core" }
+ui-detail = { path = "crates/ui-detail" }
 ui-downloads = { path = "crates/ui-downloads" }
 ui-kit = { path = "crates/ui-kit" }
+ui-live = { path = "crates/ui-live" }
 url = "2"
 video-frame = { path = "crates/video-frame" }
 uuid = { version = "1", features = ["v4"] }
@@ -166,10 +168,16 @@ opt-level = "s"
 [profile.release.package.ui-core]
 opt-level = "s"
 
+[profile.release.package.ui-detail]
+opt-level = "s"
+
 [profile.release.package.ui-downloads]
 opt-level = "s"
 
 [profile.release.package.ui-kit]
+opt-level = "s"
+
+[profile.release.package.ui-live]
 opt-level = "s"
 
 [profile.dist]
@@ -193,8 +201,14 @@ opt-level = "z"
 [profile.dist.package.ui-core]
 opt-level = "z"
 
+[profile.dist.package.ui-detail]
+opt-level = "z"
+
 [profile.dist.package.ui-downloads]
 opt-level = "z"
 
 [profile.dist.package.ui-kit]
+opt-level = "z"
+
+[profile.dist.package.ui-live]
 opt-level = "z"
