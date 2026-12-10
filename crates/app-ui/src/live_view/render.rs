@@ -33,9 +33,9 @@ use crate::{
             },
             menu::{self, HoverScope, HoverTarget, MenuActivation, MenuEvent},
             pip::{PipAction, PipContent, PipKeyResult, PipPlayback, PipSource, PlayerWindow},
+            shell::{ColumnWidths, ExpandedSidebar, ExpandedSurface, InlineSidebar, PlaybackShell},
             volume::{MENU_WIDTH, VolumeAction, VolumeMenu},
         },
-        split::{HandleEdge, horizontal_split_handle},
         theme::player as color,
     },
 };
@@ -124,10 +124,10 @@ impl Render for LiveView {
                 [self.width, self.height]
             };
             let chat = self.expanded_chat_layout(available[0], theater, window, cx);
-            let reserved = chat
-                .filter(|layout| layout.pushes_stage())
-                .map_or(0., |layout| layout.visible_width);
-            let stage = [(available[0] - reserved).max(1.), available[1]];
+            let stage = [
+                ExpandedSidebar::stage_width(available[0], chat),
+                available[1],
+            ];
             let player = ui::theme::PlayerTheme::scope(
                 div()
                     .relative()
@@ -148,20 +148,23 @@ impl Render for LiveView {
                     })),
                 cx,
             );
-            return root
-                .relative()
-                .overflow_hidden()
-                .bg(rgb(color::CANVAS))
-                .child(player)
-                .children(chat.map(|layout| {
+            return PlaybackShell::expanded(
+                root,
+                ExpandedSurface::Canvas,
+                player,
+                chat.map(|layout| {
                     self.expanded_chat_drawer(layout, available[0], fullscreen, window, cx)
-                }))
-                .into_any_element();
+                }),
+            )
+            .into_any_element();
         }
         let scale = cx.global::<crate::CurrentSettings>().0.scale();
-        let inset = crate::navigation::chrome::INSET * scale;
-        let layout = player::MediaLayout::Live;
-        let (player_width, sidebar) = layout.columns(self.width, scale, self.chat_width);
+        let shell = PlaybackShell::new(scale);
+        let inset = shell.inset();
+        let ColumnWidths {
+            main: player_width,
+            sidebar,
+        } = shell.column_widths(self.width, Some(InlineSidebar::Live), self.chat_width);
         let viewport_height = (self.height - 2. * inset).max(1.);
         let stacked_height = viewport_height - STACKED_CHROME_SPACE;
         let stage_height = if self.audio_only && !self.has_notice() {
@@ -200,46 +203,36 @@ impl Render for LiveView {
         let related = self.related_room_row(player_width, scale, cx);
         let root = root.px(px(inset)).py(px(inset));
         if let Some(width) = sidebar {
-            return root
+            let left = div()
+                .w(px(player_width))
+                .flex_none()
                 .flex()
-                .gap(px(inset))
-                .child(
-                    div()
-                        .w(px(player_width))
-                        .flex_none()
-                        .flex()
-                        .flex_col()
-                        .min_h_0()
-                        .child(ui::scroll_area_without_scrollbar(
-                            &self.scroll,
-                            div().id("live-player-scroll").child(main.children(related)),
-                        )),
-                )
-                .child(
-                    player::sidebar(width)
-                        .min_h_0()
-                        .child(chat)
-                        .child(horizontal_split_handle(
-                            "live-chat-split",
-                            px(width),
-                            HandleEdge::Leading,
-                            palette,
-                            window,
-                            cx,
-                            move |view: &mut Self, width, _, cx| {
-                                if layout.resize_sidebar(
-                                    view.width,
-                                    scale,
-                                    *width,
-                                    &mut view.chat_width,
-                                ) {
-                                    view.chat.follow_tail();
-                                    cx.notify();
-                                }
-                            },
-                        )),
-                )
-                .into_any_element();
+                .flex_col()
+                .min_h_0()
+                .child(ui::scroll_area_without_scrollbar(
+                    &self.scroll,
+                    div().id("live-player-scroll").child(main.children(related)),
+                ));
+            let right = PlaybackShell::split_sidebar(
+                div().child(chat),
+                "live-chat-split",
+                width,
+                palette,
+                window,
+                cx,
+                move |view, width, _, cx| {
+                    let width = shell.resized_sidebar(
+                        view.width,
+                        InlineSidebar::Live,
+                        width.map(f32::from),
+                    );
+                    if std::mem::replace(&mut view.chat_width, width) != width {
+                        view.chat.follow_tail();
+                        cx.notify();
+                    }
+                },
+            );
+            return shell.columns(root, left, Some(right)).into_any_element();
         }
 
         let chat_height = (stacked_height - stage_height).max(STACKED_CHAT_MIN_HEIGHT);
@@ -247,10 +240,7 @@ impl Render for LiveView {
             ui::scroll_area_without_scrollbar(
                 &self.scroll,
                 div().id("live-room-scroll").child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
+                    PlaybackShell::stacked_sections()
                         .child(main)
                         .child(
                             div()
@@ -269,10 +259,8 @@ impl Render for LiveView {
 }
 
 impl LiveView {
-    fn theater_title_fallback(&self, chat: Option<player::overlay::ExpandedSidebar>) -> Div {
-        let inset = chat
-            .filter(|layout| !layout.pushes_stage())
-            .map_or(0., |layout| layout.visible_width);
+    fn theater_title_fallback(&self, chat: Option<ExpandedSidebar>) -> Div {
+        let inset = chat.map_or(0., ExpandedSidebar::overlay_width);
         div()
             .absolute()
             .top_2()

@@ -18,9 +18,8 @@ use app_core::{
 };
 use gpui_kit::{
     App, Context, Div, Entity, FocusHandle, FontWeight, Subscription, Task, Window,
-    assets::IconName,
     component::{
-        Disableable, Icon, Sizable,
+        Disableable, Sizable,
         button::{Button, ButtonVariants},
     },
     div,
@@ -32,7 +31,11 @@ use crate::{
     OpenContentLink, OpenSpace,
     download_panel::{DownloadPanel, Origin},
     downloads::{self, RefreshRequest, Refreshed},
-    ui::{self, Load, scroll_latch::ScrollFrame},
+    ui::{
+        self, Load,
+        player::shell::{details_chevron, details_drawer, footer_section},
+        scroll_latch::ScrollFrame,
+    },
 };
 
 use super::{
@@ -397,10 +400,7 @@ impl DetailView {
             actions,
         );
         Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
+            footer_section()
                 .child(bar)
                 .children(metadata.map(|text| self.information_caption(text)))
                 .children(match info.panel {
@@ -648,9 +648,7 @@ impl DetailView {
             )
             .child(self.local_disclosure(LocalPanel::Details, info, cx));
         Some(
-            div()
-                .flex()
-                .flex_col()
+            footer_section()
                 .gap_2()
                 .child(information_bar(
                     flow()
@@ -712,14 +710,7 @@ impl DetailView {
         ui::chip(id, label, open, self.palette)
             .aria_expanded(open)
             .track_focus(info.trigger(panel))
-            .child(
-                Icon::new(if open {
-                    IconName::ChevronUp
-                } else {
-                    IconName::ChevronDown
-                })
-                .size(px(14.)),
-            )
+            .child(details_chevron(open))
             .on_click(cx.listener(move |view, _, window, cx| {
                 if let Some(info) = view.mode.local_info_mut() {
                     info.panel = (info.panel != Some(panel)).then_some(panel);
@@ -730,21 +721,12 @@ impl DetailView {
     }
 
     fn local_panel(&self, title: impl Into<gpui_kit::SharedString>) -> Div {
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(self.palette.border))
-            .bg(rgb(self.palette.surface))
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title.into()),
-            )
+        details_drawer(self.palette).child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title.into()),
+        )
     }
 
     fn local_field(&self, label: &'static str, value: String) -> Div {

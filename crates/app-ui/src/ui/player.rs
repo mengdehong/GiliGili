@@ -3,6 +3,7 @@ pub(crate) mod input;
 pub(crate) mod menu;
 pub(crate) mod overlay;
 pub(crate) mod pip;
+pub(crate) mod shell;
 pub(crate) mod statistics;
 pub(crate) mod volume;
 
@@ -26,8 +27,6 @@ use gpui_kit::{
     px, rgb, rgba, white,
 };
 use media_core::playback::Phase;
-
-use crate::navigation::chrome::INSET;
 
 use super::{Palette, theme::player as color};
 
@@ -85,55 +84,6 @@ pub(crate) mod vod {
 
 pub(crate) fn control_delay(long: bool) -> Duration {
     Duration::from_secs(if long { 30 } else { 2 })
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum MediaLayout {
-    Video,
-    Live,
-}
-
-impl MediaLayout {
-    const SIDEBAR_MIN: f32 = 240.;
-    const SIDEBAR_MAX: f32 = 480.;
-
-    pub(crate) fn columns(
-        self,
-        available: f32,
-        scale: f32,
-        requested: Option<f32>,
-    ) -> (f32, Option<f32>) {
-        let width = (available - 2. * INSET * scale).max(1.);
-        let maximum = self.sidebar_limit(available, scale);
-        if maximum < Self::SIDEBAR_MIN {
-            return (width, None);
-        }
-        let sidebar = requested
-            .unwrap_or_else(|| (width / scale * 0.28).clamp(Self::SIDEBAR_MIN, 320.))
-            .clamp(Self::SIDEBAR_MIN, maximum)
-            * scale;
-        (width - INSET * scale - sidebar, Some(sidebar))
-    }
-
-    pub(crate) fn resize_sidebar(
-        self,
-        available: f32,
-        scale: f32,
-        width: Option<Pixels>,
-        requested: &mut Option<f32>,
-    ) -> bool {
-        let maximum = self.sidebar_limit(available, scale).max(Self::SIDEBAR_MIN);
-        let width = width.map(|width| (f32::from(width) / scale).clamp(Self::SIDEBAR_MIN, maximum));
-        std::mem::replace(requested, width) != width
-    }
-
-    fn sidebar_limit(self, available: f32, scale: f32) -> f32 {
-        let player_minimum = match self {
-            Self::Video => 600.,
-            Self::Live => 440.,
-        };
-        (available / scale - 3. * INSET - player_minimum).min(Self::SIDEBAR_MAX)
-    }
 }
 
 pub(crate) fn title(text: impl Into<SharedString>) -> Div {
@@ -211,10 +161,6 @@ pub(crate) fn audio_card(
                         .child(title)
                 })),
         )
-}
-
-pub(crate) fn sidebar(width: f32) -> Div {
-    div().relative().w(px(width)).min_w_0().flex_none().pl_3()
 }
 
 pub(crate) fn sidebar_tabs(palette: Palette) -> Div {
