@@ -47,25 +47,31 @@ const PROFILE_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 pub struct SavedAccounts {
     pub accounts: Vec<Account>,
-    pub assignments: Vec<(Purpose, Identity)>,
+    assignments: [Identity; Purpose::ALL.len()],
 }
 
 impl SavedAccounts {
     pub fn read(store: &dyn Accounts) -> Result<Self, String> {
+        let [main, history, recommendations, playback] = Purpose::ALL;
         Ok(Self {
             accounts: store.accounts()?,
-            assignments: Purpose::ALL
-                .into_iter()
-                .map(|purpose| store.selected(purpose).map(|identity| (purpose, identity)))
-                .collect::<Result<_, _>>()?,
+            assignments: [
+                store.selected(main)?,
+                store.selected(history)?,
+                store.selected(recommendations)?,
+                store.selected(playback)?,
+            ],
         })
     }
 
     pub fn selected(&self, purpose: Purpose) -> Identity {
-        self.assignments
-            .iter()
-            .find_map(|&(item, identity)| (item == purpose).then_some(identity))
-            .expect("every purpose has a saved assignment")
+        self.assignments[purpose.index()]
+    }
+
+    pub fn assignments(&self) -> impl Iterator<Item = (Purpose, Identity)> + '_ {
+        Purpose::ALL
+            .into_iter()
+            .map(|purpose| (purpose, self.selected(purpose)))
     }
 
     pub fn label(&self, identity: Identity) -> String {
@@ -946,7 +952,7 @@ impl Render for AccountView {
                     }
                 }))
                 .collect::<Vec<_>>();
-                let purposes = snapshot.assignments.iter().copied().map(|(purpose, current)| {
+                let purposes = snapshot.assignments().map(|(purpose, current)| {
                     SettingRow::new(
                         purpose.label(),
                         self.purpose_picker(

@@ -31,11 +31,7 @@ impl AccountChanges {
 
     pub fn revision(cx: &App, purpose: Purpose) -> u64 {
         let changes = cx.try_global::<Self>().copied().unwrap_or_default();
-        Purpose::ALL
-            .into_iter()
-            .zip(changes.purposes)
-            .find_map(|(item, revision)| (item == purpose).then_some(revision))
-            .expect("all account purposes have a revision")
+        changes.purposes[purpose.index()]
     }
 
     pub fn notify(cx: &mut App, purpose: Option<Purpose>) {
@@ -56,8 +52,9 @@ impl AccountChanges {
     fn publish(cx: &mut App, refresh_profiles: bool, changed: impl Fn(Purpose) -> bool) {
         let mut changes = cx.try_global::<Self>().copied().unwrap_or_default();
         let mut any_changed = false;
-        for (revision, item) in changes.purposes.iter_mut().zip(Purpose::ALL) {
-            if changed(item) {
+        for purpose in Purpose::ALL {
+            if changed(purpose) {
+                let revision = &mut changes.purposes[purpose.index()];
                 *revision = revision.wrapping_add(1);
                 any_changed = true;
             }

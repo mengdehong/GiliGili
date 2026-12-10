@@ -77,6 +77,15 @@ pub enum Purpose {
 impl Purpose {
     pub const ALL: [Self; 4] = [Self::Main, Self::History, Self::Recommendations, Self::Playback];
 
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Main => 0,
+            Self::History => 1,
+            Self::Recommendations => 2,
+            Self::Playback => 3,
+        }
+    }
+
     pub fn read_error(self, details: impl fmt::Display) -> RequestError {
         RequestError::Retryable(format!("无法读取账号用途「{}」。{details}", self.label()))
     }
@@ -116,6 +125,14 @@ impl Buvid {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    #[expect(
+        clippy::expect_used,
+        reason = "Buvid contains only ASCII alphanumerics, hyphens, and underscores"
+    )]
+    fn guest_cookie_header(&self) -> HeaderValue {
+        HeaderValue::from_str(&format!("buvid3={}", self.as_str())).expect("validated buvid")
     }
 }
 
@@ -194,6 +211,10 @@ impl Cookies {
     }
 
     pub fn header(&self, buvid: Option<&Buvid>) -> HeaderValue {
+        #[expect(
+            clippy::expect_used,
+            reason = "Cookies and Buvid validate all bytes used in the header"
+        )]
         let mut header = HeaderValue::from_str(&self.encoded(buvid)).expect("validated Cookie");
         header.set_sensitive(true);
         header
@@ -203,6 +224,13 @@ impl Cookies {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn purpose_indices_match_order() {
+        for (position, purpose) in Purpose::ALL.into_iter().enumerate() {
+            assert_eq!(purpose.index(), position);
+        }
+    }
 
     #[test]
     fn cookie_import_accepts_only_bilibili_credentials_without_header_injection() {
@@ -439,11 +467,9 @@ impl AccountSelection {
 }
 
 pub fn account_cookie(session: Option<&Session>, buvid: Option<&Buvid>) -> Option<HeaderValue> {
-    session.map(|session| session.cookie_header(buvid)).or_else(|| {
-        buvid.map(|buvid| {
-            HeaderValue::from_str(&format!("buvid3={}", buvid.as_str())).expect("validated buvid")
-        })
-    })
+    session
+        .map(|session| session.cookie_header(buvid))
+        .or_else(|| buvid.map(Buvid::guest_cookie_header))
 }
 
 impl crate::Application {
