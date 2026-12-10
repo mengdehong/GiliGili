@@ -267,7 +267,7 @@ impl DetailView {
         } else {
             self.sidebar_tab = Some(SidebarTab::Danmaku);
         }
-        if self.cached.is_none() {
+        if self.playback_kind().supports_online_danmaku() {
             self.danmaku.refresh_account(&self.api);
         }
         let page = self.danmaku_position().map_or(1, segment_index);
@@ -443,7 +443,7 @@ impl DetailView {
             .pages
             .last_key_value()
             .map(|(&page, _)| page)
-            .filter(|_| self.cached.is_some())
+            .filter(|_| self.playback_kind().uses_cached_danmaku())
     }
 
     pub(super) fn open_danmaku_list(&mut self, page: u64, cx: &mut Context<Self>) {
@@ -475,7 +475,7 @@ impl DetailView {
         surface: ListSurface<'_>,
         cx: &Context<Self>,
     ) -> Div {
-        let cached = self.cached.is_some();
+        let cached = self.playback_kind().uses_cached_danmaku();
         let state = &self.danmaku;
         let data = state.pages.get(&list.page);
         let fetch = data.map(|data| &data.fetch);

@@ -130,19 +130,12 @@ impl DetailView {
 
     fn player_sidebar_tabs(&self) -> [(SidebarTab, bool); 3] {
         let comments = self.video_comment_target().is_some()
-            || matches!(self.detail, Load::Loading)
-                && self.source.video_link().is_some()
-                && self.comments_enabled();
+            || matches!(self.detail, Load::Loading) && self.comments_enabled();
         [
             (SidebarTab::Comments, comments),
             (
                 SidebarTab::Related,
-                self.source.video_link().is_some()
-                    && self.cached.is_none()
-                    && self
-                        .season
-                        .as_ref()
-                        .is_none_or(|season| !season.is_course()),
+                self.playback_kind().supports_related_videos(),
             ),
             (
                 SidebarTab::Episodes,

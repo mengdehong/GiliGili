@@ -1,0 +1,704 @@
+use app_core::{RequestError, accounts::Purpose};
+use gpui_kit::{
+    AnyElement, App, Context, Div, ScrollAnchor, ScrollHandle, Stateful, Window, div, prelude::*,
+    px, rgb,
+};
+
+use crate::ui::{
+    self, Load,
+    player::{self, MediaLayout, PlaybackTitlePlacement},
+    scroll_latch::ScrollFrame,
+    split::{HandleEdge, horizontal_split_handle},
+    theme::player as player_color,
+};
+
+use super::{
+    CommentsAccess, DetailView, PlaybackKind, SidebarTab,
+    overlay::{ExpandedLayout, ExpandedPlayerMode, PlayerLayout},
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum NarrowContentTab {
+    #[default]
+    Comments,
+    Related,
+}
+
+impl NarrowContentTab {
+    pub(super) fn visible(
+        self,
+        narrow_page: bool,
+        has_comments: bool,
+        has_related: bool,
+    ) -> Option<Self> {
+        (narrow_page && has_comments && has_related).then_some(self)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PageLayout {
+    player: PlayerLayout,
+    sidebar_width: Option<f32>,
+    scale: f32,
+    inset: f32,
+}
+
+impl PageLayout {
+    fn theater(self) -> Option<ExpandedLayout> {
+        match self.player {
+            PlayerLayout::Expanded(layout) => Some(layout),
+            PlayerLayout::Inline(_) => None,
+        }
+    }
+
+    fn is_theater(self) -> bool {
+        self.theater().is_some()
+    }
+
+    fn comment_width(self) -> f32 {
+        let [width, _] = self.player.stage();
+        if self.is_theater() {
+            (width - 2. * self.inset).max(1.)
+        } else {
+            width
+        }
+    }
+}
+
+impl Render for DetailView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prepare_inline_danmaku(window, cx);
+        let mode = self.expanded_player_mode(window);
+        self.sync_player_sidebar(mode.is_some(), window, cx);
+        self.sync_control_visibility(false, window, cx);
+        if !self.history_pending {
+            if matches!(self.playback_kind(), PlaybackKind::Season(_)) {
+                self.ensure_season_recommendations(cx);
+            } else if !self.starting_video(cx)
+                || self.sidebar_tab == Some(SidebarTab::Recommendations)
+                || self.player_sidebar_related_visible()
+            {
+                self.ensure_related_videos(cx);
+            }
+            self.warm_finished_recommendations(cx);
+            self.sync_online_viewers(window.visibility().is_visible(), cx);
+        }
+        let root = self.detail_root(mode, cx);
+        match mode {
+            Some(ExpandedPlayerMode::Fullscreen) => {
+                let layout = self.expanded_layout(ExpandedPlayerMode::Fullscreen, window, cx);
+                self.fullscreen_content(root, layout, window, cx)
+            }
+            mode => {
+                let theater = mode.map(|mode| self.expanded_layout(mode, window, cx));
+                let layout = self.page_layout(theater, cx);
+                self.page_content(root, layout, window, cx)
+            }
+        }
+    }
+}
+
+impl DetailView {
+    fn detail_root(&self, mode: Option<ExpandedPlayerMode>, cx: &Context<Self>) -> Stateful<Div> {
+        let root = div()
+            .id("video-detail")
+            .key_context("VideoPage")
+            .on_action(cx.listener(Self::move_keyboard_pane))
+            .on_action(cx.listener(Self::seek_from_list))
+            .on_action(cx.listener(Self::show_keyboard_danmaku_style))
+            .capture_key_down(cx.listener(Self::capture_space_down))
+            .capture_key_up(cx.listener(Self::capture_space_up))
+            .on_key_down(cx.listener(|view, event, window, cx| view.on_key_down(event, window, cx)))
+            .on_key_up(cx.listener(|view, event, window, cx| {
+                if view.on_key_up(event, window, cx) {
+                    cx.stop_propagation();
+                }
+            }));
+
+        root.when(
+            !self.playback_kind().is_online() && mode != Some(ExpandedPlayerMode::Fullscreen),
+            |root| {
+                root.on_action(cx.listener(|view, _: &crate::Dismiss, window, cx| {
+                    if !view.dismiss_local_panel(window, cx) {
+                        cx.propagate();
+                    }
+                }))
+            },
+        )
+    }
+
+    fn fullscreen_content(
+        &mut self,
+        root: Stateful<Div>,
+        layout: ExpandedLayout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let player_layout = PlayerLayout::Expanded(layout);
+        let [_, height] = layout.stage;
+        let player = match (self.playback_kind(), &self.detail) {
+            (PlaybackKind::LocalFile, _) => {
+                Some(self.player(None, player_layout, None, window, cx))
+            }
+            (_, Load::Ready(video)) => video.start.as_ref().ok().map(|start| {
+                self.player(Some(*start), player_layout, self.player_cover(), window, cx)
+            }),
+            (_, Load::Loading) => Some(ui::theme::PlayerTheme::scope(
+                player::stage(height, false)
+                    .child(self.player_poster(self.player_cover(), true))
+                    .child(player::Waiting::loading())
+                    .child(self.fullscreen_header(layout, 1., window, cx)),
+                cx,
+            )),
+            (_, Load::Failed(error)) => Some(
+                player::stage(height, false)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(ui::notice(
+                        self.palette.player(),
+                        "无法打开视频",
+                        Some(&error.to_string()),
+                    ))
+                    .into_any_element(),
+            ),
+        };
+        let pane = self.player_pane(window, cx).size_full().children(player);
+        root.size_full()
+            .relative()
+            .overflow_hidden()
+            .bg(rgb(player_color::CANVAS))
+            .child(self.expanded_stage(layout, pane, window, cx))
+            .into_any_element()
+    }
+
+    fn page_layout(&self, theater: Option<ExpandedLayout>, cx: &App) -> PageLayout {
+        let scale = cx.global::<crate::CurrentSettings>().0.scale();
+        let inset = crate::navigation::chrome::INSET * scale;
+        let (player, sidebar_width) = if let Some(layout) = theater {
+            (PlayerLayout::Expanded(layout), None)
+        } else {
+            let (width, sidebar_width) = self.video_columns(scale, cx);
+            let stage = if self.media.audio_only {
+                [width, player::AUDIO_HEIGHT]
+            } else {
+                let height = (width / player::ASPECT_RATIO).min(self.content_height * 0.75);
+                [height * player::ASPECT_RATIO, height]
+            };
+            (PlayerLayout::Inline(stage), sidebar_width)
+        };
+        PageLayout {
+            player,
+            sidebar_width,
+            scale,
+            inset,
+        }
+    }
+
+    fn page_content(
+        &mut self,
+        root: Stateful<Div>,
+        layout: PageLayout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let [stage_width, _] = layout.player.stage();
+        let root = root
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .when(!layout.is_theater(), |root| {
+                root.px(px(layout.inset)).py(px(layout.inset))
+            });
+        if let Some(path) = self.mode.file_path() {
+            let summary = self
+                .summary_column(layout)
+                .children(self.page_playback_title())
+                .children(self.file_information(path, cx));
+            return self.local_page(root, summary, layout, window, cx);
+        }
+
+        let has_related = self.has_page_related();
+        let (lower_content, show_scroll_mini_player) =
+            self.page_lower_content(layout, has_related, window, cx);
+        let stage = self.page_stage(layout, window, cx);
+        let page_scroll_frame = self.page_scroll_latch.frame();
+        let (below_player, beside_player) = if let Some(width) = layout.sidebar_width {
+            let frame = self.sidebar_scroll_latch.frame();
+            let rail = self.page_episode_rail(true, has_related, &frame, window, cx);
+            (
+                None,
+                Some(self.page_side_column(width, layout.scale, rail, &frame, window, cx)),
+            )
+        } else if layout.is_theater() {
+            (None, None)
+        } else {
+            (
+                self.page_episode_rail(false, has_related, &page_scroll_frame, window, cx),
+                None,
+            )
+        };
+        let summary = self.page_summary(layout, cx);
+        let main = div()
+            .w(px(stage_width))
+            .flex_none()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                self.player_pane(window, cx)
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(stage)
+                    .child(summary),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .when(layout.is_theater(), |details| {
+                        details.px(px(layout.inset)).pb(px(layout.inset))
+                    })
+                    .children(below_player)
+                    .children(lower_content),
+            );
+        let pushed_sidebar = layout
+            .theater()
+            .and_then(|layout| layout.sidebar)
+            .filter(|sidebar| sidebar.pushes_stage());
+        let columns_width = if layout.is_theater() {
+            self.content_width
+        } else {
+            stage_width
+                + layout
+                    .sidebar_width
+                    .map_or(0., |width| width + layout.inset)
+        };
+        let left = ui::scroll_area_without_scrollbar(
+            &self.scroll,
+            div().id("video-main-scroll").child(main),
+        )
+        .when(!layout.is_theater(), |viewport| {
+            page_scroll_frame.observe(viewport)
+        })
+        .id("video-main-viewport")
+        .when(pushed_sidebar.is_some(), |left| {
+            left.flex_none().w(px(stage_width))
+        })
+        .children(
+            show_scroll_mini_player
+                .then(|| self.render_scroll_mini_player(stage_width, layout.scale, window, cx))
+                .flatten(),
+        );
+        root.child(
+            div()
+                .flex()
+                .gap(px(layout.inset))
+                .w(px(columns_width))
+                .max_w_full()
+                .h_full()
+                .mx_auto()
+                .child(left)
+                .children(beside_player),
+        )
+        .when_some(pushed_sidebar, |root, sidebar| {
+            root.relative()
+                .overflow_hidden()
+                .child(self.render_player_sidebar(sidebar, window, cx))
+        })
+        .into_any_element()
+    }
+
+    fn page_stage(
+        &mut self,
+        layout: PageLayout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let cover = self.player_cover();
+        match &self.detail {
+            Load::Loading => {
+                let stage = player::stage(layout.player.stage()[1], !layout.is_theater())
+                    .id("player-stage")
+                    .child(self.player_poster(cover, false))
+                    .child(player::Waiting::loading());
+                if let Some(layout) = layout.theater() {
+                    self.expanded_stage(layout, stage, window, cx)
+                        .into_any_element()
+                } else {
+                    player::frame(self.palette).child(stage).into_any_element()
+                }
+            }
+            Load::Failed(
+                RequestError::Retryable(message) | RequestError::InvalidResponse(message),
+            ) => ui::notice(self.palette, "详情加载失败", Some(message))
+                .child(
+                    ui::button("retry-detail", "重试", true)
+                        .on_click(cx.listener(|this, _, window, cx| this.fetch_detail(window, cx))),
+                )
+                .into_any_element(),
+            Load::Failed(RequestError::Unavailable(message)) => ui::notice(
+                self.palette,
+                if self.playback_kind().is_offline() {
+                    "缓存不可用"
+                } else {
+                    "游客不可播放"
+                },
+                Some(message),
+            )
+            .into_any_element(),
+            Load::Failed(RequestError::PlaybackRestricted(restriction)) => {
+                ui::notice(self.palette, "无法播放", Some(restriction.explanation()))
+                    .into_any_element()
+            }
+            Load::Failed(RequestError::SignIn(message)) => {
+                ui::notice(self.palette, "需要登录", Some(message))
+                    .child(crate::account_view::login_button(
+                        "login-detail",
+                        Purpose::Playback,
+                        cx,
+                        |view, window, cx| view.fetch_detail(window, cx),
+                    ))
+                    .into_any_element()
+            }
+            Load::Ready(video) => {
+                let notice = video.saved.as_ref().err().cloned();
+                let player = match &video.start {
+                    Err(reason) => ui::notice(self.palette, "无法播放", Some(reason))
+                        .children(self.official_episode_button())
+                        .into_any_element(),
+                    Ok(start) => self
+                        .player(Some(*start), layout.player, cover, window, cx)
+                        .into_any_element(),
+                };
+                let player = if let Some(layout) = layout.theater() {
+                    self.expanded_stage(layout, player, window, cx)
+                        .into_any_element()
+                } else {
+                    player
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_5()
+                    .child(player)
+                    .children(notice.map(|notice| {
+                        div()
+                            .text_sm()
+                            .text_color(rgb(self.palette.muted))
+                            .child(notice)
+                    }))
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn local_page(
+        &mut self,
+        root: Stateful<Div>,
+        summary: Div,
+        layout: PageLayout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let [stage_width, _] = layout.player.stage();
+        let player = self.player(None, layout.player, None, window, cx);
+        let player = if let Some(layout) = layout.theater() {
+            self.expanded_stage(layout, player, window, cx)
+                .into_any_element()
+        } else {
+            player
+        };
+        root.child(
+            self.player_pane(window, cx)
+                .w(px(stage_width))
+                .max_w_full()
+                .mx_auto()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(player)
+                .child(summary),
+        )
+        .map(|content| ui::scroll_area(&self.scroll, content))
+        .into_any_element()
+    }
+
+    fn summary_column(&self, layout: PageLayout) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(layout.is_theater(), |details| {
+                details.px(px(layout.inset)).pb(px(layout.inset))
+            })
+    }
+
+    fn page_summary(&self, layout: PageLayout, cx: &Context<Self>) -> Div {
+        let actions = self
+            .video_actions(layout.comment_width() / layout.scale, cx)
+            .map(|actions| {
+                div()
+                    .id("video-interaction-region")
+                    .anchor_scroll(Some(self.interaction_anchor.clone()))
+                    .child(actions)
+            });
+        self.summary_column(layout)
+            .children(self.page_playback_title())
+            .children(self.video_preview_byline())
+            .children(actions)
+            .children(self.cached_information(cx))
+            .children(self.download_panel.clone().map(|panel| {
+                div()
+                    .id("video-download-options")
+                    .track_focus(&self.download_focus)
+                    .child(panel)
+            }))
+            .children(self.course_description(cx))
+    }
+
+    fn page_lower_content(
+        &mut self,
+        layout: PageLayout,
+        has_related: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Option<AnyElement>, bool) {
+        let [stage_width, _] = layout.player.stage();
+        let comment_width = layout.comment_width();
+        let sidebar_has_comments = layout
+            .theater()
+            .is_some_and(|layout| layout.sidebar.is_some())
+            && self.player_sidebar_shows_comments();
+        let comments = (!sidebar_has_comments)
+            .then(|| self.comments_for_video(comment_width, CommentsAccess::Automatic, window, cx))
+            .flatten();
+        let narrow_page = !layout.is_theater() && layout.sidebar_width.is_none();
+        let content_tab =
+            self.narrow_content_tab
+                .visible(narrow_page, comments.is_some(), has_related);
+        let show_scroll_mini_player =
+            !layout.is_theater() && (comments.is_some() || narrow_page && has_related);
+        let lower_content = match content_tab {
+            Some(NarrowContentTab::Related) => {
+                let count = comments
+                    .as_ref()
+                    .and_then(|view| view.read(cx).total_count());
+                Some(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(self.narrow_content_tabs(count, cx.weak_entity()))
+                        .child(self.narrow_related(stage_width / layout.scale, false, window, cx))
+                        .into_any_element(),
+                )
+            }
+            None if narrow_page && has_related && comments.is_none() => Some(
+                self.narrow_related(stage_width / layout.scale, true, window, cx)
+                    .into_any_element(),
+            ),
+            _ => comments.map(IntoElement::into_any_element),
+        };
+        (lower_content, show_scroll_mini_player)
+    }
+
+    fn page_episode_rail(
+        &mut self,
+        in_column: bool,
+        has_related: bool,
+        frame: &ScrollFrame<SidebarTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let mut rail = div().flex().flex_col().gap_4().min_w_0();
+        if self.playback_kind().is_offline() {
+            rail = rail.child(self.cached_lists(frame, cx)?);
+        } else if let Some(episodes) = self.episode_lists(in_column, frame, window, cx) {
+            rail = rail.child(episodes);
+        } else if !in_column {
+            return None;
+        }
+        if in_column && has_related {
+            rail = rail.children(self.sidebar_related(window, cx));
+        }
+        Some(if self.sidebar_available(window) {
+            self.keyboard_sidebar(rail, cx).into_any_element()
+        } else {
+            rail.into_any_element()
+        })
+    }
+
+    fn page_side_column(
+        &self,
+        width: f32,
+        scale: f32,
+        rail: Option<AnyElement>,
+        frame: &ScrollFrame<SidebarTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        player::sidebar(width)
+            .h_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(frame.observe(ui::scroll_area(
+                &self.sidebar_scroll,
+                div().id("video-sidebar-scroll").pr_2().children(rail),
+            )))
+            .child(horizontal_split_handle(
+                "video-sidebar-split",
+                px(width),
+                HandleEdge::Leading,
+                self.palette,
+                window,
+                cx,
+                move |view: &mut Self, width, _, cx| {
+                    if MediaLayout::Video.resize_sidebar(
+                        view.content_width,
+                        scale,
+                        *width,
+                        &mut view.sidebar_width,
+                    ) {
+                        cx.notify();
+                    }
+                },
+            ))
+    }
+
+    fn page_playback_title(&self) -> Option<Div> {
+        (self.title_placement == PlaybackTitlePlacement::Page).then(|| {
+            let title = self
+                .mode
+                .season()
+                .map(|season| season.work.title.trim())
+                .filter(|title| !title.is_empty())
+                .map_or_else(|| self.playback_title(), str::to_owned);
+            player::title(title)
+        })
+    }
+
+    fn expanded_stage(
+        &mut self,
+        layout: ExpandedLayout,
+        player: impl IntoElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let [width, height] = layout.stage;
+        div()
+            .relative()
+            .w_full()
+            .h(px(height))
+            .overflow_hidden()
+            .bg(rgb(player_color::CANVAS))
+            .child(div().w(px(width)).h_full().child(player))
+            .children(
+                layout
+                    .sidebar
+                    .filter(|sidebar| !sidebar.pushes_stage())
+                    .map(|sidebar| self.render_player_sidebar(sidebar, window, cx)),
+            )
+    }
+
+    fn video_columns(&self, scale: f32, cx: &App) -> (f32, Option<f32>) {
+        if self.playback_kind().is_local_file()
+            || self.media.audio_only
+            || self.playback_kind().is_offline() && !self.cached_has_lists(cx)
+        {
+            let inset = crate::navigation::chrome::INSET * scale;
+            ((self.content_width - 2. * inset).max(1.), None)
+        } else {
+            MediaLayout::Video.columns(self.content_width, scale, self.sidebar_width)
+        }
+    }
+
+    pub(super) fn has_sidebar_column(&self, cx: &App) -> bool {
+        self.video_columns(cx.global::<crate::CurrentSettings>().0.scale(), cx)
+            .1
+            .is_some()
+    }
+
+    pub(super) fn narrow_page(&self, window: &Window, cx: &App) -> bool {
+        self.expanded_player_mode(window).is_none() && !self.has_sidebar_column(cx)
+    }
+
+    pub(super) fn narrow_content_tabs(
+        &self,
+        count: Option<u64>,
+        owner: gpui_kit::WeakEntity<Self>,
+    ) -> gpui_kit::base::Tabs {
+        let labels = [
+            (
+                NarrowContentTab::Comments,
+                "video-content-comments",
+                count.map_or_else(
+                    || "评论".into(),
+                    |count| format!("评论 {}", ui::grouped_count(count)),
+                ),
+            ),
+            (
+                NarrowContentTab::Related,
+                "video-content-related",
+                Self::RELATED_TITLE.into(),
+            ),
+        ];
+        ui::page::underline_tabs("video-content-tabs")
+            .track_focus(&self.narrow_tabs_focus)
+            .font_features(ui::tabular_numbers())
+            .children(labels.map(|(tab, id, label)| {
+                let owner = owner.clone();
+                ui::page::underline_tab(id, label, self.narrow_content_tab == tab, self.palette)
+                    .px_0()
+                    .mr_3()
+                    .on_click(move |_, window, cx| {
+                        let _ = owner.update(cx, |view, cx| {
+                            if view.narrow_content_tab != tab {
+                                view.narrow_content_tab = tab;
+                                window.focus(&view.narrow_tabs_focus, cx);
+                                cx.notify();
+                            }
+                        });
+                    })
+            }))
+    }
+
+    pub(super) fn rail_scroll(&self, cx: &App) -> (&ScrollHandle, &ScrollAnchor) {
+        if self.has_sidebar_column(cx) {
+            (&self.sidebar_scroll, &self.sidebar_anchor)
+        } else {
+            (&self.scroll, &self.episodes_anchor)
+        }
+    }
+
+    fn player_pane(&self, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        use crate::ui::player::input::{FullscreenTab, HIDDEN_CONTROLS, focus_revealed_controls};
+
+        div()
+            .id("player-controls-pane")
+            .key_context("PlayerControls")
+            .when(!self.player_window.in_pip(), |pane| {
+                pane.track_focus(&self.focus)
+            })
+            .when(
+                self.focus.is_focused(window)
+                    && !self.controls_shown(window)
+                    && !self.controls_locked(window)
+                    && !self.player_window.shows_placeholder(),
+                |pane| {
+                    let mut context = gpui_kit::KeyContext::parse("PlayerControls").unwrap();
+                    context.add(HIDDEN_CONTROLS);
+                    pane.key_context(context).on_action(cx.listener(
+                        |view, action: &FullscreenTab, window, cx| {
+                            view.show_controls(window, cx);
+                            focus_revealed_controls(action.0, window, cx);
+                        },
+                    ))
+                },
+            )
+    }
+}

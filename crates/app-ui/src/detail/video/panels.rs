@@ -631,7 +631,8 @@ impl DetailView {
     }
 
     pub(in crate::detail) fn ensure_related_videos(&mut self, cx: &mut Context<Self>) {
-        if self.tools.related.is_some() || self.season.is_some() {
+        if self.tools.related.is_some() || self.playback_kind() != crate::detail::PlaybackKind::Vod
+        {
             return;
         }
         self.load_related_videos(cx);
@@ -668,7 +669,9 @@ impl DetailView {
     }
 
     pub(in crate::detail) fn warm_finished_recommendations(&mut self, cx: &mut Context<Self>) {
-        if self.tools.finished_recommendations_warmed || self.season.is_some() {
+        if self.tools.finished_recommendations_warmed
+            || self.playback_kind() != crate::detail::PlaybackKind::Vod
+        {
             return;
         }
         let Playback::Active {
@@ -695,7 +698,11 @@ impl DetailView {
 
     pub(in crate::detail) fn related_cards(&self) -> &[VideoCard] {
         match &self.tools.related {
-            Some(Load::Ready(cards)) if self.season.is_none() => cards,
+            Some(Load::Ready(cards))
+                if self.playback_kind() == crate::detail::PlaybackKind::Vod =>
+            {
+                cards
+            }
             _ => &[],
         }
     }
@@ -703,9 +710,8 @@ impl DetailView {
     pub(in crate::detail) const RELATED_TITLE: &'static str = "相关推荐";
 
     pub(in crate::detail) fn has_page_related(&self) -> bool {
-        self.season
-            .as_ref()
-            .map_or_else(|| self.video().is_some(), |season| !season.is_course())
+        self.playback_kind().supports_related_videos()
+            && (self.playback_kind() != crate::detail::PlaybackKind::Vod || self.video().is_some())
     }
 
     fn related_heading() -> Div {
@@ -722,7 +728,7 @@ impl DetailView {
         cx: &Context<Self>,
     ) -> Option<Div> {
         let site = RelatedCardSite::PageSidebar;
-        let content = if self.season.is_some() {
+        let content = if matches!(self.playback_kind(), crate::detail::PlaybackKind::Season(_)) {
             self.season_related(site, window, cx)?
         } else {
             match self.tools.related.as_ref()? {
@@ -822,7 +828,7 @@ impl DetailView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
-        let season = self.season.as_ref().filter(|season| !season.is_course())?;
+        let season = self.mode.season().filter(|season| !season.is_course())?;
         let palette = site.palette(self.palette);
         let caption = |text: &str| self.video_caption(text).text_color(rgb(palette.meta));
         let columns = site.columns();
@@ -1817,7 +1823,7 @@ impl DetailView {
         let part = self
             .video()
             .and_then(|video| self.selected_part().filter(|_| video.parts().len() > 1));
-        let link = if let Some(season) = self.season.as_ref().filter(|season| season.is_course()) {
+        let link = if let Some(season) = self.mode.season().filter(|season| season.is_course()) {
             Some(ShareLink::Lesson(season.episode().id))
         } else {
             self.share_link(part, None).map(ShareLink::Video)

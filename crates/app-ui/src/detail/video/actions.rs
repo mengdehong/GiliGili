@@ -713,7 +713,7 @@ impl DetailView {
 
     fn dislike_control(&self, show_label: bool, cx: &Context<Self>) -> Option<Button> {
         self.video_target()?;
-        if self.season.is_some() {
+        if self.playback_kind() != crate::detail::PlaybackKind::Vod {
             return None;
         }
         let confirmed = self.relation().unwrap_or_default();
@@ -772,10 +772,12 @@ impl DetailView {
         let Some(owner) = self.video().and_then(|video| video.owner_id) else {
             return;
         };
-        let follow = &mut self.tools.actions.owner_follow;
-        if self.season.is_some()
+        if self.playback_kind() != crate::detail::PlaybackKind::Vod
             || owner == mid
-            || !matches!(follow.request, OwnerFollowRequest::Idle)
+            || !matches!(
+                self.tools.actions.owner_follow.request,
+                OwnerFollowRequest::Idle
+            )
         {
             return;
         }
@@ -806,11 +808,11 @@ impl DetailView {
                 cx.notify();
             });
         });
-        follow.request = OwnerFollowRequest::Reading { _task: task };
+        self.tools.actions.owner_follow.request = OwnerFollowRequest::Reading { _task: task };
     }
 
     pub(super) fn can_follow_owner(&self, owner: NonZeroU64) -> bool {
-        self.season.is_none()
+        self.playback_kind() == crate::detail::PlaybackKind::Vod
             && !matches!(self.tools.actions.viewer, Viewer::Signed { mid, .. } if mid == owner)
     }
 

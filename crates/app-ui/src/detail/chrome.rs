@@ -275,7 +275,7 @@ impl DetailView {
     }
 
     fn has_danmaku_toolbar(&self) -> bool {
-        !self.media.audio_only && self.source.video_link().is_some()
+        !self.media.audio_only && self.playback_kind().supports_danmaku_controls()
     }
 
     fn controls(

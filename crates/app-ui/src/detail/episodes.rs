@@ -23,6 +23,7 @@ use app_core::{
     Episode, VideoCard, VideoDetail,
     accounts::Identity,
     links::{Bvid, VideoId, VideoLink},
+    pgc::SeasonKind,
 };
 
 use crate::{
@@ -41,7 +42,10 @@ use crate::{
 };
 use media_core::playback::Phase;
 
-use super::{DetailView, MediaCommand, OpenRelated, Playback, RelatedAction, SeasonEvent};
+use super::{
+    DetailView, MediaCommand, OpenRelated, Playback, PlaybackKind, PlaybackMode, RelatedAction,
+    SeasonEvent,
+};
 
 const MIN_SIDEBAR_LIST_HEIGHT: f32 = 96.;
 const EPISODE_ROW_GAP: f32 = 2.;
@@ -464,7 +468,7 @@ impl DetailView {
         {
             return Some(start.part);
         }
-        self.source.video_link().and_then(|link| link.part)
+        self.mode.video_link().and_then(|link| link.part)
     }
 
     pub(super) fn update_lists(&mut self, cx: &mut Context<Self>) {
@@ -610,7 +614,7 @@ impl DetailView {
     }
 
     fn same_video(&self, link: &VideoLink) -> bool {
-        self.source
+        self.mode
             .video_link()
             .is_some_and(|current| current.id == link.id)
             || matches!(&self.detail, Load::Ready(video) if video.detail.matches_id(&link.id))
@@ -629,6 +633,9 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.playback_kind().is_online() {
+            return;
+        }
         self.history_pending = false;
         self.return_playback = None;
         self.stop_following_collection_history();
@@ -652,7 +659,10 @@ impl DetailView {
             }
         }
         self.stop_for_episode_switch(!changing_episode, window, cx);
-        self.source = super::DetailSource::Video(link.clone());
+        let Some(selected) = self.mode.video_link_mut() else {
+            return;
+        };
+        *selected = link.clone();
         if same_video && let Load::Ready(video) = &mut self.detail {
             video.start = start.unwrap_or_else(|| video.start_for(&link));
             self.update_lists(cx);
@@ -780,17 +790,22 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(cached) = &self.cached {
-            if let Some(index) = episode_index_in_direction(&cached.playlist, direction) {
-                self.select_cached(index, window, cx);
+        match &self.mode {
+            PlaybackMode::Offline { playback, .. } => {
+                if let Some(index) = episode_index_in_direction(&playback.playlist, direction) {
+                    self.select_cached(index, window, cx);
+                }
             }
-        } else if self.season.is_some() {
-            self.step_season_episode(direction, window, cx);
-        } else if let Some(source) = self.current_episode_list()
-            && let Some(list) = self.episode_queue.list(source)
-            && let Some(index) = episode_index_in_direction(list, direction)
-        {
-            self.select_episode(source, index, window, cx);
+            PlaybackMode::Season { .. } => self.step_season_episode(direction, window, cx),
+            PlaybackMode::Vod { .. } => {
+                if let Some(source) = self.current_episode_list()
+                    && let Some(list) = self.episode_queue.list(source)
+                    && let Some(index) = episode_index_in_direction(list, direction)
+                {
+                    self.select_episode(source, index, window, cx);
+                }
+            }
+            PlaybackMode::LocalFile { .. } => {}
         }
     }
 
@@ -800,7 +815,7 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.cached.is_some() {
+        if self.playback_kind().is_offline() {
             return self.finish_cached_episode(behavior, window, cx);
         }
         let behavior = behavior.unwrap_or(if self.episode_queue.autoplay {
@@ -808,7 +823,7 @@ impl DetailView {
         } else {
             EndBehavior::Stop
         });
-        if self.season.is_some() {
+        if matches!(self.playback_kind(), PlaybackKind::Season(_)) {
             return self.finish_season_episode(behavior, window, cx);
         }
         match behavior {
@@ -914,7 +929,7 @@ impl DetailView {
     }
 
     pub(super) fn player_sidebar_episode_tab(&self) -> Option<(SidebarTab, &'static str)> {
-        if let Some(season) = &self.season {
+        if let Some(season) = self.mode.season() {
             let episodes = season
                 .work
                 .sections
@@ -972,12 +987,9 @@ impl DetailView {
                 format!("分 P ({})", parts.entries().len()),
             ));
         }
-        if self.season.is_some() {
-            let label = if self
-                .season
-                .as_ref()
-                .is_some_and(|season| season.is_course())
-            {
+        let kind = self.playback_kind();
+        if let PlaybackKind::Season(season) = kind {
+            let label = if season == SeasonKind::Course {
                 "课程目录"
             } else {
                 "分集"
@@ -998,13 +1010,13 @@ impl DetailView {
                 "播放列表".into(),
             ));
         }
-        if self.source.video_link().is_some()
+        if kind.supports_danmaku_controls()
             && !self.media.audio_only
             && matches!(&self.detail, Load::Ready(video) if video.start.is_ok())
         {
             tabs.push((SidebarTab::Danmaku, "弹幕列表".into()));
         }
-        let preferred = if self.season.is_some() {
+        let preferred = if matches!(kind, PlaybackKind::Season(_)) {
             Some(SidebarTab::Season)
         } else {
             self.current_episode_list().map(SidebarTab::Episodes)
@@ -1014,7 +1026,7 @@ impl DetailView {
             self.sidebar_tab,
             preferred,
             in_column,
-            self.source.video_link().is_some(),
+            kind.is_online(),
         )
     }
 
@@ -1027,20 +1039,21 @@ impl DetailView {
     pub(super) fn media_episode_neighbors(
         &self,
     ) -> Option<app_core::system_media::EpisodeNeighbors> {
-        if let Some(cached) = &self.cached {
-            neighbors(&cached.playlist)
-        } else if let Some(season) = &self.season {
-            neighbors(&season.queue)
-        } else {
-            neighbors(self.episode_queue.list(self.current_episode_list()?)?)
+        match &self.mode {
+            PlaybackMode::Offline { playback, .. } => neighbors(&playback.playlist),
+            PlaybackMode::Season { playback, .. } => neighbors(&playback.queue),
+            PlaybackMode::Vod { .. } => {
+                neighbors(self.episode_queue.list(self.current_episode_list()?)?)
+            }
+            PlaybackMode::LocalFile { .. } => None,
         }
     }
 
     pub(super) fn episode_step_available(&self) -> bool {
-        self.season.is_some()
+        matches!(self.playback_kind(), PlaybackKind::Season(_))
             || self
-                .cached
-                .as_ref()
+                .mode
+                .cached()
                 .is_some_and(|cached| cached.playlist.entries().len() > 1)
             || self
                 .current_episode_list()
@@ -1079,7 +1092,7 @@ impl DetailView {
                 }
             }
             Some(SidebarTab::Season) => {
-                if let Some(season) = &self.season {
+                if let Some(season) = self.mode.season() {
                     let section = season.shown_section;
                     let episodes = &season.work.sections[section].episodes;
                     items.extend(
@@ -1185,7 +1198,7 @@ impl DetailView {
                 }
             }
             Some(SidebarRow::Season { section, index }) => {
-                if let Some(season) = &self.season {
+                if let Some(season) = self.mode.season() {
                     season.scroll.scroll_to_item(playback_position(
                         *index,
                         season.work.sections[*section].episodes.len(),
@@ -1388,7 +1401,7 @@ impl DetailView {
         }
         let selected = tabs.selected;
         let maximum = (self.content_height * 0.72).max(MIN_SIDEBAR_LIST_HEIGHT);
-        let season_with_recommendations = self.season.as_ref().filter(|season| !season.is_course());
+        let season_with_recommendations = self.mode.season().filter(|season| !season.is_course());
         let default_height = match selected {
             Some(SidebarTab::Season) => season_with_recommendations.map_or(maximum, |season| {
                 season.episode_list_height(Some(SEASON_VISIBLE_ROWS))
@@ -1541,7 +1554,7 @@ impl DetailView {
             ))
         }));
         let panel = div().flex().flex_col().gap_2().child(options);
-        if let Some(cached) = &self.cached {
+        if let Some(cached) = self.mode.cached() {
             let entity = crate::downloads::global(cx);
             let queue = entity.read(cx);
             return panel.child(self.audio_queue(
@@ -1615,7 +1628,7 @@ impl DetailView {
                                         && let Some(list) = view.episode_queue.list_mut(source)
                                     {
                                         list.set_order(value);
-                                    } else if let Some(cached) = &mut view.cached {
+                                    } else if let Some(cached) = view.mode.cached_mut() {
                                         cached.playlist.set_order(value);
                                     }
                                     view.sync_media_episode_neighbors();

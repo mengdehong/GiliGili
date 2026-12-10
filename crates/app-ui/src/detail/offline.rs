@@ -9,9 +9,7 @@ use media_core::{
 };
 
 use app_core::history::ResumePoint;
-use app_core::offline::{
-    Entry, Key, Kind, MediaAvailability, Metadata, Options, State, UpdateKind,
-};
+use app_core::offline::{Entry, Key, MediaAvailability, Metadata, Options, State, UpdateKind};
 use app_core::{
     RequestError,
     download::Source,
@@ -38,7 +36,7 @@ use crate::{
 };
 
 use super::{
-    DetailSource, DetailView, Playback, PlaybackStart, ReadyVideo, SidebarTab,
+    DetailView, Playback, PlaybackKind, PlaybackMode, PlaybackStart, ReadyVideo, SidebarTab,
     episodes::episode_rows, join_metadata, timestamp,
 };
 
@@ -78,21 +76,11 @@ impl DetailView {
             part: None,
             start: None,
         };
-        let mut view = Self::build(
-            DetailSource::Video(link),
-            None,
-            None,
-            None,
-            false,
-            timer,
-            window,
-            cx,
-        );
         let queue = downloads::global(cx);
         let refreshed = cx.subscribe(&queue, |view, _, event: &Refreshed, cx| {
             if view
-                .cached
-                .as_ref()
+                .mode
+                .cached()
                 .is_none_or(|cached| *cached.playlist.current() != event.key)
             {
                 return;
@@ -104,7 +92,7 @@ impl DetailView {
                         .cached_entry(cx)
                         .and_then(|entry| view.api.offline().metadata(entry).ok())
                     {
-                        if let Some(cached) = &mut view.cached {
+                        if let Some(cached) = view.mode.cached_mut() {
                             cached.info = info;
                         }
                         if event.kind == UpdateKind::PlayInfo {
@@ -117,25 +105,31 @@ impl DetailView {
             cx.notify();
         });
         let observed = cx.observe(&queue, |_, _, cx| cx.notify());
-        view.cached = Some(CachedPlayback {
-            playlist,
-            info: Metadata::default(),
-            cover: None,
-            _events: [refreshed, observed],
-        });
-        view.local_info = Some(LocalInfo::new(cx));
-        view.media.audio_only = view.cached_audio();
+        let mut view = Self::build(
+            PlaybackMode::Offline {
+                link,
+                playback: CachedPlayback {
+                    playlist,
+                    info: Metadata::default(),
+                    cover: None,
+                    _events: [refreshed, observed],
+                },
+                info: LocalInfo::new(cx),
+            },
+            None,
+            None,
+            None,
+            false,
+            timer,
+            window,
+            cx,
+        );
+        view.media.audio_only = view.playback_kind() == PlaybackKind::OfflineAudio;
         view
     }
 
-    pub(super) fn cached_audio(&self) -> bool {
-        self.cached
-            .as_ref()
-            .is_some_and(|cached| cached.playlist.current().kind == Kind::Audio)
-    }
-
     pub(super) fn cached_entry<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Entry> {
-        let key = self.cached.as_ref()?.playlist.current();
+        let key = self.mode.cached()?.playlist.current();
         downloads::global(cx)
             .read(cx)
             .get(key)
@@ -143,7 +137,7 @@ impl DetailView {
     }
 
     pub(super) fn load_cached(&mut self, cx: &mut Context<Self>) {
-        if let Some(info) = &mut self.local_info {
+        if let Some(info) = self.mode.local_info_mut() {
             info.panel = None;
             info.bytes = None;
             info.measure = None;
@@ -161,7 +155,16 @@ impl DetailView {
         let detail = entry.episode.local_detail();
         let position = self.read_cached_position(cx);
         let start = PlaybackStart::resolve(&detail, &link, position);
-        self.source = DetailSource::Video(link);
+        if let PlaybackMode::Offline {
+            link: selected,
+            playback,
+            ..
+        } = &mut self.mode
+        {
+            *selected = link;
+            playback.cover = self.api.offline().cover(&entry);
+            playback.info = self.api.offline().metadata(&entry).unwrap_or_default();
+        }
         self.detail = Load::Ready(ReadyVideo {
             saved_revision: crate::account_view::AccountChanges::revision(
                 cx,
@@ -171,10 +174,6 @@ impl DetailView {
             start,
             saved: Ok(position),
         });
-        if let Some(cached) = &mut self.cached {
-            cached.cover = self.api.offline().cover(&entry);
-            cached.info = self.api.offline().metadata(&entry).unwrap_or_default();
-        }
         let api = self.api.clone();
         self.measure_local_media(cx, move || match api.offline().media_availability(&entry) {
             MediaAvailability::Available { bytes } if bytes > 0 => Some(bytes),
@@ -217,7 +216,9 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(cached) = &self.cached else { return };
+        let Some(cached) = self.mode.cached() else {
+            return;
+        };
         if index == cached.playlist.current_index() {
             return;
         }
@@ -225,10 +226,10 @@ impl DetailView {
         self.return_playback = None;
         self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
         self.stop(Some(window), cx);
-        if let Some(cached) = &mut self.cached {
+        if let Some(cached) = self.mode.cached_mut() {
             cached.playlist.select(index);
         }
-        if self.cached_audio() {
+        if self.playback_kind() == PlaybackKind::OfflineAudio {
             self.media.audio_only = true;
         }
         self.load_cached(cx);
@@ -241,7 +242,7 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(cached) = &mut self.cached else {
+        let Some(cached) = self.mode.cached_mut() else {
             return false;
         };
         let entity = downloads::global(cx);
@@ -284,13 +285,7 @@ impl DetailView {
         let Load::Ready(video) = &self.detail else {
             return None;
         };
-        if self.cached.is_some()
-            || video.detail.interactive
-            || self
-                .season
-                .as_ref()
-                .is_some_and(|season| season.is_course())
-        {
+        if !self.playback_kind().supports_download_panel() || video.detail.interactive {
             return None;
         }
         Some(match self.bangumi_episode() {
@@ -344,16 +339,16 @@ impl DetailView {
     }
 
     pub(super) fn cached_information(&self, cx: &Context<Self>) -> Option<Div> {
-        let cached = self.cached.as_ref()?;
-        let info = self.local_info.as_ref()?;
+        let cached = self.mode.cached()?;
+        let info = self.mode.local_info()?;
         let entry = self.cached_entry(cx)?;
-        let link = self.source.video_link()?.to_url();
+        let link = self.external_video_link()?.to_url();
         let entity = downloads::global(cx);
         let queue = entity.read(cx);
         let key = cached.playlist.current().clone();
         let notice = queue.player_refresh_notice(&key).map(str::to_owned);
         let has_clips = !cached.info.clips.is_empty();
-        let audio = self.cached_audio();
+        let audio = self.playback_kind() == PlaybackKind::OfflineAudio;
         let specifications = cache_specifications(entry.options);
         let size = info.bytes.map(ui::format_bytes);
         let media = media_information(self.local_status());
@@ -495,7 +490,7 @@ impl DetailView {
 
     fn cached_rows<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = (usize, &'a Entry)> + 'a {
         let queue = downloads::global(cx).read(cx);
-        self.cached.iter().flat_map(move |cached| {
+        self.mode.cached().into_iter().flat_map(move |cached| {
             super::episodes::playback_positions(
                 cached.playlist.entries().len(),
                 cached.playlist.order(),
@@ -552,7 +547,7 @@ impl DetailView {
                 ))
             }),
         );
-        let current = self.cached.as_ref()?.playlist.current_index();
+        let current = self.mode.cached()?.playlist.current_index();
         let body =
             match selected {
                 CachedList::Playlist => Some(
@@ -589,11 +584,9 @@ impl DetailView {
     }
 
     pub(super) fn init_file_information(&mut self, cx: &mut Context<Self>) {
-        let DetailSource::File(path) = &self.source else {
+        let Some(path) = self.mode.file_path().map(Path::to_owned) else {
             return;
         };
-        let path = path.clone();
-        self.local_info = Some(LocalInfo::new(cx));
         self.measure_local_media(cx, move || {
             std::fs::metadata(path)
                 .ok()
@@ -607,7 +600,7 @@ impl DetailView {
         cx: &mut Context<Self>,
         measure: impl FnOnce() -> Option<u64> + Send + 'static,
     ) {
-        let Some(info) = &mut self.local_info else {
+        let Some(info) = self.mode.local_info_mut() else {
             return;
         };
         info.measure = Some(cx.spawn(async move |view, cx| {
@@ -616,7 +609,7 @@ impl DetailView {
                 .spawn(async move { measure() })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                if let Some(info) = &mut view.local_info {
+                if let Some(info) = view.mode.local_info_mut() {
                     info.bytes = bytes;
                     info.measure.take();
                     cx.notify();
@@ -626,7 +619,7 @@ impl DetailView {
     }
 
     pub(super) fn file_information(&self, path: &Path, cx: &Context<Self>) -> Option<Div> {
-        let info = self.local_info.as_ref()?;
+        let info = self.mode.local_info()?;
         let media = media_information(self.local_status());
         let size = info.bytes.map(ui::format_bytes);
         let summary = join_metadata([media.summary(), size.clone()]);
@@ -688,7 +681,7 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(info) = &mut self.local_info else {
+        let Some(info) = self.mode.local_info_mut() else {
             return false;
         };
         let Some(panel) = info.panel.take() else {
@@ -728,7 +721,7 @@ impl DetailView {
                 .size(px(14.)),
             )
             .on_click(cx.listener(move |view, _, window, cx| {
-                if let Some(info) = &mut view.local_info {
+                if let Some(info) = view.mode.local_info_mut() {
                     info.panel = (info.panel != Some(panel)).then_some(panel);
                     window.focus(info.trigger(panel), cx);
                     cx.notify();
@@ -803,7 +796,7 @@ pub(super) struct LocalInfo {
 }
 
 impl LocalInfo {
-    fn new(cx: &App) -> Self {
+    pub(super) fn new(cx: &App) -> Self {
         Self {
             panel: None,
             details: cx.focus_handle().tab_stop(true),

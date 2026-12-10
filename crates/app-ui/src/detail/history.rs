@@ -16,7 +16,8 @@ use smallvec::smallvec;
 use crate::{Incognito, comments::HistoryComments, preferences::feed::Filters, shutdown, ui::Load};
 
 use super::{
-    DetailSource, DetailView, Playback, ReadyVideo, RestartPlayback, SeasonPlayback, SidebarTab,
+    DetailView, LocalInfo, Playback, PlaybackKind, PlaybackMode, ReadyVideo, RestartPlayback,
+    SeasonPlayback, SidebarTab,
     episodes::{EpisodeQueue, EpisodeQueueSnapshot, EpisodeQueueVisit},
     options::Picture,
 };
@@ -194,28 +195,38 @@ impl DetailView {
     }
 
     pub(crate) fn visit(&self, cx: &App) -> DetailVisit {
-        let source = match (&self.source, &self.cached) {
-            (_, Some(cached)) => VisitSource::Offline {
+        let online = |link: &VideoLink, season| VisitSource::Online {
+            link: link.clone(),
+            season,
+            comments: self.comment_link.clone(),
+            queue: self.episode_queue.visit(),
+        };
+        let source = match &self.mode {
+            PlaybackMode::Offline {
+                playback: cached, ..
+            } => VisitSource::Offline {
                 key: cached.playlist.current().clone(),
                 order: cached.playlist.order(),
             },
-            (DetailSource::File(path), _) => VisitSource::File(path.clone()),
-            (DetailSource::Video(link), _) => VisitSource::Online {
-                link: link.clone(),
-                season: self.season.as_ref().map_or(self.season_visit, |season| {
-                    let episode = season.episode().id;
+            PlaybackMode::LocalFile { path, .. } => VisitSource::File(path.clone()),
+            PlaybackMode::Vod {
+                link,
+                restore_season,
+            } => online(link, *restore_season),
+            PlaybackMode::Season { link, playback } => {
+                let episode = playback.episode().id;
+                online(
+                    link,
                     Some(SeasonVisit {
-                        episode: if season.is_course() {
+                        episode: if playback.is_course() {
                             SeasonLink::Lesson(episode)
                         } else {
                             SeasonLink::Episode(episode)
                         },
-                        order: season.queue.order(),
-                    })
-                }),
-                comments: self.comment_link.clone(),
-                queue: self.episode_queue.visit(),
-            },
+                        order: playback.queue.order(),
+                    }),
+                )
+            }
         };
         DetailVisit {
             source,
@@ -231,11 +242,11 @@ impl DetailView {
         let Load::Ready(video) = &self.detail else {
             return None;
         };
-        let source = match &self.cached {
+        let source = match self.mode.cached() {
             Some(cached) => SnapshotSource::Offline(cached.playlist.clone()),
             None => SnapshotSource::Online {
                 queue: self.episode_queue.snapshot(),
-                season: self.season.as_ref().map(|season| SeasonSnapshot {
+                season: self.mode.season().map(|season| SeasonSnapshot {
                     work: season.work.clone(),
                     section: season.section,
                     episode: *season.queue.current(),
@@ -289,18 +300,10 @@ impl DetailView {
                 comments,
                 queue,
             } => {
-                let mut view = Self::build(
-                    DetailSource::Video(link.clone()),
-                    snapshot.and_then(|snapshot| snapshot.card.clone()),
-                    None,
-                    None,
-                    false,
-                    timer,
-                    window,
-                    cx,
-                );
-                view.season_visit = *season;
-                view.comment_link = comments.clone();
+                let mut mode = PlaybackMode::Vod {
+                    link: link.clone(),
+                    restore_season: *season,
+                };
                 let archived = snapshot.and_then(|snapshot| match &snapshot.source {
                     SnapshotSource::Online { queue, season } => {
                         if let Some(season) = season
@@ -313,13 +316,26 @@ impl DetailView {
                             )
                         {
                             season.scroll.restore(&restored.scroll);
-                            view.season = Some(restored);
-                            view.season_visit = None;
+                            mode = PlaybackMode::Season {
+                                link: link.clone(),
+                                playback: restored,
+                            };
                         }
                         Some(queue)
                     }
                     SnapshotSource::Offline(_) => None,
                 });
+                let mut view = Self::build(
+                    mode,
+                    snapshot.and_then(|snapshot| snapshot.card.clone()),
+                    None,
+                    None,
+                    false,
+                    timer,
+                    window,
+                    cx,
+                );
+                view.comment_link = comments.clone();
                 view.episode_queue = EpisodeQueue::restore(queue, archived);
                 view
             }
@@ -336,7 +352,10 @@ impl DetailView {
                 Self::build_offline(playlist, timer, window, cx)
             }
             VisitSource::File(path) => Self::build(
-                DetailSource::File(path.clone()),
+                PlaybackMode::LocalFile {
+                    path: path.clone(),
+                    info: LocalInfo::new(cx),
+                },
                 None,
                 None,
                 None,
@@ -354,7 +373,7 @@ impl DetailView {
             .filter(|_| visit.scope == crate::playback::ResumeScope::read(cx));
         if let Some(snapshot) = snapshot {
             view.detail = Load::Ready(snapshot.video.clone());
-            if view.season.is_none() && view.cached.is_none() {
+            if view.playback_kind() == PlaybackKind::Vod {
                 view.update_lists(cx);
             }
             if let Some((filters, cards)) = &snapshot.related {
@@ -411,7 +430,7 @@ impl DetailView {
         let Some(resume) = self.return_playback else {
             return false;
         };
-        if self.source.video_link().is_some() && !matches!(self.detail, Load::Ready(_)) {
+        if !self.playback_kind().is_local_file() && !matches!(self.detail, Load::Ready(_)) {
             return false;
         }
         self.return_playback = None;

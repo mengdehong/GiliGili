@@ -221,7 +221,7 @@ impl DetailView {
     }
 
     pub(super) fn load_cached_timeline(&mut self, cx: &mut Context<Self>) {
-        let Some(cached) = &self.cached else {
+        let Some(cached) = self.mode.cached() else {
             return;
         };
         let key = cached.playlist.current();

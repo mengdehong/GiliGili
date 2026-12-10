@@ -47,7 +47,7 @@ use media_core::{
     source::Source,
 };
 
-use super::{DetailSource, DetailView, Load, Playback, Progress, chrome::ControlPanel};
+use super::{DetailView, Load, Playback, Progress, chrome::ControlPanel};
 
 pub(super) enum ResolvedPlayback {
     Local(Box<LocalMedia>),
@@ -252,7 +252,7 @@ impl DetailView {
     }
 
     pub(super) fn bangumi_episode(&self) -> Option<NonZeroU64> {
-        match self.season.as_ref()?.playback_episode()? {
+        match self.mode.season()?.playback_episode()? {
             PlaybackEpisode::Bangumi(id) => Some(id),
             PlaybackEpisode::Course { .. } => None,
         }
@@ -752,8 +752,8 @@ impl DetailView {
             bvid: video.detail.bvid.clone(),
             cid,
             episode: self
-                .season
-                .as_ref()
+                .mode
+                .season()
                 .and_then(|season| season.playback_episode()),
             title: video.detail.title.clone(),
             quality: track.quality,
@@ -785,8 +785,7 @@ impl DetailView {
         if self.media.audio_only {
             return streams.then_some("音质");
         }
-        (streams || self.cached.is_some() || matches!(self.source, DetailSource::File(_)))
-            .then_some("画质")
+        (streams || !self.playback_kind().is_online()).then_some("画质")
     }
 
     pub(super) fn stream_menu(
@@ -870,7 +869,7 @@ impl DetailView {
     }
 
     pub(super) fn audio_mode_button(&self, cx: &Context<Self>) -> Option<Button> {
-        if self.cached_audio()
+        if self.playback_kind() == super::PlaybackKind::OfflineAudio
             || !matches!(&self.detail, Load::Ready(video) if !video.detail.interactive)
         {
             return None;
