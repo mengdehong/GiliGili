@@ -3,20 +3,16 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use app_core::{
-    feed::{WeeklyIssue, WeeklyIssueDates},
-    list::ListAction,
-};
+use app_core::feed::{WeeklyIssue, WeeklyIssueDates};
 use chrono::Datelike;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Div, FontWeight, RenderOnce, Rgba, ScrollHandle,
-    SharedString, StyleRefinement, WeakEntity, Window,
+    Anchor, AnyElement, App, Context, Div, FontWeight, RenderOnce, ScrollHandle, SharedString,
+    StyleRefinement, WeakEntity, Window,
     assets::IconName,
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         list::ListItem,
-        menu::{DropdownMenu, PopupMenuItem},
         popover::Popover,
         scroll::ScrollableMask,
         searchable_list::SearchableListItem,
@@ -31,7 +27,8 @@ use crate::{
     ListPlayback,
     ui::{
         Palette,
-        browse::{CONTROL_HEIGHT, sub_tab_row},
+        browse::sub_tab_row,
+        page::{CapsuleStyle, list_playback_button, subtle_capsule},
         search_picker::{self, DismissOnConfirm},
         tabular_numbers,
     },
@@ -51,15 +48,20 @@ impl MainView {
             .child(self.weekly_playback(palette, cx))
     }
 
-    fn weekly_playback(&self, palette: Palette, cx: &Context<Self>) -> Div {
+    fn weekly_playback(&self, palette: Palette, cx: &Context<Self>) -> impl IntoElement {
         let home = self.home_feed().borrow();
         let feed = home.current(HomeTab::Weekly);
         let enabled = feed
             .and_then(|feed| home.lists.get(&feed).map(|state| (feed, state)))
             .is_some_and(|(feed, state)| self.playable_feed_cards(feed, state).next().is_some());
         let visit = Rc::downgrade(self.feed_page());
-        let play = Rc::new(
-            move |view: &mut Self, action, window: &mut Window, cx: &mut Context<Self>| {
+        list_playback_button(
+            "weekly-playback",
+            enabled,
+            "播放本期全部视频",
+            palette,
+            cx,
+            move |view, action, window, cx| {
                 let (Some(page), Some(feed)) = (view.active_page(&visit), feed) else {
                     return;
                 };
@@ -79,57 +81,7 @@ impl MainView {
                     view.open_list_playback(&playback, window, cx);
                 }
             },
-        );
-        let play_all = play.clone();
-        let view = cx.weak_entity();
-        let accent = rgb(palette.accent);
-        let resting_opacity = 0.14;
-        let overlay =
-            |opacity| accent.opacity((opacity - resting_opacity) / (1. - resting_opacity));
-        let colors = ButtonCustomVariant::new(cx)
-            .foreground(accent.into())
-            .hover(overlay(0.22).into())
-            .active(overlay(0.26).into());
-        let primary = capsule_button("weekly-play-all", colors)
-            .h(CONTROL_HEIGHT)
-            .icon(Icon::empty().path("iconoir/play-outline.svg"))
-            .label("播放全部")
-            .tooltip("播放本期全部视频")
-            .disabled(!enabled)
-            .on_click(cx.listener(move |view, _, window, cx| {
-                play_all(view, ListAction::All, window, cx);
-            }));
-        let more = capsule_button("weekly-play-options", colors)
-            .h(CONTROL_HEIGHT)
-            .dropdown_caret(true)
-            .accessibility_label("更多播放方式")
-            .tooltip("更多播放方式")
-            .disabled(!enabled);
-        let more = if enabled {
-            more.dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {
-                for (action, label) in [
-                    (ListAction::Continue, "继续播放"),
-                    (ListAction::Reverse, "倒序播放"),
-                ] {
-                    let view = view.clone();
-                    let play = play.clone();
-                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                        let _ = view.update(cx, |view, cx| play(view, action, window, cx));
-                    }));
-                }
-                menu
-            })
-            .into_any_element()
-        } else {
-            more.into_any_element()
-        };
-
-        capsule()
-            .bg(accent.opacity(resting_opacity))
-            .when(!enabled, |group| group.opacity(0.55))
-            .child(primary)
-            .child(capsule_divider(accent.opacity(0.25)))
-            .child(more)
+        )
     }
 
     fn weekly_controls(&self, compact: bool, palette: Palette, cx: &Context<Self>) -> AnyElement {
@@ -155,21 +107,13 @@ impl MainView {
         let state = self.home_feed().borrow();
         match &state.weekly.read {
             Read::Ready(weekly) if weekly.selected().is_some() => {
-                let tint = rgb(if cx.theme().is_dark() {
-                    0xffffff
-                } else {
-                    0x000000
-                });
-                let colors = ButtonCustomVariant::new(cx)
-                    .foreground(rgb(palette.ink).into())
-                    .hover(tint.opacity(0.09).into())
-                    .active(tint.opacity(0.13).into());
+                let capsule = subtle_capsule(palette, cx);
                 let step = |id, icon, label, index: Option<usize>| {
                     let target = index.and_then(|index| weekly.issues.get(index));
                     let number = target.map(|issue| issue.number);
-                    capsule_button(id, colors)
+                    capsule
+                        .button(id)
                         .icon(icon)
-                        .h_full()
                         .w(rems(1.75))
                         .tooltip(label)
                         .disabled(number.is_none())
@@ -179,27 +123,25 @@ impl MainView {
                             }
                         }))
                 };
-                capsule()
-                    .bg(tint.opacity(0.05))
-                    .border_1()
-                    .border_color(tint.opacity(0.08))
+                capsule
+                    .container()
                     .child(step(
                         "older-weekly-issue",
                         IconName::ChevronLeft,
                         "上期",
                         Some(weekly.selected + 1),
                     ))
-                    .child(capsule_divider(tint.opacity(0.10)))
+                    .child(capsule.divider())
                     .child(WeeklyPicker {
                         issues: weekly.issues.clone(),
                         selected: weekly.selected,
                         compact,
                         palette,
-                        colors,
+                        capsule,
                         view: cx.weak_entity(),
                         visit: Rc::downgrade(self.feed_page()),
                     })
-                    .child(capsule_divider(tint.opacity(0.10)))
+                    .child(capsule.divider())
                     .child(step(
                         "newer-weekly-issue",
                         IconName::ChevronRight,
@@ -217,31 +159,13 @@ impl MainView {
     }
 }
 
-fn capsule() -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(CONTROL_HEIGHT)
-        .rounded_md()
-        .overflow_hidden()
-}
-
-fn capsule_button(id: &'static str, colors: ButtonCustomVariant) -> Button {
-    Button::new(id).small().rounded(px(0.)).custom(colors)
-}
-
-fn capsule_divider(color: Rgba) -> Div {
-    div().flex_none().w(px(1.)).h(rems(1.)).bg(color)
-}
-
 #[derive(IntoElement)]
 struct WeeklyPicker {
     issues: Rc<[WeeklyIssue]>,
     selected: usize,
     compact: bool,
     palette: Palette,
-    colors: ButtonCustomVariant,
+    capsule: CapsuleStyle,
     view: WeakEntity<MainView>,
     visit: Weak<PageState>,
 }
@@ -259,8 +183,9 @@ impl RenderOnce for WeeklyPicker {
         } else {
             format!("切换每周必看期数 · {} · {}", issue.name, issue.subject)
         };
-        let trigger = capsule_button("weekly-issue", self.colors)
-            .h_full()
+        let trigger = self
+            .capsule
+            .button("weekly-issue")
             .dropdown_caret(true)
             .track_focus(&focus)
             .font_features(tabular_numbers())

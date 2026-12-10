@@ -22,6 +22,7 @@ use gpui_kit::{
 
 use crate::{
     account_view::AccountChanges, detail::VideoIdentity, pgc_browse::publish_follow_change,
+    ui::page::soft_accent_colors,
 };
 
 use super::SearchView;
@@ -164,13 +165,13 @@ impl SearchView {
         let state = SearchFollows::state(target, cx);
         let saving = matches!(state, Some(FollowState::Saving));
         let followed = state.is_some_and(FollowState::followed);
-        let accent = rgb(self.palette.accent);
         let colors = if !saving && !followed {
-            ButtonCustomVariant::new(cx)
-                .color(accent.opacity(0.14).into())
-                .foreground(accent.into())
-                .hover(accent.opacity(0.22).into())
-                .active(accent.opacity(0.28).into())
+            const FOLLOW_PRESSED_OPACITY: f32 = 0.28;
+            soft_accent_colors(self.palette, cx).active(
+                rgb(self.palette.accent)
+                    .opacity(FOLLOW_PRESSED_OPACITY)
+                    .into(),
+            )
         } else {
             ButtonCustomVariant::new(cx)
                 .color(rgb(self.palette.hover).into())

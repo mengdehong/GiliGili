@@ -29,6 +29,7 @@ use crate::{
     relations_view::OwnRelationsTab,
     ui::{
         self, Load, Read,
+        browse::CONTROL_HEIGHT,
         page::{
             list_playback_button, more_button, profile_metric, search_input, segmented_filter,
             thumbnail, underline_tab, underline_tabs,
@@ -560,6 +561,7 @@ impl SpaceView {
                 "space-playback",
                 content.playlist_page().is_some(),
                 tooltip,
+                self.palette,
                 cx,
                 Self::prepare_playlist,
             )
@@ -615,6 +617,9 @@ impl SpaceView {
                             .when(searchable, |actions| {
                                 actions.child(
                                     search_input(&self.input, cx)
+                                        .when(playlist.is_some(), |input| {
+                                            Styled::h(input, CONTROL_HEIGHT)
+                                        })
                                         .w(px(220. * self.layout.scale))
                                         .flex_none(),
                                 )

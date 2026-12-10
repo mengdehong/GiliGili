@@ -21,7 +21,6 @@ use gpui_kit::{
     base::Tabs,
     black,
     component::{
-        Icon, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     },
@@ -43,8 +42,9 @@ use crate::{
         self, AppendPage, Palette, Read,
         browse::{
             BrowseSections, FilterBar, FilterSelection, SubTabAlignment, filter_select,
-            ghost_colors, reset_filters, sort_select, sub_tab, sub_tab_bar,
+            reset_filters, sort_select, sub_tab, sub_tab_bar,
         },
+        page::section_more_link,
         reveal::{CoverReveal, RevealFrame},
         snapshot::{LoadMode, SnapshotRead},
     },
@@ -1249,13 +1249,7 @@ impl MainView {
                     .child(title),
             )
             .child(
-                Button::new(id)
-                    .small()
-                    .custom(ghost_colors(palette.muted, palette, cx))
-                    .h(ui::rem(26.))
-                    .cursor_pointer()
-                    .label(link)
-                    .child(Icon::new(IconName::ChevronRight).size(px(12.)))
+                section_more_link(id, link, palette, cx)
                     .on_click(self.select_pgc_tab(BrowseSubpage::Anime(Mode::Cards(list)), cx)),
             )
     }

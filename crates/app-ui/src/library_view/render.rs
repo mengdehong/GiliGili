@@ -20,7 +20,12 @@ use gpui_kit::{
 
 use crate::{
     gallery::{VideoCardMenu, VideoCreator},
-    ui::{self, AuthGateEmptyState, Read, browse::FilterBar, page::*, settings::settings_switch},
+    ui::{
+        self, AuthGateEmptyState, Read,
+        browse::{CONTROL_HEIGHT, FilterBar},
+        page::*,
+        settings::settings_switch,
+    },
     watch_sync::{self, Status},
 };
 
@@ -153,6 +158,9 @@ impl LibraryView {
             None => (Err("正在查询记录状态…"), false),
         };
         more_button("library-more")
+            .when(matches!(list, LibraryList::WatchLater), |button| {
+                button.h(CONTROL_HEIGHT)
+            })
             .disabled(self.actions.working() || self.entries().is_none())
             .dropdown_menu(move |menu, _, _| match list {
                 LibraryList::History => {
@@ -706,19 +714,22 @@ impl Render for LibraryView {
         if self.account.is_some() {
             header = header.tool(self.filters(cx));
         }
-        header = header.tool(search_input(&self.search, cx).disabled(busy));
+        header = header.tool(
+            search_input(&self.search, cx)
+                .when(!history, |input| Styled::h(input, CONTROL_HEIGHT))
+                .disabled(busy),
+        );
         if self.account.is_some() {
             let selecting = self.selection.is_some();
             if matches!(self.list, LibraryList::WatchLater) && self.selection.is_none() {
-                header = header.tool(
-                    list_playback_button(
-                        "watch-later-playback",
-                        !busy && has_items,
-                        "播放当前稍后再看列表",
-                        cx,
-                        Self::play_list,
-                    ),
-                );
+                header = header.tool(list_playback_button(
+                    "watch-later-playback",
+                    !busy && has_items,
+                    "播放当前稍后再看列表",
+                    self.palette,
+                    cx,
+                    Self::play_list,
+                ));
             }
             header = header
                 .tool(
@@ -731,6 +742,7 @@ impl Render for LibraryView {
                             "批量选择"
                         },
                     )
+                    .when(!history, |button| button.h(CONTROL_HEIGHT))
                     .selected(selecting)
                     .disabled(busy || (!has_items && !selecting))
                     .on_click(cx.listener(|view, _, _, cx| view.toggle_selection_mode(cx))),

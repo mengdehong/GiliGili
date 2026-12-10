@@ -383,6 +383,7 @@ impl DynamicsView {
                     "dynamic-playback",
                     !busy,
                     "播放已加载的动态视频",
+                    self.palette,
                     cx,
                     Self::play_loaded,
                 )

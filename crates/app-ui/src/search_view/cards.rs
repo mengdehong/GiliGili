@@ -8,11 +8,6 @@ use gpui_kit::{
     Animation, AnimationExt, AnyElement, Context, Div, FocusHandle, FontWeight, HighlightStyle,
     IntoElement, Stateful, StyledText, Window,
     accesskit::Role,
-    assets::IconName,
-    component::{
-        Icon, Sizable,
-        button::{Button, ButtonVariants},
-    },
     div,
     prelude::*,
     px, rems, rgb,
@@ -21,7 +16,7 @@ use gpui_kit::{
 use crate::{
     content::{CardGrid, selection_outline},
     gallery::VideoTile,
-    ui::{self, browse::ghost_colors, theme::StatusColor},
+    ui::{self, page::section_more_link, theme::StatusColor},
 };
 
 use super::{Results, SearchView, follow::FollowTarget};
@@ -194,7 +189,17 @@ impl SearchView {
                             ),
                         }
                     }));
-                let heading = (group.heading.is_some() || group.more.is_some()).then(|| {
+                let more = group.more.map(|category| {
+                    section_more_link(
+                        format!("more-search-results-{}", category.label()),
+                        "查看更多",
+                        self.palette,
+                        cx,
+                    )
+                    .tooltip(format!("查看更多{}", category.label()))
+                    .on_click(cx.listener(move |view, _, _, cx| view.select_category(category, cx)))
+                });
+                let heading = (group.heading.is_some() || more.is_some()).then(|| {
                     div()
                         .flex()
                         .items_center()
@@ -207,19 +212,7 @@ impl SearchView {
                                 .font_weight(FontWeight::MEDIUM)
                                 .children(group.heading),
                         )
-                        .children(group.more.map(|category| {
-                            Button::new(format!("more-search-results-{}", category.label()))
-                                .small()
-                                .custom(ghost_colors(self.palette.muted, self.palette, cx))
-                                .h(ui::rem(26.))
-                                .cursor_pointer()
-                                .label("查看更多")
-                                .child(Icon::new(IconName::ChevronRight).size(px(12.)))
-                                .tooltip(format!("查看更多{}", category.label()))
-                                .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.select_category(category, cx)
-                                }))
-                        }))
+                        .children(more)
                 });
                 div()
                     .flex()

@@ -1,18 +1,18 @@
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use app_core::list::{ListAction, Progress};
 use gpui_kit::{
-    AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Pixels, RenderOnce, ScrollHandle,
-    SharedString, Stateful, Window,
+    Anchor, AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Pixels, RenderOnce, Rgba,
+    ScrollHandle, SharedString, Stateful, Window,
     assets::IconName,
-    base::{Tab, Tabs, input::InputState},
+    base::{LogicalStyledExt, Tab, Tabs, input::InputState},
     black,
     component::{
         ActiveTheme, Disableable, Icon, Selectable, Sizable,
-        button::{Button, ButtonVariants, DropdownButton},
+        button::{Button, ButtonCustomVariant, ButtonVariants},
         checkbox::Checkbox,
         input::Input,
-        menu::PopupMenuItem,
+        menu::{DropdownMenu, PopupMenuItem},
         tab::TabBar,
     },
     div,
@@ -20,7 +20,11 @@ use gpui_kit::{
     px, relative, rems, rgb, transparent_black, white,
 };
 
-use super::{Palette, scroll_area};
+use super::{
+    Palette,
+    browse::{CONTROL_HEIGHT, ghost_colors},
+    scroll_area,
+};
 
 pub(crate) fn titlebar_search_input(
     state: &Entity<InputState>,
@@ -279,45 +283,194 @@ pub(crate) fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'sta
         .accessibility_label(label)
 }
 
+const SOFT_ACCENT_RESTING_OPACITY: f32 = 0.14;
+
+pub(crate) fn soft_accent_colors(palette: Palette, cx: &App) -> ButtonCustomVariant {
+    let accent = rgb(palette.accent);
+    soft_accent_variant(accent, 0., cx).color(accent.opacity(SOFT_ACCENT_RESTING_OPACITY).into())
+}
+
+fn soft_accent_variant(accent: Rgba, surface_opacity: f32, cx: &App) -> ButtonCustomVariant {
+    let overlay = |opacity| accent.opacity((opacity - surface_opacity) / (1. - surface_opacity));
+    ButtonCustomVariant::new(cx)
+        .foreground(accent.into())
+        .hover(overlay(0.22).into())
+        .active(overlay(0.26).into())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CapsuleStyle {
+    fill: Rgba,
+    border: Option<Rgba>,
+    divider: Rgba,
+    colors: ButtonCustomVariant,
+}
+
+impl CapsuleStyle {
+    pub(crate) fn container(self) -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(CONTROL_HEIGHT)
+            .rounded_md()
+            .overflow_hidden()
+            .bg(self.fill)
+            .when_some(self.border, |group, border| {
+                group.border_1().border_color(border)
+            })
+    }
+
+    pub(crate) fn button(self, id: impl Into<ElementId>) -> Button {
+        Button::new(id)
+            .small()
+            .h_full()
+            .rounded(px(0.))
+            .custom(self.colors)
+    }
+
+    pub(crate) fn divider(self) -> Div {
+        div().flex_none().w(px(1.)).h(rems(1.)).bg(self.divider)
+    }
+}
+
+pub(crate) fn subtle_capsule(palette: Palette, cx: &App) -> CapsuleStyle {
+    let tint: Rgba = if cx.theme().is_dark() {
+        white()
+    } else {
+        black()
+    }
+    .into();
+    CapsuleStyle {
+        fill: tint.opacity(0.05),
+        border: Some(tint.opacity(0.08)),
+        divider: tint.opacity(0.10),
+        colors: ButtonCustomVariant::new(cx)
+            .foreground(rgb(palette.ink).into())
+            .hover(tint.opacity(0.09).into())
+            .active(tint.opacity(0.13).into()),
+    }
+}
+
+fn soft_accent_capsule(palette: Palette, cx: &App) -> CapsuleStyle {
+    let accent = rgb(palette.accent);
+    CapsuleStyle {
+        fill: accent.opacity(SOFT_ACCENT_RESTING_OPACITY),
+        border: None,
+        divider: accent.opacity(0.25),
+        colors: soft_accent_variant(accent, SOFT_ACCENT_RESTING_OPACITY, cx),
+    }
+}
+
+pub(crate) fn section_more_link(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    palette: Palette,
+    cx: &App,
+) -> Button {
+    Button::new(id)
+        .small()
+        .custom(ghost_colors(palette.muted, palette, cx))
+        .h(super::rem(26.))
+        .cursor_pointer()
+        .label(label)
+        .child(Icon::new(IconName::ChevronRight).size(px(12.)))
+}
+
+type ListPlaybackHandler = dyn Fn(ListAction, &mut Window, &mut App);
+
+#[derive(IntoElement)]
+struct ListPlaybackButton {
+    id: ElementId,
+    enabled: bool,
+    tooltip: &'static str,
+    capsule: CapsuleStyle,
+    play: Rc<ListPlaybackHandler>,
+}
+
+impl RenderOnce for ListPlaybackButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        const OPTIONS_LABEL: &str = "更多播放方式";
+
+        let play_all = self.play.clone();
+        let primary = self
+            .capsule
+            .button("play-all")
+            .h(CONTROL_HEIGHT)
+            .icon(Icon::empty().path("iconoir/play-outline.svg"))
+            .label("播放全部")
+            .tooltip(self.tooltip)
+            .disabled(!self.enabled)
+            .on_click(move |_, window, cx| play_all(ListAction::All, window, cx));
+        let focus = window.use_keyed_state((self.id.clone(), "options-focus"), cx, |_, cx| {
+            cx.focus_handle()
+        });
+        let options = self
+            .capsule
+            .button("popup")
+            .h(CONTROL_HEIGHT)
+            .dropdown_caret(true)
+            .tooltip(OPTIONS_LABEL)
+            .track_focus(focus.read(cx))
+            .disabled(!self.enabled);
+        let options = if self.enabled {
+            let open = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
+            let play = self.play;
+            options
+                .aria_expanded(*open.read(cx))
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    [
+                        (ListAction::Continue, "继续播放"),
+                        (ListAction::Reverse, "倒序播放"),
+                    ]
+                    .into_iter()
+                    .fold(menu, |menu, (action, label)| {
+                        let play = play.clone();
+                        menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                            play(action, window, cx);
+                        }))
+                    })
+                })
+                .on_open_change(move |&expanded, _, cx| {
+                    open.update(cx, |open, cx| {
+                        *open = expanded;
+                        cx.notify();
+                    });
+                })
+                .into_any_element()
+        } else {
+            options.aria_expanded(false).into_any_element()
+        };
+
+        self.capsule
+            .container()
+            .id(self.id)
+            .flex_row_dir(cx)
+            .when(!self.enabled, |group| group.opacity(0.55))
+            .child(primary)
+            .child(self.capsule.divider())
+            .child(options)
+    }
+}
+
 pub(crate) fn list_playback_button<V: 'static>(
     id: &'static str,
     enabled: bool,
     tooltip: &'static str,
+    palette: Palette,
     cx: &Context<V>,
     play: impl Fn(&mut V, ListAction, &mut Window, &mut Context<V>) + 'static,
-) -> DropdownButton {
-    let play = std::rc::Rc::new(play);
-    let play_all = play.clone();
+) -> impl IntoElement {
     let view = cx.weak_entity();
-    DropdownButton::new(id)
-        .flex_none()
-        .small()
-        .secondary()
-        .outline()
-        .disabled(!enabled)
-        .button(
-            Button::new("play-all")
-                .icon(Icon::empty().path("iconoir/play-outline.svg"))
-                .label("播放全部")
-                .tooltip(tooltip)
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    play_all(view, ListAction::All, window, cx);
-                })),
-        )
-        .menu_accessibility_label("更多播放方式")
-        .dropdown_menu(move |mut menu, _, _| {
-            for (action, label) in [
-                (ListAction::Continue, "继续播放"),
-                (ListAction::Reverse, "倒序播放"),
-            ] {
-                let view = view.clone();
-                let play = play.clone();
-                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                    let _ = view.update(cx, |view, cx| play(view, action, window, cx));
-                }));
-            }
-            menu
-        })
+    ListPlaybackButton {
+        id: id.into(),
+        enabled,
+        tooltip,
+        capsule: soft_accent_capsule(palette, cx),
+        play: Rc::new(move |action, window, cx| {
+            let _ = view.update(cx, |view, cx| play(view, action, window, cx));
+        }),
+    }
 }
 
 pub(crate) fn more_button(id: impl Into<ElementId>) -> Button {

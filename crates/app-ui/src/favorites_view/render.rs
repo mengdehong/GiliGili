@@ -306,6 +306,7 @@ impl FavoritesView {
             "favorite-playback",
             !self.busy() && !resources.items.is_empty(),
             tooltip,
+            self.palette,
             cx,
             Self::play_list,
         )
