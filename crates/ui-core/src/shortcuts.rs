@@ -690,11 +690,25 @@ fn scoped_binding(
     context: &str,
     protect_input: bool,
     cx: &App,
-) -> KeyBinding {
-    let predicate = context_predicate(context, protect_input);
-    KeyBinding::load(key, action, Some(predicate.into()), false, None, cx).expect("快捷键已通过验证")
+) -> Option<KeyBinding> {
+    load_binding(key, action, Some(context_predicate(context, protect_input)), cx)
 }
 
+fn load_binding(
+    key: &str,
+    action: Box<dyn Action>,
+    predicate: Option<KeyBindingContextPredicate>,
+    cx: &App,
+) -> Option<KeyBinding> {
+    KeyBinding::load(key, action, predicate.map(Into::into), false, None, cx)
+        .map_err(|error| eprintln!("无法绑定快捷键：{error}"))
+        .ok()
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "binding contexts and guards are fixed application expressions"
+)]
 fn context_predicate(context: &str, protect_input: bool) -> KeyBindingContextPredicate {
     let guard = if protect_input { " && !Input" } else { "" };
     let predicate = format!("{context} && {MODALS}{guard}");
@@ -739,16 +753,21 @@ pub fn bind_application_keys(cx: &mut App) {
     for shortcut in APPLICATION {
         let (action, _, defaults) = shortcut.spec;
         for key in overrides.keys(action, defaults) {
-            let stroke = Keystroke::parse_with_os(key, os).expect("快捷键已通过验证");
+            let stroke = match Keystroke::parse_with_os(key, os) {
+                Ok(stroke) => stroke,
+                Err(error) => {
+                    eprintln!("无法解析快捷键 {key}：{error}");
+                    continue;
+                }
+            };
             let protect_input = !(stroke.modifiers.platform || stroke.modifiers.control);
-            bindings.extend(native_binding_keys(key).map(|key| {
+            bindings.extend(native_binding_keys(key).filter_map(|key| {
                 if matches!(
                     action,
                     Shortcut::Quit | Shortcut::HideApp | Shortcut::HideOtherApps | Shortcut::CloseWindow
                 ) && !protect_input
                 {
-                    KeyBinding::load(&key, (shortcut.action)(), None, false, None, cx)
-                        .expect("快捷键已通过验证")
+                    load_binding(&key, (shortcut.action)(), None, cx)
                 } else {
                     scoped_binding(&key, (shortcut.action)(), shortcut.context, protect_input, cx)
                 }
@@ -756,9 +775,14 @@ pub fn bind_application_keys(cx: &mut App) {
         }
     }
     for (shortcut, (action, context, protect_input)) in fixed {
-        for key in overrides.fixed_keys(shortcut).flat_map(native_binding_keys) {
-            bindings.push(scoped_binding(&key, action.boxed_clone(), context, protect_input, cx));
-        }
+        bindings.extend(
+            overrides
+                .fixed_keys(shortcut)
+                .flat_map(native_binding_keys)
+                .filter_map(|key| {
+                    scoped_binding(&key, action.boxed_clone(), context, protect_input, cx)
+                }),
+        );
     }
     bindings.push(playback_popover);
     #[cfg(target_os = "macos")]
@@ -777,11 +801,14 @@ pub fn bind_application_keys(cx: &mut App) {
             Shortcut::Stats => MenuAction::Stats,
             _ => continue,
         };
-        for key in overrides.keys(shortcut, defaults).flat_map(native_binding_keys) {
-            let binding = KeyBinding::load(&key, Box::new(action), None, false, None, cx)
-                .expect("快捷键已通过验证");
-            bindings.push(binding.for_menu());
-        }
+        bindings.extend(
+            overrides
+                .keys(shortcut, defaults)
+                .flat_map(native_binding_keys)
+                .filter_map(|key| {
+                    load_binding(&key, Box::new(action), None, cx).map(|binding| binding.for_menu())
+                }),
+        );
     }
     cx.clear_key_bindings();
     cx.bind_keys(bindings);

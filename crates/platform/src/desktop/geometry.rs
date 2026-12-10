@@ -217,7 +217,9 @@ fn read_state<T: DeserializeOwned>(path: &Path) -> Option<T> {
 }
 
 fn write_state(path: &Path, state: &impl Serialize) -> io::Result<()> {
-    let folder = path.parent().expect("window state directory");
+    let folder = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "窗口状态路径没有父目录"))?;
     fs::create_dir_all(folder)?;
     let mut file = tempfile::NamedTempFile::new_in(folder)?;
     serde_json::to_writer(file.as_file_mut(), state)?;

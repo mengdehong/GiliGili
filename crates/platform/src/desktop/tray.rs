@@ -1,4 +1,5 @@
 use std::{
+    io,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -181,7 +182,7 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
                     }
                 }
                 #[cfg(target_os = "linux")]
-                Err(ksni::Error::Watcher(_) | ksni::Error::WontShow) => true,
+                Err(linux::CreateError::Native(ksni::Error::Watcher(_) | ksni::Error::WontShow)) => true,
                 Err(error) => {
                     eprintln!("无法显示托盘图标：{error}");
                     cx.update(&on_unavailable);
@@ -208,11 +209,12 @@ pub(super) fn start<A: Clone + Eq + Send + 'static>(
     Tray { updates, online: None, _task: task }
 }
 
-fn icon_rgba(size: u32) -> Vec<u8> {
+fn icon_rgba(size: u32) -> io::Result<Vec<u8>> {
     let svg = include_bytes!("../../assets/logo-tray.svg");
     let tree = usvg::Tree::from_data(svg, &usvg::Options::default())
-        .expect("embedded tray logo must be valid SVG");
-    let mut pixmap = Pixmap::new(size, size).expect("tray icon dimensions must be valid");
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let mut pixmap = Pixmap::new(size, size)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "托盘图标尺寸无效"))?;
     let view = tree.size();
     let transform = Transform::from_scale(size as f32 / view.width(), size as f32 / view.height());
     resvg::render(&tree, transform, &mut pixmap.as_mut());
@@ -225,14 +227,17 @@ fn icon_rgba(size: u32) -> Vec<u8> {
             }
         }
     }
-    pixels
+    Ok(pixels)
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+    use std::{
+        fmt, io,
+        sync::{
+            Arc, Mutex, PoisonError,
+            atomic::{AtomicBool, Ordering},
+        },
     };
 
     use async_channel::{Receiver, RecvError, Sender};
@@ -244,6 +249,20 @@ mod linux {
     use super::{Event, TrayCommand, TrayContent, TrayItem, icon_rgba};
     use crate::{APP_ID, APP_NAME};
 
+    pub(super) enum CreateError {
+        Icon(io::Error),
+        Native(ksni::Error),
+    }
+
+    impl fmt::Display for CreateError {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self {
+                Self::Icon(error) => error.fmt(formatter),
+                Self::Native(error) => error.fmt(formatter),
+            }
+        }
+    }
+
     pub(super) struct NativeTray<A> {
         handle: Handle<StatusNotifier<A>>,
         events: Receiver<Selection<A>>,
@@ -254,10 +273,16 @@ mod linux {
         pub(super) async fn create(
             content: &TrayContent<A>,
             online: &Arc<AtomicBool>,
-        ) -> Result<Self, ksni::Error> {
+        ) -> Result<Self, CreateError> {
+            let icons = [16, 32]
+                .into_iter()
+                .map(make_icon)
+                .collect::<io::Result<_>>()
+                .map_err(CreateError::Icon)?;
             let (sender, events) = async_channel::unbounded();
             let lost = Arc::new(Mutex::new(false));
             let handle = StatusNotifier {
+                icons,
                 sender,
                 content: content.clone(),
                 revision: 0,
@@ -265,8 +290,9 @@ mod linux {
                 lost: lost.clone(),
             }
             .spawn()
-            .await?;
-            let watcher_lost = lost.lock().unwrap();
+            .await
+            .map_err(CreateError::Native)?;
+            let watcher_lost = lost.lock().unwrap_or_else(PoisonError::into_inner);
             if !*watcher_lost {
                 online.store(true, Ordering::Release);
             }
@@ -324,6 +350,7 @@ mod linux {
     }
 
     struct StatusNotifier<A> {
+        icons: Vec<Icon>,
         sender: Sender<Selection<A>>,
         content: TrayContent<A>,
         revision: u64,
@@ -348,16 +375,7 @@ mod linux {
         }
 
         fn icon_pixmap(&self) -> Vec<Icon> {
-            [16, 32]
-                .into_iter()
-                .map(|size| {
-                    let mut data = icon_rgba(size);
-                    for pixel in data.chunks_exact_mut(4) {
-                        pixel.rotate_right(1);
-                    }
-                    Icon { width: size as i32, height: size as i32, data }
-                })
-                .collect()
+            self.icons.clone()
         }
 
         fn activate(&mut self, _: i32, _: i32) {
@@ -369,11 +387,19 @@ mod linux {
         }
 
         fn watcher_offline(&self, _: OfflineReason) -> bool {
-            *self.lost.lock().unwrap() = true;
+            *self.lost.lock().unwrap_or_else(PoisonError::into_inner) = true;
             self.online.store(false, Ordering::Release);
             let _ = self.sender.try_send(Selection::Offline);
             false
         }
+    }
+
+    fn make_icon(size: u32) -> io::Result<Icon> {
+        let mut data = icon_rgba(size)?;
+        for pixel in data.chunks_exact_mut(4) {
+            pixel.rotate_right(1);
+        }
+        Ok(Icon { width: size as i32, height: size as i32, data })
     }
 
     fn menu_items<A: Clone + Send + 'static>(
@@ -470,7 +496,12 @@ mod muda {
             #[cfg(target_os = "macos")]
             let builder = {
                 const SIZE: u32 = 36;
-                builder.with_icon_templated(Icon::from_rgba_with_scale(icon_rgba(SIZE), SIZE, SIZE, 2.)?)
+                builder.with_icon_templated(Icon::from_rgba_with_scale(
+                    icon_rgba(SIZE)?,
+                    SIZE,
+                    SIZE,
+                    2.,
+                )?)
             };
             #[cfg(target_os = "windows")]
             let builder = {
@@ -480,7 +511,7 @@ mod muda {
                 } else {
                     16
                 };
-                builder.with_icon(Icon::from_rgba(icon_rgba(size), size, size)?)
+                builder.with_icon(Icon::from_rgba(icon_rgba(size)?, size, size)?)
             };
             let mut commands = HashMap::new();
             let menu = make_menu(&content.items, &mut commands)?;
@@ -494,7 +525,8 @@ mod muda {
                 .build()?;
             #[cfg(windows)]
             icon.set_tooltip(Some(tooltip.as_ref()))?;
-            *CLICK_TARGET.lock().unwrap() = Some((icon.id().clone(), sender.clone()));
+            *CLICK_TARGET.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some((icon.id().clone(), sender.clone()));
             let previous_menu_handler = MenuEvent::set_event_handler(Some(Arc::new(move |event| {
                 let _ = sender.try_send(Selection::Menu(event.id));
             })));
@@ -603,7 +635,7 @@ mod muda {
     impl<A> Drop for NativeTray<A> {
         fn drop(&mut self) {
             MenuEvent::set_event_handler(self.previous_menu_handler.take());
-            let mut target = CLICK_TARGET.lock().unwrap();
+            let mut target = CLICK_TARGET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if target.as_ref().is_some_and(|(id, _)| id == self.icon.id()) {
                 *target = None;
             }
@@ -628,7 +660,10 @@ mod muda {
                 (MouseButton::Left, MouseButtonState::Up) => Selection::Toggle,
                 _ => return,
             };
-            if let Some((target, sender)) = CLICK_TARGET.lock().unwrap().as_ref()
+            if let Some((target, sender)) = CLICK_TARGET
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
                 && id == *target
             {
                 let _ = sender.try_send(selection);

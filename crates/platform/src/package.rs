@@ -50,13 +50,13 @@ pub(crate) fn application_user_model_id() -> io::Result<Option<windows::core::HS
     Ok(Some(windows::core::HSTRING::from_wide(&id)))
 }
 
-pub fn default_apps_settings_url() -> url::Url {
-    let mut url = url::Url::parse("ms-settings:defaultapps").expect("Windows default apps URL");
+pub fn default_apps_settings_url() -> Result<url::Url, url::ParseError> {
+    let mut url = url::Url::parse("ms-settings:defaultapps")?;
     if let Ok(Some(id)) = application_user_model_id() {
         url.query_pairs_mut()
             .append_pair("registeredAUMID", &id.to_string_lossy());
     }
-    url
+    Ok(url)
 }
 
 pub(crate) fn registered_exe() -> Option<(RegKey, PathBuf)> {

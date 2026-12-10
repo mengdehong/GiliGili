@@ -216,8 +216,7 @@ impl<T: DesktopView> Desktop<T> {
         let desktop = cx.global::<Self>();
         let place_x11 =
             cfg!(target_os = "linux") && cx.compositor_name() == "X11" && desktop.placement.is_some();
-        let mut options = Self::window_options(desktop, desktop.placement.as_ref());
-        let bounds = options.window_bounds.expect("browser window bounds");
+        let (mut options, bounds) = Self::window_options(desktop, desktop.placement.as_ref());
         if place_x11 {
             options.window_bounds = Some(WindowBounds::Windowed(bounds.get_bounds()));
         }
@@ -266,7 +265,7 @@ impl<T: DesktopView> Desktop<T> {
         })
     }
 
-    fn window_options(desktop: &Self, placement: Option<&Placement>) -> WindowOptions {
+    fn window_options(desktop: &Self, placement: Option<&Placement>) -> (WindowOptions, WindowBounds) {
         let (bounds, display_id, min_size) = geometry::restore(&desktop.screens, placement);
         let (defaults, decorations) = if desktop.prefs.uses_system_titlebar() {
             (WindowOptions::default(), WindowDecorations::Server)
@@ -282,14 +281,14 @@ impl<T: DesktopView> Desktop<T> {
             ..defaults
         };
         options.titlebar.get_or_insert_default().title = Some(APP_NAME.into());
-        options
+        (options, bounds)
     }
 
     pub fn open_browser(
         cx: &mut App,
         build: impl FnOnce(&mut Window, &mut App) -> Entity<T> + 'static,
     ) -> Task<Result<()>> {
-        let options = Self::window_options(cx.global::<Self>(), None);
+        let (options, _) = Self::window_options(cx.global::<Self>(), None);
         let opening = gpui_kit::open_window(options, cx, move |window, cx| {
             let view = build(window, cx);
             view.update(cx, |view, cx| view.attach_window(window, cx));

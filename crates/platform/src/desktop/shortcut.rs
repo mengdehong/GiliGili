@@ -34,7 +34,7 @@ pub fn present() -> io::Result<bool> {
 pub fn set_present(present: bool) -> io::Result<bool> {
     let _apartment = Apartment::enter()?;
     let path = shortcut_path()?;
-    let directory = path.parent().expect("desktop directory");
+    let directory = path.parent().ok_or_else(|| io::Error::other("找不到当前用户的桌面"))?;
     if present == existing(&path)? {
         return Ok(present);
     }

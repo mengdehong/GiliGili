@@ -121,7 +121,9 @@ pub fn start() -> io::Result<Startup> {
         };
 
     let (sender, receiver) = async_channel::bounded(32);
-    sender.try_send(activation).expect("new activation channel");
+    sender
+        .try_send(activation)
+        .map_err(|_| io::Error::other("无法初始化激活请求队列"))?;
     std::thread::Builder::new()
         .name("giligili-activation".into())
         .spawn(move || {

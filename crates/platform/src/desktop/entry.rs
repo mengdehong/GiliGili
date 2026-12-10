@@ -25,7 +25,7 @@ pub(super) fn write_desktop_entry(
         .map_or_else(env::current_exe, Ok)?;
     let contents = desktop_entry(&executable, arguments, mime_types)?;
     let path = desktop_entry_path(file_name)?;
-    let applications = path.parent().expect("desktop entry directory");
+    let applications = path.parent().ok_or_else(|| io::Error::other("找不到桌面入口目录"))?;
     fs::create_dir_all(applications)?;
     let mut entry = tempfile::NamedTempFile::new_in(applications)?;
     entry.write_all(contents.as_bytes())?;
