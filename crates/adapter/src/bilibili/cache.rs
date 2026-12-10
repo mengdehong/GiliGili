@@ -1,6 +1,6 @@
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -103,8 +103,17 @@ impl<T: Clone, E: Clone> CookieReads<T, E> {
         Self { entries: Mutex::default(), ttl }
     }
 
+    fn lock_entries(&self) -> MutexGuard<'_, BTreeMap<CredentialDigest, Read<T, E>>> {
+        self.entries.lock().unwrap_or_else(|error| {
+            let mut entries = error.into_inner();
+            entries.clear();
+            self.entries.clear_poison();
+            entries
+        })
+    }
+
     pub(super) fn clear(&self) {
-        self.entries.lock().unwrap().clear();
+        self.lock_entries().clear();
     }
 
     pub(super) fn get(
@@ -115,7 +124,7 @@ impl<T: Clone, E: Clone> CookieReads<T, E> {
     ) -> Result<T, E> {
         let scope = cookie.map(|cookie| Sha256::digest(cookie.as_bytes()).into());
         let entry = {
-            let mut entries = self.entries.lock().unwrap();
+            let mut entries = self.lock_entries();
             let now = clock();
             entries.retain(|_, entry| match entry.get() {
                 Some(Ok(cached)) => now < cached.expires,
@@ -130,7 +139,7 @@ impl<T: Clone, E: Clone> CookieReads<T, E> {
         };
         let result =
             entry.get_or_init(|| load().map(|value| Cached { value, expires: clock() + self.ttl }));
-        let mut entries = self.entries.lock().unwrap();
+        let mut entries = self.lock_entries();
         entries.retain(|_, entry| !matches!(entry.get(), Some(Err(_))));
         if entries.len() > Self::MAX_SCOPES {
             let mut cached: Vec<_> = entries
@@ -188,6 +197,22 @@ mod tests {
             headers.insert(name, value.parse().unwrap());
             assert_eq!(header_expiry(&headers, Kind::Image, now), None);
         }
+    }
+
+    #[test]
+    fn poisoned_read_cache_discards_cached_results_and_can_be_refilled() {
+        let cache = CookieReads::<_, ()>::new(Duration::from_secs(60));
+        assert_eq!(cache.get(None, Instant::now, || Ok(1)), Ok(1));
+
+        let panicked = std::panic::catch_unwind(|| {
+            let _ = cache.get(None, || std::panic::resume_unwind(Box::new(())), || Ok(2));
+        });
+
+        assert!(panicked.is_err());
+        assert!(cache.entries.is_poisoned());
+        assert_eq!(cache.get(None, Instant::now, || Ok(2)), Ok(2));
+        assert!(!cache.entries.is_poisoned());
+        assert_eq!(cache.get(None, Instant::now, || Ok(3)), Ok(2));
     }
 
     #[test]

@@ -3,9 +3,9 @@ use std::{num::NonZeroU64, time::Duration};
 use chrono::DateTime;
 use serde::Deserialize;
 use serde_json::Value;
-use url::Url;
 
 use crate::bilibili::{
+    Origin,
     comments::Picture,
     dynamics::read::response::number,
     image_url,
@@ -38,10 +38,8 @@ fn item(
     }
 }
 
-fn web_page(host: &str, path: &str, id: NonZeroU64) -> LinkTarget {
-    LinkTarget::Page(
-        Url::parse(&format!("https://{host}/{path}{id}")).expect("valid Bilibili content URL"),
-    )
+fn web_page(origin: Origin, path: &str, id: NonZeroU64) -> LinkTarget {
+    LinkTarget::Page(origin.with_path(&format!("{path}{id}")))
 }
 
 fn target(link: Option<LinkTarget>) -> ItemTarget {
@@ -160,16 +158,12 @@ pub(super) fn video_metadata(
 }
 
 pub(super) fn season(entry: VideoEntry) -> ContentItem {
-    let link = entry
-        .video_id()
-        .map(|id| web_page("www.bilibili.com", "bangumi/play/ss", id));
+    let link = entry.video_id().map(|id| web_page(Origin::Web, "bangumi/play/ss", id));
     entry.into_item(target(link))
 }
 
 pub(super) fn comic(entry: VideoEntry) -> ContentItem {
-    let link = entry
-        .video_id()
-        .map(|id| web_page("manga.bilibili.com", "detail/mc", id));
+    let link = entry.video_id().map(|id| web_page(Origin::Manga, "detail/mc", id));
     entry.into_item(target(link))
 }
 
@@ -282,9 +276,9 @@ impl ArticleEntry {
                 self.dyn_id_str
                     .as_ref()
                     .and_then(Number::get)
-                    .map(|id| web_page("www.bilibili.com", "opus/", id))
+                    .map(|id| web_page(Origin::Web, "opus/", id))
             })
-            .or_else(|| self.id.map(|id| web_page("www.bilibili.com", "read/cv", id)));
+            .or_else(|| self.id.map(|id| web_page(Origin::Web, "read/cv", id)));
         let mut item = item(
             self.title,
             self.summary,
@@ -309,7 +303,7 @@ pub(super) struct AudioEntry {
 
 impl AudioEntry {
     pub(super) fn into_item(self) -> ContentItem {
-        let link = self.id.map(|id| web_page("www.bilibili.com", "audio/au", id));
+        let link = self.id.map(|id| web_page(Origin::Web, "audio/au", id));
         item(
             self.title,
             self.intro.filter(|text| !text.is_empty()).or(self.author),
@@ -334,7 +328,7 @@ impl CourseEntry {
         let link = self
             .season_id
             .or_else(|| self.param.as_ref().and_then(Number::get))
-            .map(|id| web_page("www.bilibili.com", "cheese/play/ss", id));
+            .map(|id| web_page(Origin::Web, "cheese/play/ss", id));
         item(self.title, self.subtitle.or(self.status), self.cover, target(link))
     }
 }
@@ -358,7 +352,7 @@ impl OpusEntry {
             self.opus_id
                 .as_ref()
                 .and_then(Number::get)
-                .map(|id| web_page("www.bilibili.com", "opus/", id))
+                .map(|id| web_page(Origin::Web, "opus/", id))
         });
         let (title, description) = text_preview(self.content);
         item(
@@ -451,7 +445,7 @@ impl DynamicEntry {
             .id_str
             .as_ref()
             .and_then(Number::get)
-            .map(|id| web_page("www.bilibili.com", "opus/", id));
+            .map(|id| web_page(Origin::Web, "opus/", id));
         let original = self.orig.map(|original| original.into_item());
         let (published, body) = self.modules.map_or((None, None), |modules| {
             (

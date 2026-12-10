@@ -12,10 +12,9 @@ use reqwest::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use url::Url;
 
 use super::{
-    API, Api, Envelope, Flag, RequestError, SITE, WEB_ORIGIN, cover_url, http_error, image_url,
+    API, Api, Envelope, Flag, Origin, RequestError, SITE, WEB_ORIGIN, cover_url, http_error, image_url,
     links::{Bvid, LinkTarget, VideoId, VideoLink},
     signing::sign_app_query,
     video::VideoAccount,
@@ -285,7 +284,7 @@ fn video_target(bvid: Option<String>, aid: Option<NonZeroU64>) -> Option<LinkTar
 }
 
 fn page_target(path: &str, id: NonZeroU64) -> LinkTarget {
-    LinkTarget::Page(Url::parse(&format!("{SITE}{path}{id}")).expect("valid resource ID"))
+    LinkTarget::Page(Origin::Web.with_path(&format!("{path}{id}")))
 }
 
 fn image(url: Option<&str>) -> Option<String> {

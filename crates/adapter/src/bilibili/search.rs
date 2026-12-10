@@ -27,12 +27,10 @@ use http::{HeaderValue, header};
 use url::Url;
 
 use super::{
-    API, Api, Envelope, RequestError, api_error, cover_url, http_error,
+    Api, Envelope, Origin, RequestError, SEARCH_SITE, api_error, cover_url, http_error,
     links::{Bvid, LinkTarget, VideoId, VideoLink},
     network::{HttpError, ResponseRead},
 };
-
-const SEARCH_SITE: &str = "https://search.bilibili.com";
 
 impl Api {
     fn search_data<T: DeserializeOwned>(
@@ -133,10 +131,9 @@ impl Search for Api {
                 .filter_map(|(key, value)| value.map(|value| (*key, value.to_string()))),
         );
 
-        let mut referer =
-            Url::parse(&format!("{SEARCH_SITE}/{search_type}")).expect("valid search referrer");
+        let mut referer = Origin::Search.with_path(search_type);
         referer.query_pairs_mut().append_pair("keyword", keyword);
-        let mut url = Url::parse(&format!("{API}{endpoint}")).expect("valid search API URL");
+        let mut url = Origin::Api.with_path(endpoint);
         self.transport.check_cooldown(&url).map_err(http_error)?;
         let query = self.sign_wbi_query(query, cookie).map_err(|error| {
             eprintln!("Bilibili search {search_type} page {page}, signing: {}", error.diagnostic());

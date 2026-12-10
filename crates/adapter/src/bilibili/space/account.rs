@@ -48,8 +48,7 @@ impl OwnSpace {
         path: &str,
         form: &[(&str, &str)],
     ) -> Result<Envelope<T>, RequestError> {
-        let csrf = self.0.csrf()?;
-        let cookie = self.0.cookie.as_ref().expect("authenticated space client has a cookie");
+        let (cookie, csrf) = self.0.write_credentials()?;
         self.0
             .api
             .transport
@@ -260,8 +259,7 @@ impl OwnSpaceSession for OwnSpace {
     }
 
     fn upload_avatar(&self, path: &Path) -> Result<(), RequestError> {
-        let csrf = self.0.csrf()?;
-        let cookie = self.0.cookie.as_ref().expect("authenticated space client has a cookie");
+        let (cookie, csrf) = self.0.write_credentials()?;
         let avatar = avatar_image(path)?;
         let part = Part::bytes(avatar)
             .file_name("avatar.png")
@@ -310,8 +308,7 @@ impl OwnSpaceSession for OwnSpace {
     }
 
     fn save_privacy(&self, settings: &[PrivacySetting]) -> Result<(), RequestError> {
-        let csrf = self.0.csrf()?;
-        let cookie = self.0.cookie.as_ref().expect("authenticated space client has a cookie");
+        let (cookie, csrf) = self.0.write_credentials()?;
         let space = format!("{}/{}", super::SPACE, self.0.auth()?.account().mid);
         let fields = settings.iter().map(|setting| {
             let (field, inverted) = privacy_spec(setting.key);

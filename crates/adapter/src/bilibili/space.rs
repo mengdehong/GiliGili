@@ -56,6 +56,15 @@ impl SpaceClient {
             .ok_or_else(|| RequestError::Unavailable("当前登录缺少操作凭据，请重新登录。".into()))
     }
 
+    fn write_credentials(&self) -> Result<(&HeaderValue, &str), RequestError> {
+        let csrf = self.csrf()?;
+        let cookie = self
+            .cookie
+            .as_ref()
+            .ok_or_else(|| RequestError::Unavailable("当前登录缺少操作凭据，请重新登录。".into()))?;
+        Ok((cookie, csrf))
+    }
+
     fn get<T: DeserializeOwned>(
         &self,
         endpoint: &str,
@@ -224,8 +233,7 @@ impl SpaceSession for SpaceClient {
     }
 
     fn add_watch_later(&self, video: &VideoId) -> Result<(), RequestError> {
-        let csrf = self.csrf()?;
-        let cookie = self.cookie.as_ref().expect("signed-in space clients have a cookie");
+        let (cookie, csrf) = self.write_credentials()?;
         self.api.watch_later(cookie, csrf, video)
     }
 }

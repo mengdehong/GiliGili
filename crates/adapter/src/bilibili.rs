@@ -59,10 +59,34 @@ pub const USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36
 
 const WEB_ORIGIN: &str = "https://www.bilibili.com";
 const API: &str = "https://api.bilibili.com";
+const SEARCH_SITE: &str = "https://search.bilibili.com";
 const LIVE_SITE: &str = "https://live.bilibili.com";
 const LIVE_API: &str = "https://api.live.bilibili.com";
 const COVER_WIDTH: u16 = 640;
 const COVER_HEIGHT: u16 = 360;
+
+#[derive(Clone, Copy)]
+enum Origin {
+    Api,
+    Web,
+    Search,
+    Manga,
+}
+
+impl Origin {
+    fn with_path(self, path: &str) -> Url {
+        let origin = match self {
+            Self::Api => API,
+            Self::Web => SITE,
+            Self::Search => SEARCH_SITE,
+            Self::Manga => "https://manga.bilibili.com/",
+        };
+        #[expect(clippy::expect_used, reason = "all origins are fixed, valid HTTPS URLs")]
+        let mut url = Url::parse(origin).expect("Bilibili origin");
+        url.set_path(path);
+        url
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Api {
@@ -185,8 +209,7 @@ impl Api {
             PublicEndpoint::VideoDetail => "/x/web-interface/view",
             PublicEndpoint::Popular => "/x/web-interface/popular",
         };
-        let mut url = Url::parse(API).expect("Bilibili API URL");
-        url.set_path(path);
+        let mut url = Origin::Api.with_path(path);
         url.query_pairs_mut().extend_pairs(query);
         let key = cache::key(Kind::Network, &url, SITE);
         let (generation, cached) = self.cache.lookup(key);

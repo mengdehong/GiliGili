@@ -67,9 +67,14 @@ impl Api {
         referer: &str,
     ) -> Result<Vec<OnlineTrack>, RequestError> {
         let request = DmViewRequest { aid: aid.get(), cid: cid.get(), video_type: 1 };
+        let encode_error = || RequestError::Unavailable("无法构造游客字幕请求。".into());
+        let length = u32::try_from(request.encoded_len()).map_err(|_| encode_error())?;
         let mut frame = vec![0];
-        frame.extend_from_slice(&(request.encoded_len() as u32).to_be_bytes());
-        request.encode(&mut frame).expect("writing to Vec cannot fail");
+        frame.extend_from_slice(&length.to_be_bytes());
+        request.encode(&mut frame).map_err(|error| {
+            eprintln!("Bilibili guest subtitle request encoding: {error}");
+            encode_error()
+        })?;
         let mut response = self
             .transport
             .grpc_post(DM_VIEW)

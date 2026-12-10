@@ -9,7 +9,7 @@ use crate::{
     RequestError,
     accounts::Session,
     comments::{Picture, Subject},
-    links::number,
+    links::{ALBUM_HOST, PageOrigin, number},
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -17,8 +17,7 @@ pub struct DynamicId(pub NonZeroU64);
 
 impl DynamicId {
     pub fn url(self) -> Url {
-        Url::parse(&format!("https://www.bilibili.com/opus/{}", self.0))
-            .expect("valid numeric dynamic ID")
+        PageOrigin::Web.with_path(&format!("opus/{}", self.0))
     }
 }
 
@@ -26,11 +25,10 @@ impl DynamicId {
 pub struct AlbumId(pub NonZeroU64);
 
 impl AlbumId {
-    const HOST: &str = "t.bilibili.com";
     pub const QUERY_TYPE: &str = "2";
 
     pub fn from_url(url: &Url) -> Option<Self> {
-        if url.host_str()? != Self::HOST
+        if url.host_str()? != ALBUM_HOST
             || !url
                 .query_pairs()
                 .any(|(key, value)| key == "type" && value == Self::QUERY_TYPE)
@@ -41,8 +39,9 @@ impl AlbumId {
     }
 
     pub fn url(self) -> Url {
-        Url::parse(&format!("https://{}/{}?type={}", Self::HOST, self.0, Self::QUERY_TYPE))
-            .expect("valid numeric album ID")
+        let mut url = PageOrigin::Album.with_path(&self.0.to_string());
+        url.query_pairs_mut().append_pair("type", Self::QUERY_TYPE);
+        url
     }
 }
 
@@ -73,8 +72,9 @@ pub struct Topic {
 
 impl Topic {
     pub fn url(&self) -> Url {
-        Url::parse(&format!("https://www.bilibili.com/v/topic/detail?topic_id={}", self.id))
-            .expect("valid numeric topic ID")
+        let mut url = PageOrigin::Web.with_path("v/topic/detail");
+        url.query_pairs_mut().append_pair("topic_id", &self.id.to_string());
+        url
     }
 }
 
@@ -347,7 +347,7 @@ pub trait DynamicReactions {
 }
 
 pub fn topic_report_url(topic: &Topic) -> Url {
-    let mut url = Url::parse("https://www.bilibili.com/h5/topic-active/topic-report").unwrap();
+    let mut url = PageOrigin::Web.with_path("h5/topic-active/topic-report");
     url.query_pairs_mut()
         .append_pair("topic_id", &topic.id.to_string())
         .append_pair("topic_name", &topic.name);

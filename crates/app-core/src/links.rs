@@ -10,6 +10,29 @@ use url::Url;
 
 pub const SHORT_LINK_HOSTS: [&str; 5] = ["b23.tv", "bili22.cn", "bili23.cn", "bili33.cn", "bili2233.cn"];
 
+pub(crate) const ALBUM_HOST: &str = "t.bilibili.com";
+
+#[derive(Clone, Copy)]
+pub(crate) enum PageOrigin {
+    Web,
+    Album,
+    Space,
+}
+
+impl PageOrigin {
+    pub(crate) fn with_path(self, path: &str) -> Url {
+        #[expect(clippy::expect_used, reason = "all origins are fixed, valid HTTPS URLs")]
+        let mut url = match self {
+            Self::Web => Url::parse(SITE),
+            Self::Album => Url::parse(&format!("https://{ALBUM_HOST}")),
+            Self::Space => Url::parse("https://space.bilibili.com"),
+        }
+        .expect("Bilibili page origin");
+        url.set_path(path);
+        url
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Bvid(String);
@@ -129,11 +152,11 @@ impl VideoLink {
     }
 
     pub fn to_url(&self) -> Url {
-        let mut url = match &self.id {
-            VideoId::Bv(bvid) => Url::parse(&format!("https://www.bilibili.com/video/{bvid}")),
-            VideoId::Av(aid) => Url::parse(&format!("https://www.bilibili.com/video/av{aid}")),
-        }
-        .expect("validated video IDs form valid URL paths");
+        let path = match &self.id {
+            VideoId::Bv(bvid) => format!("video/{bvid}"),
+            VideoId::Av(aid) => format!("video/av{aid}"),
+        };
+        let mut url = PageOrigin::Web.with_path(&path);
 
         if self.part.is_some() || self.start.is_some() {
             let mut query = url.query_pairs_mut();
@@ -252,7 +275,7 @@ impl FavoriteFolderLink {
     }
 
     pub fn to_url(self) -> Url {
-        Url::parse(&format!("{SITE}{}{id}", Self::PATH, id = self.0)).expect("valid media ID")
+        PageOrigin::Web.with_path(&format!("{}{id}", Self::PATH, id = self.0))
     }
 }
 
@@ -393,7 +416,7 @@ impl LinkTarget {
     }
 
     pub fn user_home(uid: NonZeroU64) -> Url {
-        Url::parse(&format!("https://space.bilibili.com/{uid}")).expect("validated UID")
+        PageOrigin::Space.with_path(&uid.to_string())
     }
 
     fn from_address(input: &str) -> Option<Self> {

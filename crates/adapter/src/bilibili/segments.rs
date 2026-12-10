@@ -26,17 +26,16 @@ pub(super) fn pgc_kind(kind: &str) -> Option<PgcKind> {
 }
 
 fn endpoint(server: &str, route: &str) -> Result<Url, RequestError> {
-    server_url(server)
-        .map(|url| api_route(url, route))
-        .map_err(|error| RequestError::Unavailable(error.into()))
+    let server = server_url(server).map_err(|error| RequestError::Unavailable(error.into()))?;
+    api_route(server, route).map_err(RequestError::from)
 }
 
-fn api_route(mut url: Url, route: &str) -> Url {
+fn api_route(mut url: Url, route: &str) -> Result<Url, ConnectionError> {
     url.path_segments_mut()
-        .expect("HTTPS URL can be a base")
+        .map_err(|()| ConnectionError::InvalidAddress)?
         .pop_if_empty()
         .extend(["api", route]);
-    url
+    Ok(url)
 }
 
 impl Api {
@@ -49,10 +48,14 @@ impl Api {
         refresh: bool,
     ) -> Result<Vec<CommunitySegment>, ConnectionError> {
         let server = server_url(server.as_str()).map_err(|_| ConnectionError::InvalidAddress)?;
-        let categories = serde_json::to_string(categories).expect("serialize categories");
+        #[expect(
+            clippy::expect_used,
+            reason = "the categories are unit enum variants and JSON encodes them as strings in memory"
+        )]
+        let categories = serde_json::to_string(categories).expect("serialize category names");
         let request = self
             .transport
-            .get(api_route(server, SKIP_SEGMENTS_ROUTE))
+            .get(api_route(server, SKIP_SEGMENTS_ROUTE)?)
             .no_retry()
             .timeout(LOOKUP_TIMEOUT)
             .header(header::ACCEPT, "application/json")
@@ -108,8 +111,14 @@ impl Segments for Api {
             Vote::Up => request.query("type", "1"),
             Vote::Down => request.query("type", "0"),
             Vote::Category(category) => {
-                let value = serde_json::to_value(category).expect("serialize category");
-                request.query("category", value.as_str().expect("category name"))
+                let value = serde_json::to_value(category).map_err(|error| {
+                    eprintln!("Community segment category encoding: {error}");
+                    RequestError::Unavailable("无法构造片段类别。".into())
+                })?;
+                let name = value
+                    .as_str()
+                    .ok_or_else(|| RequestError::Unavailable("无法构造片段类别。".into()))?;
+                request.query("category", name)
             }
         };
         check_write_status(request.call().map_err(request_error)?.status().as_u16())

@@ -13,7 +13,7 @@ use serde_json::Value;
 use url::Url;
 
 use super::{
-    API, Api, Envelope, RequestError, SITE,
+    Api, Envelope, Origin, RequestError, SITE,
     accounts::Buvid,
     api_error, http_error,
     links::{Bvid, VideoId},
@@ -132,7 +132,7 @@ impl Api {
         referer: &str,
         cookie: Option<&HeaderValue>,
     ) -> Result<Value, RequestError> {
-        let url = feed_url(endpoint);
+        let url = Origin::Api.with_path(endpoint);
         self.transport.check_cooldown(&url).map_err(http_error)?;
         let params = self.sign_wbi_query(params, cookie)?;
         feed_data(self.request_feed(url, params, referer, cookie)?)
@@ -145,7 +145,7 @@ impl Api {
         referer: &str,
         cookie: Option<&HeaderValue>,
     ) -> Result<Value, RequestError> {
-        self.request_feed(feed_url(endpoint), params, referer, cookie)
+        self.request_feed(Origin::Api.with_path(endpoint), params, referer, cookie)
     }
 
     fn request_feed(
@@ -177,12 +177,6 @@ impl Api {
         }
         Ok(data)
     }
-}
-
-fn feed_url(endpoint: &str) -> Url {
-    let mut url = Url::parse(API).expect("Bilibili API URL");
-    url.set_path(endpoint);
-    url
 }
 
 fn checked(response: &Value) -> Result<(), RequestError> {

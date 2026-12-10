@@ -78,9 +78,12 @@ impl FromStr for ProxyUrl {
 
 impl fmt::Display for ProxyUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let host = self.0.host().expect("proxy has a host");
-        let port = self.0.port_or_known_default().expect("proxy has a port");
-        write!(f, "http://{host}:{port}")
+        let authority = &self.0[..url::Position::AfterPort];
+        if self.0.port().is_some() {
+            f.write_str(authority)
+        } else {
+            write!(f, "{authority}:80")
+        }
     }
 }
 
@@ -141,6 +144,19 @@ impl ProxyEnvironment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_display_preserves_explicit_ports_and_ipv6_brackets() -> Result<(), &'static str> {
+        for (input, expected) in [
+            ("PROXY.example:80", "http://proxy.example:80"),
+            ("http://[2001:db8::1]:80/", "http://[2001:db8::1]:80"),
+            ("http://[2001:db8::1]:3128/", "http://[2001:db8::1]:3128"),
+        ] {
+            let proxy: ProxyUrl = input.parse()?;
+            assert_eq!(proxy.to_string(), expected);
+        }
+        Ok(())
+    }
 
     #[test]
     fn environment_proxy_uses_first_valid_value_and_honors_host_patterns() {

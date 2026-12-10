@@ -267,8 +267,7 @@ impl FavoriteCategories for Api {
                         .into_iter()
                         .filter_map(|topic| {
                             let id = topic.id.and_then(NonZeroU64::new)?;
-                            let mut url = url::Url::parse("https://www.bilibili.com/v/topic/detail/")
-                                .expect("Bilibili topic URL");
+                            let mut url = super::Origin::Web.with_path("/v/topic/detail/");
                             url.query_pairs_mut().append_pair("topic_id", &id.to_string());
                             Some(FavoriteEntry {
                                 title: topic.name.unwrap_or_else(|| "话题".into()),

@@ -1,8 +1,8 @@
 use crate::{
-    RequestError, SITE,
+    RequestError,
     comments::{Content, Subject, SubjectKind},
     dynamics::{AlbumId, DynamicId, Person},
-    links::{is_main_host, number as path_id, page_path},
+    links::{PageOrigin, is_main_host, number as path_id, page_path},
     messages::{ShareCard, ShareSource},
     video::VideoAccount,
 };
@@ -46,7 +46,7 @@ impl ArticleSource {
 
     pub fn url(self) -> Url {
         match self {
-            Self::Read(id) => Url::parse(&format!("{SITE}read/cv{id}")).expect("valid article ID"),
+            Self::Read(id) => PageOrigin::Web.with_path(&format!("read/cv{id}")),
             Self::Opus(id) => DynamicId(id).url(),
         }
     }

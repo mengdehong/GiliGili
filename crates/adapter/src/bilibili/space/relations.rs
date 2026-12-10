@@ -346,7 +346,10 @@ impl SpaceClient {
         target: NonZeroU64,
         fields: &[(&str, &str)],
     ) -> Result<(), RequestError> {
-        let mut url = Url::parse(&endpoint_url(endpoint)).expect("valid relation endpoint");
+        let mut url = Url::parse(&endpoint_url(endpoint)).map_err(|error| {
+            eprintln!("Bilibili relation endpoint: {error}");
+            RequestError::Unavailable("无法构造关注操作地址。".into())
+        })?;
         url.query_pairs_mut().append_pair("x-bili-device-req-json", DEVICE);
         if endpoint == "/x/relation/modify" {
             url.query_pairs_mut()
@@ -362,8 +365,7 @@ impl SpaceClient {
         target: NonZeroU64,
         fields: &[(&str, &str)],
     ) -> Result<T, RequestError> {
-        let csrf = self.csrf()?;
-        let cookie = self.cookie.as_ref().expect("authenticated space client has a cookie");
+        let (cookie, csrf) = self.write_credentials()?;
         self.api
             .transport
             .post(endpoint)
