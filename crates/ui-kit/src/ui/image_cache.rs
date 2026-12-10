@@ -199,6 +199,7 @@ impl ImageCache {
             Self::dispose(vec![key.clone()], cx, None);
         }
         let scene_read = cx.new(|_| ());
+        let load_id = scene_read.entity_id();
         let cache = cx.global_mut::<Self>();
         cache.entries.insert(
             key.clone(),
@@ -218,14 +219,16 @@ impl ImageCache {
                     .map(<[u8]>::len)
                     .sum()
             });
-            Self::loaded(&key, bytes, cx);
+            Self::loaded(&key, load_id, bytes, cx);
         });
         true
     }
 
     fn claim(key: &ImageKey, id: WindowId, cx: &mut App) {
         let cache = cx.global_mut::<Self>();
-        let entry = cache.entries.get_mut(key).unwrap();
+        let Some(entry) = cache.entries.get_mut(key) else {
+            return;
+        };
         if !matches!(entry.status, Status::Failed) {
             entry.used = Instant::now();
         }
@@ -238,11 +241,16 @@ impl ImageCache {
         scene_read.read(cx);
     }
 
-    fn loaded(key: &ImageKey, bytes: Option<usize>, cx: &mut App) {
+    fn loaded(key: &ImageKey, load_id: EntityId, bytes: Option<usize>, cx: &mut App) {
         let cache = cx.global_mut::<Self>();
+        let Some(entry) = cache.entries.get_mut(key) else {
+            return;
+        };
+        if entry.scene_read.entity_id() != load_id || !matches!(entry.status, Status::Pending) {
+            return;
+        }
         cache.pending -= 1;
         let claimed = cache.windows.values().any(|claims| claims.images.contains(key));
-        let entry = cache.entries.get_mut(key).unwrap();
         entry.status = bytes.map_or(Status::Failed, Status::Ready);
         if bytes.is_none() {
             entry.used = Instant::now();

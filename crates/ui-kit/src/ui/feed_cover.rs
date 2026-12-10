@@ -223,8 +223,9 @@ impl FeedCovers {
 
         let now = Instant::now();
         let mut fallback = None;
-        if let Some(displayed) = covers.cached(&key) {
-            let cover = covers.decoded.get_mut(&displayed).unwrap();
+        if let Some(displayed) = covers.cached(&key)
+            && let Some(cover) = covers.decoded.get_mut(&displayed)
+        {
             cover.used = now;
             let image = cover.image.clone();
             let sufficient = displayed.resolution.satisfies(key.resolution);
@@ -239,8 +240,10 @@ impl FeedCovers {
             fallback = Some(image);
         }
 
-        if let Some(pending) = covers.loading_key(&key) {
-            covers.loading.get_mut(&pending).unwrap().views.insert(view);
+        if let Some(pending) = covers.loading_key(&key)
+            && let Some(loading) = covers.loading.get_mut(&pending)
+        {
+            loading.views.insert(view);
             covers
                 .windows
                 .entry(window_id)
@@ -340,11 +343,10 @@ impl FeedCovers {
                 } else if let Some(loading) = covers.loading.get_mut(&key) {
                     loading.views.insert(view);
                 }
-                covers
-                    .windows
-                    .get_mut(&window_id)
-                    .unwrap()
-                    .use_cover(key.clone(), CoverUse::Warm);
+                let Some(window) = covers.windows.get_mut(&window_id) else {
+                    break;
+                };
+                window.use_cover(key.clone(), CoverUse::Warm);
                 if start {
                     Self::start_loading(key, view, now, cx);
                 }
@@ -358,8 +360,10 @@ impl FeedCovers {
         let Some(loading) = covers.loading.remove(&key) else {
             return;
         };
-        if let Some(image) = image {
-            let bytes = image.as_bytes(0).unwrap().len();
+        if let Some((image, bytes)) = image.and_then(|image| {
+            let bytes = image.as_bytes(0)?.len();
+            Some((image, bytes))
+        }) {
             covers.bytes += bytes;
             covers.decoded.insert(key, DecodedCover { image, bytes, used });
         } else {
