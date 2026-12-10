@@ -8,10 +8,8 @@ use app_core::{
     links::Bvid,
 };
 
-use crate::{
-    playback::update_in_owner_window,
-    ui::{self, Load},
-};
+use ui_core::snapshot::Load;
+use crate::{playback::update_in_owner_window, ui};
 use media_core::playback::{Command, Phase, Start, Status};
 
 use super::{DetailView, Playback};

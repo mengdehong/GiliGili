@@ -11,12 +11,13 @@ use gpui_kit::{
     rgb,
 };
 
+use ui_core::snapshot::Load;
 use crate::{
     dynamics_view::{
         DynamicsEvent, DynamicsView, Pages, Screen,
         actions::{Panel, ReactionKind, vote_ended},
     },
-    ui::{self, Load},
+    ui,
 };
 
 use super::{flow, heading};

@@ -11,7 +11,8 @@ use app_core::{
 };
 use gpui_kit::{Context, Entity, ScrollHandle, Task};
 
-use crate::ui::{feedback::Feedback, snapshot::LoadMode};
+use ui_core::snapshot::LoadMode;
+use crate::ui::{feedback::Feedback};
 
 use super::{Body, DynamicsView, FeedRow, FeedTab, Listing, PageError, Pages};
 
@@ -571,7 +572,7 @@ mod tests {
 
     #[test]
     fn followed_snapshot_is_account_scoped_and_unchanged_head_keeps_appended_authors() {
-        use crate::ui::snapshot::tests::Snapshots;
+        use crate::snapshot_fixtures::Snapshots;
 
         let uid = NonZeroU64::MIN;
         let first = Page {

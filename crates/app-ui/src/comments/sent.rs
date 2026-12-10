@@ -4,7 +4,7 @@ use app_core::{RequestError, comments::Comment, history::sent_comment_roots};
 use gpui_kit::{Context, Task, Window, component::WindowExt};
 
 use super::{CommentsView, Id};
-use crate::ui::Load;
+use ui_core::snapshot::Load;
 
 pub(super) enum Sent {
     Idle,

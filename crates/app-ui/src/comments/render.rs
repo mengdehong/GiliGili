@@ -34,7 +34,8 @@ use super::{
     format, scroll_to,
     sent::Sent,
 };
-use crate::ui::{self, Load, rem};
+use ui_core::snapshot::Load;
+use crate::ui::{self, rem};
 use crate::{
     CurrentSettings, OpenContentLink, OpenSpace,
     download_panel::{DownloadPanel, Origin, bangumi_source},

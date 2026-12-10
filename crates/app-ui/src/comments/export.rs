@@ -20,10 +20,10 @@ use http::HeaderValue;
 use image::{ImageReader, RgbaImage};
 
 use super::{CommentsView, Id, comment_visible, format};
+use ui_core::snapshot::Load;
 use crate::{
     preferences::CommentPrefs,
     ui::{
-        Load,
         export::{self, ExportRow},
     },
 };

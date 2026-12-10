@@ -22,16 +22,17 @@ use gpui_kit::{
     component::WindowExt,
 };
 
+use ui_core::snapshot::{Load, Read};
+use ui_core::accounts::AccountChanges;
 use crate::{
     CurrentSettings, ListPlayback,
-    account_view::AccountChanges,
     content::CardGrid,
     favorites_view::{DetailOrigin, Location},
     navigation::chrome::INSET,
     preferences::Settings,
     relations_view::{OwnRelationsTab, RelationsEvent, RelationsView},
     space_account_view::{Section as AccountSection, SpaceAccountEvent, SpaceAccountView},
-    ui::{Load, Palette, Read},
+    ui::{Palette},
 };
 
 pub(crate) enum SpaceEvent {

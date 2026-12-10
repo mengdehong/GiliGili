@@ -1,5 +1,8 @@
+use ui_core::playback::Departure;
+
 pub(crate) mod chrome;
 mod inactive;
+mod privacy;
 pub(crate) mod links;
 mod returning;
 mod snapshots;
@@ -12,249 +15,36 @@ use std::{
     rc::Rc,
 };
 
-use app_core::{comments::Source as CommentSource, messages::NoticeKind};
-use gpui_kit::{App, Entity, Subscription, WeakEntity, assets::IconName};
-use serde::{Deserialize, Serialize};
+use app_core::comments::Source as CommentSource;
+use gpui_kit::{App, Entity, Subscription, WeakEntity};
 
 use crate::{
     article_view::ArticleView,
-    background_playback::Departure,
     browse_nav::{BrowseSubpage, LiveTab},
     detail::{DetailView, DetailVisit},
-    preferences::NavigationPrefs,
-    settings_view::Section as SettingsSection,
 };
 
 pub(crate) use inactive::InactiveRoute;
 pub(crate) use returning::PlaybackReturn;
-pub(crate) use snapshots::{PageSnapshot, PageSnapshotCache, VisitKey};
+pub(crate) use snapshots::{PageSnapshot, PageSnapshotCache};
+pub(crate) use ui_core::navigation::{
+    Destination, HomeTab, Library, MessageTab, MineTab, Page, PrimaryNavigationPosition, SidebarSlot,
+    VisitKey,
+};
+
+use ui_kit::ui::ImageClaimScope;
 
 const MAX_VISITS: usize = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Destination {
-    Home,
-    Search,
-    Dynamics,
-    Live,
-    Anime,
-    Film,
-    Messages,
-    Me,
-    Settings,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SidebarSlot {
-    Main,
-    Utilities,
-    Profile,
-    Toolbar,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PrimaryNavigationPosition {
-    First,
-    Second,
-    Third,
-    Fourth,
-    Fifth,
-}
-
-impl PrimaryNavigationPosition {
-    pub(crate) const ALL: [Self; 5] =
-        [Self::First, Self::Second, Self::Third, Self::Fourth, Self::Fifth];
-
-    pub(crate) fn destination(self, navigation: &NavigationPrefs) -> Option<Destination> {
-        navigation.primary_destinations().nth(self as usize)
-    }
-
-    pub(crate) fn of(destination: Destination, navigation: &NavigationPrefs) -> Option<Self> {
-        navigation
-            .primary_destinations()
-            .zip(Self::ALL)
-            .find_map(|(item, position)| (item == destination).then_some(position))
-    }
-}
-
-impl NavigationPrefs {
-    pub(crate) fn primary_destinations(&self) -> impl Iterator<Item = Destination> + '_ {
-        self.destinations
-            .iter()
-            .filter(|entry| entry.visible && entry.item.sidebar_slot() == SidebarSlot::Main)
-            .map(|entry| entry.item)
-    }
-}
-
-impl Destination {
-    const MENU: [(Self, &'static str, IconName); 9] = [
-        (Self::Home, "首页", IconName::House),
-        (Self::Search, "搜索", IconName::Search),
-        (Self::Dynamics, "动态", IconName::Activity),
-        (Self::Live, "直播", IconName::Antenna),
-        (Self::Anime, "番剧", IconName::Tv),
-        (Self::Film, "影视", IconName::Clapperboard),
-        (Self::Messages, "消息", IconName::Bell),
-        (Self::Me, "我的", IconName::CircleUser),
-        (Self::Settings, "设置", IconName::Settings),
-    ];
-
-    pub const ALL: [Self; 9] = [
-        Self::MENU[0].0,
-        Self::MENU[1].0,
-        Self::MENU[2].0,
-        Self::MENU[3].0,
-        Self::MENU[4].0,
-        Self::MENU[5].0,
-        Self::MENU[6].0,
-        Self::MENU[7].0,
-        Self::MENU[8].0,
-    ];
-
-    pub const fn label(self) -> &'static str {
-        Self::MENU[self as usize].1
-    }
-
-    pub fn icon(self) -> IconName {
-        Self::MENU[self as usize].2
-    }
-
-    pub(crate) fn sidebar_slot(self) -> SidebarSlot {
+impl Route {
+    pub(crate) fn image_claim_scope(&self) -> ImageClaimScope {
         match self {
-            Self::Home | Self::Dynamics | Self::Live | Self::Anime | Self::Film => SidebarSlot::Main,
-            Self::Messages | Self::Settings => SidebarSlot::Utilities,
-            Self::Me => SidebarSlot::Profile,
-            Self::Search => SidebarSlot::Toolbar,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HomeTab {
-    #[default]
-    Recommend,
-    Popular,
-    Ranking,
-    Weekly,
-    Classics,
-}
-
-impl HomeTab {
-    pub const ALL: [Self; 5] = [
-        Self::Recommend,
-        Self::Popular,
-        Self::Ranking,
-        Self::Weekly,
-        Self::Classics,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Recommend => "推荐",
-            Self::Popular => "热门",
-            Self::Ranking => "排行榜",
-            Self::Weekly => "每周必看",
-            Self::Classics => "入站必刷",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Library {
-    History,
-    WatchLater,
-    Favorites,
-    Subscriptions,
-    Offline,
-}
-
-impl Library {
-    pub const ALL: [Self; 5] = [
-        Self::History,
-        Self::WatchLater,
-        Self::Favorites,
-        Self::Subscriptions,
-        Self::Offline,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::History => "观看记录",
-            Self::WatchLater => "稍后再看",
-            Self::Favorites => "我的收藏",
-            Self::Subscriptions => "我的订阅",
-            Self::Offline => "离线缓存",
-        }
-    }
-
-    pub fn icon(self) -> IconName {
-        match self {
-            Self::History => IconName::ListVideo,
-            Self::WatchLater => IconName::Clock,
-            Self::Favorites => IconName::Star,
-            Self::Subscriptions => IconName::Bookmark,
-            Self::Offline => IconName::Download,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum MineTab {
-    Library(Library),
-    Profile,
-    Connections,
-    Blacklist,
-}
-
-impl MineTab {
-    pub(crate) const PERSONAL_SPACE: [Self; 3] = [Self::Profile, Self::Connections, Self::Blacklist];
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Library(item) => item.label(),
-            Self::Profile => "我的主页",
-            Self::Connections => "关注与粉丝",
-            Self::Blacklist => "屏蔽与黑名单",
-        }
-    }
-
-    pub(crate) fn icon(self) -> IconName {
-        match self {
-            Self::Library(item) => item.icon(),
-            Self::Profile => IconName::CircleUser,
-            Self::Connections => IconName::Users,
-            Self::Blacklist => IconName::Shield,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum MessageTab {
-    Inbox,
-    Notices(NoticeKind),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Page {
-    Home(HomeTab),
-    Section(Destination),
-    Mine(MineTab),
-    Messages(MessageTab),
-    Settings(SettingsSection),
-}
-
-impl Page {
-    pub fn destination(self) -> Destination {
-        match self {
-            Self::Home(_) => Destination::Home,
-            Self::Section(destination) => destination,
-            Self::Mine(_) => Destination::Me,
-            Self::Messages(_) => Destination::Messages,
-            Self::Settings(_) => Destination::Settings,
+            Route::Dynamics { .. }
+            | Route::List(
+                Page::Section(Destination::Live | Destination::Anime | Destination::Film),
+                _,
+            ) => ImageClaimScope::Frame,
+            _ => ImageClaimScope::Visit,
         }
     }
 }
@@ -623,7 +413,7 @@ impl History {
     }
 
     fn remember_live_tab(&mut self) {
-        if let Some(BrowseSubpage::Live(tab)) = BrowseSubpage::selected_in(self.current()) {
+        if let Some(BrowseSubpage::Live(tab)) = self.current().browse_subpage() {
             self.live_tab = Some(tab);
         }
     }
@@ -694,32 +484,14 @@ mod tests {
     }
 
     #[test]
-    fn fifth_primary_position_follows_the_visible_sidebar_order() {
-        let mut navigation = NavigationPrefs::default();
-        assert_eq!(
-            navigation.primary_destinations().collect::<Vec<_>>(),
-            [
-                Destination::Home,
-                Destination::Dynamics,
-                Destination::Live,
-                Destination::Anime,
-                Destination::Film,
-            ],
-        );
-        let fifth = PrimaryNavigationPosition::Fifth;
-        assert_eq!(fifth.destination(&navigation), Some(Destination::Film));
-        assert_eq!(PrimaryNavigationPosition::of(Destination::Film, &navigation), Some(fifth),);
-
-        let home = navigation.destinations.remove(0);
-        navigation.destinations.push(home);
-        assert_eq!(fifth.destination(&navigation), Some(Destination::Home));
-
-        navigation.destinations.last_mut().unwrap().visible = false;
-        assert_eq!(fifth.destination(&navigation), None);
-        assert_eq!(
-            PrimaryNavigationPosition::of(Destination::Film, &navigation),
-            Some(PrimaryNavigationPosition::Fourth),
-        );
+    fn scrolling_browse_pages_claim_images_per_frame() {
+        let route = |page| PageState::list(page, ScrollHandle::new(), PageContent::Plain);
+        for destination in [Destination::Live, Destination::Anime, Destination::Film] {
+            let browse = route(Page::Section(destination));
+            assert!(matches!(browse.image_claim_scope(), ImageClaimScope::Frame));
+        }
+        let home = route(Page::Home(HomeTab::Recommend));
+        assert!(matches!(home.image_claim_scope(), ImageClaimScope::Visit));
     }
 
     #[test]
@@ -839,7 +611,7 @@ mod tests {
         history.push(live());
 
         assert_eq!(
-            BrowseSubpage::selected_in(history.current()),
+            history.current().browse_subpage(),
             Some(BrowseSubpage::Live(LiveTab::Following)),
         );
     }

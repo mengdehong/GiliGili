@@ -19,10 +19,11 @@ use app_core::{
     search::{Category, SearchItem, SearchVideo},
 };
 
+use ui_core::content_links::NativePageLink;
+
 use crate::{
     content::selection_outline,
     gallery::{VideoCardMenu, VideoCreator, VideoTile},
-    navigation::links::NativePageLink,
     ui::{
         self,
         browse::{BrowseSections, SubTabAlignment, sub_tab, sub_tab_bar, sub_tab_row},

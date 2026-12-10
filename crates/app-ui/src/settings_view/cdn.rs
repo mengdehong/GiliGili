@@ -1,10 +1,7 @@
-use std::num::NonZeroU64;
-
 use app_core::{
     Application, RequestError,
-    links::{Bvid, VideoLink},
-    pgc::PlaybackEpisode,
-    streams::{CdnEndpoint, Codec, StreamOptions},
+    links::VideoLink,
+    streams::{CdnEndpoint, StreamOptions},
 };
 use gpui_kit::{
     Context, Div, Entity, Task, Window,
@@ -18,17 +15,9 @@ use gpui_kit::{
     rems,
 };
 
-use crate::{MainView, preferences::media::MediaPrefs, ui::settings::inset_input};
+use ui_core::playback::CdnSample;
 
-#[derive(Clone)]
-pub(crate) struct CdnSample {
-    pub(crate) bvid: Bvid,
-    pub(crate) cid: NonZeroU64,
-    pub(crate) episode: Option<PlaybackEpisode>,
-    pub(crate) title: String,
-    pub(crate) quality: u32,
-    pub(crate) codec: Option<Codec>,
-}
+use crate::{MainView, preferences::media::MediaPrefs, ui::settings::inset_input};
 
 type CdnResults = Vec<(String, Result<u64, RequestError>)>;
 

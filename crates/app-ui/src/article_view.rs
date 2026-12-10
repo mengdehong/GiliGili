@@ -23,16 +23,17 @@ use gpui_kit::{
 };
 use url::Url;
 
+use ui_core::snapshot::Read;
+use ui_core::accounts::AccountChanges;
 use crate::{
     OpenContentLink, OpenSpace, ShareMessage,
-    account_view::AccountChanges,
     comments::{CommentCountChanged, CommentsView},
     dynamics_view::{
         DynamicsView, Reader, Writer,
         compose::{ComposeMode, ComposerEvent, ComposerView, RepostTarget},
     },
     gallery::{OpenLightbox, PicturePresentation},
-    ui::{self, Palette, Read},
+    ui::{self, Palette},
 };
 
 pub(crate) enum ArticleEvent {

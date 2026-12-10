@@ -15,10 +15,13 @@ use gpui_kit::{
     px, rgb,
 };
 
+use ui_core::playback::PlaybackTitlePlacement;
+
+use ui_core::snapshot::Load;
 use crate::{
     OpenSpace, ShareMessage,
     ui::{
-        self, Load,
+        self,
         feedback::{copy_button, copy_text_item},
         player::{
             self,
@@ -71,7 +74,7 @@ impl LiveView {
             .focus_visible(|region| region.border_1().border_color(rgb(palette.accent)))
             .min_w_0()
             .children(
-                (self.title_placement == player::PlaybackTitlePlacement::Page)
+                (self.title_placement == PlaybackTitlePlacement::Page)
                     .then(|| self.room_title_row().child(player::title(self.title()).line_clamp(2))),
             )
             .child(

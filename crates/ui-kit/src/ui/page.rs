@@ -1,0 +1,661 @@
+use std::{rc::Rc, time::Duration};
+
+use app_core::list::Progress;
+use ui_core::playback::ListAction;
+use gpui_kit::{
+    Anchor, AnyElement, App, Context, Div, ElementId, Entity, FontWeight, Pixels, RenderOnce, Rgba,
+    ScrollHandle, SharedString, Stateful, Window,
+    assets::IconName,
+    base::{LogicalStyledExt, Tab, Tabs, input::InputState},
+    black,
+    component::{
+        ActiveTheme, Disableable, Icon, Selectable, Sizable,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
+        checkbox::Checkbox,
+        input::Input,
+        menu::{DropdownMenu, PopupMenuItem},
+        tab::TabBar,
+    },
+    div,
+    prelude::*,
+    px, relative, rems, rgb, transparent_black, white,
+};
+
+use super::{
+    Palette,
+    browse::{CONTROL_HEIGHT, ghost_colors},
+    scroll_area,
+};
+
+pub fn titlebar_search_input(state: &Entity<InputState>, scale: f32, palette: Palette) -> Input {
+    Styled::h(Input::new(state).small(), px(28. * scale))
+        .border_color(rgb(palette.input).opacity(0.55))
+        .text_size(px(14. * scale))
+        .line_height(px(20. * scale))
+        .cleanable(true)
+}
+
+pub fn ranked_columns<T, Row: IntoElement>(
+    items: &[T],
+    columns: u16,
+    row: impl Fn(usize, &T) -> Row,
+) -> Div {
+    let rows_per_column = items.len().div_ceil(usize::from(columns)).max(1);
+    div().grid().grid_cols(columns).items_start().gap_x_4().children(
+        items.chunks(rows_per_column).enumerate().map(|(column, items)| {
+            div().flex().flex_col().min_w_0().gap_1().children(
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| row(column * rows_per_column + index, item)),
+            )
+        }),
+    )
+}
+
+pub fn ranked_row(id: impl Into<ElementId>, rank: usize, label: String, palette: Palette) -> Button {
+    let color = if rank <= 3 { palette.accent } else { palette.muted };
+    Button::new(id)
+        .ghost()
+        .w_full()
+        .min_w_0()
+        .px_2()
+        .accessibility_label(format!("第 {rank} 名，{label}"))
+        .tooltip(label.clone())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .w_full()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_none()
+                        .w_6()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_features(super::tabular_numbers())
+                        .text_color(rgb(color))
+                        .child(rank.to_string()),
+                )
+                .child(div().min_w_0().truncate().child(label)),
+        )
+}
+
+#[derive(IntoElement)]
+pub struct PageHeader {
+    title: AnyElement,
+    palette: Palette,
+    tools: Vec<AnyElement>,
+    filters: Vec<AnyElement>,
+    actions: Vec<AnyElement>,
+}
+
+impl PageHeader {
+    pub fn new(title: impl IntoElement, palette: Palette) -> Self {
+        Self {
+            title: title.into_any_element(),
+            palette,
+            tools: Vec::new(),
+            filters: Vec::new(),
+            actions: Vec::new(),
+        }
+    }
+
+    pub fn tool(mut self, tool: impl IntoElement) -> Self {
+        self.tools.push(tool.into_any_element());
+        self
+    }
+
+    pub fn filter(mut self, filter: impl IntoElement) -> Self {
+        self.filters.push(filter.into_any_element());
+        self
+    }
+
+    pub fn action(mut self, action: impl IntoElement) -> Self {
+        self.actions.push(action.into_any_element());
+        self
+    }
+}
+
+pub struct PageLayout {
+    scroll: ScrollHandle,
+    header: AnyElement,
+    body: Stateful<Div>,
+    footer: Option<AnyElement>,
+    content_width: Option<Pixels>,
+}
+
+impl PageLayout {
+    pub fn new(scroll: &ScrollHandle, header: impl IntoElement, body: Stateful<Div>) -> Self {
+        Self {
+            scroll: scroll.clone(),
+            header: header.into_any_element(),
+            body,
+            footer: None,
+            content_width: None,
+        }
+    }
+
+    pub fn footer(mut self, footer: Option<impl IntoElement>) -> Self {
+        self.footer = footer.map(IntoElement::into_any_element);
+        self
+    }
+
+    pub fn content_width(mut self, width: Option<Pixels>) -> Self {
+        self.content_width = width;
+        self
+    }
+
+    pub fn render(self) -> Div {
+        let (header, body) = match self.content_width {
+            Some(width) => {
+                let column = |content: AnyElement| div().w_full().max_w(width).mx_auto().child(content);
+                (
+                    column(self.header).flex_none().into_any_element(),
+                    div().id("page-grid-scroll").child(column(self.body.into_any_element())),
+                )
+            }
+            None => (self.header, self.body),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .when(self.content_width.is_none(), |page| page.px_4())
+            .pt_4()
+            .gap_3()
+            .child(header)
+            .child(scroll_area(&self.scroll, body.pb_4()))
+            .children(self.footer)
+    }
+}
+
+impl RenderOnce for PageHeader {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let first = toolbar()
+            .min_h_9()
+            .justify_between()
+            .child(
+                div()
+                    .min_w_0()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.title),
+            )
+            .when(!self.tools.is_empty(), |line| {
+                line.child(toolbar().min_w_0().ml_auto().justify_end().children(self.tools))
+            });
+        div().flex_none().flex().flex_col().gap_2().child(first).when(
+            !self.filters.is_empty() || !self.actions.is_empty(),
+            |header| {
+                header.child(
+                    toolbar()
+                        .min_h_9()
+                        .border_b_1()
+                        .border_color(rgb(self.palette.border))
+                        .when(!self.filters.is_empty(), |line| {
+                            line.child(toolbar().min_w_0().children(self.filters))
+                        })
+                        .when(!self.actions.is_empty(), |line| {
+                            line.child(
+                                toolbar().min_w_0().ml_auto().justify_end().children(self.actions),
+                            )
+                        }),
+                )
+            },
+        )
+    }
+}
+
+fn toolbar() -> Div {
+    div().flex().flex_wrap().items_center().gap_x_2().gap_y_1()
+}
+
+pub fn search_input(input: &Entity<InputState>, cx: &App) -> Input {
+    Input::new(input)
+        .small()
+        .w(rems(16.))
+        .max_w_full()
+        .bg(cx.theme().background)
+        .border_color(cx.theme().foreground.alpha(0.08))
+        .rounded(rems(0.45))
+        .prefix(
+            Icon::new(IconName::Search)
+                .size(px(14.))
+                .text_color(cx.theme().muted_foreground),
+        )
+        .cleanable(true)
+}
+
+pub fn icon_button(id: impl Into<ElementId>, icon: IconName, label: &'static str) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(icon)
+        .tooltip(label)
+        .accessibility_label(label)
+}
+
+const SOFT_ACCENT_RESTING_OPACITY: f32 = 0.14;
+
+pub fn soft_accent_colors(palette: Palette, cx: &App) -> ButtonCustomVariant {
+    let accent = rgb(palette.accent);
+    soft_accent_variant(accent, 0., cx).color(accent.opacity(SOFT_ACCENT_RESTING_OPACITY).into())
+}
+
+fn soft_accent_variant(accent: Rgba, surface_opacity: f32, cx: &App) -> ButtonCustomVariant {
+    let overlay = |opacity| accent.opacity((opacity - surface_opacity) / (1. - surface_opacity));
+    ButtonCustomVariant::new(cx)
+        .foreground(accent.into())
+        .hover(overlay(0.22).into())
+        .active(overlay(0.26).into())
+}
+
+#[derive(Clone, Copy)]
+pub struct CapsuleStyle {
+    fill: Rgba,
+    border: Option<Rgba>,
+    divider: Rgba,
+    colors: ButtonCustomVariant,
+}
+
+impl CapsuleStyle {
+    pub fn container(self) -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(CONTROL_HEIGHT)
+            .rounded_md()
+            .overflow_hidden()
+            .bg(self.fill)
+            .when_some(self.border, |group, border| group.border_1().border_color(border))
+    }
+
+    pub fn button(self, id: impl Into<ElementId>) -> Button {
+        Button::new(id).small().h_full().rounded(px(0.)).custom(self.colors)
+    }
+
+    pub fn divider(self) -> Div {
+        div().flex_none().w(px(1.)).h(rems(1.)).bg(self.divider)
+    }
+}
+
+pub fn subtle_capsule(palette: Palette, cx: &App) -> CapsuleStyle {
+    let tint: Rgba = if cx.theme().is_dark() { white() } else { black() }.into();
+    CapsuleStyle {
+        fill: tint.opacity(0.05),
+        border: Some(tint.opacity(0.08)),
+        divider: tint.opacity(0.10),
+        colors: ButtonCustomVariant::new(cx)
+            .foreground(rgb(palette.ink).into())
+            .hover(tint.opacity(0.09).into())
+            .active(tint.opacity(0.13).into()),
+    }
+}
+
+fn soft_accent_capsule(palette: Palette, cx: &App) -> CapsuleStyle {
+    let accent = rgb(palette.accent);
+    CapsuleStyle {
+        fill: accent.opacity(SOFT_ACCENT_RESTING_OPACITY),
+        border: None,
+        divider: accent.opacity(0.25),
+        colors: soft_accent_variant(accent, SOFT_ACCENT_RESTING_OPACITY, cx),
+    }
+}
+
+pub fn section_more_link(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    palette: Palette,
+    cx: &App,
+) -> Button {
+    Button::new(id)
+        .small()
+        .custom(ghost_colors(palette.muted, palette, cx))
+        .h(super::rem(26.))
+        .cursor_pointer()
+        .label(label)
+        .child(Icon::new(IconName::ChevronRight).size(px(12.)))
+}
+
+pub const PAGE_INSET: f32 = 24.;
+
+type ListPlaybackHandler = dyn Fn(ListAction, &mut Window, &mut App);
+
+#[derive(IntoElement)]
+struct ListPlaybackButton {
+    id: ElementId,
+    enabled: bool,
+    tooltip: &'static str,
+    capsule: CapsuleStyle,
+    play: Rc<ListPlaybackHandler>,
+}
+
+impl RenderOnce for ListPlaybackButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        const OPTIONS_LABEL: &str = "更多播放方式";
+
+        let play_all = self.play.clone();
+        let primary = self
+            .capsule
+            .button("play-all")
+            .h(CONTROL_HEIGHT)
+            .icon(Icon::empty().path("iconoir/play-outline.svg"))
+            .label("播放全部")
+            .tooltip(self.tooltip)
+            .disabled(!self.enabled)
+            .on_click(move |_, window, cx| play_all(ListAction::All, window, cx));
+        let focus =
+            window.use_keyed_state((self.id.clone(), "options-focus"), cx, |_, cx| cx.focus_handle());
+        let options = self
+            .capsule
+            .button("popup")
+            .h(CONTROL_HEIGHT)
+            .dropdown_caret(true)
+            .tooltip(OPTIONS_LABEL)
+            .track_focus(focus.read(cx))
+            .disabled(!self.enabled);
+        let options = if self.enabled {
+            let open = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
+            let play = self.play;
+            options
+                .aria_expanded(*open.read(cx))
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    [(ListAction::Continue, "继续播放"), (ListAction::Reverse, "倒序播放")]
+                        .into_iter()
+                        .fold(menu, |menu, (action, label)| {
+                            let play = play.clone();
+                            menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                                play(action, window, cx);
+                            }))
+                        })
+                })
+                .on_open_change(move |&expanded, _, cx| {
+                    open.update(cx, |open, cx| {
+                        *open = expanded;
+                        cx.notify();
+                    });
+                })
+                .into_any_element()
+        } else {
+            options.aria_expanded(false).into_any_element()
+        };
+
+        self.capsule
+            .container()
+            .id(self.id)
+            .flex_row_dir(cx)
+            .when(!self.enabled, |group| group.opacity(0.55))
+            .child(primary)
+            .child(self.capsule.divider())
+            .child(options)
+    }
+}
+
+pub fn list_playback_button<V: 'static>(
+    id: &'static str,
+    enabled: bool,
+    tooltip: &'static str,
+    palette: Palette,
+    cx: &Context<V>,
+    play: impl Fn(&mut V, ListAction, &mut Window, &mut Context<V>) + 'static,
+) -> impl IntoElement {
+    let view = cx.weak_entity();
+    ListPlaybackButton {
+        id: id.into(),
+        enabled,
+        tooltip,
+        capsule: soft_accent_capsule(palette, cx),
+        play: Rc::new(move |action, window, cx| {
+            let _ = view.update(cx, |view, cx| play(view, action, window, cx));
+        }),
+    }
+}
+
+pub fn more_button(id: impl Into<ElementId>) -> Button {
+    icon_button(id, IconName::Ellipsis, "更多操作")
+}
+
+pub fn profile_metric(
+    id: &'static str,
+    label: &'static str,
+    count: Option<u64>,
+    selected: bool,
+    palette: Palette,
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .compact()
+        .px_1()
+        .selected(selected)
+        .accessibility_label(count.map_or_else(
+            || label.to_owned(),
+            |count| format!("{label} {}", super::grouped_count(count)),
+        ))
+        .when_some(count, |button, count| {
+            button
+                .tooltip(format!("{label} {}", super::grouped_count(count)))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(super::abbreviated_count(count)),
+                )
+        })
+        .child(div().text_color(rgb(palette.muted)).child(label))
+}
+
+pub fn underline_tabs(id: impl Into<ElementId>) -> Tabs {
+    Tabs::new(id).flex().flex_wrap().items_center().gap_x_1()
+}
+
+pub fn underline_tab(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    palette: Palette,
+) -> Tab {
+    let label = label.into();
+    let accent = rgb(palette.accent);
+    let hover = rgb(palette.hover);
+    Tab::new(id)
+        .accessibility_label(label.clone())
+        .selected(selected)
+        .h_9()
+        .px_3()
+        .flex_none()
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .border_b_2()
+        .border_color(transparent_black())
+        .text_sm()
+        .text_color(rgb(palette.muted))
+        .styles(|styles| styles.selected(|tab| tab.border_color(accent).text_color(accent)))
+        .hover(move |tab| tab.text_color(accent))
+        .focus_visible(move |tab| tab.bg(hover).text_color(accent))
+        .child(label)
+}
+
+pub fn segmented_filter(id: impl Into<ElementId>) -> TabBar {
+    TabBar::new(id).segmented().small().max_w_full()
+}
+
+pub fn empty_state(icon: IconName, title: &str, message: Option<&str>, palette: Palette) -> Div {
+    super::status_panel(palette, icon, rgb(palette.muted).opacity(0.7).into(), title, message)
+}
+
+pub enum SelectionMark {
+    None,
+    Partial,
+    All,
+}
+
+impl SelectionMark {
+    pub fn from_selection(all: bool, any: bool) -> Self {
+        match (all, any) {
+            (true, _) => Self::All,
+            (false, true) => Self::Partial,
+            (false, false) => Self::None,
+        }
+    }
+
+    pub fn checkbox(self, id: impl Into<ElementId>, label: &'static str) -> Checkbox {
+        Checkbox::new(id)
+            .label(label)
+            .checked(matches!(self, Self::All))
+            .indeterminate(matches!(self, Self::Partial))
+    }
+}
+
+pub fn selection_count(count: usize) -> Div {
+    div().text_sm().child(format!("已选 {count} 项"))
+}
+
+const ROW: &str = "page-row";
+
+pub fn interactive_row(id: impl Into<ElementId>, palette: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .group(ROW)
+        .rounded_md()
+        .hover(move |row| row.bg(rgb(palette.hover)))
+}
+
+#[derive(Default, IntoElement)]
+pub struct RowActions {
+    children: Vec<AnyElement>,
+}
+
+impl ParentElement for RowActions {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for RowActions {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = window.use_keyed_state("row-actions-focus", cx, |_, cx| cx.focus_handle());
+        let focus = focus.read(cx);
+        div()
+            .id("row-actions")
+            .track_focus(focus)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .opacity(if focus.contains_focused(window, cx) {
+                1.
+            } else {
+                0.
+            })
+            .group_hover(ROW, |actions| actions.opacity(1.))
+            .children(self.children)
+    }
+}
+
+pub fn thumbnail(
+    image: impl IntoElement,
+    duration: Option<Duration>,
+    progress: Option<Progress>,
+    palette: Palette,
+) -> Div {
+    let played = match progress {
+        Some(Progress::Completed) => Some(1.),
+        Some(Progress::Elapsed(elapsed)) => duration
+            .filter(|time| !time.is_zero())
+            .map(|time| (elapsed.as_secs_f32() / time.as_secs_f32()).min(1.)),
+        None => None,
+    };
+    div()
+        .relative()
+        .size_full()
+        .rounded_md()
+        .overflow_hidden()
+        .child(image)
+        .child(super::CoverOutline(super::COVER_RADIUS))
+        .children(duration.filter(|time| !time.is_zero()).map(DurationBadge))
+        .children(played.filter(|&played| played > 0.).map(|played| {
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(px(2.))
+                .bg(black().opacity(0.45))
+                .child(div().h_full().w(relative(played)).bg(rgb(palette.accent)))
+        }))
+}
+
+#[derive(IntoElement)]
+struct DurationBadge(Duration);
+
+impl RenderOnce for DurationBadge {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        div()
+            .absolute()
+            .right(px(4.))
+            .bottom(px(5.))
+            .px_1()
+            .rounded_sm()
+            .text_xs()
+            .font_family(cx.theme().mono_font_family.clone())
+            .bg(black().opacity(0.72))
+            .text_color(white())
+            .child(duration_label(self.0))
+    }
+}
+
+pub fn duration_label(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    let hours = seconds / 3600;
+    let minutes = seconds / 60 % 60;
+    let seconds = seconds % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    }
+}
+
+pub enum AttachmentBadge {
+    Play,
+    Duration(Duration),
+}
+
+pub fn attachment_cover(url: &String, badge: Option<AttachmentBadge>) -> Div {
+    const WIDTH: f32 = 120.;
+    const HEIGHT: f32 = 68.;
+    div()
+        .relative()
+        .w(super::rem(WIDTH))
+        .max_w_full()
+        .aspect_ratio(WIDTH / HEIGHT)
+        .flex_none()
+        .rounded_md()
+        .overflow_hidden()
+        .child(super::video_cover(Some(url)))
+        .children(badge.map(|badge| {
+            div()
+                .absolute()
+                .right_1()
+                .bottom_1()
+                .rounded_sm()
+                .px_1()
+                .py_0p5()
+                .bg(rgb(0x141820).opacity(0.70))
+                .text_color(white())
+                .text_xs()
+                .font_features(super::tabular_numbers())
+                .child(match badge {
+                    AttachmentBadge::Play => {
+                        Icon::new(IconName::Play).size(super::rem(13.)).into_any_element()
+                    }
+                    AttachmentBadge::Duration(duration) => duration_label(duration).into_any_element(),
+                })
+        }))
+}

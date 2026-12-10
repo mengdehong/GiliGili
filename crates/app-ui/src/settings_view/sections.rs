@@ -6,7 +6,6 @@ use gpui_kit::{
     base::Button,
     component::{
         ActiveTheme, Icon, IndexPath,
-        searchable_list::SearchableListItem,
         select::{Select, SelectEvent, SelectState},
     },
     div,
@@ -26,118 +25,33 @@ use crate::{
 
 use crate::ui::settings::{CONTROL_HEIGHT, CONTROL_RADIUS, control_border};
 
-use super::media::StreamPreset;
+use super::{controls::Choice, media::StreamPreset};
 
 const SETTINGS_SIDEBAR_WIDTH: f32 = 145.;
 const SETTINGS_SIDEBAR_MIN_WIDTH: f32 = 135.;
 
-#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
-pub(crate) enum Section {
-    #[default]
-    Accounts,
-    Appearance,
-    Navigation,
-    Playback,
-    Subtitles,
-    Danmaku,
-    Feed,
-    Search,
-    Community,
-    Messages,
-    Desktop,
-    Shortcuts,
-    Network,
-    Data,
+use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
+
+fn section_picker_index(section: Section) -> Option<IndexPath> {
+    Section::all().position(|item| item == section).map(IndexPath::new)
 }
 
-impl Section {
-    const GROUPS: &[(&'static str, &'static [Self])] = &[
-        ("偏好", &[Self::Accounts, Self::Appearance, Self::Navigation]),
-        ("观看", &[Self::Playback, Self::Subtitles, Self::Danmaku]),
-        ("内容", &[Self::Feed, Self::Search, Self::Community, Self::Messages]),
-        ("系统", &[Self::Desktop, Self::Shortcuts, Self::Network, Self::Data]),
-    ];
-
-    fn all() -> impl Iterator<Item = Self> {
-        Self::GROUPS.iter().flat_map(|(_, sections)| sections.iter().copied())
-    }
-
-    fn picker_index(self) -> Option<IndexPath> {
-        Self::all().position(|section| section == self).map(IndexPath::new)
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Accounts => "账号",
-            Self::Appearance => "外观",
-            Self::Navigation => "导航",
-            Self::Playback => "播放",
-            Self::Subtitles => "字幕",
-            Self::Danmaku => "弹幕",
-            Self::Feed => "推荐与过滤",
-            Self::Search => "搜索",
-            Self::Community => "评论与动态",
-            Self::Messages => "消息",
-            Self::Desktop => "通用",
-            Self::Shortcuts => "快捷键",
-            Self::Network => "网络",
-            Self::Data => "数据",
-        }
-    }
-
-    fn icon(self) -> Icon {
-        match self {
-            Self::Accounts => sidebar_icon(IconName::CircleUser),
-            Self::Appearance => sidebar_icon(IconName::Palette),
-            Self::Navigation => sidebar_icon(IconName::PanelLeft),
-            Self::Playback => sidebar_icon(IconName::CirclePlay),
-            Self::Subtitles => sidebar_icon_asset("closed-captions-tag"),
-            Self::Danmaku => sidebar_icon_asset("menu-scale"),
-            Self::Feed => sidebar_icon(IconName::SlidersHorizontal),
-            Self::Search => sidebar_icon(IconName::Search),
-            Self::Community => sidebar_icon(IconName::MessagesSquare),
-            Self::Messages => sidebar_icon(IconName::Inbox),
-            Self::Desktop => sidebar_icon(IconName::Settings),
-            Self::Shortcuts => sidebar_icon_asset("key-command"),
-            Self::Network => sidebar_icon(IconName::Globe),
-            Self::Data => sidebar_icon(IconName::HardDrive),
-        }
-    }
-}
-
-#[derive(gpui_kit::Action, Clone, Copy, PartialEq, Eq)]
-#[action(no_json)]
-pub(crate) enum OpenSettings {
-    Page,
-    Section(Section),
-}
-
-pub(crate) fn more_settings(section: Section, palette: Palette) -> Div {
-    let label = format!("更多{}设置", section.label());
-    div()
-        .pt_1()
-        .border_t_1()
-        .border_color(gpui_kit::rgb(palette.border))
-        .child(
-            crate::ui::chip("more-player-settings", label, false, palette)
-                .w_full()
-                .child(div().flex_1())
-                .child(div().child("↗"))
-                .on_click(move |_, window, cx| {
-                    window.dispatch_action(Box::new(OpenSettings::Section(section)), cx)
-                }),
-        )
-}
-
-impl SearchableListItem for Section {
-    type Value = Self;
-
-    fn title(&self) -> gpui_kit::SharedString {
-        self.label().into()
-    }
-
-    fn value(&self) -> &Self {
-        self
+fn section_icon(section: Section) -> Icon {
+    match section {
+        Section::Accounts => sidebar_icon(IconName::CircleUser),
+        Section::Appearance => sidebar_icon(IconName::Palette),
+        Section::Navigation => sidebar_icon(IconName::PanelLeft),
+        Section::Playback => sidebar_icon(IconName::CirclePlay),
+        Section::Subtitles => sidebar_icon_asset("closed-captions-tag"),
+        Section::Danmaku => sidebar_icon_asset("menu-scale"),
+        Section::Feed => sidebar_icon(IconName::SlidersHorizontal),
+        Section::Search => sidebar_icon(IconName::Search),
+        Section::Community => sidebar_icon(IconName::MessagesSquare),
+        Section::Messages => sidebar_icon(IconName::Inbox),
+        Section::Desktop => sidebar_icon(IconName::Settings),
+        Section::Shortcuts => sidebar_icon_asset("key-command"),
+        Section::Network => sidebar_icon(IconName::Globe),
+        Section::Data => sidebar_icon(IconName::HardDrive),
     }
 }
 
@@ -149,7 +63,7 @@ pub(super) struct PlaybackPanel {
 
 pub(crate) struct Sections {
     pub(super) playback: Entity<PlaybackPanel>,
-    picker: Entity<SelectState<Vec<Section>>>,
+    picker: Entity<SelectState<Vec<Choice<Section>>>>,
     _subscription: Subscription,
     focus: HashMap<Section, FocusHandle>,
     compact: Cell<bool>,
@@ -159,7 +73,14 @@ pub(crate) struct Sections {
 impl Sections {
     pub(crate) fn new(section: Section, window: &mut Window, cx: &mut Context<MainView>) -> Self {
         let picker = cx.new(|cx| {
-            SelectState::new(Section::all().collect::<Vec<_>>(), section.picker_index(), window, cx)
+            SelectState::new(
+                Section::all()
+                    .map(|item| Choice::new(item, item.label()))
+                    .collect::<Vec<_>>(),
+                section_picker_index(section),
+                window,
+                cx,
+            )
         });
         let subscription = cx.subscribe_in(&picker, window, |view, _, event, window, cx| {
             if let SelectEvent::Confirm(Some(section)) = event {
@@ -255,11 +176,9 @@ impl Sections {
                                         item.bg(surface).font_weight(FontWeight::MEDIUM)
                                     })
                                     .child(
-                                        section.icon().size(px(15. * scale)).text_color(if selected {
-                                            accent
-                                        } else {
-                                            rgb(palette.muted)
-                                        }),
+                                        section_icon(section).size(px(15. * scale)).text_color(
+                                            if selected { accent } else { rgb(palette.muted) },
+                                        ),
                                     )
                                     .child(div().min_w_0().truncate().child(section.label()))
                                     .on_click(cx.listener(move |view, _, window, cx| {
@@ -270,7 +189,7 @@ impl Sections {
             )
     }
 
-    pub(super) fn picker(&self, cx: &Context<MainView>) -> Select<Vec<Section>> {
+    pub(super) fn picker(&self, cx: &Context<MainView>) -> impl IntoElement {
         Select::new(&self.picker)
             .w_full()
             .bg(cx.theme().background)

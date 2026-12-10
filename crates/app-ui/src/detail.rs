@@ -16,12 +16,12 @@ mod mode;
 mod offline;
 mod options;
 mod overlay;
-pub(crate) use options::{FITS, rate_label};
+pub(crate) use options::rate_label;
 mod pgc;
 pub(crate) mod pip;
 mod player_sidebar;
 mod progress;
-pub(crate) mod screenshot;
+mod screenshot;
 mod scroll_mini_player;
 mod seek;
 mod segments;
@@ -69,14 +69,15 @@ use app_core::{
     streams::CatalogRequest,
 };
 
-use crate::ui::player::PlaybackTitlePlacement;
+use ui_core::playback::{Departure, FrameOutput, PlaybackSurface, PlaybackTitlePlacement, Presentation};
+use ui_kit::ui::player::frame::{VideoFrame, render_frame};
 
-use crate::playback::{FrameOutput, VideoFrame, render_frame, update_in_owner_window};
+use crate::playback::update_in_owner_window;
 
+use ui_core::snapshot::Load;
+use ui_core::accounts::AccountChanges;
 use crate::{
     Incognito, LocalHistory, OpenContentLink,
-    account_view::AccountChanges,
-    background_playback::{Departure, PlaybackSurface, Presentation},
     comments::{CommentsPresentation, CommentsView, HistoryComments},
     content_links,
     download_panel::DownloadPanel,
@@ -91,7 +92,7 @@ use crate::{
     },
     shutdown,
     ui::{
-        self, Load, Palette,
+        self, Palette,
         player::{
             self,
             input::{FullscreenMode, PressedKeys},
@@ -130,7 +131,7 @@ use segments::Segments;
 use startup::{PrefetchedCatalog, fetch_catalog, resolve_catalog, traced};
 use subtitles::Subtitles;
 use timeline::Timeline;
-pub(crate) use video::VideoIdentity;
+use ui_core::{accounts::VideoIdentity, actions::SearchText};
 use video::VideoTools;
 use watched::{PlaybackItem, WatchedPlayback};
 
@@ -395,7 +396,6 @@ impl Playback {
     }
 }
 
-pub struct SearchText(pub String);
 pub(crate) struct OpenRelated {
     pub card: VideoCard,
     pub action: RelatedAction,
@@ -587,7 +587,7 @@ impl DetailView {
     pub(crate) fn season(
         (season, mut link): (SeasonPlayback, VideoLink),
         start: Option<Duration>,
-        open: crate::navigation::links::SeasonOpen,
+        open: ui_core::content_links::SeasonOpen,
         timer: Entity<shutdown::Timer>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -598,18 +598,18 @@ impl DetailView {
             None,
             None,
             None,
-            start.is_some() || matches!(open, crate::navigation::links::SeasonOpen::Resume(_)),
+            start.is_some() || matches!(open, ui_core::content_links::SeasonOpen::Resume(_)),
             timer,
             window,
             cx,
         );
-        if matches!(open, crate::navigation::links::SeasonOpen::Episodes) {
+        if matches!(open, ui_core::content_links::SeasonOpen::Episodes) {
             view.sidebar_tab = Some(SidebarTab::Season);
         }
         view.prepare_season_episode(cx);
         view.refresh_season_follow(false, cx);
         if view.play_on_load
-            || (view.options.autoplay && !matches!(open, crate::navigation::links::SeasonOpen::Episodes))
+            || (view.options.autoplay && !matches!(open, ui_core::content_links::SeasonOpen::Episodes))
         {
             view.play_on_load = true;
             cx.defer_in(window, |view, window, cx| {

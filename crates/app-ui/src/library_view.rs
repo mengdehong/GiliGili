@@ -16,11 +16,14 @@ use gpui_kit::{
 };
 use http::HeaderValue;
 
+use ui_core::content_links::LinkPlayback;
+
+use ui_core::snapshot::Read;
+use ui_core::accounts::AccountChanges;
 use crate::{
     MainView, PageContent,
-    account_view::AccountChanges,
-    navigation::{Library, links::LinkPlayback},
-    ui::{Palette, Read},
+    navigation::Library,
+    ui::{Palette},
     watch_sync,
 };
 

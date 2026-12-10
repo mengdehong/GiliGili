@@ -3,9 +3,9 @@ use std::time::{Duration, Instant};
 use app_core::accounts::Purpose;
 use gpui_kit::{App, EntityId, Global, Task, WindowId};
 
+use ui_core::accounts::AccountChanges;
 use crate::{
     Incognito,
-    account_view::AccountChanges,
     navigation::{Route, VisitKey},
     ui, watch_sync,
 };

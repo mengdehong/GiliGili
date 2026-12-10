@@ -1,0 +1,256 @@
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
+use gpui_kit::{
+    App, ClickEvent, FocusHandle, KeyBinding, KeyContext, KeyDownEvent, KeyUpEvent, Keystroke,
+    ScrollDelta, ScrollEvent, ScrollSource, Window, component::WindowExt,
+};
+
+use ui_core::shortcuts::{PLAYBACK_SPACE, Shortcut, ShortcutBindings, release_key};
+
+use super::volume::STEP;
+
+const POPOVER_CONTENT: &str = "PopoverContent";
+pub(super) const CONTROL_POPOVER: &str = "PlayerControlPopover";
+
+pub const X11_RELEASE_DELAY: Duration = Duration::from_millis(20);
+
+#[derive(gpui_kit::Action, Clone, PartialEq)]
+#[action(no_json)]
+pub struct FullscreenTab(pub bool);
+
+pub const HIDDEN_CONTROLS: &str = "HiddenPlayerControls";
+
+pub fn bind_fullscreen_tabs(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", FullscreenTab(false), Some(HIDDEN_CONTROLS)),
+        KeyBinding::new("shift-tab", FullscreenTab(true), Some(HIDDEN_CONTROLS)),
+    ]);
+}
+
+pub fn focus_revealed_controls(backwards: bool, window: &Window, cx: &App) {
+    let focus = window.focused(cx);
+    crate::ui::after_next_draw(window, move |window, cx| {
+        if window.focused(cx) == focus {
+            if backwards {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+        }
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FullscreenMode {
+    Native,
+    InApp,
+}
+
+impl FullscreenMode {
+    pub fn active(mode: Option<Self>, window: &Window) -> bool {
+        mode == Some(Self::InApp) || window.is_fullscreen()
+    }
+
+    pub fn toggle(mode: &mut Option<Self>, target: Self, window: &Window) {
+        if Self::active(*mode, window) {
+            *mode = None;
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+        } else {
+            *mode = Some(target);
+            if target == Self::Native {
+                window.toggle_fullscreen();
+            }
+        }
+    }
+}
+
+pub fn editing_input(window: &Window) -> bool {
+    window.context_stack().iter().any(|context| {
+        context.contains("Input") || context.contains(POPOVER_CONTENT) || modal_or_menu(context)
+    })
+}
+
+fn modal_or_menu(context: &KeyContext) -> bool {
+    ["Modal", "Dialog", "PopupMenu", "Sheet"]
+        .iter()
+        .any(|id| context.contains(id))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PlaybackSpace {
+    PassThrough,
+    Reserved,
+    Playback,
+}
+
+impl PlaybackSpace {
+    fn for_focus(contexts: &[KeyContext]) -> Self {
+        if contexts.iter().any(|context| context.contains("Input")) {
+            return Self::PassThrough;
+        }
+        let mut popovers = contexts
+            .iter()
+            .rev()
+            .filter(|context| context.contains(POPOVER_CONTENT) || context.contains(CONTROL_POPOVER));
+        let unrelated = popovers.next().is_some_and(|context| context.contains(POPOVER_CONTENT))
+            && popovers.next().is_none_or(|context| !context.contains(CONTROL_POPOVER));
+        if unrelated || contexts.iter().any(modal_or_menu) {
+            Self::Reserved
+        } else {
+            Self::Playback
+        }
+    }
+
+    fn capture(keystroke: &Keystroke, in_pip: bool, window: &mut Window, cx: &mut App) -> Self {
+        if in_pip || keystroke.key != PLAYBACK_SPACE || keystroke.modifiers.modified() {
+            return Self::PassThrough;
+        }
+        let decision = Self::for_focus(&window.context_stack());
+        if decision != Self::PassThrough {
+            window.prevent_default();
+            cx.stop_propagation();
+        }
+        decision
+    }
+}
+
+pub fn focus_after_pointer(event: &ClickEvent, stage: &FocusHandle, window: &mut Window, cx: &mut App) {
+    if matches!(event, ClickEvent::Mouse(_)) {
+        window.focus(stage, cx);
+    }
+}
+
+#[derive(Default)]
+pub struct PressedKeys {
+    x11: HashMap<String, KeyPress>,
+}
+
+enum KeyPress {
+    Down,
+    Released(Instant),
+}
+
+impl PressedKeys {
+    pub fn capture_playback_space_down(
+        &mut self,
+        event: &KeyDownEvent,
+        in_pip: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        PlaybackSpace::capture(&event.keystroke, in_pip, window, cx) == PlaybackSpace::Playback
+            && !window.has_active_dialog(cx)
+            && ShortcutBindings::resolve(&event.keystroke, cx) == Some(Shortcut::PlayPause)
+            && self.accept(event, Shortcut::PlayPause, cx)
+    }
+
+    pub fn capture_playback_space_up(
+        &mut self,
+        event: &KeyUpEvent,
+        in_pip: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if PlaybackSpace::capture(&event.keystroke, in_pip, window, cx) != PlaybackSpace::PassThrough {
+            self.release(event);
+        }
+    }
+
+    pub fn accept(&mut self, event: &KeyDownEvent, shortcut: Shortcut, cx: &App) -> bool {
+        if matches!(
+            shortcut,
+            Shortcut::VolumeUp | Shortcut::VolumeDown | Shortcut::SeekBackward | Shortcut::SeekForward
+        ) {
+            return true;
+        }
+        if shortcut == Shortcut::Pip || cx.compositor_name() != "X11" {
+            return !event.is_held;
+        }
+        let now = Instant::now();
+        self.x11.retain(|_, press| match press {
+            KeyPress::Down => true,
+            KeyPress::Released(at) => now.duration_since(*at) < X11_RELEASE_DELAY,
+        });
+        self.x11
+            .insert(release_key(&event.keystroke).to_owned(), KeyPress::Down)
+            .is_none()
+    }
+
+    pub fn release(&mut self, event: &KeyUpEvent) -> bool {
+        let Some(press) = self.x11.get_mut(release_key(&event.keystroke)) else {
+            return false;
+        };
+        *press = KeyPress::Released(Instant::now());
+        true
+    }
+
+    pub fn clear(&mut self) {
+        self.x11.clear();
+    }
+}
+
+pub enum ScrollAction {
+    Volume(f32),
+    Seek(f64),
+}
+
+impl ScrollAction {
+    pub fn from_event(event: &ScrollEvent, wheel_volume: bool, size: [f32; 2]) -> Option<Self> {
+        if event.source == ScrollSource::Touch || event.modifiers.modified() {
+            return None;
+        }
+        match event.delta {
+            ScrollDelta::Lines(delta) if delta.x.abs() > delta.y.abs() => {
+                Some(Self::Seek(f64::from(delta.x) * 0.75))
+            }
+            ScrollDelta::Lines(delta) if wheel_volume && delta.y != 0. => {
+                Some(Self::Volume(delta.y.signum() * STEP))
+            }
+            ScrollDelta::Pixels(delta) => {
+                let [x, y] = [f32::from(delta.x), f32::from(delta.y)];
+                if x.abs() > y.abs() && size[0] > 0. {
+                    Some(Self::Seek(f64::from(x / size[0]) * 90.))
+                } else if y != 0. && size[1] > 0. {
+                    Some(Self::Volume(y / size[1] * 200.))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playback_space_allows_player_popovers_but_does_not_toggle_behind_menus() {
+        let context = |name| KeyContext::parse(name).unwrap();
+        let player = context("Global PlayerPage");
+        let stage = [player.clone(), context("Player LivePlayer")];
+        assert_eq!(PlaybackSpace::for_focus(&stage), PlaybackSpace::Playback);
+
+        let mut popover = vec![player, context("VideoPage"), context("PlayerControls")];
+        popover.extend([context("Popover"), context(POPOVER_CONTENT)]);
+        assert_eq!(PlaybackSpace::for_focus(&popover), PlaybackSpace::Reserved);
+
+        popover.insert(3, context(CONTROL_POPOVER));
+        assert_eq!(PlaybackSpace::for_focus(&popover), PlaybackSpace::Playback);
+
+        for overlay in ["Dialog", "PopupMenu", "Sheet", "Modal", POPOVER_CONTENT] {
+            let mut stack = popover.clone();
+            stack.push(context(overlay));
+            assert_eq!(PlaybackSpace::for_focus(&stack), PlaybackSpace::Reserved);
+        }
+
+        popover.push(context("Input"));
+        assert_eq!(PlaybackSpace::for_focus(&popover), PlaybackSpace::PassThrough);
+    }
+}

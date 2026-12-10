@@ -11,41 +11,15 @@ use gpui_kit::{AnyWindowHandle, App, Context, Global, Task, Window};
 pub(crate) use platform::media_session::Metadata;
 use platform::media_session::{self, Snapshot, Source};
 pub(crate) use platform::media_session::{Command, Playback};
+pub(crate) use ui_core::actions::MenuAction;
+
+use ui_core::window::is_wayland;
 
 use crate::{
-    desktop::is_wayland,
     playback::update_in_owner_window,
     preferences::media::{MediaPrefs, SystemMedia, WindowAudio},
 };
 use media_core::playback::{AudioGate, Mode, Phase, Player, Status};
-
-#[derive(Clone, Copy, PartialEq, Eq, gpui_kit::Action)]
-#[action(no_json)]
-pub(crate) enum MenuAction {
-    PlayPause,
-    Mute,
-    PictureInPicture,
-    #[cfg(target_os = "macos")]
-    Danmaku,
-    #[cfg(target_os = "macos")]
-    Captions,
-    #[cfg(target_os = "macos")]
-    Rate(u16),
-    #[cfg(target_os = "macos")]
-    Pin,
-    #[cfg(target_os = "macos")]
-    Theater,
-    #[cfg(target_os = "macos")]
-    Repeat,
-    #[cfg(target_os = "macos")]
-    Screenshot,
-    #[cfg(target_os = "macos")]
-    Rotate,
-    #[cfg(target_os = "macos")]
-    CopyTimeLink,
-    #[cfg(target_os = "macos")]
-    Stats,
-}
 
 pub(crate) enum TrackCommand {
     System(Command),

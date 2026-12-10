@@ -1,14 +1,13 @@
 use gpui_kit::component::button::Button;
 
-use std::{fs, path::PathBuf, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-    BackgroundExecutor, Context, Div, ObjectFit, Task, Window, component::WindowExt, div, img,
-    prelude::*, px, rgb, rgba,
+    Context, Div, ObjectFit, Task, Window, component::WindowExt, div, img, prelude::*, px, rgb, rgba,
 };
-use media_core::playback::{BgraImage, Player};
 
-use crate::{playback::RenderedFrame, ui};
+use crate::ui;
+use ui_kit::ui::player::frame::{RenderedFrame, save_png};
 
 use super::DetailView;
 
@@ -180,29 +179,4 @@ fn screenshot_status(text: String) -> Div {
             .text_color(rgb(ui::theme::player::INK))
             .child(text),
     )
-}
-
-pub(crate) fn save_png(
-    frame: RenderedFrame,
-    player: Option<&dyn Player>,
-    executor: &BackgroundExecutor,
-) -> Task<Result<PathBuf, String>> {
-    let image = frame.capture(player);
-    executor.spawn(async move { write_png(image.await?) })
-}
-
-fn write_png(image: BgraImage) -> Result<PathBuf, String> {
-    let directory = dirs::picture_dir()
-        .or_else(|| dirs::home_dir().map(|home| home.join("Pictures")))
-        .ok_or("找不到图片目录。")?
-        .join("GiliGili");
-    fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-    let path = directory.join(format!("截图-{}.png", chrono::Local::now().format("%Y%m%d-%H%M%S-%9f")));
-    let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|error| error.to_string())?;
-    image
-        .into_rgba()
-        .write_to(file.as_file_mut(), image::ImageFormat::Png)
-        .map_err(|error| error.to_string())?;
-    file.persist_noclobber(&path).map_err(|error| error.to_string())?;
-    Ok(path)
 }

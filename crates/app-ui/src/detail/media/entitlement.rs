@@ -15,8 +15,9 @@ use gpui_kit::{
 };
 use media_core::playback::{Phase, Start};
 
+use ui_core::accounts::AccountChanges;
 use crate::{
-    account_view::{AccountChanges, AccountView, membership_status},
+    account_view::{AccountView, membership_status},
     ui::{self, theme::player as player_color},
 };
 

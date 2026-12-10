@@ -158,6 +158,12 @@ pub(super) struct Choice<T> {
     label: SharedString,
 }
 
+impl<T> Choice<T> {
+    pub(super) fn new(value: T, label: impl Into<SharedString>) -> Self {
+        Self { value, label: label.into() }
+    }
+}
+
 impl<T: Clone + Eq + 'static> SearchableListItem for Choice<T> {
     type Value = T;
 

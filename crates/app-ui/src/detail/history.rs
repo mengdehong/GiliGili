@@ -13,7 +13,8 @@ use media_core::{
 };
 use smallvec::smallvec;
 
-use crate::{Incognito, comments::HistoryComments, preferences::feed::Filters, shutdown, ui::Load};
+use ui_core::snapshot::Load;
+use crate::{Incognito, comments::HistoryComments, preferences::feed::Filters, shutdown};
 
 use super::{
     DetailView, LocalInfo, Playback, PlaybackKind, PlaybackMode, ReadyVideo, RestartPlayback,

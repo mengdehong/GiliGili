@@ -7,11 +7,12 @@ use gpui_kit::{
     px, rgb,
 };
 
+use ui_core::navigation::SettingsSection as Section;
+
 use crate::{
     detail::DetailView,
     preferences::danmaku::{AREA_PRESETS, BLOCK_TYPES, Numeric, NumericSetting, Prefs},
-    settings_view::{Section, more_settings},
-    ui,
+    ui::{self, settings::more_settings},
 };
 
 use super::{QuickSettings, panel::panel_button};

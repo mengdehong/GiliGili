@@ -14,9 +14,10 @@ use gpui_kit::{
 };
 use media_core::playback::NORMAL_RATE;
 
+use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
+
 use crate::{
     CurrentSettings,
-    settings_view::{OpenSettings, Section},
     ui::{
         player::vod,
         tabular_numbers,

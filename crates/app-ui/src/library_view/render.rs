@@ -17,10 +17,11 @@ use gpui_kit::{
     px, rgb,
 };
 
+use ui_core::snapshot::Read;
 use crate::{
     gallery::{VideoCardMenu, VideoCreator},
     ui::{
-        self, AuthGateEmptyState, Read,
+        self, AuthGateEmptyState,
         browse::{CONTROL_HEIGHT, FilterBar},
         page::*,
         settings::settings_switch,
@@ -344,7 +345,7 @@ impl LibraryView {
                 LibraryList::History => AuthGateEmptyState::History,
                 LibraryList::WatchLater => AuthGateEmptyState::WatchLater,
             }
-            .render(self.palette, cx),
+            .render(self.palette, cx, crate::account_view::open_guest_login),
             Read::Ready(Contents::Entries(entries)) if entries.items.is_empty() => empty_state(
                 icon,
                 if self.keyword.is_empty() {

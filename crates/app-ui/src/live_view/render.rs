@@ -13,11 +13,11 @@ use gpui_kit::{
 
 use media_core::playback::PictureFit;
 
+use ui_core::playback::{FITS, FrameOutput, PlaybackSurface, PlaybackTitlePlacement};
+use ui_kit::ui::player::{MiniPlayerContent, frame::render_frame};
+
 use crate::{
     ShareMessage,
-    background_playback::{MiniPlayerContent, PlaybackSurface},
-    detail::FITS,
-    playback::{FrameOutput, render_frame},
     preferences::media::{CdnKind, LiveDisplay, SuperChatDisplay},
     shortcuts::{Shortcut, ShortcutBindings},
     shutdown,
@@ -127,7 +127,7 @@ impl Render for LiveView {
                     .child(self.interactive_stage(stage, true, window, cx))
                     .child(self.control_overlay(stage, window, cx))
                     .children(
-                        (theater && self.title_placement == player::PlaybackTitlePlacement::Page)
+                        (theater && self.title_placement == PlaybackTitlePlacement::Page)
                             .then(|| self.theater_title_fallback(chat)),
                     )
                     .children(self.player_window.notice(palette.player()).map(|notice| {

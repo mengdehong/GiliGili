@@ -4,7 +4,7 @@ mod feed;
 mod format;
 pub(crate) mod inline;
 mod keyboard;
-pub(crate) mod pictures;
+use ui_kit::gallery::pictures;
 mod render;
 mod scroll;
 mod sent;
@@ -29,10 +29,11 @@ use gpui_kit::{
 use http::HeaderValue;
 use url::Url;
 
+use ui_core::snapshot::Load;
 use crate::{
     LocalHistory,
     preferences::{CommentPrefs, InteractionPrefs, contains_keyword},
-    ui::{Load, Palette},
+    ui::{Palette},
 };
 use compose::Composers;
 use keyboard::KeyboardList;

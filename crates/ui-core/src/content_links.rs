@@ -1,0 +1,234 @@
+use std::{num::NonZeroU64, ops::Range, sync::LazyLock, time::Duration};
+
+use app_core::{
+    article::ArticleSource,
+    comments::Source as CommentSource,
+    dynamics::AlbumId,
+    links::{CommentAnchor, FavoriteFolderLink, LinkTarget, PageLink, SpaceLink, VideoLink},
+    pgc::SeasonLink,
+    pgc_browse::FollowResume,
+};
+use regex::{Match, Regex};
+use url::Url;
+
+#[derive(Clone)]
+pub enum PlaybackLink {
+    Live(NonZeroU64),
+    Season(SeasonLink, Option<Duration>),
+}
+
+#[derive(Clone, Copy, Default)]
+pub enum SeasonOpen {
+    #[default]
+    Default,
+    Resume(FollowResume),
+    Episodes,
+}
+
+impl PlaybackLink {
+    fn from_url(url: &url::Url) -> Option<Self> {
+        room_from_url(url).map(Self::Live).or_else(|| {
+            SeasonLink::from_url(url).map(|link| Self::Season(link, VideoLink::playback_offset(url)))
+        })
+    }
+}
+
+pub enum NativePageLink {
+    Playback(PlaybackLink),
+    FavoriteFolder(NonZeroU64),
+    Page(PageLink),
+    Space(SpaceLink),
+    Article(ArticleSource),
+    Album(AlbumId),
+    Comments(CommentSource),
+}
+
+impl NativePageLink {
+    pub fn from_url(url: &url::Url) -> Option<Self> {
+        if let Some(link) = PlaybackLink::from_url(url) {
+            if matches!(link, PlaybackLink::Season(..))
+                && CommentAnchor::parse(url).is_some()
+                && let Some(source) = CommentSource::from_url(url)
+            {
+                return Some(Self::Comments(source));
+            }
+            return Some(Self::Playback(link));
+        }
+        FavoriteFolderLink::from_url(url)
+            .map(|FavoriteFolderLink(id)| Self::FavoriteFolder(id))
+            .or_else(|| PageLink::from_url(url).map(Self::Page))
+            .or_else(|| SpaceLink::from_url(url).map(Self::Space))
+            .or_else(|| ArticleSource::from_url(url).map(Self::Article))
+            .or_else(|| AlbumId::from_url(url).map(Self::Album))
+            .or_else(|| CommentSource::from_url(url).map(Self::Comments))
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct LinkPlayback {
+    pub play_now: bool,
+    pub history_start: Option<Duration>,
+}
+
+pub fn room_from_url(url: &url::Url) -> Option<NonZeroU64> {
+    if url.host_str()? != "live.bilibili.com" {
+        return None;
+    }
+    let room = url.path().trim_matches('/');
+    room.strip_prefix("blanc/").unwrap_or(room).parse().ok()
+}
+
+const LINK_START: &str = r"(?i:[a-z][a-z0-9+.-]*://|(?://)?(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*/)";
+
+static PROSE_LINKS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"{LINK_START}[a-zA-Z0-9%/_~:?#\[\]@!$&'()*+,;=.-]+"))
+        .expect("valid prose link pattern")
+});
+
+static DESCRIPTION_PARTS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r#"{LINK_START}[^\s<>"'，。！？；：、）】》]+|[0-9]{{1,3}}:(?:[0-5][0-9]:)?[0-5][0-9]"#
+    ))
+    .expect("valid description link pattern")
+});
+
+pub fn parse(input: &str) -> Option<Url> {
+    let url = Url::parse(input).ok().or_else(|| {
+        LinkTarget::from_web(input)?;
+        let address = input.strip_prefix("//").unwrap_or(input);
+        Url::parse(&format!("https://{address}")).ok()
+    })?;
+    match url.scheme() {
+        "http" | "https" if url.has_host() => Some(url),
+        "bilibili" => LinkTarget::parse_app_url(input).map(|_| url),
+        _ => None,
+    }
+}
+
+pub fn in_prose(text: &str) -> impl Iterator<Item = (Range<usize>, Url)> {
+    PROSE_LINKS.find_iter(text).filter_map(|part| {
+        let (label, url) = matched_link(text, part)?;
+        Some((part.start()..part.start() + label.len(), url))
+    })
+}
+
+fn matched_link<'a>(text: &'a str, part: Match<'a>) -> Option<(&'a str, Url)> {
+    let label = part.as_str().trim_end_matches(['.', ',', ';', '!', '?', ')', ']', '}']);
+    if !label.contains("://")
+        && text[..part.start()]
+            .chars()
+            .next_back()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '/' | '@' | '_' | '-'))
+    {
+        return None;
+    }
+    Some((label, parse(label)?))
+}
+
+pub fn description_markup(description: &str) -> Option<String> {
+    let mut html = String::from("<p>");
+    let mut end = 0;
+    for part in DESCRIPTION_PARTS.find_iter(description) {
+        let (label, href) = if let Some((label, url)) = matched_link(description, part) {
+            (label, String::from(url))
+        } else if let Some(seconds) = seek_seconds(description, part) {
+            (part.as_str(), format!("#time-{seconds}"))
+        } else {
+            continue;
+        };
+
+        html.push_str(&escape(&description[end..part.start()]).replace('\n', "<br>"));
+        html.push_str(&format!("<a href=\"{}\">{}</a>", escape(&href), escape(label)));
+        end = part.start() + label.len();
+    }
+    if end == 0 {
+        return None;
+    }
+    html.push_str(&escape(&description[end..]).replace('\n', "<br>"));
+    html.push_str("</p>");
+    Some(html)
+}
+
+fn seek_seconds(text: &str, part: Match<'_>) -> Option<u64> {
+    let in_number = |ch: char| ch.is_ascii_digit() || ch == ':';
+    if text[..part.start()].chars().next_back().is_some_and(in_number)
+        || text[part.end()..].chars().next().is_some_and(in_number)
+    {
+        return None;
+    }
+    part.as_str()
+        .split(':')
+        .try_fold(0_u64, |seconds, value| Some(seconds * 60 + value.parse::<u64>().ok()?))
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use app_core::links::SHORT_LINK_HOSTS;
+
+    #[test]
+    fn opens_season_comments_only_when_the_link_has_an_anchor() {
+        let video = "https://www.bilibili.com/bangumi/play/ep250435";
+        let regular = url::Url::parse(video).unwrap();
+        let comment = url::Url::parse(&format!("{video}?comment_root_id=123#reply123")).unwrap();
+        assert!(matches!(
+            NativePageLink::from_url(&regular),
+            Some(NativePageLink::Playback(PlaybackLink::Season(..)))
+        ));
+        assert!(matches!(
+            NativePageLink::from_url(&comment),
+            Some(NativePageLink::Comments(CommentSource::Episode(id))) if id.get() == 250_435
+        ));
+    }
+
+    #[test]
+    fn recognizes_native_content_and_exact_bare_short_hosts() {
+        let app = "bilibili://video/123?p=2&t=37";
+        assert_eq!(parse(app).unwrap().as_str(), app);
+        for host in SHORT_LINK_HOSTS {
+            let text = format!("前文{host}/a-b_1。");
+            let [(range, url)] = in_prose(&text).collect::<Vec<_>>().try_into().unwrap();
+            assert_eq!(&text[range], format!("{host}/a-b_1"));
+            assert_eq!(url.as_str(), format!("https://{host}/a-b_1"));
+        }
+        let false_links =
+            "bilibili://unsupported/123 fakeb23.tv/abc example.b23.tv/abc other://b23.tv/abc";
+        assert_eq!(in_prose(false_links).count(), 0);
+    }
+
+    #[test]
+    fn only_autolinks_unschemed_web_addresses_with_native_targets() {
+        let text = "//www.bilibili.com/v/topic/detail?topic_id=456 space.bilibili.com/123/lists/456?type=series example.org/path";
+        let targets = in_prose(text).map(|(_, url)| String::from(url)).collect::<Vec<_>>();
+        assert_eq!(
+            targets,
+            [
+                "https://www.bilibili.com/v/topic/detail?topic_id=456",
+                "https://space.bilibili.com/123/lists/456?type=series",
+            ]
+        );
+    }
+
+    #[test]
+    fn escapes_description_text_and_links_without_changing_seek_targets() {
+        let description = "<片段 & \"说明\">\n1:02:03 和 0:15 bilibili://video/123?p=2&t=37, BILI22.CN/abc。 https://example.com/?a=1&b=2";
+        assert_eq!(
+            description_markup(description).as_deref(),
+            Some(concat!(
+                "<p>&lt;片段 &amp; &quot;说明&quot;&gt;<br>",
+                "<a href=\"#time-3723\">1:02:03</a> 和 <a href=\"#time-15\">0:15</a> ",
+                "<a href=\"bilibili://video/123?p=2&amp;t=37\">bilibili://video/123?p=2&amp;t=37</a>, ",
+                "<a href=\"https://bili22.cn/abc\">BILI22.CN/abc</a>。 ",
+                "<a href=\"https://example.com/?a=1&amp;b=2\">https://example.com/?a=1&amp;b=2</a></p>",
+            )),
+        );
+        assert_eq!(description_markup("file://path/00:15 bilibili://unsupported/123"), None);
+    }
+}

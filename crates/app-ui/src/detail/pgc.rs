@@ -23,11 +23,9 @@ use gpui_kit::{
     px, rgb, transparent_black,
 };
 
-use crate::{
-    account_view::AccountChanges,
-    pgc_browse::publish_follow_change,
-    ui::{self, Load},
-};
+use ui_core::snapshot::Load;
+use ui_core::accounts::AccountChanges;
+use crate::{pgc_browse::publish_follow_change, ui};
 
 use super::{
     DetailView, PlaybackMode, PlaybackTitlePlacement, ReadyVideo, VideoIdentity, VideoTools,

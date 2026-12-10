@@ -19,12 +19,13 @@ use gpui_kit::{
 };
 use tempfile::NamedTempFile;
 
+use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
+
+use ui_core::accounts::AccountChanges;
 use crate::{
     LocalHistory, MainView,
-    account_view::AccountChanges,
     navigation::{MineTab, Subpage},
     relations_view::{RelationsEvent, RelationsView},
-    settings_view::{OpenSettings, Section},
     ui::{
         Palette,
         page::{

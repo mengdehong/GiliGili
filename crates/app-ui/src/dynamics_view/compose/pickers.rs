@@ -19,7 +19,8 @@ use gpui_kit::{
 };
 
 use super::{ComposeMode, ComposerView, caption, flow, icon_button};
-use crate::ui::{self, Load};
+use ui_core::snapshot::Load;
+use crate::ui;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {

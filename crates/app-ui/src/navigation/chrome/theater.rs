@@ -73,7 +73,7 @@ pub(super) fn pin_button(view: &TheaterView, palette: Palette, cx: &Context<Main
         ))
         .when(pinned, |button| button.bg(rgb(palette.accent).opacity(0.14)))
         .toggled(pinned)
-        .disabled(crate::desktop::is_wayland(cx))
+        .disabled(ui_core::window::is_wayland(cx))
         .on_click(cx.listener(|view, _, window, cx| {
             if let Some(theater) = &view.theater_view
                 && theater.is_theater(window, cx)

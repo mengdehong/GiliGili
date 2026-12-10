@@ -4,12 +4,14 @@ use platform::desktop::{TrayCommand, TrayContent, TrayItem};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
+
+use ui_core::accounts::AccountChanges;
 use crate::{
     CurrentSettings,
-    account_view::{AccountChanges, SavedAccounts},
+    account_view::{SavedAccounts},
     media_session::{self, MenuAction, MenuItemState, Playback},
     navigation::{Destination, Library, MineTab, Page},
-    settings_view::{OpenSettings, Section},
 };
 
 use super::Desktop;

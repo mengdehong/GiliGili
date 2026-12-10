@@ -1,6 +1,6 @@
 use gpui_kit::{Context, Window};
 
-use crate::settings_view::{OpenSettings, Section};
+use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
 
 use super::{DetailView, Load, Playback};
 

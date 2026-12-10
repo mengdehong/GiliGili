@@ -33,7 +33,9 @@ use crate::{
     watch_sync,
 };
 
-use super::{AccountChanges, Resume, button, muted};
+use ui_core::accounts::AccountChanges;
+
+use super::{Resume, button, muted};
 
 #[derive(Clone, Copy)]
 enum Method {

@@ -9,8 +9,9 @@ use gpui_kit::{
     px, rgb,
 };
 
+use ui_core::playback::PlaybackSurface;
+
 use crate::{
-    background_playback::PlaybackSurface,
     preferences::media::PlayerSidebarWidth,
     shortcuts::{Shortcut, display_key, player_shortcuts},
     ui::{

@@ -79,6 +79,8 @@ tempfile = "3.27"
 tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 tokio-tungstenite = { version = "0.29", features = ["native-tls"] }
 tray-icon = { version = "0.27.0", default-features = false }
+ui-core = { path = "crates/ui-core" }
+ui-kit = { path = "crates/ui-kit" }
 url = "2"
 video-frame = { path = "crates/video-frame" }
 uuid = { version = "1", features = ["v4"] }
@@ -152,6 +154,12 @@ strip = "symbols"
 [profile.release.package.app-ui]
 opt-level = "s"
 
+[profile.release.package.ui-core]
+opt-level = "s"
+
+[profile.release.package.ui-kit]
+opt-level = "s"
+
 [profile.dist]
 inherits = "release"
 opt-level = "z"
@@ -162,4 +170,10 @@ strip = "symbols"
 debug = "line-tables-only"
 
 [profile.dist.package.app-ui]
+opt-level = "z"
+
+[profile.dist.package.ui-core]
+opt-level = "z"
+
+[profile.dist.package.ui-kit]
 opt-level = "z"

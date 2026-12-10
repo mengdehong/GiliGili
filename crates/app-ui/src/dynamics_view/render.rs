@@ -22,11 +22,12 @@ use gpui_kit::{
     px, rgb,
 };
 
+use ui_core::snapshot::Load;
 use crate::{
     ListPlayback, MainView,
     content::ReadingPage,
     navigation::chrome::{INSET, TOOLBAR_BUTTON, ToolbarButton, ToolbarTab},
-    ui::{self, Load},
+    ui,
 };
 
 use super::{
@@ -60,7 +61,9 @@ impl Render for DynamicsView {
         if matches!(self.body, Body::Feed(_)) {
             match &self.reader {
                 Ok(reader) if reader.writer.is_none() => {
-                    return ui::AuthGateEmptyState::Dynamics.render(palette, cx).into_any_element();
+                    return ui::AuthGateEmptyState::Dynamics
+                        .render(palette, cx, crate::account_view::open_guest_login)
+                        .into_any_element();
                 }
                 Err(error) => {
                     return ui::status(

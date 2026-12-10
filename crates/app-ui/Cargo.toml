@@ -11,26 +11,24 @@ workspace = true
 [dependencies]
 app-core.workspace = true
 async-channel.workspace = true
-chrono = { workspace = true, features = ["serde"] }
-cosmic-text.workspace = true
+chrono.workspace = true
 dirs.workspace = true
 gpui.workspace = true
 gpui-kit.workspace = true
 http.workspace = true
 image.workspace = true
 media-core.workspace = true
-memory-allocator.workspace = true
 platform.workspace = true
 qrcode.workspace = true
 regex.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 smallvec.workspace = true
 tempfile.workspace = true
+ui-core.workspace = true
+ui-kit.workspace = true
 unicode-segmentation = "1.13"
 unicode-width = "0.2"
 url.workspace = true
-uuid.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui_platform_linux = { version = "=0.3.0", default-features = false }

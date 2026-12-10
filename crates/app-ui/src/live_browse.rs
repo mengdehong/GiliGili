@@ -25,23 +25,24 @@ use gpui_kit::{
     px, rgb,
 };
 
+use ui_core::accounts::VideoIdentity;
+use ui_core::content_links::room_from_url;
+use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
+
+use ui_core::snapshot::{AppendPage, LoadMode, Read, SnapshotRead};
+use ui_core::accounts::AccountChanges;
 use crate::{
     MainView, PageContent, PageState,
-    account_view::AccountChanges,
     browse_nav::{BrowseSubpage, LiveTab},
     content::{
         BrowseCardLayout, CardGrid, GridSelection, PaginationTrigger, adjacent_category, copy_link_menu,
         selection_outline,
     },
-    detail::VideoIdentity,
-    live_view::room_from_url,
     navigation::chrome::ToolbarTab,
-    settings_view::{OpenSettings, Section},
     shortcuts::GridCommand,
     ui::{
-        self, AppendPage, DialogSize, Palette, Read,
+        self, DialogSize, Palette,
         browse::{BrowseSections, SubTabAlignment, sub_tab, sub_tab_bar, sub_tab_row},
-        snapshot::{LoadMode, SnapshotRead},
     },
 };
 
@@ -78,16 +79,6 @@ impl Scope {
             Self::Area(AreaSelection { parent, child }) => {
                 api.live_directory().live_area_rooms(parent, child, page).map(Some)
             }
-        }
-    }
-}
-
-impl LiveTab {
-    fn empty_text(self) -> &'static str {
-        match self {
-            Self::Hot => "暂无热门直播",
-            Self::Following => "关注的主播暂未开播",
-            Self::Area => "当前分区暂无直播",
         }
     }
 }
@@ -816,7 +807,7 @@ mod tests {
 
     #[test]
     fn stale_live_areas_are_selectable_before_validation_and_refresh_bypasses_cache() {
-        use crate::ui::snapshot::tests::Snapshots;
+        use crate::snapshot_fixtures::Snapshots;
         use app_core::live_browse::LiveSubarea;
 
         let areas = || {

@@ -36,17 +36,18 @@ use gpui_kit::{
 };
 
 use super::{BrowseKind, CardList, FollowCardPresentation, PgcCardPreview, PgcCardStyle, reveal_posters};
+use ui_core::accounts::VideoIdentity;
+use ui_core::content_links::SeasonOpen;
+use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
+
+use ui_core::snapshot::LoadMode;
 use crate::{
     MainView,
     content::{CardGrid, copy_link_menu},
-    detail::VideoIdentity,
-    navigation::links::SeasonOpen,
-    settings_view::{OpenSettings, Section},
     ui::{
         self, Palette,
         browse::{BrowseSections, SubTabAlignment, filter_button, scroll_by, sub_tab, sub_tab_bar},
         reveal::CoverReveal,
-        snapshot::LoadMode,
     },
 };
 
@@ -1467,7 +1468,7 @@ mod tests {
 
     #[test]
     fn merged_snapshots_restore_the_continue_order_and_only_change_revision_for_new_data() {
-        use crate::ui::snapshot::tests::Snapshots;
+        use crate::snapshot_fixtures::Snapshots;
 
         let kind = BrowseKind::Anime;
         let store = Snapshots::stale();
@@ -1494,7 +1495,7 @@ mod tests {
 
     #[test]
     fn a_confirmed_local_follow_edit_writes_through_without_disturbing_other_follow_progress() {
-        use crate::ui::snapshot::tests::Snapshots;
+        use crate::snapshot_fixtures::Snapshots;
 
         let kind = BrowseKind::Anime;
         let store = Snapshots::default();

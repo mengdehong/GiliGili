@@ -6,7 +6,7 @@ use app_core::{
 };
 use gpui_kit::{Context, Task, Window, component::WindowExt};
 
-use crate::ui::Load;
+use ui_core::snapshot::Load;
 
 use super::LiveView;
 

@@ -12,9 +12,11 @@ use media_core::{
     source::Source,
 };
 
+use ui_kit::ui::player::frame::VideoFrame;
+
 use crate::{
     MainView, application,
-    playback::{SuspendedPlayback, VideoFrame, start_muted_preview},
+    playback::{SuspendedPlayback, start_muted_preview},
 };
 
 pub(super) struct Preview {

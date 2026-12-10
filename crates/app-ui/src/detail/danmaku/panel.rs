@@ -21,6 +21,7 @@ use super::{
     DanmakuPreferences, Fetch, Id, SegmentRequest,
     compose::{FLOATING_GAP, FLOATING_HEIGHT},
 };
+use ui_core::snapshot::Load;
 use crate::{
     detail::{
         DetailView, Phase, Playback, Progress,
@@ -30,7 +31,7 @@ use crate::{
     },
     shortcuts::{Shortcut, SidebarCommand},
     ui::{
-        self, ConfirmAction, Load,
+        self, ConfirmAction,
         player::{
             self, SIDEBAR_COLUMN_GAP, SIDEBAR_ROW_HEIGHT, sidebar_tool_button, sidebar_toolbar, vod,
         },

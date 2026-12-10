@@ -25,16 +25,17 @@ use gpui_kit::{
     px, rgb,
 };
 
+use ui_core::snapshot::Load;
 use crate::{
     OpenSpace,
     ui::{
-        self, Load,
+        self,
         player::shell::{details_chevron, details_drawer, footer_action_row},
     },
 };
 
 use super::{DetailView, OpenRelated, Playback, SearchText, join_metadata};
-pub(crate) use actions::VideoIdentity;
+use ui_core::accounts::VideoIdentity;
 use actions::{ActionState, Change};
 pub(super) use panels::PanelOrigin;
 use panels::{Panel, PanelLayout};

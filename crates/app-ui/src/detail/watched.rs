@@ -10,7 +10,8 @@ use app_core::{
 use gpui_kit::{App, Context};
 use media_core::playback::{Phase, Start, Status};
 
-use crate::{Incognito, LocalHistory, WatchedCleared, account_view::AccountChanges, local_data};
+use ui_core::accounts::AccountChanges;
+use crate::{Incognito, LocalHistory, WatchedCleared, local_data};
 
 use super::{DetailView, Playback, SAVE_INTERVAL};
 

@@ -24,12 +24,13 @@ use gpui_kit::{
 };
 use media_core::playback::{PictureFit, VideoOptions};
 
-use crate::playback::{VideoFrame, update_in_owner_window};
+use crate::playback::update_in_owner_window;
+use ui_core::playback::{Departure, PlaybackSurface, PlaybackTitlePlacement, Presentation};
+use ui_kit::ui::player::{MiniPlayerToggle, frame::VideoFrame};
 
+use ui_core::accounts::AccountChanges;
 use crate::{
     CurrentSettings,
-    account_view::AccountChanges,
-    background_playback::{Departure, MiniPlayerToggle, PlaybackSurface, Presentation},
     media_session::{self, Command as MediaCommand, MenuAction, MenuControls, TrackCommand},
     preferences::media::{CdnChoice, CdnKind, MediaChange, MediaPrefs},
     shutdown,
@@ -37,7 +38,6 @@ use crate::{
         Palette,
         cdn::CdnProbe,
         player::{
-            PlaybackTitlePlacement,
             input::{FullscreenMode, PressedKeys},
             menu::{ControlMenu, MenuPanel},
             pip::PlayerWindow,
@@ -54,14 +54,6 @@ use related::RelatedRooms;
 pub(crate) use snapshot::LiveSnapshot;
 
 const RECONNECT_LIMIT: u8 = 2;
-
-pub fn room_from_url(url: &url::Url) -> Option<NonZeroU64> {
-    if url.host_str()? != "live.bilibili.com" {
-        return None;
-    }
-    let room = url.path().trim_matches('/');
-    room.strip_prefix("blanc/").unwrap_or(room).parse().ok()
-}
 
 enum State {
     Idle,

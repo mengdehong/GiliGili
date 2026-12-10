@@ -29,13 +29,14 @@ use super::{
     NoteKind, Page, Panel, Resources,
     reorder::{Direction, OrderItem, OrderList, OrderRow},
 };
+use ui_core::snapshot::Read;
 use crate::{
     CurrentSettings,
     content::CardGrid,
     gallery::{VideoCardMenu, VideoCreator},
     navigation::Library,
     ui::{
-        self, AuthGateEmptyState, Read,
+        self, AuthGateEmptyState,
         page::{
             PageHeader, PageLayout, RowActions, empty_state, interactive_row, list_playback_button,
             more_button, search_input, segmented_filter, selection_count, underline_tab, underline_tabs,
@@ -947,7 +948,7 @@ impl FavoritesView {
                 Location::Subscriptions => AuthGateEmptyState::Subscriptions,
                 _ => AuthGateEmptyState::Favorites,
             }
-            .render(self.palette, cx),
+            .render(self.palette, cx, crate::account_view::open_guest_login),
             Read::Ready(Page::Resources(resources)) => self.resource_rows(resources, window, cx),
             Read::Ready(Page::Entries(page)) if !page.items.is_empty() => {
                 div().flex().flex_col().gap_2().children(

@@ -14,10 +14,11 @@ use gpui_kit::{
 };
 use http::HeaderValue;
 
+use ui_core::accounts::VideoIdentity;
+use ui_core::playback::PlaybackSurface;
+
 use crate::{
     OpenContentLink,
-    background_playback::PlaybackSurface,
-    detail::VideoIdentity,
     ui::{self, Palette, player},
 };
 

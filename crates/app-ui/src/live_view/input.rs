@@ -1,10 +1,10 @@
 use gpui_kit::{App, Context, ScrollEvent, Window, component::WindowExt};
 
 use crate::{
-    detail::screenshot::save_png,
     shortcuts::Shortcut,
     ui::player::{
         danmaku_hint,
+        frame::save_png,
         input::{FullscreenMode, ScrollAction},
         volume::{STEP, VolumeAction},
     },

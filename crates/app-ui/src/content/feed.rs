@@ -23,20 +23,16 @@ use app_core::{
 };
 use gpui_kit::{Context, FocusHandle, ScrollHandle, Task, Window, point};
 
+use ui_core::snapshot::{LoadMode, Read, SnapshotRead};
+use ui_core::accounts::AccountChanges;
 use crate::{
     LocalHistory, MainView, PageContent, PageState,
-    account_view::AccountChanges,
     navigation::{HomeTab, Page, Route},
     preferences::{
         Settings,
         feed::{FeedPrefs, Filters, Scope},
     },
-    ui::{
-        Read,
-        feedback::Feedback,
-        reveal::CoverReveal,
-        snapshot::{LoadMode, SnapshotRead},
-    },
+    ui::{feedback::Feedback, reveal::CoverReveal},
 };
 
 use super::grid::{BrowseColumns, CardGrid};
@@ -1156,7 +1152,7 @@ pub(crate) fn related_videos(
 mod tests {
     #[test]
     fn weekly_snapshot_starts_the_latest_feed_and_preserves_a_selected_past_issue() {
-        use crate::ui::snapshot::tests::Snapshots;
+        use crate::snapshot_fixtures::Snapshots;
 
         let issue = |number| WeeklyIssue {
             number,
@@ -1206,7 +1202,7 @@ mod tests {
 
     #[test]
     fn only_browse_heads_hydrate_and_unchanged_revalidation_keeps_revealed_covers() {
-        use crate::ui::snapshot::tests::Snapshots;
+        use crate::snapshot_fixtures::Snapshots;
 
         assert!(Feed::Recommended(Source::Web).snapshot().is_none());
         assert!(Feed::Popular.snapshot().is_none());

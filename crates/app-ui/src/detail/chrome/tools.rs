@@ -13,9 +13,10 @@ use media_core::{
     playlist::EndBehavior,
 };
 
+use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
+
 use crate::{
     CurrentSettings,
-    settings_view::{OpenSettings, Section},
     shortcuts::Shortcut,
     ui::{
         self,

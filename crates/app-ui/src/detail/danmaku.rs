@@ -20,9 +20,9 @@ use gpui_kit::{App, AppContext, Context, Entity, IntoElement, Pixels, Size, Task
 use http::HeaderValue;
 use regex::Regex;
 
+use ui_core::snapshot::Load;
 use crate::{
     preferences::danmaku::{BlockType, Numeric, Prefs, Rule},
-    ui::Load,
 };
 
 use super::{DetailView, Phase, Playback, Progress, Status};

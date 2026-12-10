@@ -1,0 +1,167 @@
+use std::num::NonZeroU64;
+
+use app_core::{Episode, links::Bvid, pgc::PlaybackEpisode, streams::Codec};
+use gpui_kit::Window;
+use media_core::{playback::PictureFit, playlist::Playlist};
+
+pub use app_core::list::ListAction;
+
+use crate::{navigation::Page, services::LocalHistory};
+
+#[derive(Clone)]
+pub struct CdnSample {
+    pub bvid: Bvid,
+    pub cid: NonZeroU64,
+    pub episode: Option<PlaybackEpisode>,
+    pub title: String,
+    pub quality: u32,
+    pub codec: Option<Codec>,
+}
+
+pub const FITS: [(PictureFit, &str); 9] = [
+    (PictureFit::Auto, "自动"),
+    (PictureFit::Stretch, "拉伸"),
+    (PictureFit::Crop, "裁剪"),
+    (PictureFit::Width, "等宽"),
+    (PictureFit::Height, "等高"),
+    (PictureFit::Original, "原始"),
+    (PictureFit::ScaleDown, "限制"),
+    (PictureFit::FourThree, "4:3"),
+    (PictureFit::SixteenNine, "16:9"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Departure {
+    Other,
+    HomeMiniPlayer,
+    Playback,
+    FullscreenPlayback,
+    Closing,
+    SameView,
+}
+
+impl Departure {
+    pub fn to_page(page: Page, enabled: bool) -> Self {
+        if enabled && matches!(page, Page::Home(_)) {
+            Self::HomeMiniPlayer
+        } else {
+            Self::Other
+        }
+    }
+
+    pub fn presentation(self, external: bool, can_embed: bool) -> Option<Presentation> {
+        if matches!(self, Self::Playback | Self::FullscreenPlayback | Self::Closing) {
+            None
+        } else if external {
+            Some(Presentation::External)
+        } else if self == Self::HomeMiniPlayer && can_embed {
+            Some(Presentation::Embedded)
+        } else {
+            None
+        }
+    }
+
+    pub fn allows_suspend(self) -> bool {
+        matches!(self, Self::Other | Self::HomeMiniPlayer)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presentation {
+    External,
+    Embedded,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackSurface {
+    Page,
+    Embedded,
+    Hidden,
+}
+
+impl PlaybackSurface {
+    pub fn on_departure(presentation: Option<Presentation>) -> Self {
+        match presentation {
+            Some(Presentation::Embedded) => Self::Embedded,
+            _ => Self::Hidden,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PlaybackTitlePlacement {
+    TitleBar,
+    Page,
+}
+
+#[derive(Clone, Copy)]
+pub enum FrameOutput<'a> {
+    Window(&'a Window),
+    Preserve(&'a Window),
+}
+
+#[derive(Clone)]
+pub struct ListPlayback {
+    playlist: Playlist<Episode>,
+    from_beginning: bool,
+}
+
+impl ListPlayback {
+    pub fn playlist(&self) -> &Playlist<Episode> {
+        &self.playlist
+    }
+
+    pub fn from_beginning(&self) -> bool {
+        self.from_beginning
+    }
+
+    pub fn new(entries: Vec<Episode>, action: ListAction, cx: &gpui_kit::App) -> Option<Self> {
+        let reverse_from_first = cx
+            .global::<LocalHistory>()
+            .store()
+            .ok()
+            .and_then(|store| store.player_options().ok())
+            .unwrap_or_default()
+            .reverse_from_first;
+        let start =
+            action.start(&entries, None, reverse_from_first, LocalHistory::recent_playback(cx))?;
+        Some(Self {
+            playlist: Playlist::new(entries, start.index, start.order)?,
+            from_beginning: start.from_beginning,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Departure, Presentation};
+    use crate::navigation::{Destination, HomeTab, Page};
+
+    #[test]
+    fn only_an_enabled_departure_to_home_opens_the_mini_player() {
+        let home = Page::Home(HomeTab::Recommend);
+        let other = Page::Section(Destination::Search);
+        assert_eq!(
+            Departure::to_page(home, true).presentation(false, true),
+            Some(Presentation::Embedded)
+        );
+        assert_eq!(Departure::to_page(home, false).presentation(false, true), None);
+        assert_eq!(Departure::to_page(other, true).presentation(false, true), None);
+        assert_eq!(Departure::to_page(home, true).presentation(false, false), None);
+    }
+
+    #[test]
+    fn opening_another_player_does_not_keep_the_previous_presentation() {
+        for departure in [Departure::Playback, Departure::FullscreenPlayback] {
+            assert_eq!(departure.presentation(true, true), None);
+        }
+    }
+
+    #[test]
+    fn external_playback_continues_without_opening_the_mini_player() {
+        for departure in [Departure::HomeMiniPlayer, Departure::Other] {
+            assert_eq!(departure.presentation(true, true), Some(Presentation::External));
+            assert_eq!(departure.presentation(true, false), Some(Presentation::External));
+        }
+    }
+}

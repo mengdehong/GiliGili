@@ -22,7 +22,7 @@ mod typography;
 mod uninstall;
 mod updates;
 
-pub(crate) use cdn::{CdnSample, CdnSettings};
+pub(crate) use cdn::CdnSettings;
 pub(crate) use danmaku::RuleEditor;
 pub(crate) use data::{DataRestored, DataSettings};
 pub(crate) use feed::FeedSettings;
@@ -30,7 +30,8 @@ pub(crate) use keywords::PreferenceKeywords;
 pub(crate) use maintenance::MaintenanceSettings;
 pub(crate) use messages::{EditMessagePrefs, MessageSettings};
 pub(crate) use search::{SearchSettings, SearchSettingsChanged};
-pub(crate) use sections::{OpenSettings, Section, Sections, more_settings};
+pub(crate) use sections::Sections;
+use ui_core::navigation::SettingsSection as Section;
 pub(crate) use segments::SegmentSettings;
 pub(crate) use shortcuts::{ShortcutEditor, render_caps, shortcut_keycaps};
 pub(crate) use updates::AppUpdate;
@@ -61,16 +62,18 @@ use playback::PlayerRows;
 use sections::PlaybackPanel;
 use segments::SPONSOR_BLOCK_TITLE;
 
+use ui_core::accounts::VideoIdentity;
+
+use ui_core::snapshot::Read;
 use crate::{
     FocusSettingsSearch, MainView, PageContent, PageState,
-    detail::VideoIdentity,
     navigation::{
         MineTab, Page,
         chrome::{INSET, content_width},
     },
     preferences::{AppearanceMode, Settings},
     ui::{
-        self, Palette, Read,
+        self, Palette,
         secondary_sidebar::SCROLL_INSET,
         settings::{
             RowLayout, SECTION_GAP, SECTION_PADDING, SettingRow, hint, inset_input, row_inset, section,

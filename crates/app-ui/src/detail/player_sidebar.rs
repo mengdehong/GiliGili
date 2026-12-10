@@ -8,13 +8,14 @@ use gpui_kit::{
     px, rgb, rgba,
 };
 
+use ui_core::snapshot::Load;
 use crate::{
     CurrentSettings,
     comments::CommentsPresentation,
     preferences::media::{MediaChange, PlayerSidebarWidth},
     shortcuts::Shortcut,
     ui::{
-        self, Load,
+        self,
         split::{HandleEdge, horizontal_split_handle, resize_rail_available},
         theme::PlayerTheme,
     },

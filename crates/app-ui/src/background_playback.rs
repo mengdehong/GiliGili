@@ -4,69 +4,13 @@ use gpui_kit::{Context, Div, FocusHandle, Stateful, Window, base::Button, div, p
 
 use crate::{
     Dismiss, MainView,
-    navigation::{Page, Route},
+    navigation::Route,
     ui::{player, theme::player as color},
 };
 
 use resize::{INSET, Resize, Size};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Departure {
-    Other,
-    HomeMiniPlayer,
-    Playback,
-    FullscreenPlayback,
-    Closing,
-    SameView,
-}
-
-impl Departure {
-    pub(crate) fn to_page(page: Page, enabled: bool) -> Self {
-        if enabled && matches!(page, Page::Home(_)) {
-            Self::HomeMiniPlayer
-        } else {
-            Self::Other
-        }
-    }
-
-    pub(crate) fn presentation(self, external: bool, can_embed: bool) -> Option<Presentation> {
-        if matches!(self, Self::Playback | Self::FullscreenPlayback | Self::Closing) {
-            None
-        } else if external {
-            Some(Presentation::External)
-        } else if self == Self::HomeMiniPlayer && can_embed {
-            Some(Presentation::Embedded)
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn allows_suspend(self) -> bool {
-        matches!(self, Self::Other | Self::HomeMiniPlayer)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Presentation {
-    External,
-    Embedded,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PlaybackSurface {
-    Page,
-    Embedded,
-    Hidden,
-}
-
-impl PlaybackSurface {
-    pub(crate) fn on_departure(presentation: Option<Presentation>) -> Self {
-        match presentation {
-            Some(Presentation::Embedded) => Self::Embedded,
-            _ => Self::Hidden,
-        }
-    }
-}
+use ui_core::playback::Presentation;
+use ui_kit::ui::player::{MiniPlayerContent, MiniPlayerToggle};
 
 enum BackgroundSurface {
     External,
@@ -107,18 +51,6 @@ impl BackgroundPlayback {
             BackgroundSurface::External => None,
         }
     }
-}
-
-pub(crate) struct MiniPlayerContent {
-    pub(crate) stage: Div,
-    pub(crate) notice: Option<&'static str>,
-    pub(crate) playback: Option<MiniPlayerToggle>,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum MiniPlayerToggle {
-    Pause,
-    Resume,
 }
 
 impl MainView {
@@ -277,39 +209,5 @@ impl MainView {
                         .child(resize.grip(size, width, accent, cx)),
                 ),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Departure, Presentation};
-    use crate::navigation::{Destination, HomeTab, Page};
-
-    #[test]
-    fn only_an_enabled_departure_to_home_opens_the_mini_player() {
-        let home = Page::Home(HomeTab::Recommend);
-        let other = Page::Section(Destination::Search);
-        assert_eq!(
-            Departure::to_page(home, true).presentation(false, true),
-            Some(Presentation::Embedded)
-        );
-        assert_eq!(Departure::to_page(home, false).presentation(false, true), None);
-        assert_eq!(Departure::to_page(other, true).presentation(false, true), None);
-        assert_eq!(Departure::to_page(home, true).presentation(false, false), None);
-    }
-
-    #[test]
-    fn opening_another_player_does_not_keep_the_previous_presentation() {
-        for departure in [Departure::Playback, Departure::FullscreenPlayback] {
-            assert_eq!(departure.presentation(true, true), None);
-        }
-    }
-
-    #[test]
-    fn external_playback_continues_without_opening_the_mini_player() {
-        for departure in [Departure::HomeMiniPlayer, Departure::Other] {
-            assert_eq!(departure.presentation(true, true), Some(Presentation::External));
-            assert_eq!(departure.presentation(true, false), Some(Presentation::External));
-        }
     }
 }

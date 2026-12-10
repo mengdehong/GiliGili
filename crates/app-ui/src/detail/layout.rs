@@ -4,10 +4,13 @@ use gpui_kit::{
     rgb,
 };
 
+use ui_core::playback::PlaybackTitlePlacement;
+
+use ui_core::snapshot::Load;
 use crate::ui::{
-    self, Load,
+    self,
     player::{
-        self, PlaybackTitlePlacement,
+        self,
         shell::{ColumnWidths, ExpandedSurface, InlineSidebar, PlaybackShell, footer_section},
     },
     scroll_latch::ScrollFrame,

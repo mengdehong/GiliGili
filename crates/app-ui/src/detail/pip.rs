@@ -1,6 +1,7 @@
+use ui_core::playback::{FrameOutput, PlaybackSurface};
+use ui_kit::ui::player::{MiniPlayerContent, MiniPlayerToggle, frame::render_frame};
+
 use crate::{
-    background_playback::{MiniPlayerContent, MiniPlayerToggle, PlaybackSurface},
-    playback::{FrameOutput, render_frame},
     shortcuts::Shortcut,
     ui::{
         self,

@@ -28,9 +28,9 @@ use app_core::{
     search::{Category, Filters, SearchDefaultAction, SearchItem, SearchPage},
 };
 
+use ui_core::accounts::AccountChanges;
 use crate::{
     Incognito, LocalHistory,
-    account_view::AccountChanges,
     content::{CardGrid, GridSelection, adjacent_category},
     preferences::Settings,
     settings_view::{DataRestored, SearchSettingsChanged},

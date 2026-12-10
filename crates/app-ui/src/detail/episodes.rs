@@ -26,6 +26,7 @@ use app_core::{
     pgc::SeasonKind,
 };
 
+use ui_core::snapshot::Load;
 use crate::{
     LocalHistory,
     incognito::Incognito,
@@ -33,7 +34,7 @@ use crate::{
     shortcuts::{SidebarCommand, SidebarSection},
     ui::theme::Palette,
     ui::{
-        self, Load,
+        self,
         player::{SIDEBAR_COLUMN_GAP, SIDEBAR_ROW_HEIGHT, sidebar_tool_button, sidebar_toolbar},
         scroll_latch::ScrollFrame,
         split::vertical_split_handle,

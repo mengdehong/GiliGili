@@ -8,7 +8,7 @@ use app_core::comments::{Comment, Replies, Sort};
 use gpui_kit::{Context, ListAlignment, ListOffset, ListState, Pixels, px};
 
 use super::{CommentsView, Id, Panel, ReturnToComments, append_unique};
-use crate::ui::Load;
+use ui_core::snapshot::Load;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ThreadMode {

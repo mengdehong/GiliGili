@@ -25,9 +25,10 @@ use gpui_kit::{
     px, rgb,
 };
 
+use ui_core::snapshot::Read;
 use crate::{
     ShowOffline, downloads,
-    ui::{self, Palette, Read},
+    ui::{self, Palette},
 };
 
 const MODES: [(Kind, &str); 2] = [(Kind::Video, "视频"), (Kind::Audio, "仅音频")];

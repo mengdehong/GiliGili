@@ -31,12 +31,14 @@ use gpui_kit::{
 use http::HeaderValue;
 use url::Url;
 
+use ui_core::snapshot::{Load, LoadMode};
+use ui_core::accounts::AccountChanges;
 use crate::{
-    account_view::{AccountChanges, login_and_resume},
+    account_view::{login_and_resume},
     comments::CommentsView,
     content::{ReadingPage, local_blocks},
     preferences::{CommentPrefs, DynamicsPrefs, InteractionPrefs, Settings, contains_keyword},
-    ui::{Load, Palette, snapshot::LoadMode},
+    ui::{Palette},
 };
 
 const PREPARED_POST_LIMIT: usize = 600;

@@ -2,7 +2,7 @@ use std::num::NonZeroU64;
 
 use app_core::links::LinkTarget;
 use gpui_kit::{
-    Action, App, AppContext, KeymapVersion, Menu, MenuItem, NoAction, OsAction, PathPromptOptions,
+    App, AppContext, KeymapVersion, Menu, MenuItem, NoAction, OsAction, PathPromptOptions,
     SystemMenuType, Window,
     base::input::{InputEvent, InputState},
     component::{
@@ -12,42 +12,24 @@ use gpui_kit::{
     prelude::*,
 };
 
+use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
+
 use crate::{
     APP_NAME, Back, CurrentSettings, Forward, NavigatePrimary, NewWindow, OpenCommandPalette,
     RefreshPage, Search, ShortcutHelp, ToggleSidebar,
     media_session::{self, MenuAction, MenuItemState, MenuPlayback, Playback},
     navigation::{Destination, Library, PrimaryNavigationPosition},
     preferences::AppearanceMode,
-    settings_view::{OpenSettings, Section},
     shortcuts::AdjustInterfaceScale,
     ui::{self, DialogSize},
 };
 use platform::desktop::Quit;
+use ui_core::actions::Command;
 
 use super::{
     Desktop,
     shell::{self, AccountsMenu, ShellAction},
 };
-
-#[derive(Clone, Copy, PartialEq, Eq, Action)]
-#[action(no_json)]
-pub(crate) enum Command {
-    ShowMain,
-    Hide,
-    HideOthers,
-    ShowAll,
-    OpenLink,
-    OpenFile,
-    CloseWindow,
-    Minimize,
-    Zoom,
-    Fullscreen,
-    Pin,
-    Appearance(AppearanceMode),
-    CheckUpdates,
-    ErrorLog,
-    Repository,
-}
 
 #[derive(PartialEq, Eq)]
 struct Snapshot {
@@ -67,7 +49,7 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(Installed::default());
     cx.on_action(|command: &Command, cx| {
         let command = *command;
-        cx.defer(move |cx| command.run(cx));
+        cx.defer(move |cx| run_command(command, cx));
     });
     cx.on_action(|action: &MenuAction, cx| {
         let action = *action;
@@ -79,43 +61,41 @@ pub(crate) fn init(cx: &mut App) {
     });
 }
 
-impl Command {
-    fn run(self, cx: &mut App) {
-        match self {
-            Self::ShowMain => Desktop::show(cx),
-            Self::Hide => cx.hide(),
-            Self::HideOthers => cx.hide_other_apps(),
-            Self::ShowAll => cx.unhide_other_apps(),
-            Self::OpenLink => Desktop::present(cx, |_, window, cx| open_link(window, cx)),
-            Self::OpenFile => open_file(cx),
-            Self::CloseWindow => Desktop::request_close(cx),
-            Self::Pin => {
-                if let Some(state) = media_session::menu_playback(cx) {
-                    media_session::run_menu_action(state.id, MenuAction::Pin, cx);
-                }
+fn run_command(command: Command, cx: &mut App) {
+    match command {
+        Command::ShowMain => Desktop::show(cx),
+        Command::Hide => cx.hide(),
+        Command::HideOthers => cx.hide_other_apps(),
+        Command::ShowAll => cx.unhide_other_apps(),
+        Command::OpenLink => Desktop::present(cx, |_, window, cx| open_link(window, cx)),
+        Command::OpenFile => open_file(cx),
+        Command::CloseWindow => Desktop::request_close(cx),
+        Command::Pin => {
+            if let Some(state) = media_session::menu_playback(cx) {
+                media_session::run_menu_action(state.id, MenuAction::Pin, cx);
             }
-            Self::Minimize | Self::Zoom | Self::Fullscreen => {
-                if let Some(handle) = cx.active_window() {
-                    let _ = handle.update(cx, |_, window, _| match self {
-                        Self::Minimize => window.minimize_window(),
-                        Self::Zoom => window.zoom_window(),
-                        _ => window.toggle_fullscreen(),
-                    });
-                }
-            }
-            Self::Appearance(mode) => Desktop::present(cx, move |view, window, cx| {
-                view.edit_settings(window, cx, |settings| settings.theme.set_mode(mode));
-            }),
-            Self::CheckUpdates => Desktop::present(cx, |view, window, cx| {
-                view.open_settings(OpenSettings::Section(Section::Desktop), window, cx);
-                crate::settings_view::check_for_updates(cx);
-            }),
-            Self::ErrorLog => Desktop::present(cx, |view, window, cx| {
-                view.open_settings(OpenSettings::Section(Section::Desktop), window, cx);
-                view.show_error_log(window, cx);
-            }),
-            Self::Repository => cx.open_url(crate::REPOSITORY_URL),
         }
+        Command::Minimize | Command::Zoom | Command::Fullscreen => {
+            if let Some(handle) = cx.active_window() {
+                let _ = handle.update(cx, |_, window, _| match command {
+                    Command::Minimize => window.minimize_window(),
+                    Command::Zoom => window.zoom_window(),
+                    _ => window.toggle_fullscreen(),
+                });
+            }
+        }
+        Command::Appearance(mode) => Desktop::present(cx, move |view, window, cx| {
+            view.edit_settings(window, cx, |settings| settings.theme.set_mode(mode));
+        }),
+        Command::CheckUpdates => Desktop::present(cx, |view, window, cx| {
+            view.open_settings(OpenSettings::Section(Section::Desktop), window, cx);
+            crate::settings_view::check_for_updates(cx);
+        }),
+        Command::ErrorLog => Desktop::present(cx, |view, window, cx| {
+            view.open_settings(OpenSettings::Section(Section::Desktop), window, cx);
+            view.show_error_log(window, cx);
+        }),
+        Command::Repository => cx.open_url(crate::REPOSITORY_URL),
     }
 }
 

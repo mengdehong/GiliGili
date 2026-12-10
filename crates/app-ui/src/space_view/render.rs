@@ -21,12 +21,13 @@ use gpui_kit::{
     px, rgb, transparent_black,
 };
 
+use ui_core::snapshot::{Load, Read};
 use crate::{
     ShareMessage,
     gallery::{OpenLightbox, PicturePresentation, VideoCardMenu, VideoCreator},
     relations_view::OwnRelationsTab,
     ui::{
-        self, Load, Read,
+        self,
         browse::CONTROL_HEIGHT,
         page::{
             list_playback_button, more_button, profile_metric, search_input, segmented_filter,

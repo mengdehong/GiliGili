@@ -1,23 +1,13 @@
 use std::{collections::VecDeque, rc::Rc, sync::Arc};
 
-use gpui_kit::{App, Global, Window, WindowId};
+use gpui_kit::{App, Global, WindowId};
 
 use crate::{detail::DetailSnapshot, live_view::LiveSnapshot};
 
+use super::VisitKey;
+
 const MAX_PAGES: usize = 8;
 const MAX_BYTES: usize = 5 * 1024 * 1024;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct VisitKey {
-    pub(crate) window: WindowId,
-    pub(crate) id: u64,
-}
-
-impl VisitKey {
-    pub(crate) fn new(window: &Window, id: u64) -> Self {
-        Self { window: window.window_handle().window_id(), id }
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SnapshotRevision(u64);

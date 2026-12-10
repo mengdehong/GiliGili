@@ -15,12 +15,12 @@ use media_core::{
 };
 
 use super::{PageState, Scope};
+use ui_core::playback::FrameOutput;
+use ui_kit::ui::player::frame::{VideoFrame, render_frame};
+
 use crate::{
     MainView, application,
-    playback::{
-        FrameOutput, SuspendedPlayback, VideoFrame, render_frame, start_muted_preview,
-        update_in_owner_window,
-    },
+    playback::{SuspendedPlayback, start_muted_preview, update_in_owner_window},
     ui,
 };
 

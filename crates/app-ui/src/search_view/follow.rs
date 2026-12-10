@@ -20,10 +20,10 @@ use gpui_kit::{
     px, rgb,
 };
 
-use crate::{
-    account_view::AccountChanges, detail::VideoIdentity, pgc_browse::publish_follow_change,
-    ui::page::soft_accent_colors,
-};
+use ui_core::accounts::VideoIdentity;
+
+use ui_core::accounts::AccountChanges;
+use crate::{pgc_browse::publish_follow_change, ui::page::soft_accent_colors};
 
 use super::SearchView;
 

@@ -16,7 +16,8 @@ use app_core::{
 use gpui_kit::{App, BackgroundExecutor};
 use media_core::playback::Status;
 
-use crate::{LocalHistory, account_view::AccountChanges, watch_sync};
+use ui_core::accounts::AccountChanges;
+use crate::{LocalHistory, watch_sync};
 
 use super::{PlaybackStart, StartPosition};
 

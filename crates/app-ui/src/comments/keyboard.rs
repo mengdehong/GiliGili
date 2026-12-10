@@ -1,9 +1,9 @@
 use app_core::comments::{Comment, Sort, Vote};
 use gpui_kit::{Bounds, Context, FocusHandle, Pixels, Subscription, Window, canvas, px};
 
+use ui_core::snapshot::Load;
 use crate::{
     shortcuts::{CommentCommand, MovePlayerPane},
-    ui::Load,
 };
 
 use super::{CommentsView, Id, Panel, Thread, thread};

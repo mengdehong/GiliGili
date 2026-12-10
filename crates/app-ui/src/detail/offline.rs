@@ -27,12 +27,13 @@ use gpui_kit::{
     px, rgb,
 };
 
+use ui_core::snapshot::Load;
 use crate::{
     OpenContentLink, OpenSpace,
     download_panel::{DownloadPanel, Origin},
     downloads::{self, RefreshRequest, Refreshed},
     ui::{
-        self, Load,
+        self,
         player::shell::{details_chevron, details_drawer, footer_section},
         scroll_latch::ScrollFrame,
     },
@@ -164,7 +165,7 @@ impl DetailView {
             playback.info = self.api.offline().metadata(&entry).unwrap_or_default();
         }
         self.detail = Load::Ready(ReadyVideo {
-            saved_revision: crate::account_view::AccountChanges::revision(
+            saved_revision: ui_core::accounts::AccountChanges::revision(
                 cx,
                 app_core::accounts::Purpose::History,
             ),

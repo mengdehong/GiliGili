@@ -17,10 +17,11 @@ use gpui_kit::{
 };
 
 use super::{CommentCountChange, CommentsView, Id, Panel, ThreadTarget, format, scroll_to};
+use ui_core::snapshot::Load;
 use crate::{
     LocalHistory,
     account_view::offer_login,
-    ui::{ConfirmAction, Load, confirm},
+    ui::{ConfirmAction, confirm},
 };
 
 const MAX_PICTURES: usize = 9;

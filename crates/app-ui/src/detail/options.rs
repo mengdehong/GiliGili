@@ -14,20 +14,9 @@ use media_core::{
 };
 
 use crate::{LocalHistory, ui};
+use ui_core::playback::FITS;
 
 use super::{DetailView, Playback};
-
-pub(crate) const FITS: [(PictureFit, &str); 9] = [
-    (PictureFit::Auto, "自动"),
-    (PictureFit::Stretch, "拉伸"),
-    (PictureFit::Crop, "裁剪"),
-    (PictureFit::Width, "等宽"),
-    (PictureFit::Height, "等高"),
-    (PictureFit::Original, "原始"),
-    (PictureFit::ScaleDown, "限制"),
-    (PictureFit::FourThree, "4:3"),
-    (PictureFit::SixteenNine, "16:9"),
-];
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Picture {

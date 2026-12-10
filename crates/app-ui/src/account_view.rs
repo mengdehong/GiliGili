@@ -13,8 +13,8 @@ use app_core::{
     space::account::{Membership, MembershipTier, ProfileSummary},
 };
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Div, ElementId, Entity, EntityId, FontWeight, Global, Hsla,
-    Pixels, RenderOnce, SharedString, Subscription, Task, Window,
+    Anchor, AnyElement, App, Context, Div, ElementId, Entity, EntityId, FontWeight, Hsla, Pixels,
+    RenderOnce, SharedString, Subscription, Task, Window,
     assets::IconName,
     base::input::InputState,
     component::{
@@ -30,70 +30,19 @@ use gpui_kit::{
     px, rems, rgb,
 };
 
+use ui_core::snapshot::{LoadMode, SnapshotRead};
 use crate::{
     settings_view::controls::SettingsChoice,
     ui::{
         self, DialogSize, Palette,
         settings::{SECTION_GAP, SettingRow, hint, row_inset, section},
-        snapshot::{LoadMode, SnapshotRead},
     },
 };
 use login::LoginIntent;
+use ui_core::accounts::AccountChanges;
 
 const ANONYMOUS: &str = "匿名";
 const PROFILE_REFRESH_INTERVAL: Duration = Duration::from_secs(60);
-
-#[derive(Clone, Copy, Default)]
-pub(crate) struct AccountChanges {
-    purposes: [u64; Purpose::ALL.len()],
-    profiles: u64,
-}
-
-impl Global for AccountChanges {}
-
-impl AccountChanges {
-    pub(crate) fn revision(cx: &App, purpose: Purpose) -> u64 {
-        let changes = cx.try_global::<Self>().copied().unwrap_or_default();
-        Purpose::ALL
-            .into_iter()
-            .zip(changes.purposes)
-            .find_map(|(item, revision)| (item == purpose).then_some(revision))
-            .expect("all account purposes have a revision")
-    }
-
-    pub(crate) fn notify(cx: &mut App, purpose: Option<Purpose>) {
-        Self::publish(cx, true, |item| purpose.is_none_or(|purpose| purpose == item));
-    }
-
-    pub(crate) fn switch(
-        store: &dyn Accounts,
-        purpose: Option<Purpose>,
-        identity: Identity,
-        cx: &mut App,
-    ) -> Result<(), String> {
-        let changed = store.select_identity(purpose, identity)?;
-        Self::publish(cx, false, |purpose| changed.contains(&purpose));
-        Ok(())
-    }
-
-    fn publish(cx: &mut App, refresh_profiles: bool, changed: impl Fn(Purpose) -> bool) {
-        let mut changes = cx.try_global::<Self>().copied().unwrap_or_default();
-        let mut any_changed = false;
-        for (revision, item) in changes.purposes.iter_mut().zip(Purpose::ALL) {
-            if changed(item) {
-                *revision = revision.wrapping_add(1);
-                any_changed = true;
-            }
-        }
-        if any_changed {
-            if refresh_profiles {
-                changes.profiles = changes.profiles.wrapping_add(1);
-            }
-            cx.set_global(changes);
-            crate::watch_sync::reconcile(cx);
-        }
-    }
-}
 
 pub(crate) struct SavedAccounts {
     pub(crate) accounts: Vec<Account>,
@@ -475,7 +424,7 @@ impl AccountView {
     }
 
     fn profiles_revision(cx: &App) -> u64 {
-        cx.try_global::<AccountChanges>().map_or(0, |changes| changes.profiles)
+        AccountChanges::profile_revision(cx)
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -1039,7 +988,7 @@ fn button(id: impl Into<ElementId>, text: &str, selected: bool, disabled: bool) 
 mod tests {
     use app_core::space::account::CoinBalance;
 
-    use crate::ui::snapshot::tests::Snapshots;
+    use crate::snapshot_fixtures::Snapshots;
 
     use super::*;
 

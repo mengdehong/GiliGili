@@ -20,9 +20,10 @@ use app_core::{
     },
 };
 
+use ui_core::snapshot::Read;
 use crate::{
     LocalHistory,
-    ui::{Palette, Read},
+    ui::{Palette},
 };
 
 pub enum RelationsEvent {

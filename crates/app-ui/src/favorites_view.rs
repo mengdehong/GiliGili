@@ -28,17 +28,19 @@ use gpui_kit::{
 use http::HeaderValue;
 use reorder::OrderList;
 
+use ui_core::accounts::VideoIdentity;
+use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
+
+use ui_core::snapshot::{LoadMode, Read};
+use ui_core::accounts::AccountChanges;
 use crate::{
     MainView, PageContent,
-    account_view::AccountChanges,
     content::CardGrid,
-    detail::VideoIdentity,
     incognito::Incognito,
     mine::MineSubpage,
     navigation::{Route, Subpage},
     pgc_browse::publish_follow_change,
-    settings_view::{OpenSettings, Section},
-    ui::{Palette, Read, snapshot::LoadMode},
+    ui::{Palette},
 };
 
 #[derive(Clone)]
@@ -1447,7 +1449,7 @@ impl MainView {
 
 #[cfg(test)]
 mod tests {
-    use crate::ui::snapshot::tests::Snapshots;
+    use crate::snapshot_fixtures::Snapshots;
 
     use super::*;
 

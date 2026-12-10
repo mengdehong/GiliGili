@@ -23,6 +23,7 @@ use gpui_kit::{
     px, rgb, white,
 };
 
+use ui_core::snapshot::Load;
 use crate::{
     CurrentSettings,
     detail::DetailView,
@@ -30,7 +31,7 @@ use crate::{
     shortcuts::{
         DANMAKU_INPUT_CONTEXT, SEND_DANMAKU_SHORTCUT, SendDanmaku, ShowDanmakuStyle, display_key,
     },
-    ui::{Load, player::vod, theme::player as color},
+    ui::{player::vod, theme::player as color},
 };
 
 use super::{Account, Id, Phase, Playback};

@@ -16,10 +16,9 @@ use gpui_kit::{
     prelude::*,
 };
 
+use ui_core::accounts::AccountChanges;
 use crate::{
-    CurrentSettings, InterfaceFonts, MainView,
-    account_view::AccountChanges,
-    local_data,
+    CurrentSettings, InterfaceFonts, MainView, local_data,
     preferences::Settings,
     ui::feedback::{COPIED_LABEL, Feedback},
 };

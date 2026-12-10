@@ -32,19 +32,21 @@ pub(crate) use theater::TheaterView;
 pub(crate) use titlebar::{TOOLBAR_BUTTON, TOP_HEIGHT, ToolbarButton, ToolbarTab};
 
 use super::{Destination, PrimaryNavigationPosition, SidebarSlot};
+use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
+
+use ui_core::accounts::AccountChanges;
 use crate::{
     MainView, NavigatePrimary,
-    account_view::{self, AccountChanges, AccountView},
+    account_view::{self, AccountView},
     application, messages_view,
     preferences::NavigationLayout,
-    settings_view::{OpenSettings, Section},
     ui::{
         self, Palette,
         split::{HandleEdge, rail_handle, resize_rail},
     },
 };
 
-pub(crate) const INSET: f32 = 24.;
+pub(crate) use ui_kit::ui::page::PAGE_INSET as INSET;
 pub(crate) const CARD_GAP: f32 = 16.;
 pub(crate) const BOTTOM_HEIGHT: f32 = 56.;
 const SIDEBAR: f32 = 144.;

@@ -18,7 +18,8 @@ use gpui_kit::{
     px, rgb,
 };
 
-use crate::ui::{self, Load, Palette};
+use ui_core::snapshot::Load;
+use crate::ui::{self, Palette};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Section {

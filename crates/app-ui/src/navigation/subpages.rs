@@ -1,6 +1,8 @@
 use gpui_kit::{Context, Window};
 
-use crate::{MainView, background_playback::Departure, space_view::SpaceSubpage};
+use ui_core::playback::Departure;
+
+use crate::{MainView, space_view::SpaceSubpage};
 
 use super::{Destination, MineTab, Page, Route, Subpage};
 

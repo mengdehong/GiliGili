@@ -32,11 +32,13 @@ use gpui_kit::{
     px, rgb,
 };
 
+use ui_core::snapshot::Load;
+use ui_core::accounts::AccountChanges;
 use crate::{
-    account_view::{AccountChanges, AccountView, offer_login},
+    account_view::{AccountView, offer_login},
     navigation::MessageTab,
     preferences::MessagePrefs,
-    ui::{self, ConfirmAction, Load, Palette},
+    ui::{self, ConfirmAction, Palette},
 };
 
 use self::{badge::shown_count, contacts::Contacts, inbox::InboxState, notices::Notices};
@@ -610,7 +612,13 @@ impl MessagesView {
 impl Render for MessagesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match &self.client {
-            Ok(None) => return ui::AuthGateEmptyState::Messages.render(self.palette, cx),
+            Ok(None) => {
+                return ui::AuthGateEmptyState::Messages.render(
+                    self.palette,
+                    cx,
+                    crate::account_view::open_guest_login,
+                );
+            }
             Err(error) => {
                 let action = if error.needs_sign_in() {
                     crate::account_view::login_button(
@@ -705,7 +713,7 @@ impl Render for MessagesView {
             .child(
                 self.header_button("messages-settings", "消息设置", IconName::Settings)
                     .on_click(|_, window, cx| {
-                        use crate::settings_view::{OpenSettings, Section};
+                        use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
                         window.dispatch_action(Box::new(OpenSettings::Section(Section::Messages)), cx)
                     }),
             );

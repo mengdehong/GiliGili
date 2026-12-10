@@ -16,13 +16,15 @@ use gpui_kit::{
     px, rgb,
 };
 
+use ui_core::playback::PlaybackTitlePlacement;
+use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
+
 use crate::{
     Back, Forward, MainView, Search, Settings,
     incognito::Incognito,
     live_view::RoomStatus,
     navigation::{Destination, HomeTab, Page, Route},
-    settings_view::{OpenSettings, Section},
-    ui::{self, Palette, player::PlaybackTitlePlacement},
+    ui::{self, Palette},
 };
 
 use super::{TheaterView, theater};

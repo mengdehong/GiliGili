@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
-use app_core::pgc_browse::FilmCategory;
 use gpui_kit::{App, ClickEvent, Context, Window};
+pub(crate) use ui_core::navigation::{BrowseSubpage, FilmTab, LiveTab, PgcCardList, PgcMode};
 
 use crate::{
     MainView, PageContent, PageState,
@@ -9,96 +9,36 @@ use crate::{
     ui::browse::scroll_reselected_tab,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BrowseSubpage {
-    Live(LiveTab),
-    Anime(PgcMode),
-    Film(FilmTab),
-}
-
-impl BrowseSubpage {
-    pub(crate) fn page(self) -> Page {
-        match self {
-            Self::Live(_) => Page::Section(Destination::Live),
-            Self::Anime(_) => Page::Section(Destination::Anime),
-            Self::Film(_) => Page::Section(Destination::Film),
-        }
-    }
-
-    fn scroll_reselected(self, route: &Route, click_count: usize) -> bool {
-        let Route::List(_, page) = route else {
+impl Route {
+    fn scroll_reselected_browse_tab(&self, tab: BrowseSubpage, click_count: usize) -> bool {
+        let Route::List(_, page) = self else {
             return false;
         };
-        scroll_reselected_tab(Self::selected_in(route) == Some(self), click_count, || {
-            page.reset_scroll()
-        })
+        scroll_reselected_tab(self.browse_subpage() == Some(tab), click_count, || page.reset_scroll())
     }
 
-    pub(crate) fn selected_in(route: &Route) -> Option<Self> {
-        let Route::List(page, state) = route else {
+    pub(crate) fn browse_subpage(&self) -> Option<BrowseSubpage> {
+        let Route::List(page, state) = self else {
             return None;
         };
         match (page, &state.content) {
             (Page::Section(Destination::Live), PageContent::Live(state)) => {
-                Some(Self::Live(state.borrow().tab()))
+                Some(BrowseSubpage::Live(state.borrow().tab()))
             }
             (Page::Section(Destination::Anime), PageContent::Pgc(state)) => {
-                Some(Self::Anime(state.borrow().mode()))
+                Some(BrowseSubpage::Anime(state.borrow().mode()))
             }
             (Page::Section(Destination::Film), PageContent::Pgc(state)) => {
-                Some(Self::Film(state.borrow().film_tab()))
+                Some(BrowseSubpage::Film(state.borrow().film_tab()))
             }
             _ => None,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum LiveTab {
-    #[default]
-    Area,
-    Hot,
-    Following,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PgcMode {
-    Cards(PgcCardList),
-    Schedule,
-}
-
-impl Default for PgcMode {
-    fn default() -> Self {
-        Self::Cards(PgcCardList::Recommendations)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PgcCardList {
-    Recommendations,
-    Follows,
-    Index,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FilmTab {
-    Featured,
-    Following,
-    Category(FilmCategory),
-}
-
-impl FilmTab {
-    pub(crate) const CATEGORIES: [FilmCategory; 4] = [
-        FilmCategory::Movie,
-        FilmCategory::Series,
-        FilmCategory::Documentary,
-        FilmCategory::Variety,
-    ];
-}
-
 impl MainView {
     pub(crate) fn browse_subpage(&self) -> Option<BrowseSubpage> {
-        BrowseSubpage::selected_in(self.history.current())
+        self.history.current().browse_subpage()
     }
 
     pub(crate) fn select_browse_tab(
@@ -111,7 +51,11 @@ impl MainView {
             if view.active_page(&visit).is_none() {
                 return;
             }
-            if tab.scroll_reselected(view.history.current(), event.click_count()) {
+            if view
+                .history
+                .current()
+                .scroll_reselected_browse_tab(tab, event.click_count())
+            {
                 cx.stop_propagation();
                 cx.notify();
             } else {
@@ -137,6 +81,8 @@ impl MainView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use app_core::pgc_browse::FilmCategory;
+
     use crate::navigation::HomeTab;
     use gpui_kit::{ScrollHandle, point, px};
 
@@ -155,7 +101,7 @@ mod tests {
         assert_eq!(film.list_page(), Some(featured_tab.page()));
         assert_ne!(home.list_page(), Some(featured_tab.page()));
         assert_eq!(film.pgc_kind(), Some(BrowseKind::Film));
-        assert_eq!(BrowseSubpage::selected_in(&film), Some(featured_tab));
+        assert_eq!(film.browse_subpage(), Some(featured_tab));
 
         let mut history = History::new(home);
         history.push_at(film.clone(), Some(featured.clone()));
@@ -196,12 +142,12 @@ mod tests {
             let offset = point(px(0.), px(-400.));
             scroll.set_offset(offset);
             let route = PageState::list(tab.page(), scroll.clone(), content);
-            assert!(!tab.scroll_reselected(&route, 1));
-            assert!(!other.scroll_reselected(&route, 2));
+            assert!(!route.scroll_reselected_browse_tab(tab, 1));
+            assert!(!route.scroll_reselected_browse_tab(other, 2));
             assert_eq!(scroll.offset(), offset);
-            assert!(tab.scroll_reselected(&route, 2));
+            assert!(route.scroll_reselected_browse_tab(tab, 2));
             assert_eq!(scroll.offset(), Default::default());
-            assert_eq!(BrowseSubpage::selected_in(&route), Some(tab));
+            assert_eq!(route.browse_subpage(), Some(tab));
         }
     }
 
@@ -213,7 +159,7 @@ mod tests {
                 ScrollHandle::new(),
                 PageContent::HomeFeed(crate::content::HomeFeed::new(app_core::feed::Source::Web).into()),
             );
-            assert_eq!(BrowseSubpage::selected_in(&route), None);
+            assert_eq!(route.browse_subpage(), None);
         }
     }
 }

@@ -16,7 +16,8 @@ use app_core::{
 };
 use gpui_kit::{App, Context, Entity, Global, Subscription, Task, prelude::*};
 
-use crate::{CurrentSettings, MainView, account_view::AccountChanges, incognito::Incognito};
+use ui_core::accounts::AccountChanges;
+use crate::{CurrentSettings, MainView, incognito::Incognito};
 
 const SHADOW_TTL: Duration = Duration::from_secs(45);
 const RECENT_HISTORY_TTL: Duration = Duration::from_secs(15);

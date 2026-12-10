@@ -18,9 +18,9 @@ use gpui_kit::{
     px, rgb,
 };
 
+use ui_core::accounts::AccountChanges;
 use crate::{
-    MainView, PageContent, PageState, Settings,
-    account_view::{self, AccountChanges},
+    MainView, PageContent, PageState, account_view,
     favorites_view::{FavoritesTab, Location},
     library_view::LibraryList,
     navigation::{
@@ -105,28 +105,6 @@ enum AccountPageView {
         view: Entity<RelationsView>,
         _events: [Subscription; 2],
     },
-}
-
-impl Settings {
-    pub(crate) fn mine_library(&self) -> impl Iterator<Item = MineTab> + '_ {
-        self.library
-            .iter()
-            .filter(|entry| entry.visible)
-            .map(|entry| MineTab::Library(entry.item))
-    }
-
-    pub(crate) fn mine_tabs(&self) -> impl Iterator<Item = MineTab> + '_ {
-        self.mine_library().chain(MineTab::PERSONAL_SPACE)
-    }
-
-    pub(crate) fn mine_start(&self) -> MineTab {
-        let preferred = self.navigation.mine_start;
-        if self.mine_tabs().any(|tab| tab == preferred) {
-            preferred
-        } else {
-            self.mine_library().next().unwrap_or(MineTab::Profile)
-        }
-    }
 }
 
 impl MainView {
@@ -351,7 +329,9 @@ impl MainView {
                         return view.clone().into_any_element();
                     }
                     Some(Ok(None)) => {
-                        return AuthGateEmptyState::Mine.render(palette, cx).into_any_element();
+                        return AuthGateEmptyState::Mine
+                            .render(palette, cx, crate::account_view::open_guest_login)
+                            .into_any_element();
                     }
                     Some(Err(error)) => ui::notice(palette, "无法读取主账号", Some(&error.to_string()))
                         .child(Button::new("mine-retry-account").label("重试").on_click(cx.listener(

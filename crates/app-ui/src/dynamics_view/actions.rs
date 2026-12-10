@@ -13,11 +13,12 @@ use gpui_kit::{
     AppContext, Context, Entity, SharedString, Window, base::input::InputState, component::WindowExt,
 };
 
+use ui_core::snapshot::Load;
 use crate::{
     LocalHistory,
     comments::{CommentCountChanged, CommentsView},
     ui::{
-        ConfirmAction, Load, confirm,
+        ConfirmAction, confirm,
         export::{ExportRow, save_png},
     },
 };
@@ -718,10 +719,7 @@ impl DynamicsView {
             let _ = view.update_in(cx, |view, window, cx| {
                 view.work.take();
                 if account
-                    == crate::account_view::AccountChanges::revision(
-                        cx,
-                        app_core::accounts::Purpose::Main,
-                    )
+                    == ui_core::accounts::AccountChanges::revision(cx, app_core::accounts::Purpose::Main)
                 {
                     match result {
                         Ok(receipt) => apply(view, receipt, window, cx),

@@ -37,11 +37,12 @@ use media_core::playback::{Phase, Status};
 use qrcode::QrCode;
 
 use crate::ui::player::vod;
+use ui_core::snapshot::Load;
+use ui_core::accounts::AccountChanges;
 use crate::{
     LocalHistory, OpenContentLink, ShareMessage,
-    account_view::AccountChanges,
     gallery::{VideoCardMenu, VideoCreator},
-    ui::{self, Load, theme::Palette},
+    ui::{self, theme::Palette},
 };
 
 use super::{

@@ -5,9 +5,10 @@ use gpui_kit::{
     ScrollHandle, Size, Stateful, Window, div, point, prelude::*, px, rgb, size,
 };
 
+use ui_core::playback::FrameOutput;
+use ui_kit::ui::player::{MiniPlayerToggle, frame::render_frame};
+
 use crate::{
-    background_playback::MiniPlayerToggle,
-    playback::{FrameOutput, render_frame},
     ui::{player, theme::player as color},
 };
 

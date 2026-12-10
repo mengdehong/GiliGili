@@ -106,8 +106,8 @@ impl DetailView {
                 message
                     .map(|message| div().text_sm().text_color(rgb(self.palette.muted)).child(message)),
             )
-            .child(crate::settings_view::more_settings(
-                crate::settings_view::Section::Subtitles,
+            .child(ui::settings::more_settings(
+                ui_core::navigation::SettingsSection::Subtitles,
                 self.palette,
             ))
     }

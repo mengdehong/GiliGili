@@ -24,14 +24,16 @@ use gpui_kit::{
     rems,
 };
 
+use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
+
+use ui_core::snapshot::Load;
+use ui_core::accounts::AccountChanges;
 use crate::{
     CurrentSettings,
-    account_view::{AccountChanges, login_button, offer_login},
+    account_view::{login_button, offer_login},
     messages_view::badge::BadgeSource,
     preferences::MessagePrefs,
-    settings_view::{OpenSettings, Section},
     ui::{
-        Load,
         settings::{
             CONTROL_HEIGHT, CONTROL_RADIUS, RowLayout, SECTION_GAP, SettingRow, control_border, hint,
             row_inset, section, settings_switch,

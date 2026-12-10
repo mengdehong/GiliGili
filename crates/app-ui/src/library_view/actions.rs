@@ -9,8 +9,8 @@ use app_core::{
 };
 use gpui_kit::{Context, SharedString, Task, Window, component::WindowExt};
 
+use ui_core::accounts::AccountChanges;
 use crate::{
-    account_view::AccountChanges,
     ui::{ConfirmAction, confirm},
     watch_sync,
 };

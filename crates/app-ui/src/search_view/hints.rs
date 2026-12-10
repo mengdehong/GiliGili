@@ -9,9 +9,9 @@ use gpui_kit::{
 use http::HeaderValue;
 
 use super::SearchAccount;
+use ui_core::accounts::AccountChanges;
 use crate::{
     Incognito, LocalHistory,
-    account_view::AccountChanges,
     settings_view::{DataRestored, SearchSettingsChanged},
 };
 

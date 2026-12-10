@@ -292,7 +292,6 @@ dependencies = [
  "app-core",
  "async-channel",
  "chrono",
- "cosmic-text",
  "dirs 5.0.1",
  "gpui",
  "gpui-kit",
@@ -300,18 +299,17 @@ dependencies = [
  "http",
  "image",
  "media-core",
- "memory-allocator",
  "platform",
  "qrcode",
  "regex",
- "serde",
  "serde_json",
  "smallvec",
  "tempfile",
+ "ui-core",
+ "ui-kit",
  "unicode-segmentation",
  "unicode-width",
  "url",
- "uuid",
 ]
 
 [[package]]
@@ -8912,6 +8910,44 @@ dependencies = [
  "memoffset",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ui-core"
+version = "0.1.10"
+dependencies = [
+ "app-core",
+ "chrono",
+ "gpui",
+ "gpui-kit",
+ "http",
+ "media-core",
+ "platform",
+ "regex",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
+name = "ui-kit"
+version = "0.1.10"
+dependencies = [
+ "app-core",
+ "async-channel",
+ "chrono",
+ "cosmic-text",
+ "dirs 5.0.1",
+ "gpui",
+ "gpui-kit",
+ "image",
+ "media-core",
+ "memory-allocator",
+ "platform",
+ "smallvec",
+ "tempfile",
+ "ui-core",
+ "url",
 ]
 
 [[package]]

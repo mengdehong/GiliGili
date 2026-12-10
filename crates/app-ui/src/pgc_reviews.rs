@@ -26,11 +26,13 @@ use gpui_kit::{
     px, rgb,
 };
 
+use ui_core::accounts::VideoIdentity;
+use ui_core::{actions::OpenSettings, navigation::SettingsSection as Section};
+
+use ui_core::snapshot::Load;
+use ui_core::accounts::AccountChanges;
 use crate::{
-    account_view::AccountChanges,
-    detail::VideoIdentity,
-    settings_view::{OpenSettings, Section},
-    ui::{self, Load, Palette},
+    ui::{self, Palette},
 };
 
 #[derive(Clone)]

@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 
 use app_core::{
     Application, RequestError,
-    accounts::{Purpose, Session},
+    accounts::Purpose,
     favorites::SubscriptionId,
     space::relations::{RelationEdit, RelationshipChange},
     video::{CoinAmount, Relation, VideoAccount, VideoStats, VideoTarget, Vote, VoteAction},
@@ -19,51 +19,14 @@ use gpui_kit::{
     },
     prelude::*,
 };
-use http::HeaderValue;
+use ui_core::accounts::VideoIdentity;
 
-use crate::{account_view::AccountChanges, ui::Load};
+use ui_core::snapshot::Load;
+use ui_core::accounts::AccountChanges;
 
 use super::{ActionSite, DetailView, Panel, PanelOrigin};
 pub(super) use reactions::Reaction;
 use reactions::{ReactionEffect, ReactionState, TripleFeedback};
-
-pub(crate) struct VideoIdentity {
-    session: Session,
-    cookie: HeaderValue,
-}
-
-impl VideoIdentity {
-    pub(crate) fn selected(api: &Application) -> Result<Option<Self>, RequestError> {
-        let selection = api
-            .read_account(Purpose::Main, app_core::accounts::AccountScope::SavedOnly)
-            .map_err(|error| RequestError::Retryable(format!("无法读取互动账号。{error}")))?;
-        let (session, buvid) = selection
-            .require_saved("请重新登录互动使用的主账号。")
-            .map_err(RequestError::SignIn)?;
-        Ok(session.map(|session| Self {
-            cookie: session.cookie_header(buvid.as_ref()),
-            session,
-        }))
-    }
-
-    pub(crate) fn mid(&self) -> NonZeroU64 {
-        self.session.account().mid
-    }
-
-    pub(crate) fn account(&self) -> VideoAccount<'_> {
-        VideoAccount {
-            mid: self.mid(),
-            cookie: &self.cookie,
-            csrf: self.session.csrf(),
-            access_key: self.session.access_key(),
-        }
-    }
-
-    pub(crate) fn required(api: &Application) -> Result<Self, RequestError> {
-        Self::selected(api)?
-            .ok_or_else(|| RequestError::SignIn("请先登录并选择互动使用的主账号。".into()))
-    }
-}
 
 #[derive(Default)]
 enum Viewer {

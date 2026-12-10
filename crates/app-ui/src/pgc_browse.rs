@@ -27,6 +27,7 @@ use gpui_kit::{
     px, relative, rems, rgb, white,
 };
 
+use ui_core::snapshot::{AppendPage, LoadMode, Read, SnapshotRead};
 use crate::{
     MainView, PageContent, PageState, PlaybackLink,
     browse_nav::{BrowseSubpage, FilmTab, PgcCardList as CardList, PgcMode as Mode},
@@ -34,17 +35,16 @@ use crate::{
         BrowseCardLayout, CardGrid, GridSelection, PaginationTrigger, adjacent_category, copy_link_menu,
         selection_outline,
     },
-    navigation::{Destination, Page, Route, Subpage, chrome::ToolbarTab},
+    navigation::{Route, Subpage, chrome::ToolbarTab},
     shortcuts::GridCommand,
     ui::{
-        self, AppendPage, Palette, Read,
+        self, Palette,
         browse::{
             BrowseSections, FilterBar, FilterSelection, SubTabAlignment, filter_select, reset_filters,
             sort_select, sub_tab, sub_tab_bar,
         },
         page::section_more_link,
         reveal::{CoverReveal, RevealFrame},
-        snapshot::{LoadMode, SnapshotRead},
     },
 };
 
@@ -59,16 +59,6 @@ const ANIME_TABS: [(Mode, &str); 4] = [
     (Mode::Cards(CardList::Index), "全部番剧"),
 ];
 const FILM_INDEX_FILTERS_ID: &str = "film-index-filters";
-
-impl Page {
-    pub(crate) fn pgc_kind(self) -> Option<BrowseKind> {
-        match self {
-            Self::Section(Destination::Anime) => Some(BrowseKind::Anime),
-            Self::Section(Destination::Film) => Some(BrowseKind::Film),
-            _ => None,
-        }
-    }
-}
 
 impl Route {
     pub(crate) fn pgc_kind(&self) -> Option<BrowseKind> {
@@ -1736,7 +1726,7 @@ impl MainView {
 mod tests {
     #[test]
     fn featured_snapshot_skips_fresh_fetch_and_an_unchanged_head_keeps_appended_cards() {
-        use crate::ui::snapshot::tests::Snapshots;
+        use crate::snapshot_fixtures::Snapshots;
 
         let card = |id: std::num::NonZeroU64| PgcCard {
             target: SeasonLink::Season(id),
@@ -1773,7 +1763,7 @@ mod tests {
 
     #[test]
     fn default_index_cards_are_not_reused_after_the_default_query_changes() {
-        use crate::ui::snapshot::tests::Snapshots;
+        use crate::snapshot_fixtures::Snapshots;
         use app_core::pgc_browse::{IndexCategory, IndexField, IndexFilters, IndexGroup, IndexOption};
 
         let filters = |keyword: &str| {

@@ -3,19 +3,14 @@ mod account_view;
 mod article_view;
 mod background_playback;
 mod browse_nav;
-mod browser;
 mod comments;
 mod content;
-mod content_links;
 mod desktop;
 mod detail;
-mod diagnostics;
 mod download_panel;
 mod downloads;
 mod dynamics_view;
 mod favorites_view;
-mod gallery;
-mod incognito;
 mod keyboard_view;
 mod library_view;
 mod live_browse;
@@ -28,16 +23,11 @@ mod offline_view;
 mod pgc_browse;
 mod pgc_reviews;
 mod playback;
-mod preferences;
 mod relations_view;
 mod search_view;
 mod settings_view;
-mod shortcuts;
-mod shutdown;
 mod space_account_view;
 mod space_view;
-mod sponsor;
-mod ui;
 mod watch_sync;
 
 use std::{
@@ -53,7 +43,7 @@ use std::{
 use gpui_kit::{
     AnyWindowHandle, Context, DispatchPhase, Entity, ExternalPaths, FocusHandle, Global,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, NavigationDirection, PinchEvent, QuitMode,
-    ScrollEvent, ScrollHandle, Subscription, Task, WeakEntity, Window, WindowVisibility, actions,
+    ScrollEvent, ScrollHandle, Subscription, Task, WeakEntity, Window, WindowVisibility,
     base::input::{Escape as InputEscape, InputEvent, InputState},
     canvas,
     component::WindowExt,
@@ -62,10 +52,8 @@ use gpui_kit::{
     px, rgb,
 };
 
-use app_core::history::{History as HistoryRepository, ResumePoint};
 use app_core::{
     Application, Episode, VideoCard,
-    accounts::Identity,
     article::ArticleSource,
     comments::Source as CommentSource,
     dynamics::{DetailTarget, DynamicId},
@@ -76,13 +64,10 @@ use app_core::{
     pgc::Season,
 };
 use article_view::{ArticleEvent, ArticleView};
-use background_playback::{BackgroundPlayback, Departure};
+use background_playback::BackgroundPlayback;
 use comments::CommentsView;
 use content::HomeFeeds;
-use detail::{
-    DanmakuPreferences, DetailView, OpenRelated, PlayerContinuation, RelatedAction, SearchText,
-    SeasonEvent,
-};
+use detail::{DanmakuPreferences, DetailView, OpenRelated, PlayerContinuation, RelatedAction, SeasonEvent};
 use dynamics_view::{DynamicsEvent, DynamicsView, Screen as DynamicsScreen};
 use favorites_view::FavoritesView;
 use gallery::{
@@ -96,7 +81,6 @@ use navigation::{
     ArchivedRoute, CommentsVisit, Destination, History, HomeTab, Library, MessageTab, MineTab, Page,
     Route, RouteEntry, RouteTransition, Subpage,
     chrome::{Sidebar, TheaterView},
-    links::{LinkPlayback, PlaybackLink},
     swipe::{HistorySwipe, SwipeCue},
 };
 use offline_view::CachePage;
@@ -104,38 +88,45 @@ use pgc_browse::{FollowSnapshotChanged, PgcBrowse};
 use pgc_reviews::PgcReviews;
 use playback::SuspendedPlayback;
 use preferences::AppearanceMode;
-pub use preferences::Settings;
+pub use ui_core::preferences::Settings;
 use preferences::media::MediaChange;
 use search_view::{OpenContent, SearchView};
-use settings_view::{OpenSettings, Section as SettingsSection};
 use space_view::{SpaceEvent, SpaceView};
-use ui::{Palette, player::PlaybackTitlePlacement};
+use ui::Palette;
+use ui_core::{
+    accounts::AccountChanges,
+    actions::{
+        Back, Dismiss, FocusSettingsSearch, Forward, MessageUser, NavigatePrimary, NewWindow,
+        OpenCommandPalette, OpenContentLink, OpenSettings, OpenSpace, RefreshPage, Search, SearchText,
+        ShareMessage, ShortcutHelp, ShowOffline, ToggleSidebar,
+    },
+    browser, content_links, diagnostics, incognito, preferences, shortcuts, sponsor,
+    content_links::{LinkPlayback, PlaybackLink, SeasonOpen},
+    navigation::SettingsSection,
+    playback::{Departure, PlaybackTitlePlacement},
+    services::{
+        CurrentSettings, LocalHistory, Services, WatchedCleared, application, local_data,
+        playback_backend,
+    },
+};
+pub use ui_core::playback::ListPlayback;
+use ui_kit::{gallery, ui};
+use ui_kit::ui::player::shutdown;
+
+#[cfg(test)]
+mod snapshot_fixtures;
 
 use app_core::backup::{CustomFont, FontChange, FontFile, LocalData};
 use media_core::playback::Backend;
 use platform::APP_NAME;
 
+fn bind_application_keys(cx: &mut gpui_kit::App) {
+    ui_core::shortcuts::bind_application_keys(cx);
+    #[cfg(target_os = "macos")]
+    crate::desktop::app_menu::refresh(cx);
+}
+
 const REPOSITORY_URL: &str = "https://github.com/mengdehong/GiliGili";
-
-struct Services {
-    application: Application,
-    local_data: Arc<dyn LocalData<Settings>>,
-    playback_backend: Arc<dyn Backend>,
-}
-
-impl Global for Services {}
-
-fn application(cx: &gpui_kit::App) -> Application {
-    cx.global::<Services>().application.clone()
-}
-
-fn local_data(cx: &gpui_kit::App) -> Arc<dyn LocalData<Settings>> {
-    cx.global::<Services>().local_data.clone()
-}
-
-fn playback_backend(cx: &gpui_kit::App) -> Arc<dyn Backend> {
-    cx.global::<Services>().playback_backend.clone()
-}
 
 fn video_card_preview(
     link: &VideoLink,
@@ -158,93 +149,6 @@ fn video_card_preview(
         views: None,
     })
 }
-
-actions!(
-    giligili,
-    [
-        Back,
-        Forward,
-        Dismiss,
-        Search,
-        FocusSettingsSearch,
-        ShowOffline,
-        RefreshPage,
-        OpenCommandPalette,
-        ShortcutHelp,
-        NewWindow,
-        ToggleSidebar
-    ]
-);
-
-#[derive(gpui_kit::Action, Clone, PartialEq)]
-#[action(no_json)]
-struct NavigatePrimary(navigation::PrimaryNavigationPosition);
-
-#[derive(gpui_kit::Action, Clone, PartialEq)]
-#[action(no_json)]
-struct OpenSpace(SpaceLink);
-
-#[derive(gpui_kit::Action, Clone, PartialEq)]
-#[action(no_json)]
-pub(crate) struct OpenContentLink(pub(crate) url::Url);
-
-#[derive(gpui_kit::Action, Clone, PartialEq)]
-#[action(no_json)]
-pub(crate) struct ShareMessage(pub(crate) ShareCard);
-
-#[derive(gpui_kit::Action, Clone, PartialEq)]
-#[action(no_json)]
-pub(crate) struct MessageUser(pub(crate) NonZeroU64, pub(crate) String);
-
-#[derive(Clone)]
-pub struct ListPlayback {
-    playlist: Playlist<Episode>,
-    from_beginning: bool,
-}
-
-impl ListPlayback {
-    pub(crate) fn new(
-        entries: Vec<Episode>,
-        action: app_core::list::ListAction,
-        cx: &gpui_kit::App,
-    ) -> Option<Self> {
-        let reverse_from_first = cx
-            .global::<LocalHistory>()
-            .store()
-            .ok()
-            .and_then(|store| store.player_options().ok())
-            .unwrap_or_default()
-            .reverse_from_first;
-        let start =
-            action.start(&entries, None, reverse_from_first, LocalHistory::recent_playback(cx))?;
-        Some(Self {
-            playlist: Playlist::new(entries, start.index, start.order)?,
-            from_beginning: start.from_beginning,
-        })
-    }
-}
-
-struct LocalHistory(Result<Box<dyn HistoryRepository>, String>);
-
-impl Global for LocalHistory {}
-
-struct WatchedCleared(u64);
-
-impl Global for WatchedCleared {}
-
-impl WatchedCleared {
-    fn revision(cx: &gpui_kit::App) -> u64 {
-        cx.try_global::<Self>().map_or(0, |state| state.0)
-    }
-
-    fn publish(cx: &mut gpui_kit::App) {
-        cx.set_global(Self(Self::revision(cx).wrapping_add(1)));
-    }
-}
-
-struct CurrentSettings(Settings);
-
-impl Global for CurrentSettings {}
 
 struct InterfaceFonts {
     default: String,
@@ -286,55 +190,6 @@ impl InterfaceFonts {
 
     fn resolve<'a>(&'a self, settings: &'a Settings) -> &'a str {
         self.selected(settings).unwrap_or(&self.default)
-    }
-}
-
-impl LocalHistory {
-    fn open(application: &Application, local: &dyn LocalData<Settings>) -> Self {
-        let result = application.history();
-        if let Err(error) = &result {
-            local.record_error("无法打开本地历史", error);
-        }
-        Self(result)
-    }
-
-    fn store(&self) -> Result<&dyn HistoryRepository, String> {
-        self.0.as_deref().map_err(String::clone)
-    }
-
-    fn playback_identity(api: &Application) -> Identity {
-        api.watch_sync_uid()
-            .ok()
-            .flatten()
-            .map_or(Identity::Guest, Identity::Saved)
-    }
-
-    fn recent_playback(cx: &gpui_kit::App) -> impl Fn(&Bvid) -> Option<(i64, ResumePoint)> + '_ {
-        let store = (!cx.global::<Incognito>().is_enabled())
-            .then(|| cx.global::<LocalHistory>().store().ok())
-            .flatten();
-        let identity = store.map_or(Identity::Guest, |_| Self::playback_identity(&application(cx)));
-        move |bvid| {
-            let store = store?;
-            match identity {
-                Identity::Saved(uid) => store.resume_for_account(uid, bvid),
-                Identity::Guest => store.resume_with_recency(bvid),
-            }
-            .ok()
-            .flatten()
-        }
-    }
-
-    fn update_player_options(
-        &self,
-        edit: impl FnOnce(&mut media_core::playback::PlayerOptions),
-    ) -> Result<media_core::playback::PlayerOptions, String> {
-        let store = self.store()?;
-        let mut options = store.player_options().map_err(|error| error.to_string())?;
-        edit(&mut options);
-        options.normalize();
-        store.set_player_options(&options).map_err(|error| error.to_string())?;
-        Ok(options)
     }
 }
 
@@ -561,64 +416,61 @@ impl MainView {
             },
         );
         let account_view_events = cx.observe(&account_view, |_, _, cx| cx.notify());
-        let account_events =
-            cx.observe_global_in::<account_view::AccountChanges>(window, |view, window, cx| {
-                SuspendedPlayback::release_for_account_change(cx);
-                navigation::PageSnapshotCache::clear(cx);
-                view.invalidate_quiet_playback(window, cx);
-                view.stop_card_previews(Some(window), cx);
-                view.home_accounts_changed(cx);
-                view.refresh_blacklist_account(window, cx);
-                view.refresh_pgc_account(cx);
-                view.refresh_live_browse_account(cx);
-                view.messages
-                    .update(cx, |messages, cx| messages.account_changed(false, window, cx));
-                view.message_settings.update(cx, |settings, cx| {
-                    settings.refresh_account(window, cx);
-                });
-                for (_, state) in view.history.pages() {
-                    if let PageContent::Messages { view: messages, .. } = &state.content {
-                        let active = view.current_messages() == Some(messages);
-                        messages.update(cx, |messages, cx| messages.account_changed(active, window, cx));
-                    }
-                }
-                if let Some(search) = view.current_search() {
-                    search.update(cx, SearchView::refresh_account);
-                }
-                view.refresh_mine_account(false, window, cx);
-                if let Some(PageContent::Library { view: list, .. }) =
-                    view.current_page().map(|page| &page.content)
-                {
-                    list.update(cx, |list, cx| list.refresh_account(cx));
-                }
-                if let Some(favorites) = view.current_favorites() {
-                    favorites.update(cx, |favorites, cx| favorites.refresh_account(cx));
-                }
-                let quiet = view.history_activation_pending(cx);
-                match view.history.current() {
-                    Route::Comments { view, .. } => {
-                        view.update(cx, |comments, cx| comments.activate(cx))
-                    }
-                    Route::Detail { view, .. } if !quiet => {
-                        view.update(cx, |detail, cx| detail.video_account_changed(window, cx))
-                    }
-                    Route::Live { view, .. } if !quiet => {
-                        view.update(cx, |live, cx| live.accounts_changed(window, cx))
-                    }
-                    Route::PgcReviews(view) => view.update(cx, |reviews, cx| reviews.activate(cx)),
-                    Route::Dynamics { view, .. } => {
-                        view.update(cx, |dynamics, cx| dynamics.account_changed(true, cx))
-                    }
-                    Route::Space { view, .. } => view.update(cx, |space, cx| space.activate(window, cx)),
-                    Route::Article { view, .. } => {
-                        view.update(cx, |article, cx| article.account_changed(cx))
-                    }
-                    _ => {}
-                }
-                if let Some(Subpage::Space(subpage)) = view.history.subpage() {
-                    view.restore_space_subpage(subpage, window, cx);
-                }
+        let account_events = cx.observe_global_in::<AccountChanges>(window, |view, window, cx| {
+            SuspendedPlayback::release_for_account_change(cx);
+            navigation::PageSnapshotCache::clear(cx);
+            view.invalidate_quiet_playback(window, cx);
+            view.stop_card_previews(Some(window), cx);
+            view.home_accounts_changed(cx);
+            view.refresh_blacklist_account(window, cx);
+            view.refresh_pgc_account(cx);
+            view.refresh_live_browse_account(cx);
+            view.messages
+                .update(cx, |messages, cx| messages.account_changed(false, window, cx));
+            view.message_settings.update(cx, |settings, cx| {
+                settings.refresh_account(window, cx);
             });
+            for (_, state) in view.history.pages() {
+                if let PageContent::Messages { view: messages, .. } = &state.content {
+                    let active = view.current_messages() == Some(messages);
+                    messages.update(cx, |messages, cx| messages.account_changed(active, window, cx));
+                }
+            }
+            if let Some(search) = view.current_search() {
+                search.update(cx, SearchView::refresh_account);
+            }
+            view.refresh_mine_account(false, window, cx);
+            if let Some(PageContent::Library { view: list, .. }) =
+                view.current_page().map(|page| &page.content)
+            {
+                list.update(cx, |list, cx| list.refresh_account(cx));
+            }
+            if let Some(favorites) = view.current_favorites() {
+                favorites.update(cx, |favorites, cx| favorites.refresh_account(cx));
+            }
+            let quiet = view.history_activation_pending(cx);
+            match view.history.current() {
+                Route::Comments { view, .. } => view.update(cx, |comments, cx| comments.activate(cx)),
+                Route::Detail { view, .. } if !quiet => {
+                    view.update(cx, |detail, cx| detail.video_account_changed(window, cx))
+                }
+                Route::Live { view, .. } if !quiet => {
+                    view.update(cx, |live, cx| live.accounts_changed(window, cx))
+                }
+                Route::PgcReviews(view) => view.update(cx, |reviews, cx| reviews.activate(cx)),
+                Route::Dynamics { view, .. } => {
+                    view.update(cx, |dynamics, cx| dynamics.account_changed(true, cx))
+                }
+                Route::Space { view, .. } => view.update(cx, |space, cx| space.activate(window, cx)),
+                Route::Article { view, .. } => {
+                    view.update(cx, |article, cx| article.account_changed(cx))
+                }
+                _ => {}
+            }
+            if let Some(Subpage::Space(subpage)) = view.history.subpage() {
+                view.restore_space_subpage(subpage, window, cx);
+            }
+        });
         let quit = cx.on_app_quit(|view, cx| {
             view.stop_card_previews(None, cx);
             SuspendedPlayback::release(cx);
@@ -840,7 +692,7 @@ impl MainView {
             watch_sync::reconcile(cx);
         }
         if shortcuts_changed {
-            shortcuts::bind_application_keys(cx);
+            bind_application_keys(cx);
         }
     }
 
@@ -1327,9 +1179,9 @@ impl MainView {
         cx: &mut Context<Self>,
     ) {
         self.open_detail(
-            playback.playlist.current().playback_link(playback.from_beginning),
+            playback.playlist().current().playback_link(playback.from_beginning()),
             None,
-            Some(playback.playlist.clone()),
+            Some(playback.playlist().clone()),
             None,
             true,
             window,
@@ -1391,7 +1243,7 @@ impl MainView {
         &mut self,
         season: Season,
         start: Option<Duration>,
-        open: navigation::links::SeasonOpen,
+        open: SeasonOpen,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2283,7 +2135,7 @@ impl MainView {
 
 impl Render for MainView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let image_scope = ui::ImageClaimScope::for_route(self.history.current());
+        let image_scope = self.history.current().image_claim_scope();
         ui::begin_image_cache_frame(window, self.history.current_visit_id(), image_scope, cx);
         let feed_cover_frame = match self.history.current() {
             Route::List(Page::Home(_), _) => ui::FeedCoverFrame::Home,
@@ -2848,11 +2700,8 @@ pub fn run(
             settings_error.get_or_insert(error);
         }
         cx.set_global(history);
-        cx.set_global(Services {
-            application: api,
-            local_data: local.clone(),
-            playback_backend: Arc::new(playback_backend),
-        });
+        Services::install(api, local.clone(), Arc::new(playback_backend), cx);
+        AccountChanges::on_publish(watch_sync::reconcile, cx);
         media_session::init(&settings.media, cx);
         let incognito = Incognito::from_settings(&settings);
         application(cx).catalog().set_persist_enabled(!incognito.is_enabled());
@@ -2874,7 +2723,7 @@ pub fn run(
         let opening = desktop::Desktop::open(cx, window_prefs, move |window, cx| {
             cx.new(|cx| MainView::new(startup, settings_error, true, window, cx))
         });
-        shortcuts::bind_application_keys(cx);
+        bind_application_keys(cx);
         ui::player::input::bind_fullscreen_tabs(cx);
         gallery::bind_lightbox_keys(cx);
         cx.spawn(async move |cx| {

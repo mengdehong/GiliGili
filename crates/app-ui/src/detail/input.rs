@@ -683,7 +683,10 @@ impl DetailView {
     }
 
     pub(crate) fn refresh_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.detail, crate::ui::Load::Failed(_) | crate::ui::Load::Loading) {
+        if matches!(
+            self.detail,
+            ui_core::snapshot::Load::Failed(_) | ui_core::snapshot::Load::Loading
+        ) {
             if self.playback_kind().is_online() {
                 self.fetch_detail(window, cx);
             } else if self.playback_kind().is_offline() {

@@ -30,6 +30,7 @@ use gpui_kit::{
     px, rems, rgb, transparent_black,
 };
 use media_core::source::LocalMedia;
+use ui_core::playback::CdnSample;
 
 use crate::{
     CurrentSettings,
@@ -679,7 +680,7 @@ impl DetailView {
         cx.notify();
     }
 
-    pub(crate) fn cdn_sample(&self) -> Option<crate::settings_view::CdnSample> {
+    pub(crate) fn cdn_sample(&self) -> Option<CdnSample> {
         if self.media.audio_only {
             return None;
         }
@@ -689,7 +690,7 @@ impl DetailView {
             return None;
         };
         let cid = self.interaction.active_cid().unwrap_or(video.start.as_ref().ok()?.cid);
-        Some(crate::settings_view::CdnSample {
+        Some(CdnSample {
             bvid: video.detail.bvid.clone(),
             cid,
             episode: self.mode.season().and_then(|season| season.playback_episode()),

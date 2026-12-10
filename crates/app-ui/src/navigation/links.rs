@@ -1,84 +1,21 @@
 use std::{num::NonZeroU64, rc::Rc, time::Duration};
 
 use app_core::{
-    article::ArticleSource,
-    comments::Source as CommentSource,
-    dynamics::{AlbumId, DetailTarget, Topic},
+    dynamics::{DetailTarget, Topic},
     favorites::SubscriptionId,
-    links::{
-        CommentAnchor, FavoriteFolderLink, LinkTarget, PageLink, SpaceLink, SpaceSection, VideoLink,
-    },
+    links::{CommentAnchor, LinkTarget, PageLink, SpaceLink, SpaceSection},
     pgc::SeasonLink,
-    pgc_browse::FollowResume,
     space::content::{CollectionId, ContentKind, SpaceTab},
 };
 use gpui_kit::{Context, Window};
+use ui_core::content_links::{LinkPlayback, NativePageLink, PlaybackLink, SeasonOpen};
 
 use crate::{
-    MainView, application, browser, dynamics_view::Screen as DynamicsScreen, favorites_view, live_view,
+    MainView, application, browser, dynamics_view::Screen as DynamicsScreen, favorites_view,
     space_view::SpaceSubpage,
 };
 
 use super::{Destination, Library, MineTab, Page, Route, Subpage};
-
-#[derive(Clone)]
-pub(crate) enum PlaybackLink {
-    Live(NonZeroU64),
-    Season(SeasonLink, Option<Duration>),
-}
-
-#[derive(Clone, Copy, Default)]
-pub(crate) enum SeasonOpen {
-    #[default]
-    Default,
-    Resume(FollowResume),
-    Episodes,
-}
-
-impl PlaybackLink {
-    fn from_url(url: &url::Url) -> Option<Self> {
-        live_view::room_from_url(url).map(Self::Live).or_else(|| {
-            SeasonLink::from_url(url).map(|link| Self::Season(link, VideoLink::playback_offset(url)))
-        })
-    }
-}
-
-pub(crate) enum NativePageLink {
-    Playback(PlaybackLink),
-    FavoriteFolder(NonZeroU64),
-    Page(PageLink),
-    Space(SpaceLink),
-    Article(ArticleSource),
-    Album(AlbumId),
-    Comments(CommentSource),
-}
-
-impl NativePageLink {
-    pub(crate) fn from_url(url: &url::Url) -> Option<Self> {
-        if let Some(link) = PlaybackLink::from_url(url) {
-            if matches!(link, PlaybackLink::Season(..))
-                && CommentAnchor::parse(url).is_some()
-                && let Some(source) = CommentSource::from_url(url)
-            {
-                return Some(Self::Comments(source));
-            }
-            return Some(Self::Playback(link));
-        }
-        FavoriteFolderLink::from_url(url)
-            .map(|FavoriteFolderLink(id)| Self::FavoriteFolder(id))
-            .or_else(|| PageLink::from_url(url).map(Self::Page))
-            .or_else(|| SpaceLink::from_url(url).map(Self::Space))
-            .or_else(|| ArticleSource::from_url(url).map(Self::Article))
-            .or_else(|| AlbumId::from_url(url).map(Self::Album))
-            .or_else(|| CommentSource::from_url(url).map(Self::Comments))
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-pub(crate) struct LinkPlayback {
-    pub(crate) play_now: bool,
-    pub(crate) history_start: Option<Duration>,
-}
 
 impl MainView {
     pub(crate) fn open_content_url(
@@ -369,25 +306,5 @@ impl MainView {
             });
         }));
         cx.notify();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn opens_season_comments_only_when_the_link_has_an_anchor() {
-        let video = "https://www.bilibili.com/bangumi/play/ep250435";
-        let regular = url::Url::parse(video).unwrap();
-        let comment = url::Url::parse(&format!("{video}?comment_root_id=123#reply123")).unwrap();
-        assert!(matches!(
-            NativePageLink::from_url(&regular),
-            Some(NativePageLink::Playback(PlaybackLink::Season(..)))
-        ));
-        assert!(matches!(
-            NativePageLink::from_url(&comment),
-            Some(NativePageLink::Comments(CommentSource::Episode(id))) if id.get() == 250_435
-        ));
     }
 }
