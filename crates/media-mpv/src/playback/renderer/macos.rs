@@ -80,8 +80,7 @@ impl<'mpv> CglRenderer<'mpv> {
         let cgl = Cgl::new()?;
         let gl = unsafe {
             glow::Context::from_loader_function(|name| {
-                let name = CString::new(name).unwrap();
-                get_proc_address(&name)
+                CString::new(name).map_or(ptr::null_mut(), |name| get_proc_address(&name))
             })
         };
         let max_size = unsafe {
@@ -285,21 +284,27 @@ impl SharedOutput {
     }
 
     fn poll(&mut self, layout: FrameLayout) -> Result<Option<Frame>, String> {
-        let Some(pending) = &self.pending else {
+        let Some(pending) = self.pending.take() else {
             return Ok(None);
         };
         let gl = &self.gl;
         match unsafe { gl.client_wait_sync(pending.fence, 0, 0) } {
             glow::ALREADY_SIGNALED | glow::CONDITION_SATISFIED => {
-                let pending = self.pending.take().unwrap();
                 unsafe { gl.delete_sync(pending.fence) };
-                Ok((pending.layout == Some(layout)).then(|| {
-                    let frame = self.slots.as_ref().unwrap().slots[pending.slot].frame.clone();
-                    Frame::Shared(SharedFrame::CoreVideo(frame))
-                }))
+                if pending.layout != Some(layout) {
+                    return Ok(None);
+                }
+                let frame = self.slot(pending.slot)?.frame.clone();
+                Ok(Some(Frame::Shared(SharedFrame::CoreVideo(frame))))
             }
-            glow::TIMEOUT_EXPIRED => Ok(None),
-            status => Err(format!("CGL 视频帧同步失败（{status:#x}）")),
+            glow::TIMEOUT_EXPIRED => {
+                self.pending = Some(pending);
+                Ok(None)
+            }
+            status => {
+                self.pending = Some(pending);
+                Err(format!("CGL 视频帧同步失败（{status:#x}）"))
+            }
         }
     }
 
@@ -318,7 +323,7 @@ impl SharedOutput {
                 0
             }
         };
-        let framebuffer = self.slots.as_ref().unwrap().slots[slot].framebuffer;
+        let framebuffer = self.slot(slot)?.framebuffer;
         draw(context, framebuffer, layout.size)?;
         let fence = unsafe {
             let fence = self.gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0)?;
@@ -327,6 +332,13 @@ impl SharedOutput {
         };
         self.pending = Some(PendingFrame { slot, fence, layout: Some(layout) });
         Ok(())
+    }
+
+    fn slot(&self, index: usize) -> Result<&SharedSlot, String> {
+        self.slots
+            .as_ref()
+            .and_then(|slots| slots.slots.get(index))
+            .ok_or_else(|| "CGL 视频帧没有对应的共享槽位".into())
     }
 }
 

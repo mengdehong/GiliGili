@@ -24,6 +24,10 @@ pub struct Playlist<T> {
 }
 
 impl<T> Playlist<T> {
+    pub fn single(entry: T, order: Order) -> Self {
+        Self { entries: vec![entry], current_index: 0, order }
+    }
+
     pub fn new(entries: Vec<T>, start_index: usize, order: Order) -> Option<Self> {
         if start_index >= entries.len() {
             return None;

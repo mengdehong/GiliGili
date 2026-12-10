@@ -567,12 +567,13 @@ fn local_video(parts: &[(PathBuf, u64)]) -> Result<String, String> {
         _ => {
             let mut playlist = String::from("edl://");
             for (file, duration_ms) in parts {
-                use std::fmt::Write as _;
-
                 let file = local_path(file)?;
-                write!(playlist, "%{}%{file}", file.len()).unwrap();
+                playlist.push('%');
+                playlist.push_str(&file.len().to_string());
+                playlist.push('%');
+                playlist.push_str(file);
                 if *duration_ms > 0 {
-                    write!(playlist, ",0,{:.3}", *duration_ms as f64 / 1000.).unwrap();
+                    playlist.push_str(&format!(",0,{:.3}", *duration_ms as f64 / 1000.));
                 }
                 playlist.push(';');
             }

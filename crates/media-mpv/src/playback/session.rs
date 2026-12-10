@@ -1,6 +1,6 @@
 use std::{
     io,
-    sync::{Condvar, Mutex},
+    sync::{Condvar, Mutex, MutexGuard, PoisonError},
     thread::{JoinHandle, Thread, ThreadId},
 };
 
@@ -31,12 +31,16 @@ impl Session {
 }
 
 impl SessionSlot {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(super) fn replace(
         &self,
         reporter: Reporter,
         spawn: impl FnOnce() -> io::Result<JoinHandle<()>>,
     ) -> io::Result<Thread> {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock();
         let worker = spawn()?;
         let thread = worker.thread().clone();
         self.retire(&mut state);
@@ -47,8 +51,8 @@ impl SessionSlot {
     pub(super) fn acquire(&self, reporter: &Reporter) -> Option<NativeSession<'_>> {
         let mut state = self
             .released
-            .wait_while(self.state.lock().unwrap(), |state| state.native && !reporter.is_closed())
-            .unwrap();
+            .wait_while(self.lock(), |state| state.native && !reporter.is_closed())
+            .unwrap_or_else(PoisonError::into_inner);
         if reporter.is_closed() {
             return None;
         }
@@ -57,23 +61,21 @@ impl SessionSlot {
     }
 
     pub(super) fn is_running(&self, thread: ThreadId) -> bool {
-        self.state
-            .lock()
-            .unwrap()
+        self.lock()
             .active
             .as_ref()
             .is_some_and(|session| session.owns(thread) && !session.reporter.is_closed())
     }
 
     pub(super) fn stop(&self, thread: ThreadId) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.lock();
         if state.active.as_ref().is_some_and(|session| session.owns(thread)) {
             self.retire(&mut state);
         }
     }
 
     pub(super) fn wait_for_stopped(&self) {
-        let stopping = std::mem::take(&mut self.state.lock().unwrap().stopping);
+        let stopping = std::mem::take(&mut self.lock().stopping);
         for worker in stopping {
             let _ = worker.join();
         }
@@ -96,7 +98,7 @@ pub(super) struct NativeSession<'a>(&'a SessionSlot);
 
 impl Drop for NativeSession<'_> {
     fn drop(&mut self) {
-        self.0.state.lock().unwrap().native = false;
+        self.0.lock().native = false;
         self.0.released.notify_all();
     }
 }

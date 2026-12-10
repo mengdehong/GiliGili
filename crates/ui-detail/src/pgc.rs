@@ -250,10 +250,12 @@ impl DetailView {
         let PlaybackMode::Season { link, playback } = &self.mode else {
             return;
         };
-        let detail = playback
-            .episode()
-            .detail(&playback.work)
-            .expect("selected episode has a video ID");
+        let Some(detail) = playback.episode().detail(&playback.work) else {
+            self.detail =
+                Load::Failed(RequestError::Unavailable("哔哩哔哩未提供此分集的视频编号。".into()));
+            cx.notify();
+            return;
+        };
         self.detail = Load::Ready(ReadyVideo::new(detail, link, self.restart_is_private(), cx));
         self.refresh_options(cx);
         self.refresh_video_relation(cx);
@@ -287,13 +289,11 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(mut link) = self.mode.season().and_then(|season| season.episode().video_link()) else {
+            return;
+        };
         self.history_pending = false;
         self.return_playback = None;
-        let mut link = self
-            .mode
-            .season()
-            .and_then(|season| season.episode().video_link())
-            .expect("queued episode has a video ID");
         link.start = start;
         self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
         self.stop_for_episode_switch(false, window, cx);

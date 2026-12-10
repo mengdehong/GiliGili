@@ -1,6 +1,6 @@
 use std::{
     future::Future,
-    io::{BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
     pin::pin,
     sync::Arc,
@@ -16,7 +16,7 @@ use media_core::{
 use media_mpv::MpvBackend;
 
 #[test]
-fn recovers_external_audio_without_reloading_the_paused_video() {
+fn recovers_external_audio_without_reloading_the_paused_video() -> io::Result<()> {
     let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     server.set_nonblocking(true).unwrap();
     let url = format!("http://{}", server.local_addr().unwrap());
@@ -73,7 +73,7 @@ fn recovers_external_audio_without_reloading_the_paused_video() {
     let mut update = pin!(updates.next());
     let ready = loop {
         if let Ok((mut connection, _)) = server.accept() {
-            let (path, offset) = request(&connection);
+            let (path, offset) = request(&connection)?;
             match path.as_str() {
                 "/video.y4m" => {
                     video_opens += usize::from(offset == 0);
@@ -98,7 +98,7 @@ fn recovers_external_audio_without_reloading_the_paused_video() {
     backend.wait_for_stopped_players();
     let status = ready.status.unwrap();
     if let Phase::Failed(error) = status.phase {
-        panic!("playback failed: {error}");
+        return Err(io::Error::other(format!("playback failed: {error}")));
     }
     assert!(status.phase == Phase::Paused);
     assert_eq!(status.confirmed_position, Some(Duration::from_secs(2)));
@@ -108,24 +108,36 @@ fn recovers_external_audio_without_reloading_the_paused_video() {
     assert_eq!(info.audio_cdn.as_ref().unwrap().url, backup);
     assert_eq!(video_opens, 1);
     assert_eq!(attempted_audio, ["/primary.wav", "/second.wav", "/backup.wav?token=value"]);
+    Ok(())
 }
 
-fn request(connection: &TcpStream) -> (String, usize) {
-    connection.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-    let mut lines = BufReader::new(connection).lines().map(Result::unwrap);
-    let first = lines.next().unwrap();
-    let path = first.split_ascii_whitespace().nth(1).unwrap().to_owned();
-    let offset = lines
-        .take_while(|line| !line.is_empty())
-        .find_map(|line| {
-            line.strip_prefix("Range: bytes=")?
-                .split_once('-')?
-                .0
-                .parse::<usize>()
-                .ok()
-        })
-        .unwrap_or_default();
-    (path, offset)
+fn request(connection: &TcpStream) -> io::Result<(String, usize)> {
+    connection.set_read_timeout(Some(Duration::from_secs(1)))?;
+    let mut lines = BufReader::new(connection).lines();
+    let first = lines
+        .next()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "missing HTTP request line"))??;
+    let path = first
+        .split_ascii_whitespace()
+        .nth(1)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing HTTP request path"))?
+        .to_owned();
+    let mut offset = 0;
+    for line in lines {
+        let line = line?;
+        if line.is_empty() {
+            break;
+        }
+        if let Some(start) = line
+            .strip_prefix("Range: bytes=")
+            .and_then(|range| range.split_once('-'))
+            .and_then(|(start, _)| start.parse().ok())
+        {
+            offset = start;
+            break;
+        }
+    }
+    Ok((path, offset))
 }
 
 fn respond(connection: &mut TcpStream, bytes: &[u8], offset: usize) {

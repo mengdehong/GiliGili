@@ -1,5 +1,3 @@
-use std::fmt::Write;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextFormat {
     WebVtt,
@@ -33,7 +31,7 @@ impl Cue {
             .collect::<Vec<_>>()
             .join("\n");
         Ok(Self {
-            from,
+            from: if from == 0.0 { 0.0 } else { from },
             start_ms,
             end_ms: end_ms.max(start_ms + 1),
             text,
@@ -43,14 +41,15 @@ impl Cue {
 
 pub fn render(mut cues: Vec<Cue>, format: TextFormat) -> String {
     cues.retain(|cue| !cue.text.is_empty());
-    cues.sort_by(|left, right| left.from.partial_cmp(&right.from).expect("cue times are finite"));
+    cues.sort_by(|left, right| left.from.total_cmp(&right.from));
     let (mut output, separator) = match format {
         TextFormat::WebVtt => (String::from("WEBVTT\n\n"), '.'),
         TextFormat::Srt => (String::new(), ','),
     };
     for (index, cue) in cues.into_iter().enumerate() {
         if format == TextFormat::Srt {
-            writeln!(output, "{}", index + 1).unwrap();
+            output.push_str(&(index + 1).to_string());
+            output.push('\n');
         }
         let start = timestamp(cue.start_ms, separator);
         let end = timestamp(cue.end_ms, separator);
@@ -59,7 +58,12 @@ pub fn render(mut cues: Vec<Cue>, format: TextFormat) -> String {
         } else {
             cue.text
         };
-        write!(output, "{start} --> {end}\n{text}\n\n").unwrap();
+        output.push_str(&start);
+        output.push_str(" --> ");
+        output.push_str(&end);
+        output.push('\n');
+        output.push_str(&text);
+        output.push_str("\n\n");
     }
     output
 }

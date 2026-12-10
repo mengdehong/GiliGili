@@ -8,19 +8,23 @@ use video_frame::{
     windows::{self as video, Slot, Target},
 };
 use windows::{
-    Win32::Graphics::{
-        Direct3D::{
-            D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_9_3,
-            D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0, D3D_FL9_1_REQ_TEXTURE2D_U_OR_V_DIMENSION,
-            D3D_FL9_3_REQ_TEXTURE2D_U_OR_V_DIMENSION,
-        },
-        Direct3D11::{
-            D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
-            D3D11_MAPPED_SUBRESOURCE, D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION, D3D11_SDK_VERSION,
-            D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    Win32::{
+        Foundation::E_FAIL,
+        Graphics::{
+            Direct3D::{
+                D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_9_3,
+                D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0,
+                D3D_FL9_1_REQ_TEXTURE2D_U_OR_V_DIMENSION, D3D_FL9_3_REQ_TEXTURE2D_U_OR_V_DIMENSION,
+            },
+            Direct3D11::{
+                D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
+                D3D11_MAPPED_SUBRESOURCE, D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION, D3D11_SDK_VERSION,
+                D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
+                ID3D11Texture2D,
+            },
         },
     },
-    core::Interface,
+    core::{Error, Interface},
 };
 
 use super::{RenderContext, end_param, fit, param, render_image, super_resolution::SuperResolutionState};
@@ -167,12 +171,14 @@ impl<'mpv> D3d11Renderer<'mpv> {
         if let Output::Shared(shared) = &mut self.output {
             let feedback = shared.feedback.clone();
             let frame = match shared.acquire(&self.device, size) {
-                Ok(Some(slot)) => {
-                    let texture = Arc::get_mut(slot).expect("leased D3D11 slot").render_target();
-                    draw(&self.render, Some(texture))?;
-                    slot.publish(&self.context, feedback)
-                        .map(|frame| Frame::Shared(SharedFrame::D3d11(Arc::new(frame))))
-                }
+                Ok(Some(slot)) => match Arc::get_mut(slot) {
+                    Some(texture) => {
+                        draw(&self.render, Some(texture.render_target()))?;
+                        slot.publish(&self.context, feedback)
+                            .map(|frame| Frame::Shared(SharedFrame::D3d11(Arc::new(frame))))
+                    }
+                    None => Err(Error::new(E_FAIL, "D3D11 渲染槽位仍在使用中")),
+                },
                 Ok(None) => {
                     if has_frame {
                         draw(&self.render, None)?;
@@ -196,7 +202,7 @@ impl<'mpv> D3d11Renderer<'mpv> {
         }
 
         let Output::Pixels(pixels) = &mut self.output else {
-            unreachable!()
+            return Err("D3D11 像素输出不可用".into());
         };
         if pixels.as_ref().is_none_or(|output| output.size != size) {
             *pixels = Some(PixelOutput {
@@ -206,7 +212,7 @@ impl<'mpv> D3d11Renderer<'mpv> {
                 staging: staging_texture(&self.device, size)?,
             });
         }
-        let pixels = pixels.as_ref().expect("D3D11 pixel output");
+        let pixels = pixels.as_ref().ok_or("D3D11 像素输出不可用")?;
         draw(&self.render, Some(&pixels.texture))?;
         let image = read_pixels(&self.context, &pixels.texture, &pixels.staging, size)?;
         self.layout = Some(layout);

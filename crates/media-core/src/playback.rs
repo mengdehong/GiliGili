@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     pin::{Pin, pin},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     thread::Thread,
@@ -171,7 +171,8 @@ impl Updates {
                 });
             };
             received.ok()?;
-            let PendingUpdate { update, attempt } = std::mem::take(&mut *self.latest.lock().unwrap());
+            let PendingUpdate { update, attempt } =
+                std::mem::take(&mut *self.latest.lock().unwrap_or_else(PoisonError::into_inner));
             if let Some(status) = &update.status
                 && status.phase != Phase::Loading
             {
@@ -208,7 +209,7 @@ impl Reporter {
 
     pub fn discard(&self) {
         let pending = {
-            let mut latest = self.latest.lock().unwrap();
+            let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
             self.close();
             std::mem::take(&mut *latest)
         };
@@ -216,7 +217,7 @@ impl Reporter {
     }
 
     pub fn begin_attempt(&self) {
-        let mut latest = self.latest.lock().unwrap();
+        let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
         if self.is_closed() {
             return;
         }
@@ -225,7 +226,13 @@ impl Reporter {
     }
 
     pub fn discard_frame(&self) {
-        let frame = self.latest.lock().unwrap().update.frame.take();
+        let frame = self
+            .latest
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .update
+            .frame
+            .take();
         drop(frame);
     }
 
@@ -233,19 +240,18 @@ impl Reporter {
         if status.is_none() && frame.is_none() {
             return;
         }
-        {
-            let mut latest = self.latest.lock().unwrap();
+        let previous_frame = {
+            let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
             if self.is_closed() {
                 return;
             }
             if status.is_some() {
                 latest.update.status = status;
             }
-            if frame.is_some() {
-                latest.update.frame = frame;
-            }
-        }
+            frame.and_then(|frame| latest.update.frame.replace(frame))
+        };
         let _ = self.changed.try_send(());
+        drop(previous_frame);
     }
 }
 

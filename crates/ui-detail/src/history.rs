@@ -320,9 +320,7 @@ impl DetailView {
                         SnapshotSource::Online { .. } => None,
                     })
                     .or_else(|| ui_downloads::cache::restore_cached_playlist(key, *order, cx))
-                    .unwrap_or_else(|| {
-                        Playlist::new(vec![key.clone()], 0, *order).expect("one cached entry")
-                    });
+                    .unwrap_or_else(|| Playlist::single(key.clone(), *order));
                 Self::build_offline(playlist, timer, window, cx)
             }
             VisitSource::File(path) => Self::build(

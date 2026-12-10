@@ -1,7 +1,7 @@
 use std::{
     os::fd::OwnedFd,
     path::PathBuf,
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, PoisonError, TryLockError},
     time::Duration,
 };
 
@@ -51,20 +51,31 @@ impl Frame {
     }
 
     pub fn try_gpu_use(self: Arc<Self>) -> Option<GpuUse> {
-        *self.gpu_uses.try_lock().ok()? += 1;
+        {
+            let mut uses = match self.gpu_uses.try_lock() {
+                Ok(uses) => uses,
+                Err(TryLockError::Poisoned(error)) => error.into_inner(),
+                Err(TryLockError::WouldBlock) => return None,
+            };
+            *uses += 1;
+        }
         Some(GpuUse(self))
     }
 
     pub fn gpu_use(self: Arc<Self>) -> GpuUse {
-        *self.gpu_uses.lock().unwrap() += 1;
+        *self.gpu_uses.lock().unwrap_or_else(PoisonError::into_inner) += 1;
         GpuUse(self)
     }
 
     pub fn readback<T>(&self, timeout: Duration, read: impl FnOnce() -> T) -> Option<T> {
         let (uses, _) = self
             .idle
-            .wait_timeout_while(self.gpu_uses.lock().unwrap(), timeout, |uses| *uses != 0)
-            .unwrap();
+            .wait_timeout_while(
+                self.gpu_uses.lock().unwrap_or_else(PoisonError::into_inner),
+                timeout,
+                |uses| *uses != 0,
+            )
+            .unwrap_or_else(PoisonError::into_inner);
         let result = (*uses == 0).then(read);
         drop(uses);
         result
@@ -81,7 +92,7 @@ impl GpuUse {
 
 impl Drop for GpuUse {
     fn drop(&mut self) {
-        let mut uses = self.0.gpu_uses.lock().unwrap();
+        let mut uses = self.0.gpu_uses.lock().unwrap_or_else(PoisonError::into_inner);
         *uses -= 1;
         if *uses == 0 {
             self.0.idle.notify_all();

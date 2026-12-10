@@ -146,6 +146,7 @@ impl MediaState {
                     },
                     |streams| streams.selection_in(&catalog, &profile),
                 );
+                let media = api.vod_media(&catalog, selection, self.cdn_host(prefs), self.audio_only);
                 self.streams = Some(SelectedStreams {
                     catalog,
                     selection,
@@ -153,7 +154,7 @@ impl MediaState {
                     automatic: automatic.then(AutomaticQuality::default),
                     audio_preference,
                 });
-                Source::Online(self.online_source(prefs, api).expect("streams were selected"))
+                Source::Online(media)
             }
         }
     }

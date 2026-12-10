@@ -50,7 +50,7 @@ fn applies_finish_behavior_in_both_orders() {
 #[test]
 fn repeats_a_single_entry_without_moving_past_it() {
     for order in [Order::Forward, Order::Reverse] {
-        let mut playlist = Playlist::new(vec!["only"], 0, order).unwrap();
+        let mut playlist = Playlist::single("only", order);
 
         assert_eq!(playlist.next_item(), None);
         assert_eq!(playlist.previous_item(), None);

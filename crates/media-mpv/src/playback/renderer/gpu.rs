@@ -496,7 +496,7 @@ impl Display {
 
     fn open_platform(platform: egl::Enum, native_display: *mut c_void) -> Result<Self, String> {
         let api = Self::api()?;
-        let mut users = DISPLAY_USERS.lock().unwrap();
+        let mut users = DISPLAY_USERS.lock().map_err(|_| "EGL 显示设备状态不可用")?;
         let handle = unsafe { api.get_platform_display(platform, native_display, &[egl::ATTRIB_NONE]) }
             .map_err(|error| error.to_string())?;
         match users.entry(handle.as_ptr() as usize) {
@@ -553,9 +553,12 @@ fn procedure(api: &Egl, name: &str) -> Result<extern "system" fn(), String> {
 
 impl Drop for Display {
     fn drop(&mut self) {
-        let mut users = DISPLAY_USERS.lock().unwrap();
+        let mut users = DISPLAY_USERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let key = self.handle.as_ptr() as usize;
-        let count = users.get_mut(&key).unwrap();
+        let Some(count) = users.get_mut(&key) else {
+            eprintln!("EGL 显示设备没有登记记录。");
+            return;
+        };
         *count -= 1;
         if *count == 0 {
             let _ = self.api.terminate(self.handle);
