@@ -19,7 +19,7 @@ use gpui_kit::{Context, PathPromptOptions, Pixels, Task, Window, component::Wind
 
 use media_core::playback::{Backend, Command, Player, Status, SubtitleFile};
 
-use super::{DetailSource, DetailView, Playback};
+use super::{DetailView, Playback};
 
 #[derive(Default)]
 pub(super) struct Subtitles {
@@ -107,7 +107,7 @@ impl DetailView {
             video: Some((bvid.clone(), cid)),
             ..Subtitles::default()
         };
-        if let Some(cached) = &self.cached {
+        if let Some(cached) = self.mode.cached() {
             self.subtitles.tracks = cached
                 .info
                 .subtitles
@@ -288,7 +288,7 @@ impl DetailView {
 
     fn local_subtitle_available(&self) -> bool {
         !self.media.audio_only
-            && (self.subtitles.video.is_some() || matches!(self.source, DetailSource::File(_)))
+            && (self.subtitles.video.is_some() || self.playback_kind().is_local_file())
     }
 
     fn choose_local_subtitle(&mut self, cx: &mut Context<Self>) {

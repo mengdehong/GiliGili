@@ -251,7 +251,9 @@ impl DetailView {
     }
 
     fn statistics_media_id(&self) -> Option<String> {
-        self.source.video_link()?;
+        if self.playback_kind().is_local_file() {
+            return None;
+        }
         let Load::Ready(video) = &self.detail else {
             return None;
         };
@@ -375,7 +377,7 @@ impl DetailView {
                 Some(Shortcut::Stats),
             ))
             .when(fullscreen && video, |panel| {
-                panel.children(self.source.video_link().map(|link| {
+                panel.children(self.external_video_link().map(|link| {
                     let link = self
                         .share_link(self.selected_part(), None)
                         .unwrap_or_else(|| {
@@ -552,7 +554,7 @@ impl DetailView {
         let button = |id, label| crate::ui::button(id, label, false);
         let group = || div().flex().flex_col().gap(px(1.));
         let has_video = !self.media.audio_only;
-        let can_list = has_video && self.cached.is_none() && self.source.video_link().is_some();
+        let can_list = has_video && self.playback_kind().supports_online_danmaku();
         div()
             .flex()
             .flex_col()
@@ -665,7 +667,7 @@ impl DetailView {
                     }))
                 },
             )
-            .when(can_list, |menu| {
+            .when(has_video && self.playback_kind().supports_cast(), |menu| {
                 menu.child(
                     group()
                         .mt_1()

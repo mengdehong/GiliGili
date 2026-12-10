@@ -67,7 +67,7 @@ impl DetailView {
     }
 
     pub(super) fn vip_playback_choices(&self, cx: &App) -> Vec<(NonZeroU64, String)> {
-        if self.cached.is_some() || self.interaction.active_cid().is_some() {
+        if !self.playback_kind().is_online() || self.interaction.active_cid().is_some() {
             return Vec::new();
         }
         let Some(accounts) = self.playback_accounts(cx) else {
@@ -166,14 +166,14 @@ impl DetailView {
         restriction: PlaybackRestriction,
     ) -> PlaybackRestriction {
         restriction.specific_or(
-            self.season
-                .as_ref()
+            self.mode
+                .season()
                 .and_then(|season| season.episode().restriction),
         )
     }
 
     pub(in crate::detail) fn official_episode_button(&self) -> Option<Button> {
-        let season = self.season.as_ref()?;
+        let season = self.mode.season()?;
         let id = season.episode().id;
         let address = match season.work.kind {
             SeasonKind::Course => SeasonLink::Lesson(id),

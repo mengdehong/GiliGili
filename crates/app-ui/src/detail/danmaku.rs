@@ -441,6 +441,9 @@ impl DetailView {
     }
 
     fn bind_danmaku(&mut self, cx: &mut Context<Self>) -> Option<Video> {
+        if !self.playback_kind().supports_danmaku_controls() {
+            return None;
+        }
         let Load::Ready(video) = &self.detail else {
             return None;
         };
@@ -461,7 +464,7 @@ impl DetailView {
                 self.danmaku.quick = None;
             }
             self.danmaku.video = Some(video.clone());
-            if self.cached.is_none() {
+            if self.playback_kind().supports_online_danmaku() {
                 self.danmaku.refresh_account(&self.api);
             }
         }
@@ -478,7 +481,7 @@ impl DetailView {
     }
 
     pub(super) fn prefetch_danmaku_target(&mut self, position: Duration, cx: &mut Context<Self>) {
-        if self.cached.is_none()
+        if self.playback_kind().supports_online_danmaku()
             && !self.media.audio_only
             && self.danmaku.prefs.enabled
             && matches!(&self.detail, Load::Ready(video) if !video.detail.interactive)
@@ -491,7 +494,7 @@ impl DetailView {
 
     pub(super) fn start_danmaku(&mut self, position: Duration, cx: &mut Context<Self>) {
         if self.bind_danmaku(cx).is_some() {
-            if self.cached.is_some() {
+            if self.playback_kind().uses_cached_danmaku() {
                 if self.danmaku.cached_count.is_none() && self.danmaku.index_request.is_none() {
                     self.load_cached_danmaku(cx);
                 }
@@ -507,7 +510,7 @@ impl DetailView {
     }
 
     pub(super) fn load_cached_danmaku(&mut self, cx: &mut Context<Self>) {
-        if self.cached_audio() || self.bind_danmaku(cx).is_none() {
+        if !self.playback_kind().uses_cached_danmaku() || self.bind_danmaku(cx).is_none() {
             return;
         }
         let Some(entry) = self.cached_entry(cx).cloned() else {
@@ -600,7 +603,7 @@ impl DetailView {
         if self.danmaku.timeline_page.replace(index) != Some(index) {
             self.danmaku.rebuild_cues();
         }
-        if self.cached.is_some() {
+        if !self.playback_kind().supports_online_danmaku() {
             return;
         }
         self.update_danmaku_mask(position, cx);
@@ -623,7 +626,7 @@ impl DetailView {
         request: SegmentRequest,
         cx: &mut Context<Self>,
     ) {
-        if self.cached.is_some() {
+        if !self.playback_kind().supports_online_danmaku() {
             return;
         }
         let Some(video) = self.danmaku.video.clone() else {
@@ -702,7 +705,7 @@ impl DetailView {
     }
 
     fn fetch_danmaku_index(&mut self, refresh: bool, cx: &mut Context<Self>) {
-        if self.cached.is_some()
+        if !self.playback_kind().supports_online_danmaku()
             || self.danmaku.index_request.is_some()
             || (!refresh && self.danmaku.index.is_some())
         {

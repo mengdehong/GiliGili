@@ -193,7 +193,7 @@ impl DetailView {
 
     fn video(&self) -> Option<&VideoDetail> {
         match &self.detail {
-            Load::Ready(video) if self.cached.is_none() => Some(&video.detail),
+            Load::Ready(video) if self.playback_kind().is_online() => Some(&video.detail),
             _ => None,
         }
     }
@@ -237,11 +237,7 @@ impl DetailView {
     }
 
     fn video_target(&self) -> Option<VideoTarget> {
-        if self
-            .season
-            .as_ref()
-            .is_some_and(|season| season.is_course())
-        {
+        if !self.playback_kind().supports_video_actions() {
             return None;
         }
         self.video()?.target()
@@ -249,8 +245,10 @@ impl DetailView {
 
     pub(super) fn video_preview_byline(&self) -> Option<Div> {
         let owner = &self.card.as_ref()?.owner;
-        (self.season.is_none() && !matches!(self.detail, Load::Ready(_)) && !owner.is_empty())
-            .then(|| self.video_caption(owner))
+        (self.playback_kind() == super::PlaybackKind::Vod
+            && !matches!(self.detail, Load::Ready(_))
+            && !owner.is_empty())
+        .then(|| self.video_caption(owner))
     }
 
     pub(super) fn video_actions(
@@ -262,7 +260,7 @@ impl DetailView {
         let site = ActionSite::Video;
         let action_buttons = self.action_buttons(site, cx);
         let details_open = matches!(self.video_panel_at(site), Some(Panel::Details));
-        let (leading, kind) = match &self.season {
+        let (leading, kind) = match self.mode.season() {
             Some(season) => (
                 self.season_byline(cx),
                 if season.is_course() {
@@ -344,7 +342,7 @@ impl DetailView {
     }
 
     fn video_metadata(&self, video: &VideoDetail) -> Option<Div> {
-        let text = match &self.season {
+        let text = match self.mode.season() {
             Some(_) => self.season_caption(),
             None => {
                 let published = video
@@ -594,7 +592,7 @@ impl DetailView {
             Load::Ready(video)
                 if visible
                     && matches!(self.tools.panel, Some(Panel::Details))
-                    && self.cached.is_none() =>
+                    && self.playback_kind().is_online() =>
             {
                 self.interaction
                     .active_cid()

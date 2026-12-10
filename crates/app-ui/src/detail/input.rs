@@ -338,7 +338,9 @@ impl DetailView {
                 }
             }
             Shortcut::Lock if fullscreen => self.toggle_control_lock(window, cx),
-            Shortcut::ComposeDanmaku if !self.media.audio_only && self.cached.is_none() => {
+            Shortcut::ComposeDanmaku
+                if !self.media.audio_only && !self.playback_kind().is_offline() =>
+            {
                 self.focus_danmaku_input(window, cx);
             }
             Shortcut::SkipSegment if !self.media.audio_only => {
@@ -532,8 +534,7 @@ impl DetailView {
         !self.is_player_fullscreen(window)
             && !self.is_theater(window)
             && !self.media.audio_only
-            && !matches!(self.source, super::DetailSource::File(_))
-            && self.cached.is_none()
+            && self.playback_kind().is_online()
             && !self.player_window.in_pip()
     }
 
@@ -721,9 +722,12 @@ impl DetailView {
         if matches!(
             self.detail,
             crate::ui::Load::Failed(_) | crate::ui::Load::Loading
-        ) && self.source.video_link().is_some()
-        {
-            self.fetch_detail(window, cx);
+        ) {
+            if self.playback_kind().is_online() {
+                self.fetch_detail(window, cx);
+            } else if self.playback_kind().is_offline() {
+                self.load_cached(cx);
+            }
         }
         self.refresh_video_relation(cx);
         self.refresh_season_follow(true, cx);
@@ -784,9 +788,7 @@ impl DetailView {
             Shortcut::Stats => active,
             Shortcut::Lock => fullscreen,
             Shortcut::Pip => active && !fullscreen && !self.media.audio_only,
-            Shortcut::ComposeDanmaku => {
-                self.danmaku_composer_available() && !self.media.audio_only && self.cached.is_none()
-            }
+            Shortcut::ComposeDanmaku => self.danmaku_composer_available() && !self.media.audio_only,
             Shortcut::Captions => self.captions_available(),
             Shortcut::SkipSegment => self.manual_skip_available(),
             Shortcut::Like | Shortcut::Coin | Shortcut::Favorite | Shortcut::WatchLater => {

@@ -367,7 +367,7 @@ impl DetailView {
             && let super::Load::Ready(video) = &mut self.detail
         {
             video.start = Ok(start);
-            if self.cached.is_none() && self.season.is_none() {
+            if self.playback_kind() == super::PlaybackKind::Vod {
                 self.update_lists(cx);
             }
         }

@@ -285,7 +285,9 @@ impl PipSource for DetailView {
                 PipKeyResult::Handled
             }
             Shortcut::ComposeDanmaku
-                if !event.is_held && self.cached.is_none() && !self.media.audio_only =>
+                if !event.is_held
+                    && !self.playback_kind().is_offline()
+                    && !self.media.audio_only =>
             {
                 PipKeyResult::RestoreParent
             }

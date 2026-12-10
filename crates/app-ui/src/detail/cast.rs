@@ -88,7 +88,8 @@ impl DetailView {
     }
 
     fn start_cast(&mut self, device: Device, cx: &mut Context<Self>) {
-        if self.cast.pending.is_some()
+        if !self.playback_kind().supports_cast()
+            || self.cast.pending.is_some()
             || self
                 .cast
                 .session
@@ -105,8 +106,8 @@ impl DetailView {
         let title = video.detail.title.clone();
         let cid = self.interaction.active_cid().unwrap_or(start.cid);
         let episode = self
-            .season
-            .as_ref()
+            .mode
+            .season()
             .and_then(|season| season.playback_episode());
         let quality = self
             .media
@@ -178,7 +179,7 @@ impl DetailView {
     }
 
     fn stop_cast(&mut self, cx: &mut Context<Self>) {
-        if self.cast.pending.is_some() {
+        if !self.playback_kind().supports_cast() || self.cast.pending.is_some() {
             return;
         }
         let Some(session) = self.cast.session.take() else {

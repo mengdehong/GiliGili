@@ -10,7 +10,9 @@ mod gestures;
 mod history;
 pub(crate) mod input;
 mod interactive;
+mod layout;
 mod media;
+mod mode;
 mod offline;
 mod options;
 mod overlay;
@@ -32,7 +34,7 @@ mod video;
 mod watch;
 mod watched;
 
-use self::overlay::{ExpandedLayout, ExpandedPlayerMode, PlayerLayout};
+use self::overlay::PlayerLayout;
 
 use std::{
     num::{NonZeroU32, NonZeroU64},
@@ -91,13 +93,12 @@ use crate::{
     ui::{
         self, Load, Palette,
         player::{
-            self, MediaLayout,
+            self,
             input::{FullscreenMode, PressedKeys},
             pip::PlayerWindow,
             volume::VolumeControl,
         },
         scroll_latch::ScrollLatch,
-        split::{HandleEdge, horizontal_split_handle},
         theme::player as player_color,
     },
 };
@@ -108,10 +109,11 @@ use episodes::{EpisodeQueue, SidebarRow, SidebarTab};
 pub(crate) use fullscreen::PlayerContinuation;
 use fullscreen::{Fullscreen, HoldTrigger, SpeedHold};
 use gestures::PendingStageClick;
+use history::HistoryPoster;
 pub(crate) use history::{DetailSnapshot, DetailVisit};
-use history::{HistoryPoster, SeasonVisit};
 use input::{HeldKey, PlaybackScroll, SeekJump};
 use interactive::InteractiveState;
+use layout::NarrowContentTab;
 use media::{MediaState, ResolvedPlayback};
 use media_core::{
     playback::{
@@ -119,7 +121,8 @@ use media_core::{
     },
     source::Source,
 };
-use offline::{CachedPlayback, LocalInfo};
+use mode::{PlaybackKind, PlaybackMode};
+use offline::LocalInfo;
 pub(crate) use pgc::{SeasonEvent, SeasonPlayback};
 use screenshot::Screenshot;
 use seek::SeekInput;
@@ -132,19 +135,6 @@ use video::VideoTools;
 use watched::{PlaybackItem, WatchedPlayback};
 
 const SAVE_INTERVAL: Duration = Duration::from_secs(5);
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum NarrowContentTab {
-    #[default]
-    Comments,
-    Related,
-}
-
-impl NarrowContentTab {
-    fn visible(self, narrow_page: bool, has_comments: bool, has_related: bool) -> Option<Self> {
-        (narrow_page && has_comments && has_related).then_some(self)
-    }
-}
 
 #[derive(Clone, Copy)]
 enum StartPosition {
@@ -439,28 +429,14 @@ impl From<VideoCard> for DetailPreview {
     }
 }
 
-enum DetailSource {
-    Video(VideoLink),
-    File(PathBuf),
-}
-
 enum DetailMetadata {
     Video(VideoDetail, Option<PrefetchedCatalog>),
     Season(app_core::pgc::Season),
 }
 
-impl DetailSource {
-    fn video_link(&self) -> Option<&VideoLink> {
-        match self {
-            Self::Video(link) => Some(link),
-            Self::File(_) => None,
-        }
-    }
-}
-
 pub struct DetailView {
     api: Application,
-    source: DetailSource,
+    mode: PlaybackMode,
     title_placement: PlaybackTitlePlacement,
     surface: PlaybackSurface,
     card: Option<VideoCard>,
@@ -475,10 +451,6 @@ pub struct DetailView {
     reveal_related_row: std::rc::Rc<std::cell::Cell<bool>>,
     episode_scroll: ScrollHandle,
     detail: Load<ReadyVideo>,
-    cached: Option<CachedPlayback>,
-    local_info: Option<LocalInfo>,
-    season: Option<SeasonPlayback>,
-    season_visit: Option<SeasonVisit>,
     media: MediaState,
     media_prefs: MediaPrefs,
     download_panel: Option<Entity<DownloadPanel>>,
@@ -584,7 +556,7 @@ impl DetailView {
             .as_ref()
             .and_then(|preview| Some((preview.card.bvid.clone(), preview.cid?)));
         let mut view = Self::build(
-            DetailSource::Video(link),
+            PlaybackMode::vod(link),
             preview.map(|preview| preview.card),
             playlist,
             anchor,
@@ -605,7 +577,10 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) -> Self {
         let view = Self::build(
-            DetailSource::File(path),
+            PlaybackMode::LocalFile {
+                path,
+                info: LocalInfo::new(cx),
+            },
             None,
             None,
             None,
@@ -632,7 +607,10 @@ impl DetailView {
     ) -> Self {
         link.start = start;
         let mut view = Self::build(
-            DetailSource::Video(link),
+            PlaybackMode::Season {
+                link,
+                playback: season,
+            },
             None,
             None,
             None,
@@ -641,7 +619,6 @@ impl DetailView {
             window,
             cx,
         );
-        view.season = Some(season);
         if matches!(open, crate::navigation::links::SeasonOpen::Episodes) {
             view.sidebar_tab = Some(SidebarTab::Season);
         }
@@ -662,7 +639,7 @@ impl DetailView {
     }
 
     fn build(
-        source: DetailSource,
+        mode: PlaybackMode,
         card: Option<VideoCard>,
         playlist: Option<Playlist<Episode>>,
         anchor: Option<CommentAnchor>,
@@ -724,7 +701,7 @@ impl DetailView {
             }),
         ];
         let comment_link = anchor
-            .zip(source.video_link())
+            .zip(mode.video_link())
             .map(|(anchor, link)| (link.id.clone(), anchor));
         let media_prefs = MediaPrefs::default();
         let volume = VolumeControl::new(media_prefs.volume, window, cx, Self::on_volume_action);
@@ -743,7 +720,7 @@ impl DetailView {
         let sidebar_scroll = ScrollHandle::new();
         let mut view = Self {
             api: crate::application(cx),
-            source,
+            mode,
             title_placement: PlaybackTitlePlacement::Page,
             surface: PlaybackSurface::Page,
             card,
@@ -758,10 +735,6 @@ impl DetailView {
             reveal_related_row: Default::default(),
             episode_scroll: ScrollHandle::new(),
             detail: Load::Loading,
-            cached: None,
-            local_info: None,
-            season: None,
-            season_visit: None,
             media: MediaState::default(),
             media_prefs,
             download_panel: None,
@@ -861,7 +834,10 @@ impl DetailView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(link) = self.source.video_link().cloned() else {
+        if !self.playback_kind().is_online() {
+            return;
+        }
+        let Some(link) = self.mode.video_link().cloned() else {
             return;
         };
         self.history_pending = false;
@@ -875,7 +851,7 @@ impl DetailView {
         let api = self.api.clone();
         let id = link.id.clone();
         let start = link.start;
-        let season_visit = self.season_visit;
+        let season_visit = self.mode.season_to_restore();
         let hint = hint
             .filter(|_| {
                 self.play_on_load
@@ -953,12 +929,14 @@ impl DetailView {
                     match detail {
                         Ok(DetailMetadata::Season(work)) => {
                             if let Some((mut season, mut link)) = SeasonPlayback::new(work) {
-                                if let Some(visit) = view.season_visit.take() {
+                                if let Some(visit) = view.mode.season_to_restore() {
                                     season.queue.set_order(visit.order);
                                 }
                                 link.start = start;
-                                view.source = DetailSource::Video(link);
-                                view.season = Some(season);
+                                view.mode = PlaybackMode::Season {
+                                    link,
+                                    playback: season,
+                                };
                                 view.prepare_season_episode(cx);
                                 view.refresh_season_follow(false, cx);
                             } else {
@@ -1036,9 +1014,9 @@ impl DetailView {
         {
             self.refresh_position(cx);
         }
-        if let DetailSource::File(path) = &self.source {
+        if let Some(path) = self.mode.file_path() {
             let title = local_title(path);
-            let source = Source::File(path.clone());
+            let source = Source::File(path.to_owned());
             let retry = match self.playback {
                 Playback::Failed { retry, .. } => retry,
                 _ => None,
@@ -1063,7 +1041,7 @@ impl DetailView {
             return;
         };
         let bvid = video.detail.bvid.clone();
-        if let DetailSource::Video(link) = &mut self.source
+        if let Some(link) = self.mode.video_link_mut()
             && link.start == Some(Duration::ZERO)
         {
             link.start = None;
@@ -1122,14 +1100,14 @@ impl DetailView {
         let title = video.detail.title.clone();
         let aid = video.detail.aid();
         let episode = self
-            .season
-            .as_ref()
+            .mode
+            .season()
             .and_then(SeasonPlayback::playback_episode);
         let episode_restriction = self
-            .season
-            .as_ref()
+            .mode
+            .season()
             .and_then(|season| season.episode().restriction);
-        let local = if self.cached.is_some() {
+        let local = if self.playback_kind().is_offline() {
             let Some(entry) = self.cached_entry(cx).cloned() else {
                 self.playback =
                     Playback::failed(RequestError::Unavailable("本集缓存已删除。".into()));
@@ -1158,8 +1136,7 @@ impl DetailView {
                 )
             }
         };
-        let watch_plan = (local.is_none()
-            && self.season.is_none()
+        let watch_plan = (self.playback_kind().supports_online_history_sync()
             && !video.detail.interactive
             && !cx.global::<Incognito>().is_enabled()
             && !(retry.is_some() && self.private_playback))
@@ -1167,23 +1144,23 @@ impl DetailView {
                 watch::Plan::new(
                     &video.detail,
                     cid,
-                    self.source
+                    self.mode
                         .video_link()
                         .is_some_and(|link| link.part.is_some()),
                     merge_resume,
                     cx,
                 )
             });
-        let resume_online = retry.is_none()
+        let resume_online = self.playback_kind().is_online()
+            && retry.is_none()
             && cx.global::<Incognito>().is_enabled()
             && !video.detail.interactive
             && start.position.is_none();
         let parts = video.detail.parts();
         let part_candidates = if resume_online
-            && local.is_none()
             && episode.is_none()
             && self
-                .source
+                .mode
                 .video_link()
                 .is_some_and(|link| link.part.is_none())
             && parts.len() > 1
@@ -1237,7 +1214,7 @@ impl DetailView {
         if !resume_online && !resolve_context {
             self.prefetch_danmaku_target(start.position.unwrap_or_default(), cx);
         }
-        if !resolve_context && !self.cached_audio() {
+        if !resolve_context && self.playback_kind() != PlaybackKind::OfflineAudio {
             self.load_playback_context(&bvid, aid, cid, episode.is_some(), cx);
         }
         self.playback_request = Some(cx.spawn_in(window, async move |view, cx| {
@@ -1379,7 +1356,7 @@ impl DetailView {
                         if resolve_context {
                             view.load_playback_context(&bvid, aid, cid, episode.is_some(), cx);
                         }
-                        if !view.cached_audio() {
+                        if view.playback_kind() != PlaybackKind::OfflineAudio {
                             view.start_danmaku(start.position.unwrap_or_default(), cx);
                         }
                         let source = view.media.resolve(
@@ -1422,16 +1399,16 @@ impl DetailView {
         cx: &mut Context<Self>,
     ) {
         self.load_subtitle_tracks(bvid, aid, cid, cx);
-        if self.cached.is_some() {
+        if self.playback_kind().is_offline() {
             self.load_cached_timeline(cx);
-        } else {
+        } else if self.playback_kind().supports_online_timeline() {
             self.select_segment_video(bvid.clone(), cid, episodic, cx);
             self.load_timeline(bvid.clone(), cid, aid, cx);
         }
     }
 
     fn system_media_metadata(&self, title: String) -> media_session::Metadata {
-        if let Some(season) = &self.season {
+        if let Some(season) = self.mode.season() {
             let episode = season.episode();
             return media_session::Metadata {
                 title: format!("{} · {}", season.work.title, episode.title).into(),
@@ -1443,8 +1420,8 @@ impl DetailView {
                     .map(Into::into),
             };
         }
-        let detail = match (&self.source, &self.detail) {
-            (DetailSource::Video(_), Load::Ready(video)) => Some(&video.detail),
+        let detail = match &self.detail {
+            Load::Ready(video) if !self.playback_kind().is_local_file() => Some(&video.detail),
             _ => None,
         };
         media_session::Metadata {
@@ -1577,7 +1554,7 @@ impl DetailView {
             && !self.is_player_fullscreen(window)
             && !self.media.audio_only
             && !self.player_window.in_pip()
-            && (matches!(self.source, DetailSource::File(_))
+            && (self.playback_kind().is_local_file()
                 || self.theater && matches!(self.detail, Load::Loading)
                 || matches!(&self.detail, Load::Ready(video) if video.start.is_ok()))
     }
@@ -1666,10 +1643,10 @@ impl DetailView {
         if let Some(comments) = &self.comments {
             comments.update(cx, |comments, cx| comments.activate(cx));
         }
-        if self.cached.is_some() && matches!(self.playback, Playback::Idle) {
+        if self.playback_kind().is_offline() && matches!(self.playback, Playback::Idle) {
             self.load_cached(cx);
         } else if history
-            && self.source.video_link().is_some()
+            && self.playback_kind().is_online()
             && matches!(self.detail, Load::Loading)
         {
             self.fetch_detail(window, cx);
@@ -1681,7 +1658,7 @@ impl DetailView {
         }
         if !self.restart_if_ready(window, cx)
             && history
-            && (self.source.video_link().is_none() || matches!(self.detail, Load::Ready(_)))
+            && (self.playback_kind().is_local_file() || matches!(self.detail, Load::Ready(_)))
             && std::mem::take(&mut self.play_on_load)
         {
             self.play(window, cx);
@@ -1818,7 +1795,7 @@ impl DetailView {
         {
             self.refresh_position(cx);
         } else if let Load::Ready(video) = &mut self.detail
-            && let Some(link) = self.source.video_link()
+            && let Some(link) = self.mode.video_link()
         {
             video.select_start(link);
         }
@@ -1829,15 +1806,18 @@ impl DetailView {
         if self.restart_is_private() {
             return;
         }
-        let cached_position = self.cached.as_ref().map(|_| self.read_cached_position(cx));
+        let cached_position = self
+            .playback_kind()
+            .is_offline()
+            .then(|| self.read_cached_position(cx));
         if let Load::Ready(video) = &mut self.detail
-            && let Some(link) = self.source.video_link()
+            && let Some(link) = self.mode.video_link()
         {
             video.saved = cached_position
                 .map_or_else(|| ReadyVideo::read_position(&video.detail.bvid, cx), Ok);
             video.saved_revision = AccountChanges::revision(cx, Purpose::History);
             video.select_start(link);
-            if self.season.is_none() && self.cached.is_none() {
+            if self.playback_kind() == PlaybackKind::Vod {
                 self.update_lists(cx);
             }
         }
@@ -1861,7 +1841,7 @@ impl DetailView {
         {
             return None;
         }
-        if self.cached.is_some() {
+        if self.playback_kind().is_offline() {
             return self.save_cached_position(position_of(progress), cx);
         }
         let Load::Ready(video) = &mut self.detail else {
@@ -2274,7 +2254,7 @@ impl DetailView {
                     && self.surface != PlaybackSurface::Embedded
                     && !self.is_player_fullscreen(window),
             ),
-            danmaku: (self.source.video_link().is_some() && video)
+            danmaku: (self.playback_kind().supports_danmaku_controls() && video)
                 .then_some(self.danmaku.is_enabled()),
             captions: self.captions_menu_state(),
             rate: Some(self.video_options().rate),
@@ -2405,552 +2385,15 @@ impl DetailView {
     }
 }
 
-impl Render for DetailView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.prepare_inline_danmaku(window, cx);
-        let mode = self.expanded_player_mode(window);
-        self.sync_player_sidebar(mode.is_some(), window, cx);
-        self.sync_control_visibility(false, window, cx);
-        if !self.history_pending {
-            if self.season.is_some() {
-                self.ensure_season_recommendations(cx);
-            } else if !self.starting_video(cx)
-                || self.sidebar_tab == Some(SidebarTab::Recommendations)
-                || self.player_sidebar_related_visible()
-            {
-                self.ensure_related_videos(cx);
-            }
-            self.warm_finished_recommendations(cx);
-            self.sync_online_viewers(window.visibility().is_visible(), cx);
-        }
-        let root = div()
-            .id("video-detail")
-            .key_context("VideoPage")
-            .on_action(cx.listener(Self::move_keyboard_pane))
-            .on_action(cx.listener(Self::seek_from_list))
-            .on_action(cx.listener(Self::show_keyboard_danmaku_style))
-            .capture_key_down(cx.listener(Self::capture_space_down))
-            .capture_key_up(cx.listener(Self::capture_space_up))
-            .on_key_down(cx.listener(|view, event, window, cx| view.on_key_down(event, window, cx)))
-            .on_key_up(cx.listener(|view, event, window, cx| {
-                if view.on_key_up(event, window, cx) {
-                    cx.stop_propagation();
-                }
-            }));
-        let root = root.when(
-            self.local_info.is_some() && mode != Some(ExpandedPlayerMode::Fullscreen),
-            |root| {
-                root.on_action(cx.listener(|view, _: &crate::Dismiss, window, cx| {
-                    if !view.dismiss_local_panel(window, cx) {
-                        cx.propagate();
-                    }
-                }))
-            },
-        );
-        let expanded = mode.map(|mode| self.expanded_layout(mode, window, cx));
-        if let Some(layout) = expanded.filter(|_| mode == Some(ExpandedPlayerMode::Fullscreen)) {
-            let player_layout = PlayerLayout::Expanded(layout);
-            let [_, height] = layout.stage;
-            let player = match (&self.source, &self.detail) {
-                (DetailSource::File(_), _) => {
-                    Some(self.player(None, player_layout, None, window, cx))
-                }
-                (_, Load::Ready(video)) => video.start.as_ref().ok().map(|start| {
-                    self.player(Some(*start), player_layout, self.player_cover(), window, cx)
-                }),
-                (_, Load::Loading) => Some(ui::theme::PlayerTheme::scope(
-                    player::stage(height, false)
-                        .child(self.player_poster(self.player_cover(), true))
-                        .child(player::Waiting::loading())
-                        .child(self.fullscreen_header(layout, 1., window, cx)),
-                    cx,
-                )),
-                (_, Load::Failed(error)) => Some(
-                    player::stage(height, false)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(ui::notice(
-                            self.palette.player(),
-                            "无法打开视频",
-                            Some(&error.to_string()),
-                        ))
-                        .into_any_element(),
-                ),
-            };
-            let pane = self.player_pane(window, cx).size_full().children(player);
-            return root
-                .size_full()
-                .relative()
-                .overflow_hidden()
-                .bg(rgb(player_color::CANVAS))
-                .child(self.expanded_stage(layout, pane, window, cx))
-                .into_any_element();
-        }
-        let scale = cx.global::<crate::CurrentSettings>().0.scale();
-        let inset = crate::navigation::chrome::INSET * scale;
-        let theater = expanded.is_some();
-        let (player_width, sidebar_width) = if let Some(layout) = expanded {
-            (layout.stage[0], None)
-        } else {
-            self.video_columns(scale, cx)
-        };
-        let player_height = if theater {
-            self.content_height.max(1.)
-        } else if self.media.audio_only {
-            player::AUDIO_HEIGHT
-        } else {
-            (player_width / player::ASPECT_RATIO).min(self.content_height * 0.75)
-        };
-        let stage_width = if theater || self.media.audio_only {
-            player_width
-        } else {
-            player_height * player::ASPECT_RATIO
-        };
-        let player_layout = expanded.map_or(
-            PlayerLayout::Inline([stage_width, player_height]),
-            PlayerLayout::Expanded,
-        );
-        let root = root
-            .size_full()
-            .min_h_0()
-            .min_w_0()
-            .when(!theater, |root| root.px(px(inset)).py(px(inset)));
-        if let DetailSource::File(path) = &self.source {
-            let details = div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .when(theater, |details| details.px(px(inset)).pb(px(inset)))
-                .children(self.page_playback_title())
-                .children(self.file_information(path, cx));
-            let player = self.player(None, player_layout, None, window, cx);
-            let player = if let Some(layout) = expanded {
-                self.expanded_stage(layout, player, window, cx)
-                    .into_any_element()
-            } else {
-                player
-            };
-            return root
-                .child(
-                    self.player_pane(window, cx)
-                        .w(px(stage_width))
-                        .max_w_full()
-                        .mx_auto()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(player)
-                        .child(details),
-                )
-                .map(|content| ui::scroll_area(&self.scroll, content))
-                .into_any_element();
-        }
-        let comment_width = if theater {
-            (player_width - 2. * inset).max(1.)
-        } else {
-            stage_width
-        };
-        let sidebar_has_comments = expanded.is_some_and(|layout| layout.sidebar.is_some())
-            && self.player_sidebar_shows_comments();
-        let comments = (!sidebar_has_comments)
-            .then(|| self.comments_for_video(comment_width, CommentsAccess::Automatic, window, cx))
-            .flatten();
-        let narrow_page = !theater && sidebar_width.is_none();
-        let has_related = self.has_page_related();
-        let content_tab =
-            self.narrow_content_tab
-                .visible(narrow_page, comments.is_some(), has_related);
-        let show_scroll_mini_player =
-            !theater && (comments.is_some() || narrow_page && has_related);
-        let lower_content = match content_tab {
-            Some(NarrowContentTab::Related) => {
-                let count = comments
-                    .as_ref()
-                    .and_then(|view| view.read(cx).total_count());
-                Some(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(self.narrow_content_tabs(count, cx.weak_entity()))
-                        .child(self.narrow_related(stage_width / scale, false, window, cx))
-                        .into_any_element(),
-                )
-            }
-            None if narrow_page && has_related && comments.is_none() => Some(
-                self.narrow_related(stage_width / scale, true, window, cx)
-                    .into_any_element(),
-            ),
-            _ => comments.map(IntoElement::into_any_element),
-        };
-        let cover = self.player_cover();
-        let body = match &self.detail {
-            Load::Loading => {
-                let stage = player::stage(player_height, !theater)
-                    .id("player-stage")
-                    .child(self.player_poster(cover, false))
-                    .child(player::Waiting::loading());
-                if let Some(layout) = expanded {
-                    self.expanded_stage(layout, stage, window, cx)
-                        .into_any_element()
-                } else {
-                    player::frame(self.palette).child(stage).into_any_element()
-                }
-            }
-            Load::Failed(
-                RequestError::Retryable(message) | RequestError::InvalidResponse(message),
-            ) => ui::notice(self.palette, "详情加载失败", Some(message))
-                .child(
-                    ui::button("retry-detail", "重试", true)
-                        .on_click(cx.listener(|this, _, window, cx| this.fetch_detail(window, cx))),
-                )
-                .into_any_element(),
-            Load::Failed(RequestError::Unavailable(message)) => ui::notice(
-                self.palette,
-                if self.cached.is_some() {
-                    "缓存不可用"
-                } else {
-                    "游客不可播放"
-                },
-                Some(message),
-            )
-            .into_any_element(),
-            Load::Failed(RequestError::PlaybackRestricted(restriction)) => {
-                ui::notice(self.palette, "无法播放", Some(restriction.explanation()))
-                    .into_any_element()
-            }
-            Load::Failed(RequestError::SignIn(message)) => {
-                ui::notice(self.palette, "需要登录", Some(message))
-                    .child(crate::account_view::login_button(
-                        "login-detail",
-                        Purpose::Playback,
-                        cx,
-                        |view, window, cx| view.fetch_detail(window, cx),
-                    ))
-                    .into_any_element()
-            }
-            Load::Ready(video) => {
-                let notice = video.saved.as_ref().err().cloned();
-                let player = match &video.start {
-                    Err(reason) => ui::notice(self.palette, "无法播放", Some(reason))
-                        .children(self.official_episode_button())
-                        .into_any_element(),
-                    Ok(start) => self
-                        .player(Some(*start), player_layout, cover, window, cx)
-                        .into_any_element(),
-                };
-                let player = if let Some(layout) = expanded {
-                    self.expanded_stage(layout, player, window, cx)
-                        .into_any_element()
-                } else {
-                    player
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_5()
-                    .child(player)
-                    .children(notice.map(|notice| {
-                        div()
-                            .text_sm()
-                            .text_color(rgb(self.palette.muted))
-                            .child(notice)
-                    }))
-                    .into_any_element()
-            }
-        };
-        let page_scroll_frame = self.page_scroll_latch.frame();
-        let sidebar_scroll_frame = self.sidebar_scroll_latch.frame();
-        let in_column = sidebar_width.is_some();
-        let episode_scroll_frame = if in_column {
-            &sidebar_scroll_frame
-        } else {
-            &page_scroll_frame
-        };
-        let library = (!theater)
-            .then(|| {
-                let mut rail = div().flex().flex_col().gap_4().min_w_0();
-                if self.cached.is_some() {
-                    rail = rail.child(self.cached_lists(episode_scroll_frame, cx)?);
-                } else if let Some(episodes) =
-                    self.episode_lists(in_column, episode_scroll_frame, window, cx)
-                {
-                    rail = rail.child(episodes);
-                } else if narrow_page {
-                    return None;
-                }
-                if sidebar_width.is_some() && has_related {
-                    rail = rail.children(self.sidebar_related(window, cx));
-                }
-                Some(if self.sidebar_available(window) {
-                    self.keyboard_sidebar(rail, cx).into_any_element()
-                } else {
-                    rail.into_any_element()
-                })
-            })
-            .flatten();
-        let (below_player, beside_player) = if let Some(width) = sidebar_width {
-            let rail = player::sidebar(width)
-                .h_full()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(sidebar_scroll_frame.observe(ui::scroll_area(
-                    &self.sidebar_scroll,
-                    div().id("video-sidebar-scroll").pr_2().children(library),
-                )))
-                .child(horizontal_split_handle(
-                    "video-sidebar-split",
-                    px(width),
-                    HandleEdge::Leading,
-                    self.palette,
-                    window,
-                    cx,
-                    move |view: &mut Self, width, _, cx| {
-                        if MediaLayout::Video.resize_sidebar(
-                            view.content_width,
-                            scale,
-                            *width,
-                            &mut view.sidebar_width,
-                        ) {
-                            cx.notify();
-                        }
-                    },
-                ));
-            (None, Some(rail))
-        } else {
-            (library, None)
-        };
-        let actions = self
-            .video_actions(comment_width / scale, cx)
-            .map(|actions| {
-                div()
-                    .id("video-interaction-region")
-                    .anchor_scroll(Some(self.interaction_anchor.clone()))
-                    .child(actions)
-            });
-        let main = div()
-            .w(px(stage_width))
-            .flex_none()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                self.player_pane(window, cx)
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(body)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .when(theater, |details| details.px(px(inset)).pb(px(inset)))
-                            .children(self.page_playback_title())
-                            .children(self.video_preview_byline())
-                            .children(actions)
-                            .children(self.cached_information(cx))
-                            .children(self.download_panel.clone().map(|panel| {
-                                div()
-                                    .id("video-download-options")
-                                    .track_focus(&self.download_focus)
-                                    .child(panel)
-                            }))
-                            .children(self.course_description(cx)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .when(theater, |details| details.px(px(inset)).pb(px(inset)))
-                    .children(below_player)
-                    .children(lower_content),
-            );
-        let pushed_sidebar = expanded
-            .and_then(|layout| layout.sidebar)
-            .filter(|sidebar| sidebar.pushes_stage());
-        let columns_width = if theater {
-            self.content_width
-        } else {
-            stage_width + sidebar_width.map_or(0., |width| width + inset)
-        };
-        let left = ui::scroll_area_without_scrollbar(
-            &self.scroll,
-            div().id("video-main-scroll").child(main),
-        )
-        .when(!theater, |viewport| page_scroll_frame.observe(viewport))
-        .id("video-main-viewport")
-        .when(pushed_sidebar.is_some(), |left| {
-            left.flex_none().w(px(stage_width))
-        })
-        .children(
-            show_scroll_mini_player
-                .then(|| self.render_scroll_mini_player(stage_width, scale, window, cx))
-                .flatten(),
-        );
-        root.child(
-            div()
-                .flex()
-                .gap(px(inset))
-                .w(px(columns_width))
-                .max_w_full()
-                .h_full()
-                .mx_auto()
-                .child(left)
-                .children(beside_player),
-        )
-        .when_some(pushed_sidebar, |root, sidebar| {
-            root.relative()
-                .overflow_hidden()
-                .child(self.render_player_sidebar(sidebar, window, cx))
-        })
-        .into_any_element()
-    }
-}
-
 impl DetailView {
-    fn page_playback_title(&self) -> Option<Div> {
-        (self.title_placement == PlaybackTitlePlacement::Page).then(|| {
-            let title = self
-                .season
-                .as_ref()
-                .map(|season| season.work.title.trim())
-                .filter(|title| !title.is_empty())
-                .map_or_else(|| self.playback_title(), str::to_owned);
-            player::title(title)
-        })
-    }
-
-    fn expanded_stage(
-        &mut self,
-        layout: ExpandedLayout,
-        player: impl IntoElement,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let [width, height] = layout.stage;
-        div()
-            .relative()
-            .w_full()
-            .h(px(height))
-            .overflow_hidden()
-            .bg(rgb(player_color::CANVAS))
-            .child(div().w(px(width)).h_full().child(player))
-            .children(
-                layout
-                    .sidebar
-                    .filter(|sidebar| !sidebar.pushes_stage())
-                    .map(|sidebar| self.render_player_sidebar(sidebar, window, cx)),
-            )
-    }
-
-    fn video_columns(&self, scale: f32, cx: &App) -> (f32, Option<f32>) {
-        if matches!(self.source, DetailSource::File(_))
-            || self.media.audio_only
-            || self.cached.is_some() && !self.cached_has_lists(cx)
-        {
-            let inset = crate::navigation::chrome::INSET * scale;
-            ((self.content_width - 2. * inset).max(1.), None)
-        } else {
-            MediaLayout::Video.columns(self.content_width, scale, self.sidebar_width)
-        }
-    }
-
-    fn has_sidebar_column(&self, cx: &App) -> bool {
-        self.video_columns(cx.global::<crate::CurrentSettings>().0.scale(), cx)
-            .1
-            .is_some()
-    }
-
-    fn narrow_page(&self, window: &Window, cx: &App) -> bool {
-        self.expanded_player_mode(window).is_none() && !self.has_sidebar_column(cx)
-    }
-
-    fn narrow_content_tabs(
-        &self,
-        count: Option<u64>,
-        owner: gpui_kit::WeakEntity<Self>,
-    ) -> gpui_kit::base::Tabs {
-        let labels = [
-            (
-                NarrowContentTab::Comments,
-                "video-content-comments",
-                count.map_or_else(
-                    || "评论".into(),
-                    |count| format!("评论 {}", ui::grouped_count(count)),
-                ),
-            ),
-            (
-                NarrowContentTab::Related,
-                "video-content-related",
-                Self::RELATED_TITLE.into(),
-            ),
-        ];
-        ui::page::underline_tabs("video-content-tabs")
-            .track_focus(&self.narrow_tabs_focus)
-            .font_features(ui::tabular_numbers())
-            .children(labels.map(|(tab, id, label)| {
-                let owner = owner.clone();
-                ui::page::underline_tab(id, label, self.narrow_content_tab == tab, self.palette)
-                    .px_0()
-                    .mr_3()
-                    .on_click(move |_, window, cx| {
-                        let _ = owner.update(cx, |view, cx| {
-                            if view.narrow_content_tab != tab {
-                                view.narrow_content_tab = tab;
-                                window.focus(&view.narrow_tabs_focus, cx);
-                                cx.notify();
-                            }
-                        });
-                    })
-            }))
-    }
-
-    fn rail_scroll(&self, cx: &App) -> (&ScrollHandle, &ScrollAnchor) {
-        if self.has_sidebar_column(cx) {
-            (&self.sidebar_scroll, &self.sidebar_anchor)
-        } else {
-            (&self.scroll, &self.episodes_anchor)
-        }
-    }
-
-    fn player_pane(&self, window: &Window, cx: &Context<Self>) -> gpui_kit::Stateful<Div> {
-        use crate::ui::player::input::{FullscreenTab, HIDDEN_CONTROLS, focus_revealed_controls};
-
-        div()
-            .id("player-controls-pane")
-            .key_context("PlayerControls")
-            .when(!self.player_window.in_pip(), |pane| {
-                pane.track_focus(&self.focus)
-            })
-            .when(
-                self.focus.is_focused(window)
-                    && !self.controls_shown(window)
-                    && !self.controls_locked(window)
-                    && !self.player_window.shows_placeholder(),
-                |pane| {
-                    let mut context = gpui_kit::KeyContext::parse("PlayerControls").unwrap();
-                    context.add(HIDDEN_CONTROLS);
-                    pane.key_context(context).on_action(cx.listener(
-                        |view, action: &FullscreenTab, window, cx| {
-                            view.show_controls(window, cx);
-                            focus_revealed_controls(action.0, window, cx);
-                        },
-                    ))
-                },
-            )
-    }
-
     fn comments_enabled(&self) -> bool {
-        match &self.season {
-            Some(season) => !season.is_course() && self.comment_prefs.show_bangumi,
-            None => self.comment_prefs.show_video,
-        }
+        let kind = self.playback_kind();
+        kind.supports_automatic_comments()
+            && if kind == PlaybackKind::Vod {
+                self.comment_prefs.show_video
+            } else {
+                self.comment_prefs.show_bangumi
+            }
     }
 
     fn starting_video(&self, cx: &App) -> bool {
@@ -2994,10 +2437,10 @@ impl DetailView {
     }
 
     fn video_comment_target(&self) -> Option<(Subject, Option<CommentAnchor>)> {
-        if self.cached.is_some() {
+        if !self.playback_kind().supports_comments() {
             return None;
         }
-        let link = self.source.video_link()?;
+        let link = self.mode.video_link()?;
         let anchor = self
             .comment_link
             .as_ref()
@@ -3205,7 +2648,7 @@ impl DetailView {
     }
 
     fn player_cover_image(&self, cover: Option<&String>) -> Div {
-        match &self.cached {
+        match self.mode.cached() {
             Some(cached) => cache_cover(cached.cover.clone(), ObjectFit::Cover),
             None => ui::player_cover(cover),
         }
@@ -3333,7 +2776,7 @@ impl DetailView {
             Playback::Idle => {
                 let hint = match start.map(|start| (start.position, start.part)) {
                     Some((StartPosition::Resume(position), _))
-                        if self.season.is_some() || self.cached_audio() =>
+                        if !self.playback_kind().uses_numbered_resume_hint() =>
                     {
                         Some(format!("继续播放 · {}", timestamp(position.as_secs_f64())))
                     }

@@ -2,7 +2,7 @@ use gpui_kit::{Context, Window};
 
 use crate::settings_view::{OpenSettings, Section};
 
-use super::{DetailSource, DetailView, Load, Playback};
+use super::{DetailView, Load, Playback};
 
 #[derive(Clone, Copy)]
 pub(crate) enum VideoCommand {
@@ -58,7 +58,9 @@ impl VideoCommand {
             Self::DanmakuStyle => {
                 !view.controls_locked(window) && view.danmaku_composer_available()
             }
-            Self::DanmakuRules => view.source.video_link().is_some() && !view.media.audio_only,
+            Self::DanmakuRules => {
+                view.playback_kind().supports_danmaku_controls() && !view.media.audio_only
+            }
             Self::OwnerProfile => view.owner_profile_available(),
             Self::Repeat => view.playback_available(),
             Self::Preferences => true,
@@ -69,7 +71,7 @@ impl VideoCommand {
 impl DetailView {
     pub(super) fn playback_available(&self) -> bool {
         matches!(self.playback, Playback::Active { .. })
-            || matches!(self.source, DetailSource::File(_))
+            || self.playback_kind().is_local_file()
             || matches!(&self.detail, Load::Ready(video) if video.start.is_ok())
     }
 

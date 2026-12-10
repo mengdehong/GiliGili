@@ -12,7 +12,7 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.cached.is_some()
+        if self.playback_kind().is_offline()
             || self.media.is_preview()
             || self.previewing_segment()
             || self.playback_scope != Some(ResumeScope::read(cx))

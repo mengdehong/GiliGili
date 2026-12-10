@@ -134,7 +134,7 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.cached.is_none()
+        if self.playback_kind().supports_danmaku_send()
             && self.danmaku.composer.is_none()
             && self.bind_danmaku(cx).is_some()
         {
@@ -288,7 +288,8 @@ impl DetailView {
     }
 
     pub(in crate::detail) fn danmaku_composer_available(&self) -> bool {
-        self.danmaku.composer.is_some()
+        self.playback_kind().supports_danmaku_send()
+            && self.danmaku.composer.is_some()
             && self.danmaku.write.is_none()
             && self.danmaku_unavailable().is_none()
     }
@@ -621,7 +622,7 @@ impl DetailView {
     }
 
     fn send_danmaku(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.danmaku.has_closed_danmaku() {
+        if !self.playback_kind().supports_danmaku_send() || self.danmaku.has_closed_danmaku() {
             return;
         }
         let Some(position) = self.danmaku_position() else {

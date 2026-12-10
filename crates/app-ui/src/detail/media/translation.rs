@@ -116,12 +116,12 @@ impl DetailView {
         };
         let bvid = video.detail.bvid.clone();
         let episode = self
-            .season
-            .as_ref()
+            .mode
+            .season()
             .and_then(|season| season.playback_episode());
         let episode_restriction = self
-            .season
-            .as_ref()
+            .mode
+            .season()
             .and_then(|season| season.episode().restriction);
         let guest_1080 = self.media_prefs.guest_1080;
         let api = self.api.clone();

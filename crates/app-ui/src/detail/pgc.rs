@@ -32,7 +32,7 @@ use crate::{
 };
 
 use super::{
-    DetailView, PlaybackTitlePlacement, ReadyVideo, VideoIdentity, VideoTools,
+    DetailView, PlaybackMode, PlaybackTitlePlacement, ReadyVideo, VideoIdentity, VideoTools,
     episodes::{EpisodeListLayout, SidebarRow, playback_positions},
     join_metadata,
 };
@@ -192,7 +192,7 @@ fn season_metadata_text(
 
 impl DetailView {
     pub(super) fn ensure_season_recommendations(&mut self, cx: &mut Context<Self>) {
-        if self.season.as_ref().is_some_and(|season| {
+        if self.mode.season().is_some_and(|season| {
             !season.is_course() && matches!(season.recommendations, SeasonRecommendations::Pending)
         }) {
             self.load_season_recommendations(cx);
@@ -200,7 +200,7 @@ impl DetailView {
     }
 
     pub(super) fn load_season_recommendations(&mut self, cx: &mut Context<Self>) {
-        let Some(season) = self.season.as_mut().filter(|season| !season.is_course()) else {
+        let Some(season) = self.mode.season_mut().filter(|season| !season.is_course()) else {
             return;
         };
         if !matches!(
@@ -221,7 +221,7 @@ impl DetailView {
                     })
                     .await;
                 let _ = view.update(cx, |view, cx| {
-                    let Some(season) = view.season.as_mut().filter(|season| season.work.id == id)
+                    let Some(season) = view.mode.season_mut().filter(|season| season.work.id == id)
                     else {
                         return;
                     };
@@ -247,16 +247,15 @@ impl DetailView {
     }
 
     pub(super) fn prepare_season_episode(&mut self, cx: &mut Context<Self>) {
-        let season = self.season.as_ref().expect("season playback is selected");
-        let detail = season
-            .episode()
-            .detail(&season.work)
-            .expect("selected episode has a video ID");
         self.tools = VideoTools::default();
         self.reset_session_controls();
-        let Some(link) = self.source.video_link() else {
+        let PlaybackMode::Season { link, playback } = &self.mode else {
             return;
         };
+        let detail = playback
+            .episode()
+            .detail(&playback.work)
+            .expect("selected episode has a video ID");
         self.detail = Load::Ready(ReadyVideo::new(detail, link, self.restart_is_private(), cx));
         self.refresh_options(cx);
         self.refresh_video_relation(cx);
@@ -269,7 +268,7 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(season) = &mut self.season else {
+        let Some(season) = self.mode.season_mut() else {
             return;
         };
         if season.section == section && *season.queue.current() == index {
@@ -293,14 +292,17 @@ impl DetailView {
         self.history_pending = false;
         self.return_playback = None;
         let mut link = self
-            .season
-            .as_ref()
+            .mode
+            .season()
             .and_then(|season| season.episode().video_link())
             .expect("queued episode has a video ID");
         link.start = start;
         self.timer.update(cx, |timer, cx| timer.cancel_waiting(cx));
         self.stop_for_episode_switch(false, window, cx);
-        self.source = super::DetailSource::Video(link);
+        let PlaybackMode::Season { link: selected, .. } = &mut self.mode else {
+            return;
+        };
+        *selected = link;
         self.prepare_season_episode(cx);
         self.play(window, cx);
     }
@@ -311,7 +313,7 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(season) = &mut self.season
+        if let Some(season) = self.mode.season_mut()
             && let Some(index) =
                 super::episodes::episode_index_in_direction(&season.queue, direction)
         {
@@ -327,7 +329,7 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(season) = &mut self.season else {
+        let Some(season) = self.mode.season_mut() else {
             return false;
         };
         let current = season.queue.current_index();
@@ -344,7 +346,7 @@ impl DetailView {
     }
 
     pub(super) fn refresh_season_follow(&mut self, retry: bool, cx: &mut Context<Self>) {
-        let Some(season) = self.season.as_mut().filter(|season| !season.is_course()) else {
+        let Some(season) = self.mode.season_mut().filter(|season| !season.is_course()) else {
             return;
         };
         let revision = AccountChanges::revision(cx, Purpose::Main);
@@ -376,7 +378,7 @@ impl DetailView {
                 .spawn(async move { api.seasons().season_follow(id, &identity.account()) })
                 .await;
             let _ = view.update(cx, |view, cx| {
-                let Some(season) = &mut view.season else {
+                let Some(season) = view.mode.season_mut() else {
                     return;
                 };
                 season.follow.pending = None;
@@ -388,7 +390,7 @@ impl DetailView {
     }
 
     fn set_season_follow(&mut self, next: FollowStatus, cx: &mut Context<Self>) {
-        let Some(season) = &mut self.season else {
+        let Some(season) = self.mode.season_mut() else {
             return;
         };
         let Some(Load::Ready(previous)) = season.follow.status else {
@@ -427,7 +429,7 @@ impl DetailView {
                 if account_revision != AccountChanges::revision(cx, Purpose::Main) {
                     return;
                 }
-                let Some(season) = &mut view.season else {
+                let Some(season) = view.mode.season_mut() else {
                     return;
                 };
                 if season.work.id != id {
@@ -446,7 +448,7 @@ impl DetailView {
     }
 
     pub(super) fn season_byline(&self, cx: &Context<Self>) -> Option<Div> {
-        let season = self.season.as_ref()?;
+        let season = self.mode.season()?;
         if season.is_course() {
             return self
                 .video_owner_button("讲师", cx)
@@ -473,16 +475,16 @@ impl DetailView {
     }
 
     pub(super) fn season_caption(&self) -> Option<String> {
-        let season = self.season.as_ref()?;
+        let season = self.mode.season()?;
         season_metadata_text(&season.work, &season.episode().title, self.title_placement)
     }
 
     pub(super) fn season_feedback(&self) -> Option<&str> {
-        self.season.as_ref()?.follow.notice.as_deref()
+        self.mode.season()?.follow.notice.as_deref()
     }
 
     pub(super) fn course_description(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
-        let season = self.season.as_ref().filter(|season| season.is_course())?;
+        let season = self.mode.season().filter(|season| season.is_course())?;
         let description = season.work.description.trim();
         (!description.is_empty()).then(|| {
             div()
@@ -576,7 +578,7 @@ impl DetailView {
         label: impl Into<gpui_kit::SharedString>,
         cx: &Context<Self>,
     ) -> Option<Button> {
-        let season = self.season.as_ref().filter(|season| !season.is_course())?;
+        let season = self.mode.season().filter(|season| !season.is_course())?;
         let media = season.work.media_id?;
         let title = season.work.title.clone();
         Some(
@@ -593,7 +595,7 @@ impl DetailView {
     }
 
     pub(super) fn season_share_card(&self) -> Option<ShareCard> {
-        let season = self.season.as_ref().filter(|season| !season.is_course())?;
+        let season = self.mode.season().filter(|season| !season.is_course())?;
         let work = &season.work;
         let episode = season.episode();
         Some(ShareCard {
@@ -606,7 +608,7 @@ impl DetailView {
     }
 
     pub(super) fn season_metadata(&self, cx: &Context<Self>) -> Option<Div> {
-        let season = self.season.as_ref()?;
+        let season = self.mode.season()?;
         let work = &season.work;
         let caption = |value: String| {
             div()
@@ -661,7 +663,7 @@ impl DetailView {
         keyboard_row: Option<&SidebarRow>,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let season = self.season.as_ref()?;
+        let season = self.mode.season()?;
         let work = &season.work;
         let section = &work.sections[season.shown_section];
         let reverse = season.queue.order() == Order::Reverse;
@@ -817,7 +819,7 @@ impl DetailView {
                                 )
                                 .on_click(cx.listener(
                                     move |view, _, _, cx| {
-                                        if let Some(season) = &mut view.season {
+                                        if let Some(season) = view.mode.season_mut() {
                                             season.shown_section = index;
                                             season.scroll.set_offset(Default::default());
                                             cx.notify();
@@ -845,7 +847,7 @@ impl DetailView {
                             )
                             .on_click(cx.listener(
                                 move |view, _, _, cx| {
-                                    if let Some(season) = &mut view.season {
+                                    if let Some(season) = view.mode.season_mut() {
                                         season.queue.set_order(order);
                                         season.scroll.set_offset(Default::default());
                                         view.sync_media_episode_neighbors();

@@ -4,7 +4,7 @@ use gpui_kit::{Context, Div, Window};
 use crate::ui::player;
 
 use super::{
-    DetailSource, DetailView, Load, local_title,
+    DetailView, Load, local_title,
     overlay::{DOCK_SIDE_INSET, ExpandedLayout},
 };
 
@@ -32,16 +32,15 @@ fn preview_title(title: Option<&str>, id: &VideoId) -> String {
 
 impl DetailView {
     pub(crate) fn playback_title(&self) -> String {
-        if let Some(season) = &self.season {
+        if let Some(season) = self.mode.season() {
             let title = title_with_suffix(&season.work.title, Some(&season.episode().title));
             if !title.is_empty() {
                 return title;
             }
         }
-        let link = match &self.source {
-            DetailSource::Video(link) => link,
-            DetailSource::File(path) => return local_title(path),
-        };
+        if let Some(path) = self.mode.file_path() {
+            return local_title(path);
+        }
         if let Load::Ready(video) = &self.detail
             && !video.detail.title.trim().is_empty()
         {
@@ -51,7 +50,9 @@ impl DetailView {
                 .flatten();
             return title_with_suffix(&detail.title, part.map(|part| part.title.as_str()));
         }
-        preview_title(self.card.as_ref().map(|card| card.title.as_str()), &link.id)
+        self.mode.video_link().map_or_else(String::new, |link| {
+            preview_title(self.card.as_ref().map(|card| card.title.as_str()), &link.id)
+        })
     }
 
     pub(super) fn fullscreen_header(
@@ -61,10 +62,10 @@ impl DetailView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let owner = match (&self.source, &self.detail, &self.card) {
-            (DetailSource::File(_), _, _) => None,
-            (_, Load::Ready(video), _) => Some(video.detail.owner.as_str()),
-            (_, _, Some(card)) => Some(card.owner.as_str()),
+        let owner = match (&self.detail, &self.card) {
+            _ if self.playback_kind().is_local_file() => None,
+            (Load::Ready(video), _) => Some(video.detail.owner.as_str()),
+            (_, Some(card)) => Some(card.owner.as_str()),
             _ => None,
         }
         .filter(|owner| !owner.is_empty());
