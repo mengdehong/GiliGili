@@ -21,6 +21,8 @@ use super::{
     overlay::{ExpandedLayout, ExpandedPlayerMode, PlayerLayout},
 };
 
+const INLINE_STAGE_HEIGHT_SHARE: f32 = 0.75;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum NarrowContentTab {
     #[default]
@@ -178,13 +180,12 @@ impl DetailView {
             (PlayerLayout::Expanded(layout), None)
         } else {
             let ColumnWidths { main: width, sidebar } = self.video_columns(shell, cx);
-            let stage = if self.media.audio_only {
-                [width, player::AUDIO_HEIGHT]
+            let height = if self.media.audio_only {
+                player::AUDIO_HEIGHT
             } else {
-                let height = (width / player::ASPECT_RATIO).min(self.content_height * 0.75);
-                [height * player::ASPECT_RATIO, height]
+                width / player::ASPECT_RATIO
             };
-            (PlayerLayout::Inline(stage), sidebar)
+            (PlayerLayout::Inline([width, height]), sidebar)
         };
         PageLayout { player, sidebar_width, shell }
     }
@@ -572,11 +573,13 @@ impl DetailView {
         let stacked = self.playback_kind().is_local_file()
             || self.media.audio_only
             || self.playback_kind().is_offline() && !self.cached_has_lists(cx);
-        shell.column_widths(
-            self.content_width,
-            (!stacked).then_some(InlineSidebar::Video),
-            self.sidebar_width,
-        )
+        let sidebar = (!stacked).then_some(InlineSidebar::Video);
+        if self.media.audio_only {
+            shell.column_widths(self.content_width, sidebar, self.sidebar_width)
+        } else {
+            let stage_limit = self.content_height * INLINE_STAGE_HEIGHT_SHARE * player::ASPECT_RATIO;
+            shell.fitted_column_widths(self.content_width, sidebar, self.sidebar_width, stage_limit)
+        }
     }
 
     pub(super) fn has_sidebar_column(&self, cx: &App) -> bool {
@@ -643,7 +646,8 @@ impl DetailView {
                     && !self.controls_locked(window)
                     && !self.player_window.shows_placeholder(),
                 |pane| {
-                    let mut context = gpui_kit::KeyContext::parse("PlayerControls").unwrap();
+                    let mut context = gpui_kit::KeyContext::default();
+                    context.add("PlayerControls");
                     context.add(HIDDEN_CONTROLS);
                     pane.key_context(context).on_action(cx.listener(
                         |view, action: &FullscreenTab, window, cx| {

@@ -78,6 +78,25 @@ impl PlaybackShell {
         }
     }
 
+    pub fn fitted_column_widths(
+        self,
+        available: f32,
+        sidebar: Option<InlineSidebar>,
+        requested: Option<f32>,
+        main_limit: f32,
+    ) -> ColumnWidths {
+        let mut columns = self.column_widths(available, sidebar, requested);
+        let main = columns.main.min(main_limit);
+        if requested.is_none()
+            && let Some((sidebar, width)) = sidebar.zip(columns.sidebar.as_mut())
+        {
+            let maximum = self.sidebar_limit(available, sidebar) * self.scale;
+            *width = (*width + (columns.main - main)).min(maximum);
+        }
+        columns.main = main;
+        columns
+    }
+
     pub fn resized_sidebar(
         self,
         available: f32,
@@ -270,6 +289,45 @@ mod tests {
             ColumnWidths { main: 1392., sidebar: None }
         );
         assert_eq!(shell.column_widths(0., None, None).main, 1.);
+    }
+
+    #[test]
+    fn automatic_sidebar_uses_space_released_by_a_height_limited_stage() {
+        let shell = PlaybackShell::new(1.25);
+        let video = Some(InlineSidebar::Video);
+        let available = 1440. * shell.scale();
+
+        assert_eq!(
+            shell.fitted_column_widths(available, video, None, 920. * shell.scale()),
+            ColumnWidths { main: 1150., sidebar: Some(560.) },
+        );
+        assert_eq!(
+            shell.fitted_column_widths(available, video, None, 704. * shell.scale()),
+            ColumnWidths { main: 880., sidebar: Some(600.) },
+        );
+        assert_eq!(
+            shell.fitted_column_widths(available, video, None, available),
+            shell.column_widths(available, video, None),
+        );
+    }
+
+    #[test]
+    fn height_limit_keeps_explicit_sidebar_width_and_narrow_page_breakpoint() {
+        let shell = PlaybackShell::new(1.);
+        let video = Some(InlineSidebar::Video);
+
+        assert_eq!(
+            shell.fitted_column_widths(1440., video, Some(260.), 920.),
+            ColumnWidths { main: 920., sidebar: Some(260.) },
+        );
+        assert_eq!(
+            shell.fitted_column_widths(900., video, None, 540.),
+            ColumnWidths { main: 540., sidebar: None },
+        );
+        assert_eq!(
+            shell.fitted_column_widths(912., video, None, 540.),
+            ColumnWidths { main: 540., sidebar: Some(240.) },
+        );
     }
 
     #[test]
